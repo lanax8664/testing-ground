@@ -1050,7 +1050,7 @@ impl<'a> QpackScriptView<'a> {
         Ok(references)
     }
 
-    fn runtime_locals(&self) -> Result<Vec<LocalDef>, VmError> {
+    pub fn runtime_locals(&self) -> Result<Vec<LocalDef>, VmError> {
         let mut definitions = Vec::with_capacity(self.local_count);
         let mut cursor = self.locals_at;
         for _ in 0..self.local_count {

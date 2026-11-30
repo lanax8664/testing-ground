@@ -12,6 +12,11 @@ const SIG_DIAL: FourCC = FourCC::new(b"DIAL");
 const SIG_INFO: FourCC = FourCC::new(b"INFO");
 const SIG_QSTI: FourCC = FourCC::new(b"QSTI");
 const SIG_TRDT: FourCC = FourCC::new(b"TRDT");
+// FalloutNV INFO/TRDT per fopdoc: Emotion Type u32 @0, Emotion Value i32 @4,
+// unused[4] @8, Response Number u8 @12, unused[3] @13, Sound FormID @16,
+// Flags u8 @20, unused[3] @21.
+// https://tes5edit.github.io/fopdoc/FalloutNV/Records/INFO.html
+const TRDT_RESPONSE_NUMBER_OFFSET: usize = 12;
 const SIG_NAM1: FourCC = FourCC::new(b"NAM1");
 const SIG_NAM2: FourCC = FourCC::new(b"NAM2");
 const SIG_NAM3: FourCC = FourCC::new(b"NAM3");
@@ -25,6 +30,8 @@ const SIG_SCRO: FourCC = FourCC::new(b"SCRO");
 pub struct ResponseData {
     pub emotion: u32,
     pub emotion_value: i32,
+    /// INFO/TRDT's response number; distinct from the 1-based dialogue page.
+    pub response_number: u8,
     pub text: String,
     pub nam2_len: u32,
     pub nam3_len: u32,
@@ -103,16 +110,17 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
         .unwrap_or(0);
 
     let mut responses = Vec::new();
-    let mut pending_trdt: Option<(u32, i32)> = None;
+    let mut pending_trdt: Option<(u32, i32, u8)> = None;
     let mut pending_nam2_len: u32 = 0;
     let mut pending_nam3_len: u32 = 0;
 
     for sub in &rec.subrecords {
         if sub.kind == SIG_TRDT {
-            if let Some((emo, val)) = pending_trdt.take() {
+            if let Some((emo, val, response_number)) = pending_trdt.take() {
                 responses.push(ResponseData {
                     emotion: emo,
                     emotion_value: val,
+                    response_number,
                     text: String::new(),
                     nam2_len: pending_nam2_len,
                     nam3_len: pending_nam3_len,
@@ -122,7 +130,8 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
             }
             let emo = read_u32_le(&sub.data, 0);
             let val = read_i32_le(&sub.data, 4);
-            pending_trdt = Some((emo, val));
+            let response_number = sub.data.get(TRDT_RESPONSE_NUMBER_OFFSET).copied().unwrap_or(0);
+            pending_trdt = Some((emo, val, response_number));
         } else if sub.kind == SIG_NAM2 {
             pending_nam2_len = sub.data.len() as u32;
         } else if sub.kind == SIG_NAM3 {
@@ -134,10 +143,11 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
                     .next()
                     .unwrap_or(&sub.data),
             );
-            let (emo, val) = pending_trdt.take().unwrap_or((0, 0));
+            let (emo, val, response_number) = pending_trdt.take().unwrap_or((0, 0, 0));
             responses.push(ResponseData {
                 emotion: emo,
                 emotion_value: val,
+                response_number,
                 text,
                 nam2_len: pending_nam2_len,
                 nam3_len: pending_nam3_len,
@@ -146,10 +156,11 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
             pending_nam3_len = 0;
         }
     }
-    if let Some((emo, val)) = pending_trdt.take() {
+    if let Some((emo, val, response_number)) = pending_trdt.take() {
         responses.push(ResponseData {
             emotion: emo,
             emotion_value: val,
+            response_number,
             text: String::new(),
             nam2_len: pending_nam2_len,
             nam3_len: pending_nam3_len,
@@ -402,5 +413,61 @@ pub fn run_dialogue_summary(plugin: &Plugin, npc_eid: &str) -> Result<(), String
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use esm::record::{RecordHeader, Subrecord};
+
+    fn trdt(response_number: u8) -> Subrecord {
+        // FalloutNV TRDT is 24 bytes; the response number occupies byte 12.
+        let mut data = vec![0u8; 24];
+        data[TRDT_RESPONSE_NUMBER_OFFSET] = response_number;
+        Subrecord { kind: SIG_TRDT, data }
+    }
+
+    #[test]
+    fn info_response_numbers_select_source_suffixes_and_keep_page_order() {
+        let rec = Record {
+            header: RecordHeader {
+                kind: SIG_INFO,
+                data_size: 92,
+                flags: 0,
+                form_id: FormId(0x0012_3456),
+                revision: 0,
+                version: 0,
+                unknown: 0,
+            },
+            subrecords: vec![
+                trdt(2),
+                Subrecord { kind: SIG_NAM1, data: b"line two\0".to_vec() },
+                trdt(3),
+                Subrecord { kind: SIG_NAM1, data: b"line three\0".to_vec() },
+            ],
+        };
+
+        let info = parse_info_record(&rec, 0x0000_0001);
+        assert_eq!(
+            info.responses.iter().map(|r| r.response_number).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+
+        let paths: Vec<String> = info.responses.iter().map(|response| {
+            crate::voice::response_source_path(
+                "docmitchell",
+                "vfreeformg",
+                "greeting",
+                info.form_id,
+                response.response_number,
+            )
+        }).collect();
+        assert!(paths[0].ends_with("_2.ogg"));
+        assert!(paths[1].ends_with("_3.ogg"));
+
+        // vita-house requests page index + 1, so output PCM names stay sequential.
+        assert_eq!(crate::voice::pcm_file_name(info.form_id, 0), "00123456_1.pcm");
+        assert_eq!(crate::voice::pcm_file_name(info.form_id, 1), "00123456_2.pcm");
+    }
 }
 

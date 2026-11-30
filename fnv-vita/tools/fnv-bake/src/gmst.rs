@@ -603,3 +603,460 @@ mod tests {
     }
 }
 
+
+/// A PE section's RVA range and its corresponding on-disk byte range.
+#[derive(Debug, Clone, Copy)]
+struct PeSection {
+    name: [u8; 8],
+    virtual_size: u32,
+    virtual_address: u32,
+    raw_size: u32,
+    raw_offset: u32,
+}
+
+#[derive(Debug)]
+struct PeGameSettingCandidate {
+    vtable: u32,
+    value: u32,
+    name: String,
+}
+
+fn pe_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let end = at.checked_add(2)?;
+    let raw = bytes.get(at..end)?;
+    Some(u16::from_le_bytes([raw[0], raw[1]]))
+}
+
+fn pe_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let end = at.checked_add(4)?;
+    let raw = bytes.get(at..end)?;
+    Some(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+}
+
+fn pe_section_name_is(section: &PeSection, name: &[u8]) -> bool {
+    let end = section.name.iter().position(|byte| *byte == 0).unwrap_or(8);
+    &section.name[..end] == name
+}
+
+/// Parse the PE32 image base and section table, rejecting every truncated
+/// header/range before a caller can index into the executable bytes.
+fn pe_sections(exe: &[u8]) -> Result<(u32, Vec<PeSection>), String> {
+    let pe_at = pe_u32(exe, 0x3c)
+        .ok_or_else(|| "invalid PE: DOS header has no e_lfanew".to_owned())? as usize;
+    let signature_end = pe_at.checked_add(4)
+        .ok_or_else(|| "invalid PE: header offset overflow".to_owned())?;
+    if exe.get(pe_at..signature_end) != Some(&b"PE\0\0"[..]) {
+        return Err("invalid PE: missing PE signature".to_owned());
+    }
+
+    let coff_at = signature_end;
+    let section_count_at = coff_at.checked_add(2)
+        .ok_or_else(|| "invalid PE: COFF field offset overflow".to_owned())?;
+    let section_count = pe_u16(exe, section_count_at)
+        .ok_or_else(|| "invalid PE: truncated COFF header".to_owned())? as usize;
+    let optional_size_at = coff_at.checked_add(16)
+        .ok_or_else(|| "invalid PE: COFF field offset overflow".to_owned())?;
+    let optional_size = pe_u16(exe, optional_size_at)
+        .ok_or_else(|| "invalid PE: truncated COFF optional-header size".to_owned())? as usize;
+    let optional_at = coff_at.checked_add(20)
+        .ok_or_else(|| "invalid PE: optional-header offset overflow".to_owned())?;
+    if pe_u16(exe, optional_at) != Some(0x010b) {
+        return Err("unsupported PE: expected 32-bit PE32 optional header".to_owned());
+    }
+    if optional_size < 32 {
+        return Err("invalid PE: PE32 optional header is shorter than ImageBase field".to_owned());
+    }
+    let optional_end = optional_at.checked_add(optional_size)
+        .ok_or_else(|| "invalid PE: optional-header range overflow".to_owned())?;
+    if exe.get(optional_at..optional_end).is_none() {
+        return Err("invalid PE: truncated optional header".to_owned());
+    }
+    let image_base_at = optional_at.checked_add(28)
+        .ok_or_else(|| "invalid PE: ImageBase offset overflow".to_owned())?;
+    let image_base = pe_u32(exe, image_base_at)
+        .ok_or_else(|| "invalid PE: missing ImageBase".to_owned())?;
+    let section_table = optional_end;
+    let table_len = section_count.checked_mul(40)
+        .ok_or_else(|| "invalid PE: section-table size overflow".to_owned())?;
+    let table_end = section_table.checked_add(table_len)
+        .ok_or_else(|| "invalid PE: section-table range overflow".to_owned())?;
+    if exe.get(section_table..table_end).is_none() {
+        return Err("invalid PE: truncated section table".to_owned());
+    }
+
+    let mut sections = Vec::with_capacity(section_count);
+    for index in 0..section_count {
+        let at = section_table + index * 40;
+        let mut name = [0u8; 8];
+        name.copy_from_slice(&exe[at..at + 8]);
+        sections.push(PeSection {
+            name,
+            virtual_size: pe_u32(exe, at + 8).ok_or_else(|| "invalid PE: truncated section".to_owned())?,
+            virtual_address: pe_u32(exe, at + 12).ok_or_else(|| "invalid PE: truncated section".to_owned())?,
+            raw_size: pe_u32(exe, at + 16).ok_or_else(|| "invalid PE: truncated section".to_owned())?,
+            raw_offset: pe_u32(exe, at + 20).ok_or_else(|| "invalid PE: truncated section".to_owned())?,
+        });
+    }
+    Ok((image_base, sections))
+}
+
+/// Map an absolute PE virtual address to a file offset and the end of that
+/// section's raw bytes. Zero-filled virtual tails are deliberately unmappable.
+fn pe_map_va(exe: &[u8], image_base: u32, sections: &[PeSection], va: u32) -> Option<(usize, usize)> {
+    let rva = va.checked_sub(image_base)?;
+    for section in sections {
+        let Some(delta) = rva.checked_sub(section.virtual_address) else { continue; };
+        let virtual_span = section.virtual_size.max(section.raw_size);
+        if delta >= virtual_span || delta >= section.raw_size {
+            continue;
+        }
+        let raw_start = usize::try_from(section.raw_offset).ok()?;
+        let raw_size = usize::try_from(section.raw_size).ok()?;
+        let raw_end = raw_start.checked_add(raw_size)?;
+        if exe.get(raw_start..raw_end).is_none() {
+            continue;
+        }
+        let offset = raw_start.checked_add(usize::try_from(delta).ok()?)?;
+        return Some((offset, raw_end));
+    }
+    None
+}
+
+fn pe_c_string<'a>(exe: &'a [u8], image_base: u32, sections: &[PeSection], va: u32) -> Option<&'a [u8]> {
+    let (offset, raw_end) = pe_map_va(exe, image_base, sections, va)?;
+    let bytes = exe.get(offset..raw_end)?;
+    let nul = bytes.iter().position(|byte| *byte == 0)?;
+    Some(&bytes[..nul])
+}
+
+/// Match `^[sfiub][A-Z][A-Za-z0-9_]{2,}$` without allocating or using regex.
+fn is_game_setting_name(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 || !matches!(bytes[0], b's' | b'f' | b'i' | b'u' | b'b')
+        || !bytes[1].is_ascii_uppercase()
+    {
+        return false;
+    }
+    bytes[2..].iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
+
+/// Read the static GameSetting table from an unencrypted Fallout3.exe PE32
+/// image. The winning vtable is the one referenced by the most aligned
+/// 12-byte `.data` records whose name pointers resolve to valid setting IDs.
+/// Other `.data` tables (INI settings, etc.) are ignored by that majority rule.
+pub fn read_exe_defaults(exe: &[u8]) -> Result<GmstTable, String> {
+    let (image_base, sections) = pe_sections(exe)?;
+    let data_section = sections.iter().find(|section| pe_section_name_is(section, b".data"));
+    let Some(data_section) = data_section else {
+        return Err("no GameSetting table found".to_owned());
+    };
+    let data_start = usize::try_from(data_section.raw_offset)
+        .map_err(|_| "invalid PE: .data raw offset exceeds usize".to_owned())?;
+    let data_size = usize::try_from(data_section.raw_size)
+        .map_err(|_| "invalid PE: .data raw size exceeds usize".to_owned())?;
+    let data_end = data_start.checked_add(data_size)
+        .ok_or_else(|| "invalid PE: .data range overflow".to_owned())?;
+    let data = exe.get(data_start..data_end)
+        .ok_or_else(|| "invalid PE: .data raw bytes are truncated".to_owned())?;
+    if data.len() < 12 {
+        return Err("no GameSetting table found".to_owned());
+    }
+
+    let mut candidates = Vec::<PeGameSettingCandidate>::new();
+    let mut vtable_counts = Vec::<(u32, usize)>::new();
+    for at in (0..=data.len() - 12).step_by(4) {
+        let vtable = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+        let value = u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]);
+        let name_ptr = u32::from_le_bytes([data[at + 8], data[at + 9], data[at + 10], data[at + 11]]);
+        let Some(name_bytes) = pe_c_string(exe, image_base, &sections, name_ptr) else {
+            continue;
+        };
+        if !is_game_setting_name(name_bytes) {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(name_bytes) else {
+            continue;
+        };
+        candidates.push(PeGameSettingCandidate { vtable, value, name: name.to_owned() });
+        if let Some((_, count)) = vtable_counts.iter_mut().find(|(candidate, _)| *candidate == vtable) {
+            *count += 1;
+        } else {
+            vtable_counts.push((vtable, 1));
+        }
+    }
+
+    let mut winning_vtable = None;
+    let mut winning_count = 0usize;
+    for (vtable, count) in vtable_counts {
+        if count > winning_count {
+            winning_vtable = Some(vtable);
+            winning_count = count;
+        }
+    }
+    let Some(winning_vtable) = winning_vtable else {
+        return Err("no GameSetting table found".to_owned());
+    };
+
+    let mut table = GmstTable::default();
+    for candidate in candidates.into_iter().filter(|entry| entry.vtable == winning_vtable) {
+        let value = match candidate.name.as_bytes()[0] {
+            b's' => {
+                let bytes = if candidate.value == 0 {
+                    &[][..]
+                } else {
+                    pe_c_string(exe, image_base, &sections, candidate.value).ok_or_else(|| {
+                        format!("GameSetting '{}' has an unmappable or unterminated string value", candidate.name)
+                    })?
+                };
+                GmstValue::String(String::from_utf8_lossy(bytes).into_owned())
+            }
+            b'f' => GmstValue::Float(f32::from_bits(candidate.value)),
+            b'i' => GmstValue::Int(candidate.value as i32),
+            b'b' => GmstValue::Bool(candidate.value),
+            b'u' => GmstValue::Raw(candidate.value),
+            _ => continue,
+        };
+        table.entries.push(GmstEntry { name: candidate.name, value });
+    }
+    if table.entries.is_empty() {
+        return Err("no GameSetting table found".to_owned());
+    }
+    Ok(table)
+}
+
+fn decode_tsv_escapes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => { out.push('\\'); out.push(other); }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn parse_tsv_u32(value: &str, line_number: usize, field: &str) -> Result<u32, String> {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16)
+            .map_err(|error| format!("GMST TSV line {line_number}: invalid {field} '{value}': {error}"))
+    } else {
+        value.parse::<u32>()
+            .map_err(|error| format!("GMST TSV line {line_number}: invalid {field} '{value}': {error}"))
+    }
+}
+
+/// Read a tab-separated defaults overlay. Each non-comment line is
+/// `name<TAB>type<TAB>default<TAB>source`; source is retained by the input
+/// format for provenance but is not part of the runtime GMS1 entry.
+/// String defaults support `\\t`, `\\n`, `\\r` and `\\\\` escapes.
+pub fn read_defaults_tsv(text: &str) -> Result<GmstTable, String> {
+    let mut table = GmstTable::default();
+    for (zero_line, raw_line) in text.lines().enumerate() {
+        let line_number = zero_line + 1;
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let columns: Vec<&str> = line.split('\t').collect();
+        if columns.len() != 4 {
+            return Err(format!("GMST TSV line {line_number}: expected four tab-separated columns"));
+        }
+        let name = columns[0].trim();
+        let kind = columns[1].trim().to_ascii_lowercase();
+        let default = columns[2];
+        if !is_game_setting_name(name.as_bytes()) {
+            return Err(format!("GMST TSV line {line_number}: invalid GameSetting name '{name}'"));
+        }
+        let (prefix, value) = match kind.as_str() {
+            "s" | "string" => (b's', GmstValue::String(decode_tsv_escapes(default))),
+            "f" | "float" | "f32" => {
+                let parsed = default.trim().parse::<f32>().map_err(|error| {
+                    format!("GMST TSV line {line_number}: invalid f32 default '{}': {error}", default.trim())
+                })?;
+                (b'f', GmstValue::Float(parsed))
+            }
+            "i" | "int" | "i32" => {
+                // c-178: the GECK wiki table writes integer settings as "60.000000"; accept a whole-number float too
+                let text = default.trim();
+                let parsed = match text.parse::<i32>() {
+                    Ok(v) => v,
+                    Err(error) => match text.parse::<f64>() {
+                        Ok(f) if f.fract() == 0.0 && f >= i32::MIN as f64 && f <= i32::MAX as f64 => f as i32,
+                        _ => return Err(format!("GMST TSV line {line_number}: invalid i32 default '{text}': {error}")),
+                    },
+                };
+                (b'i', GmstValue::Int(parsed))
+            }
+            "b" | "bool" => {
+                let parsed = match default.trim().to_ascii_lowercase().as_str() {
+                    "true" => 1,
+                    "false" => 0,
+                    other => parse_tsv_u32(other, line_number, "bool/u32 default")?,
+                };
+                (b'b', GmstValue::Bool(parsed))
+            }
+            "u" | "uint" | "u32" | "raw" => {
+                let parsed = parse_tsv_u32(default, line_number, "u32 default")?;
+                (b'u', GmstValue::Raw(parsed))
+            }
+            _ => return Err(format!("GMST TSV line {line_number}: unsupported type '{}'", columns[1].trim())),
+        };
+        if name.as_bytes()[0] != prefix {
+            return Err(format!("GMST TSV line {line_number}: type '{}' does not match name '{name}'", columns[1].trim()));
+        }
+        table.entries.push(GmstEntry { name: name.to_owned(), value });
+    }
+    Ok(table)
+}
+
+/// Merge ordered sources. A later layer replaces an earlier entry with the
+/// same ASCII-case-insensitive editor ID; new entries append in layer order.
+pub fn merge(layers: &[GmstTable]) -> GmstTable {
+    let mut merged = GmstTable::default();
+    for layer in layers {
+        for incoming in &layer.entries {
+            if let Some(existing) = merged.entries.iter_mut()
+                .find(|entry| entry.name.eq_ignore_ascii_case(&incoming.name))
+            {
+                *existing = incoming.clone();
+            } else {
+                merged.entries.push(incoming.clone());
+            }
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+
+    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn c_string(bytes: &mut [u8], at: usize, value: &str) {
+        bytes[at..at + value.len()].copy_from_slice(value.as_bytes());
+        bytes[at + value.len()] = 0;
+    }
+    fn section(bytes: &mut [u8], at: usize, name: &[u8; 8], va: u32, raw: u32) {
+        bytes[at..at + 8].copy_from_slice(name);
+        put_u32(bytes, at + 8, 0x100);
+        put_u32(bytes, at + 12, va);
+        put_u32(bytes, at + 16, 0x100);
+        put_u32(bytes, at + 20, raw);
+    }
+
+    fn synthetic_pe() -> Vec<u8> {
+        let mut exe = vec![0u8; 0x500];
+        put_u32(&mut exe, 0x3c, 0x80); // e_lfanew
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put_u16(&mut exe, 0x86, 2); // NumberOfSections
+        put_u16(&mut exe, 0x94, 0x00e0); // SizeOfOptionalHeader
+        let optional = 0x98;
+        put_u16(&mut exe, optional, 0x010b); // PE32
+        put_u32(&mut exe, optional + 28, 0x0040_0000); // ImageBase
+        let sections = optional + 0x00e0;
+        section(&mut exe, sections, b".data\0\0\0", 0x1000, 0x200);
+        section(&mut exe, sections + 40, b".rdata\0\0", 0x2000, 0x300);
+
+        // Three records from the dominant GameSetting vtable and one decoy.
+        // The name pointers and string value pointer are absolute VAs.
+        let dominant = 0x0040_3000;
+        let decoy = 0x0040_3010;
+        let records = [
+            (dominant, 0x0040_2010, 0x0040_2000),
+            (dominant, 72, 0x0040_2020),
+            (dominant, 5.0f32.to_bits(), 0x0040_2040),
+            (decoy, 1, 0x0040_2070),
+        ];
+        for (index, (vtable, value, name)) in records.into_iter().enumerate() {
+            let at = 0x200 + index * 12;
+            put_u32(&mut exe, at, vtable);
+            put_u32(&mut exe, at + 4, value);
+            put_u32(&mut exe, at + 8, name);
+        }
+        c_string(&mut exe, 0x300, "sAccept");
+        c_string(&mut exe, 0x310, "Accept");
+        c_string(&mut exe, 0x320, "iHoursToRespawnCell");
+        c_string(&mut exe, 0x340, "fActorStrengthEncumbranceMult");
+        c_string(&mut exe, 0x370, "bDecoy");
+        exe
+    }
+
+    #[test]
+    fn pe_reader_selects_the_largest_vtable_and_decodes_each_value_kind() {
+        let exe = synthetic_pe();
+        let table = read_exe_defaults(&exe).unwrap();
+        assert_eq!(table.entries.len(), 3);
+        assert_eq!(table.entries[0], GmstEntry {
+            name: "sAccept".to_owned(), value: GmstValue::String("Accept".to_owned()),
+        });
+        assert_eq!(table.entries[1], GmstEntry {
+            name: "iHoursToRespawnCell".to_owned(), value: GmstValue::Int(72),
+        });
+        assert_eq!(table.entries[2], GmstEntry {
+            name: "fActorStrengthEncumbranceMult".to_owned(), value: GmstValue::Float(5.0),
+        });
+    }
+
+    #[test]
+    fn pe_reader_rejects_junk_and_encrypted_or_unrecognized_images_cleanly() {
+        assert!(read_exe_defaults(&[]).is_err());
+        let mut pe = synthetic_pe();
+        // Remove all candidate name strings while retaining a valid PE layout.
+        pe[0x300..0x400].fill(0);
+        assert_eq!(read_exe_defaults(&pe).unwrap_err(), "no GameSetting table found");
+    }
+
+    #[test]
+    fn tsv_reader_handles_comments_types_and_string_escapes() {
+        let text = concat!(
+            "# defaults from a text overlay\n",
+            "\n",
+            "sGreeting\tstring\tHello\\tworld\\nnext\towner-note\n",
+            "fSpeed\tf32\t1.25\towner-note\n",
+            "iCount\tint\t-12\towner-note\n",
+            "bEnabled\tbool\ttrue\towner-note\n",
+            "uMask\tuint\t0xFFFFFFFF\towner-note\n",
+        );
+        let table = read_defaults_tsv(text).unwrap();
+        assert_eq!(table.entries.len(), 5);
+        assert_eq!(table.entries[0].value, GmstValue::String("Hello\tworld\nnext".to_owned()));
+        assert_eq!(table.entries[1].value, GmstValue::Float(1.25));
+        assert_eq!(table.entries[2].value, GmstValue::Int(-12));
+        assert_eq!(table.entries[3].value, GmstValue::Bool(1));
+        assert_eq!(table.entries[4].value, GmstValue::Raw(u32::MAX));
+    }
+
+    #[test]
+    fn merge_uses_later_layers_and_case_insensitive_names() {
+        let first = GmstTable { entries: vec![
+            GmstEntry { name: "sAccept".to_owned(), value: GmstValue::String("Default".to_owned()) },
+            GmstEntry { name: "fSpeed".to_owned(), value: GmstValue::Float(1.0) },
+        ] };
+        let second = GmstTable { entries: vec![
+            GmstEntry { name: "SACCEPT".to_owned(), value: GmstValue::String("Overlay".to_owned()) },
+        ] };
+        let esm = GmstTable { entries: vec![
+            GmstEntry { name: "sAccept".to_owned(), value: GmstValue::String("ESM".to_owned()) },
+            GmstEntry { name: "iCount".to_owned(), value: GmstValue::Int(4) },
+        ] };
+        let merged = merge(&[first, second, esm]);
+        assert_eq!(merged.entries.len(), 3);
+        assert_eq!(merged.entries[0].value, GmstValue::String("ESM".to_owned()));
+        assert_eq!(merged.entries[1].value, GmstValue::Float(1.0));
+        assert_eq!(merged.entries[2].value, GmstValue::Int(4));
+    }
+}

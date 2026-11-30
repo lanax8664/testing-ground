@@ -16,8 +16,8 @@ pub fn run(plugin: &esm::Plugin, arch: &crate::bake::ArchiveSet, npc: &str, out:
     for t in &d.topics {
         for info in &t.infos {
             let q = eid(info.quest_form_id);
-            for n in 1..=info.responses.len() as u32 {
-                let path = crate::sound::voice_path(&vt, &q, &t.editor_id, info.form_id, n);
+            for (page_index, response) in info.responses.iter().enumerate() {
+                let path = response_source_path(&vt, &q, &t.editor_id, info.form_id, response.response_number);
                 let Some((ogg, _)) = arch.read(&path) else { missing += 1; if std::env::var_os("FNV_VOICE_MISSING").is_some() { eprintln!("MISSING {path}"); } continue }; // c-177
                 match decode(&ogg) {
                     Ok((rate, pcm)) => {
@@ -26,7 +26,7 @@ pub fn run(plugin: &esm::Plugin, arch: &crate::bake::ArchiveSet, npc: &str, out:
                         b.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
                         for s in &pcm { b.extend_from_slice(&s.to_le_bytes()); }
                         bytes += b.len();
-                        std::fs::write(dir.join(format!("{:08X}_{n}.pcm", info.form_id)), &b).map_err(|e| e.to_string())?;
+                        std::fs::write(dir.join(pcm_file_name(info.form_id, page_index)), &b).map_err(|e| e.to_string())?;
                         ok += 1;
                     }
                     Err(e) => { bad += 1; if bad <= 3 { eprintln!("decode {path}: {e}"); } }
@@ -36,6 +36,23 @@ pub fn run(plugin: &esm::Plugin, arch: &crate::bake::ArchiveSet, npc: &str, out:
     }
     println!("voice {npc} ({vt}): {ok} lines baked ({bytes} bytes), {missing} missing, {bad} undecodable → {}", dir.display());
     Ok(())
+}
+
+
+/// Resolve the archive filename with the response number stored in INFO/TRDT.
+pub(crate) fn response_source_path(
+    voicetype: &str,
+    quest: &str,
+    topic: &str,
+    info_form_id: u32,
+    response_number: u8,
+) -> String {
+    crate::sound::voice_path(voicetype, quest, topic, info_form_id, response_number as u32)
+}
+
+/// Keep the PCM filename aligned with vita-house's zero-based response page.
+pub(crate) fn pcm_file_name(info_form_id: u32, page_index: usize) -> String {
+    format!("{:08X}_{}.pcm", info_form_id, page_index + 1)
 }
 
 /// Ogg Vorbis → (sample rate, mono i16); stereo files keep the first channel.

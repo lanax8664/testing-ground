@@ -66,6 +66,26 @@ pub fn bake_actors_where(
     let mut actors = Vec::new();
     let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
 
+    // Parse the shared idle clip once for this bake. c-178: OPT-IN (FNV_POSE=1) until the posed sizes are right;
+    // default = the previous bind-pose/interim extraction path.
+    let idle_animation = if std::env::var("FNV_POSE").ok().as_deref() != Some("1") {
+        None
+    } else {
+        match archives.read("meshes\\characters\\_male\\locomotion\\mtidle.kf") {
+            Some((kf_bytes, _)) => match nif::kf::parse(&kf_bytes) {
+                Ok(animation) => Some(animation),
+                Err(error) => {
+                    eprintln!("ACTOR-POSE: mtidle.kf parse failed ({error:?}); using interim pose");
+                    None
+                }
+            },
+            None => {
+                eprintln!("ACTOR-POSE: mtidle.kf missing; using interim pose");
+                None
+            }
+        }
+    };
+
     for rec in plugin.records() {
         if rec.header.kind != esm::sig::ACHR { continue; }
         if !keep(rec, [f32::NAN; 3])
@@ -142,6 +162,7 @@ pub fn bake_actors_where(
         };
         let skel_scene = nif::scene::parse_scene(&skel_nif, &skel_bytes);
         let bone_transforms = build_bone_map(&skel_scene);
+        let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
 
         let (race_heads, race_body) = match get_race_parts(plugin, &npc) {
             Ok(v) => v,
@@ -176,6 +197,7 @@ pub fn bake_actors_where(
             let scene = nif::scene::parse_scene(&nif, &bytes);
             for (texture, material, verts) in extract_actor_part_geometry(
                 &nif, &bytes, &scene, &bone_transforms,
+                posed_bone_transforms.as_ref(),
                 if part.icon_is_texture { part.icon.as_deref() } else { None },
                 // c-157 interim (49-A2's single rule still mis-posed parts): bone-local parts use the skeleton
                 { let l = path.to_ascii_lowercase(); l.contains("\\head\\") || l.contains("\\hair\\") || l.contains("headgear") || l.contains("hand.nif") || l.contains("eye") },
@@ -456,12 +478,90 @@ fn normalise_mesh_path(path: &str) -> String {
 fn build_bone_map(scene: &nif::scene::Scene) -> HashMap<String, nif::scene::Transform> {
     nif::scene::node_world_transforms(scene)
 }
+/// Convert the KF (w,x,y,z) quaternion to the row-major rotation used by
+/// nif::scene::Transform. Invalid/zero quaternions safely become identity.
+fn quat_to_rotation(mut q: [f32; 4]) -> [[f32; 3]; 3] {
+    let length_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !length_sq.is_finite() || length_sq <= 1.0e-12 {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    let inv_length = 1.0 / length_sq.sqrt();
+    for component in &mut q { *component *= inv_length; }
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+
+/// Build world-space bone transforms from the skeleton hierarchy. Each KF
+/// track is sampled exactly once at t=0; nodes without a matching track retain
+/// their NIF bind-local transform.
+fn build_posed_bone_map(
+    scene: &nif::scene::Scene,
+    animation: &nif::kf::KfAnimation,
+) -> HashMap<String, nif::scene::Transform> {
+    let mut sampled_tracks = HashMap::<String, nif::scene::Transform>::with_capacity(animation.tracks.len());
+    for (track_index, track) in animation.tracks.iter().enumerate() {
+        let (translation, rotation, scale) = animation.sample(track_index, 0.0);
+        sampled_tracks.insert(track.bone_name.clone(), nif::scene::Transform {
+            translation,
+            // keep the FLT_MAX marker visible to visit() (quat_to_rotation would normalise it away)
+            rotation: if rotation.iter().any(|v| !v.is_finite() || v.abs() > 1.0e30) { [[f32::MAX; 3]; 3] } else { quat_to_rotation(rotation) },
+            scale,
+        });
+    }
+
+    fn visit(
+        scene: &nif::scene::Scene,
+        index: usize,
+        parent: &nif::scene::Transform,
+        sampled_tracks: &HashMap<String, nif::scene::Transform>,
+        path: &mut Vec<usize>,
+        output: &mut HashMap<String, nif::scene::Transform>,
+    ) {
+        if index >= scene.nodes.len() || path.contains(&index) { return; }
+        let nif::scene::SceneNode::Node(node) = &scene.nodes[index] else { return };
+        // c-178: Gamebryo marks an unset KF channel with FLT_MAX (NiQuatTransform "invalid"); keep the skeleton's
+        // bind value for that channel instead of using the marker (it turned every posed vertex into NaN).
+        let bad = |v: f32| !v.is_finite() || v.abs() > 1.0e30;
+        let local = match node.name.as_ref().and_then(|name| sampled_tracks.get(name)) {
+            Some(s) => nif::scene::Transform {
+                translation: if s.translation.iter().any(|v| bad(*v)) { node.transform.translation } else { s.translation },
+                rotation: if s.rotation.iter().flatten().any(|v| bad(*v)) { node.transform.rotation } else { s.rotation },
+                scale: if bad(s.scale) { node.transform.scale } else { s.scale },
+            },
+            None => node.transform,
+        };
+        let world = parent.mul(&local);
+        if let Some(name) = node.name.as_ref() {
+            output.insert(name.clone(), world);
+        }
+        path.push(index);
+        for &child in &node.children {
+            if child >= 0 {
+                visit(scene, child as usize, &world, sampled_tracks, path, output);
+            }
+        }
+        path.pop();
+    }
+
+    let mut output = HashMap::new();
+    let mut path = Vec::new();
+    let identity = nif::scene::Transform::default();
+    for &root in &scene.roots {
+        visit(scene, root, &identity, &sampled_tracks, &mut path, &mut output);
+    }
+    output
+}
 
 fn extract_actor_part_geometry(
     nif: &nif::Nif,
     bytes: &[u8],
     scene: &nif::scene::Scene,
     bone_transforms: &HashMap<String, nif::scene::Transform>,
+    posed_bone_transforms: Option<&HashMap<String, nif::scene::Transform>>,
     diffuse_override: Option<&str>,
     bone_local: bool,
 ) -> Vec<(String, nif::scene::Material, Vec<([f32; 3], [f32; 3], [f32; 2])>)> {
@@ -480,7 +580,22 @@ fn extract_actor_part_geometry(
         let mut properties = shape.properties.clone();
         let mesh = if shape.skin >= 0 {
             if skip_skinned { continue; }
-            let mesh = if bone_local {
+            // bind_pose_mesh performs the NiSkinData overall transform,
+            // per-bone SkinToBone transforms, and the serialized LBS weights.
+            // Supplying the posed skeleton map therefore evaluates the same
+            // skinning path at the sampled idle pose for bodies and outfits too.
+            let posed_mesh = posed_bone_transforms.and_then(|bones| {
+                match nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bones)) {
+                    Ok(mesh) => Some(mesh),
+                    Err(error) => {
+                        eprintln!("ACTOR-POSE-FALLBACK shape {si}: {error:?}");
+                        None
+                    }
+                }
+            });
+            if let Some(mesh) = posed_mesh {
+                mesh
+            } else if bone_local {
                 let Ok(mesh) = nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bone_transforms)) else { continue };
                 mesh
             } else {
@@ -490,8 +605,7 @@ fn extract_actor_part_geometry(
                 for p in mesh.positions.iter_mut() { *p = apply_mat4(&wx, *p); }
                 for n in mesh.normals.iter_mut() { *n = apply_mat4_dir(&wx, *n); }
                 mesh
-            };
-            mesh
+            }
         } else {
             let Some((world, inherited_properties)) = static_world.get(&si) else { continue };
             properties = inherited_properties.clone();
@@ -500,7 +614,8 @@ fn extract_actor_part_geometry(
             for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }
             // c-157: unskinned head parts (hair, eyebrows, beards, eyes, hats) hang on the head bone in the original
             if bone_local {
-                if let Some(bone) = bone_transforms.get("Bip01 Head") {
+                let head_bones = posed_bone_transforms.unwrap_or(bone_transforms);
+                if let Some(bone) = head_bones.get("Bip01 Head") {
                     // c-162: position only; the bone's rotation turned eyes/hair 90° (eyes stacked vertically)
                     let head = nif::scene::Transform { translation: bone.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bone.scale };
                     for position in &mut mesh.positions { *position = head.transform_point(*position); }
@@ -624,5 +739,42 @@ mod tests {
             sub(b"FNAM", &[]),
         ];
         assert!(parse_race_model_groups(&subs).is_empty());
+    }
+
+    // This is the position portion of scene::apply_skin_matrices: weights are
+    // preserved as serialized (not renormalized), and each matrix is already
+    // BoneWorldPosed * SkinToBone, with the overall skin transform included.
+    fn blend_skin_position(
+        source: [f32; 3],
+        bone_matrices: &[nif::scene::Transform],
+        influences: &[(usize, f32)],
+    ) -> Option<[f32; 3]> {
+        let mut output = [0.0f32; 3];
+        let mut has_weight = false;
+        for &(bone_index, weight) in influences {
+            if bone_index >= bone_matrices.len() || !weight.is_finite() || weight <= 0.0 {
+                continue;
+            }
+            has_weight = true;
+            let point = bone_matrices[bone_index].transform_point(source);
+            for axis in 0..3 { output[axis] += point[axis] * weight; }
+        }
+        if has_weight { Some(output) } else { None }
+    }
+
+    #[test]
+    fn idle_skinning_child_rotation_and_half_weight_blend() {
+        let parent = nif::scene::Transform::default();
+        let child_local = nif::scene::Transform {
+            translation: [0.0; 3],
+            rotation: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+        };
+        let child = parent.mul(&child_local);
+        let bones = [parent, child];
+        let vertex = [1.0, 0.0, 0.0];
+
+        assert_eq!(blend_skin_position(vertex, &bones, &[(1, 1.0)]), Some([0.0, 1.0, 0.0]));
+        assert_eq!(blend_skin_position(vertex, &bones, &[(0, 0.5), (1, 0.5)]), Some([0.5, 0.5, 0.0]));
     }
 }

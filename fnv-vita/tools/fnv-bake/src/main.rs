@@ -176,8 +176,39 @@ fn main() {
         "menus" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa", "Fallout - Meshes.bsa", "Fallout - Textures.bsa"])?; let paths: Vec<String> = arch.archives.iter().flat_map(|(_, a)| a.files().iter().map(|f| f.path.clone())).filter(|p| p.starts_with("menus\\")).collect(); let dump = if arg1.is_empty() { None } else { Some(arg1.as_str()) }; let r = menus::build_report(&data, paths, |p| arch.read(p), dump)?; print!("{}", menus::format_report(&r)); Ok(()) })(),
         "menu-eval" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa"])?; let s = menu_eval::run_menu_eval(&arg1, |p| arch.read(p), &menu_eval::EmptyMenuEnvironment)?; print!("{s}"); Ok(()) })(),
         "gmst-bake" => (|| -> Result<(), String> {
+            let mut layers = Vec::<gmst::GmstTable>::new();
+            let print_layer = |label: &str, table: &gmst::GmstTable| {
+                let counts = table.counts();
+                println!(
+                    "GMST {label}: total={} strings={} floats={} ints={} bools={} raw={}",
+                    table.entries.len(), counts.strings, counts.floats, counts.ints,
+                    counts.bools, counts.raw
+                );
+            };
+            if let Some(path) = std::env::var_os("FNV_GMST_EXE") {
+                let path = PathBuf::from(path);
+                let exe = std::fs::read(&path)
+                    .map_err(|error| format!("failed to read GMST executable {}: {error}", path.display()))?;
+                let table = gmst::read_exe_defaults(&exe)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                print_layer("exe", &table);
+                layers.push(table);
+            }
+            if let Some(path) = std::env::var_os("FNV_GMST_TSV") {
+                let path = PathBuf::from(path);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("failed to read GMST defaults TSV {}: {error}", path.display()))?;
+                let table = gmst::read_defaults_tsv(&text)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                print_layer("tsv", &table);
+                layers.push(table);
+            }
             let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
-            let table = gmst::read_gmst(&plugin)?;
+            let esm_table = gmst::read_gmst(&plugin)?;
+            print_layer("esm", &esm_table);
+            layers.push(esm_table);
+            let table = gmst::merge(&layers);
+            print_layer("merged", &table);
             let bytes = gmst::encode_gms1(&table);
             std::fs::create_dir_all(&out)
                 .map_err(|e| format!("failed to create output directory {}: {e}", out.display()))?;
