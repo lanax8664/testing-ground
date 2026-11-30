@@ -29,10 +29,9 @@ pub enum ExpressionValue {
     Integer(i32),
     Double(f64),
 }
-
 impl ExpressionValue {
     #[inline]
-    fn as_f64(self) -> f64 {
+    pub fn as_f64(self) -> f64 {
         match self {
             Self::Integer(v) => f64::from(v),
             Self::Double(v) => v,
@@ -103,12 +102,11 @@ pub enum ArithmeticPrecision {
     Float24,
 }
 
-pub struct Evaluator<'f, F: ExprFunctions> {
+pub struct Evaluator<'f, F: ExprFunctions + ?Sized> {
     pub functions: &'f mut F,
     precision: ArithmeticPrecision,
 }
-
-impl<'f, F: ExprFunctions> Evaluator<'f, F> {
+impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
     pub fn new(functions: &'f mut F) -> Self {
         Self {
             functions,
@@ -257,7 +255,9 @@ impl<'f, F: ExprFunctions> Evaluator<'f, F> {
                 if opcode < 0x1000 {
                     return Err(ExprError::Malformed);
                 }
-                self.read_function_call(bytes, cursor, context.line_reference, context)
+                let target = context.line_reference
+                    .map(|reference| resolve_reference(context, reference)).transpose()?;
+                self.read_function_call(bytes, cursor, target, context)
             }
             _ => Err(ExprError::Unsupported),
         }
@@ -469,7 +469,20 @@ impl<'f, F: ExprFunctions> Evaluator<'f, F> {
     }
 }
 
-impl<F: ExprFunctions> ExprEval for Evaluator<'_, F> {
+/// Read exactly one engine operand, returning its typed value and byte count.
+/// This shares CExpression's marker decoding and function-call semantics.
+pub fn read_single_operand<F: ExprFunctions + ?Sized>(
+    bytes: &[u8],
+    context: &ExprContext<'_>,
+    functions: &mut F,
+) -> Result<(ExpressionValue, usize), ExprError> {
+    let mut evaluator = Evaluator::new(functions);
+    let mut cursor = 0usize;
+    let value = evaluator.read_operand(bytes, &mut cursor, context)?;
+    Ok((value, cursor))
+}
+
+impl<F: ExprFunctions + ?Sized> ExprEval for Evaluator<'_, F> {
     fn evaluate(
         &mut self,
         expression: &[u8],
@@ -652,11 +665,25 @@ fn reference_at(
     if index == 0 {
         return Err(ExprError::EvaluationFailed);
     }
-    context
+    let reference = context
         .references
         .get(usize::from(index) - 1)
         .copied()
-        .ok_or(ExprError::EvaluationFailed)
+        .ok_or(ExprError::EvaluationFailed)?;
+    resolve_reference(context, reference)
+}
+
+// c-190 (53-B2): a SCRV reference (reference held in a local variable) resolves to the form id stored in that local
+fn resolve_reference(
+    context: &ExprContext<'_>,
+    reference: ScriptReference,
+) -> Result<ScriptReference, ExprError> {
+    if let Some(form_id) = reference.form_id {
+        return Ok(ScriptReference::from_scro(form_id));
+    }
+    let variable_id = reference.variable_id.ok_or(ExprError::EvaluationFailed)?;
+    let local = context.locals.get(variable_id).ok_or(ExprError::EvaluationFailed)?;
+    Ok(ScriptReference::from_scro(local.value.to_bits() as u32))
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Result<u16, ExprError> {

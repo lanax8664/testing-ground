@@ -951,6 +951,14 @@ fn real_main() {
     if let Ok(qb) = fs::read(Path::new(DATA_DIR).join("quests.qst")) {
         let _ = quests.load_qst1(&qb);
     }
+    let item_catalog_bytes = match fs::read(Path::new(DATA_DIR).join("items.it1")) {
+        Ok(bytes) => bytes,
+        Err(e) => { log_line(&format!("items.it1: {e}")); Vec::new() }
+    };
+    let item_catalog = match game::items::ItemTable::parse(&item_catalog_bytes) {
+        Ok(table) => { log_line(&format!("items.it1: loaded {} base item forms", table.len())); Some(table) }
+        Err(e) => { log_line(&format!("items.it1 unavailable: {e}")); None }
+    };
     let mut inventory = Inventory::new();
     let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
     let mut cell_npcs: Vec<NpcTarget> = Vec::new();
@@ -1478,12 +1486,38 @@ fn real_main() {
             }
             UiMode::Inventory => {
                 ui_batch.push_rect(120.0, 60.0, 720.0, 420.0, [16, 18, 24, 230]);
-                ui_batch.push_text(136.0, 76.0, 1.0, &format!("INVENTORY ({} ITEMS)", inventory.slot_count), [255, 220, 110, 255]);
-                for i in 0..inventory.slot_count.min(14) {
-                    let s = inventory.slots[i];
-                    let prefix = if i == menu_cursor { "> " } else { "  " };
-                    ui_batch.push_text(136.0, 104.0 + i as f32 * 22.0, 1.0, &format!("{prefix}ITEM {:08X} x{}", s.item_id, s.count), [230, 235, 240, 255]);
+                say(&mut ui_batch, &mut hud, 1, 136.0, 76.0, &format!("INVENTORY ({} ITEMS)", inventory.slot_count), [255, 220, 110, 255]);
+                let n = inventory.slot_count.min(game::inventory::MAX_INV_SLOTS);
+                let mut order = [0usize; game::inventory::MAX_INV_SLOTS];
+                for i in 0..n { order[i] = i; }
+                order[..n].sort_unstable_by(|&a, &b| {
+                    let left_slot = inventory.slots[a];
+                    let right_slot = inventory.slots[b];
+                    let left = item_catalog.as_ref().and_then(|db| db.get(left_slot.item_id));
+                    let right = item_catalog.as_ref().and_then(|db| db.get(right_slot.item_id));
+                    match (left, right) {
+                        (Some(l), Some(r)) => l.kind.cmp(&r.kind).then_with(|| l.name.cmp(r.name)),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    }
+                    .then_with(|| left_slot.item_id.cmp(&right_slot.item_id))
+                });
+                for row in 0..n.min(14) {
+                    let s = inventory.slots[order[row]];
+                    let prefix = if row == menu_cursor { "> " } else { "  " };
+                    let y = 104.0 + row as f32 * 22.0;
+                    if let Some(item) = item_catalog.as_ref().and_then(|db| db.get(s.item_id)) {
+                        say(&mut ui_batch, &mut hud, 1, 136.0, y, &format!("{prefix}{} x{}   WT {:.2}   VAL {}", item.name, s.count, item.weight, item.value), [230, 235, 240, 255]);
+                    } else {
+                        say(&mut ui_batch, &mut hud, 1, 136.0, y, &format!("{prefix}ITEM {:08X} x{}   WT {:.2}   VAL {}", s.item_id, s.count, s.unit_weight, s.unit_value), [230, 235, 240, 255]);
+                    }
                 }
+                let total_weight = item_catalog.as_ref().map_or_else(
+                    || inventory.slots[..n].iter().map(|s| s.unit_weight * s.count.max(0) as f32).sum(),
+                    |db| db.total_weight(&inventory),
+                );
+                say(&mut ui_batch, &mut hud, 1, 136.0, 426.0, &format!("TOTAL WEIGHT  {:.2}", total_weight), [255, 220, 110, 255]);
             }
         }
         ui_batch.flush(960.0, 544.0);

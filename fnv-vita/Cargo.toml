@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nif", "crates/ui", "crates/vpak", "crates/collide", "crates/cells", "crates/game", "tools/fnv-inventory", "tools/fnv-bake", "tools/hunkapply"]
+members = ["crates/nif", "crates/ui", "crates/physics", "crates/vpak", "crates/collide", "crates/cells", "crates/game", "tools/fnv-inventory", "tools/fnv-bake", "tools/hunkapply"]
 exclude = ["apps/vita-house"]  # Vita-only: built with cargo-vita (nightly + build-std)
 
 [workspace.package]

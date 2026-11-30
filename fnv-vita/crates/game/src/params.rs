@@ -34,11 +34,10 @@
 //! the compiler uses that metadata. This decoder additionally checks that any
 //! omitted parameters form an optional suffix, as requested by the baker/runtime
 //! interface. It does not silently skip an absent required parameter.
-
 use core::fmt;
 
+use crate::expr::ExprFunctions;
 use crate::vm::{CommandCall, ScriptLocals, ScriptReference};
-
 pub const CT1_VERSION: u16 = 2; // c-108: v2 = byte +21 custom_parse (GPT 37-A); v1 still read
 pub const CT1_HEADER_SIZE: usize = 16;
 pub const CT1_COMMAND_RECORD_SIZE: usize = 28;
@@ -354,6 +353,7 @@ pub trait ParamOperandEvaluator {
         &mut self,
         remaining: &[u8],
         context: &ParamEvalContext<'_>,
+        runtime: &mut dyn OperandRuntime,
     ) -> Result<(f64, usize), ParamError>;
 }
 
@@ -373,6 +373,11 @@ pub trait FormReferenceValidator {
         context: &ParamEvalContext<'_>,
     ) -> bool;
 }
+/// Shared runtime services required by the engine's script operand reader.
+/// The blanket implementation keeps the expression and form-validation APIs
+/// composable without duplicating either set of methods.
+pub trait OperandRuntime: ExprFunctions + FormReferenceValidator {}
+impl<T: ExprFunctions + FormReferenceValidator + ?Sized> OperandRuntime for T {}
 
 /// Small evaluator useful for literal-only tests. The game's operand reader
 /// supports many more forms (locals, globals, reference variables and X calls).
@@ -384,6 +389,7 @@ impl ParamOperandEvaluator for ImmediateOperandEvaluator {
         &mut self,
         remaining: &[u8],
         _context: &ParamEvalContext<'_>,
+        _runtime: &mut dyn OperandRuntime,
     ) -> Result<(f64, usize), ParamError> {
         let marker = *remaining.first().ok_or(ParamError::Truncated)?;
         match marker {
@@ -539,7 +545,7 @@ pub fn decode_parameters<'a>(
     payload: &'a [u8],
     context: &ParamEvalContext<'_>,
     evaluator: &mut dyn ParamOperandEvaluator,
-    reference_validator: &mut dyn FormReferenceValidator,
+    runtime: &mut dyn OperandRuntime,
 ) -> Result<DecodedParams<'a>, ParamError> {
     let declared_count = schema.len();
     if declared_count > MAX_DECODED_PARAMS {
@@ -632,10 +638,19 @@ pub fn decode_parameters<'a>(
                 .references
                 .get(reference_index as usize - 1)
                 .ok_or(ParamError::InvalidReferenceIndex(reference_index))?;
-            if reference.form_id.is_none() && reference.variable_id.is_none() {
+            // SCRV entries contain a local-variable id. The engine interprets
+            // that local's double as a numeric FormID (low 32 bits), rather
+            // than passing the SCRV table entry to the form-type validator.
+            let reference = if let Some(form_id) = reference.form_id {
+                ScriptReference::from_scro(form_id)
+            } else if let Some(variable_id) = reference.variable_id {
+                let local = context.locals.get(variable_id)
+                    .ok_or(ParamError::InvalidReferenceIndex(reference_index))?;
+                ScriptReference::from_scro(local.value.to_bits() as u32)
+            } else {
                 return Err(ParamError::InvalidReferenceIndex(reference_index));
-            }
-            if !reference_validator.accepts(info.type_id, reference, context) {
+            };
+            if !runtime.accepts(info.type_id, reference, context) {
                 return Err(ParamError::ReferenceRejected {
                     type_id: info.type_id,
                     index: reference_index,
@@ -658,7 +673,7 @@ pub fn decode_parameters<'a>(
                 TYPE_INTEGER | TYPE_INTEGER_OPERAND_ALT => {
                     let (number, consumed) = evaluator.evaluate_operand(
                         payload.get(cursor..).ok_or(ParamError::Truncated)?,
-                        context,
+                        context, runtime,
                     )?;
                     if consumed == 0 || consumed > payload.len().saturating_sub(cursor) {
                         return Err(ParamError::InvalidOperandConsumption);
@@ -669,7 +684,7 @@ pub fn decode_parameters<'a>(
                 TYPE_FLOAT => {
                     let (number, consumed) = evaluator.evaluate_operand(
                         payload.get(cursor..).ok_or(ParamError::Truncated)?,
-                        context,
+                        context, runtime,
                     )?;
                     if consumed == 0 || consumed > payload.len().saturating_sub(cursor) {
                         return Err(ParamError::InvalidOperandConsumption);
@@ -749,6 +764,19 @@ mod decode_parameters_layout_regression {
         ) -> bool {
             true
         }
+    }
+    impl ExprFunctions for AcceptReference {
+        fn global_value(&mut self, _form_id: u32) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn referenced_variable(&mut self, _reference: ScriptReference, _variable_id: u16) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn call(&mut self, _func_id: u16, _params: &[u8], _target: Option<ScriptReference>, _ctx: &crate::vm::ExprContext<'_>) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn is_known_function(&self, _func_id: u16) -> bool { false }
+        fn log_unknown_function_once(&mut self, _func_id: u16) {}
     }
 
     fn put_u16(out: &mut Vec<u8>, value: u16) {
@@ -847,7 +875,7 @@ pub fn decode_command_call<'a>(
     table: &CommandTable<'_>,
     call: &CommandCall<'a>,
     evaluator: &mut dyn ParamOperandEvaluator,
-    reference_validator: &mut dyn FormReferenceValidator,
+    runtime: &mut dyn OperandRuntime,
 ) -> Result<DecodedParams<'a>, ParamError> {
     let command = table.lookup(call.opcode).ok_or(ParamError::CommandNotFound(call.opcode))?;
     let context = ParamEvalContext {
@@ -856,7 +884,7 @@ pub fn decode_command_call<'a>(
         references: call.references,
         locals: &*call.locals,
     };
-    decode_parameters(command.params, call.payload, &context, evaluator, reference_validator)
+    decode_parameters(command.params, call.payload, &context, evaluator, runtime)
 }
 
 #[cfg(test)]
@@ -875,17 +903,30 @@ mod tests {
             true
         }
     }
-
+    impl ExprFunctions for TestReferenceValidator {
+        fn global_value(&mut self, _form_id: u32) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn referenced_variable(&mut self, _reference: ScriptReference, _variable_id: u16) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn call(&mut self, _func_id: u16, _params: &[u8], _target: Option<ScriptReference>, _ctx: &crate::vm::ExprContext<'_>) -> Result<f64, crate::vm::ExprError> {
+            Err(crate::vm::ExprError::Unsupported)
+        }
+        fn is_known_function(&self, _func_id: u16) -> bool { false }
+        fn log_unknown_function_once(&mut self, _func_id: u16) {}
+    }
     #[derive(Debug, Default)]
     struct CountingEvaluator { calls: usize }
     impl ParamOperandEvaluator for CountingEvaluator {
         fn evaluate_operand(
             &mut self,
             remaining: &[u8],
-            _context: &ParamEvalContext<'_>,
+            context: &ParamEvalContext<'_>,
+            runtime: &mut dyn OperandRuntime,
         ) -> Result<(f64, usize), ParamError> {
             self.calls += 1;
-            ImmediateOperandEvaluator.evaluate_operand(remaining, _context)
+            ImmediateOperandEvaluator.evaluate_operand(remaining, context, runtime)
         }
     }
 

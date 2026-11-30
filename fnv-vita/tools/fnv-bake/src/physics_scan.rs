@@ -566,6 +566,16 @@ fn print_map(title: &str, values: &BTreeMap<String, u64>) {
         println!("  {title}: {text}");
     }
 }
+fn top_dynamic_models(stats: &Stats) -> Vec<(String, u64)> {
+    let mut top: Vec<(String, u64)> = stats.dynamic_models.iter()
+        .map(|(name, count)| (name.clone(), *count))
+        .collect();
+    top.sort_by(|(name_a, count_a), (name_b, count_b)| {
+        count_b.cmp(count_a).then_with(|| name_a.cmp(name_b))
+    });
+    top.truncate(10);
+    top
+}
 fn print_stats(label: &str, stats: &Stats) {
     println!("\n[{label}]");
     println!("  REFR: {} (Havok model refs {}, no Havok {}, deleted {}, disabled {}, persistent {}, settle-bit 0x20000000 {})",
@@ -599,13 +609,19 @@ fn print_stats(label: &str, stats: &Stats) {
     print_map("motion systems", &stats.motion_systems);
     print_map("quality types", &stats.quality_types);
     if !stats.nif_error_kinds.is_empty() { print_map("NIF errors", &stats.nif_error_kinds); }
-    let mut top: Vec<(&String, &u64)> = stats.dynamic_models.iter().collect();
-    top.sort_by(|(name_a, count_a), (name_b, count_b)| count_b.cmp(count_a).then_with(|| name_a.cmp(name_b)));
-    println!("  top dynamic base models:");
+    let top = top_dynamic_models(stats);
+    let model_refs: u64 = stats.dynamic_models.values().copied().sum();
+    println!("  top dynamic base models ({} unique, {} placed references):",
+        stats.dynamic_models.len(), model_refs);
     if top.is_empty() {
-        println!("    none");
+        if stats.dynamic_bodies == 0 {
+            println!("    none (no classified dynamic bodies in this selection)");
+        } else {
+            println!("    ERROR: {} dynamic bodies but no dynamic-model tally",
+                stats.dynamic_bodies);
+        }
     } else {
-        for (name, count) in top.into_iter().take(10) {
+        for (name, count) in top {
             println!("    {count:>6}  {name}");
         }
     }
@@ -738,14 +754,20 @@ fn scan_exterior(
 /// `FNV_SCAN_WORLD_N=n` takes precedence and scans the n nearest exterior cells
 /// to (-18,0). Without an argument/environment setting, the default is the
 /// Doc Mitchell interior.
-pub fn run(data: &Path, arg: &str) -> Result<(), String> {
+pub fn parse_world_count(raw: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(raw) = raw else { return Ok(None) };
+    let value = raw.trim();
+    let count = value.parse::<usize>()
+        .map_err(|_| format!("invalid FNV_SCAN_WORLD_N={value:?}; expected a positive integer"))?;
+    if count == 0 {
+        return Err("FNV_SCAN_WORLD_N must be greater than zero".into());
+    }
+    Ok(Some(count))
+}
+pub fn run(data: &Path, arg: &str, world_count: Option<usize>) -> Result<(), String> {
     let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
     let archives = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
     let mut cache: HashMap<String, Result<NifSummary, String>> = HashMap::new();
-    let world_count = match std::env::var("FNV_SCAN_WORLD_N") {
-        Ok(value) => Some(value.parse::<usize>().map_err(|_| format!("invalid FNV_SCAN_WORLD_N={value:?}; expected a positive integer"))?),
-        Err(_) => None,
-    };
     let total = if let Some(count) = world_count {
         scan_exterior(&plugin, &archives, None, Some(count), &mut cache)?
     } else if arg.contains(',') {
@@ -894,5 +916,40 @@ mod tests {
         assert!(!valid_refr_data(&good[..20]));
         write_f32(&mut good, 8, f32::NAN);
         assert!(!valid_refr_data(&good));
+    }
+
+    #[test]
+    fn world_count_environment_value_is_forwardable_and_validated() {
+        assert_eq!(parse_world_count(None).unwrap(), None);
+        assert_eq!(parse_world_count(Some("25")).unwrap(), Some(25));
+        assert_eq!(parse_world_count(Some(" 25 ")).unwrap(), Some(25));
+        assert!(parse_world_count(Some("0")).is_err());
+        assert!(parse_world_count(Some("many")).is_err());
+    }
+
+    #[test]
+    fn dynamic_model_counts_merge_and_top_list_is_ranked() {
+        let mut first = Stats::default();
+        first.dynamic_bodies = 2;
+        first.dynamic_models.insert("crate".to_string(), 1);
+        first.dynamic_models.insert("barrel".to_string(), 1);
+
+        let mut second = Stats::default();
+        second.dynamic_bodies = 3;
+        second.dynamic_models.insert("crate".to_string(), 2);
+        second.dynamic_models.insert("chair".to_string(), 1);
+        first.merge(&second);
+
+        assert_eq!(first.dynamic_bodies, 5);
+        assert_eq!(first.dynamic_models.get("crate"), Some(&3));
+        let top = top_dynamic_models(&first);
+        assert_eq!(top[0], ("crate".to_string(), 3));
+        assert_eq!(top[1], ("barrel".to_string(), 1));
+        assert_eq!(top[2], ("chair".to_string(), 1));
+    }
+
+    #[test]
+    fn negative_grid_argument_parses_as_exterior_coordinates() {
+        assert_eq!(parse_grid_arg("-17,0"), Some(Grid { x: -17, y: 0 }));
     }
 }

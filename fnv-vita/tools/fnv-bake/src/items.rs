@@ -190,3 +190,281 @@ pub fn bake_cell_items(plugin: &Plugin, cell_eid: &str) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
+
+// ---------------------------------------------------------------------------
+// Master item metadata (`items.it1`); distinct from per-cell placed-item ITM1.
+// ---------------------------------------------------------------------------
+const MASTER_ITEM_TYPES: [(&[u8; 4], &str); 11] = [
+    (b"ALCH", "ALCH"),
+    (b"AMMO", "AMMO"),
+    (b"ARMO", "ARMO"),
+    (b"BOOK", "BOOK"),
+    (b"CCRD", "CCRD"),
+    (b"CHIP", "CHIP"),
+    (b"IMOD", "IMOD"),
+    (b"KEYM", "KEYM"),
+    (b"MISC", "MISC"),
+    (b"NOTE", "NOTE"),
+    (b"WEAP", "WEAP"),
+];
+const MASTER_ITEM_ENTRY_BYTES: usize = 32;
+const MASTER_ITEM_FLAG_QUEST: u8 = 1 << 0;
+const MASTER_ITEM_FLAG_PLAYABLE: u8 = 1 << 1;
+
+#[derive(Debug)]
+struct MasterItemBake {
+    form_id: u32,
+    kind_code: u8,
+    flags: u8,
+    value: i32,
+    weight: f32,
+    name: String,
+    icon: String,
+}
+
+fn master_item_kind_code(kind: &str) -> Option<u8> {
+    match kind {
+        "ALCH" => Some(1),
+        "AMMO" => Some(2),
+        "ARMO" => Some(3),
+        "BOOK" => Some(4),
+        "CCRD" => Some(5),
+        "CHIP" => Some(6),
+        "IMOD" => Some(7),
+        "KEYM" => Some(8),
+        "MISC" => Some(9),
+        "NOTE" => Some(10),
+        "WEAP" => Some(11),
+        _ => None,
+    }
+}
+
+fn optional_u32(data: Option<&[u8]>, offset: usize) -> Option<u32> {
+    let data = data?;
+    let b = data.get(offset..offset.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn optional_i32(data: Option<&[u8]>, offset: usize) -> Option<i32> {
+    optional_u32(data, offset).map(|v| v as i32)
+}
+
+fn optional_f32(data: Option<&[u8]>, offset: usize) -> Option<f32> {
+    optional_u32(data, offset).map(f32::from_bits).filter(|v| v.is_finite())
+}
+
+/// Decode only the display fields needed by the Vita. All offsets are relative
+/// to the documented record-specific subrecord layouts, not one shared DATA layout.
+fn parse_master_item_fields(
+    kind: &str,
+    data: Option<&[u8]>,
+    dat2: Option<&[u8]>,
+    enit: Option<&[u8]>,
+    bmdt: Option<&[u8]>,
+    dnam: Option<&[u8]>,
+    record_flags: u32,
+) -> (i32, f32, u8) {
+    let (value, weight, non_playable) = match kind {
+        // DATA: value i32, health i32, weight f32.
+        "WEAP" => (
+            optional_i32(data, 0).unwrap_or(0),
+            optional_f32(data, 8).unwrap_or(0.0),
+            dnam.and_then(|d| d.get(12)).is_some_and(|f| f & 0x80 != 0),
+        ),
+        // DATA has the same value/health/weight field order as WEAP.
+        // BMDT: 4-byte biped flags followed by General Flags; 0x40 is Non-Playable.
+        // FNV's ARMO record header also uses bit 0x04 for Not Playable.
+        "ARMO" => (
+            optional_i32(data, 0).unwrap_or(0),
+            optional_f32(data, 8).unwrap_or(0.0),
+            bmdt.and_then(|d| d.get(4)).is_some_and(|f| f & 0x40 != 0)
+                || record_flags & 0x0000_0004 != 0,
+        ),
+        // DATA: speed f32, flags u8, 3 unused bytes, value i32. DAT2 weight is at byte 8.
+        "AMMO" => (
+            optional_i32(data, 8).unwrap_or(0),
+            optional_f32(dat2, 8).unwrap_or(0.0),
+            data.and_then(|d| d.get(4)).is_some_and(|f| f & 0x02 != 0),
+        ),
+        // DATA: value i32, weight f32.
+        "MISC" | "KEYM" | "IMOD" => (
+            optional_i32(data, 0).unwrap_or(0),
+            optional_f32(data, 4).unwrap_or(0.0),
+            false,
+        ),
+        // ALCH: DATA is weight only; ENIT begins with value and flags.
+        "ALCH" => (
+            optional_i32(enit, 0).unwrap_or(0),
+            optional_f32(data, 0).unwrap_or(0.0),
+            false,
+        ),
+        // BOOK DATA: flags u8, skill i8, value i32, weight f32.
+        "BOOK" => (
+            optional_i32(data, 2).unwrap_or(0),
+            optional_f32(data, 6).unwrap_or(0.0),
+            data.and_then(|d| d.first()).is_some_and(|f| f & 0x02 != 0),
+        ),
+        // NOTE DATA is a note media-type byte, not item economics.
+        "NOTE" => (0, 0.0, false),
+        // CCRD DATA is a uint32 value; cards have no documented weight field.
+        "CCRD" => (optional_i32(data, 0).unwrap_or(0), 0.0, false),
+        // fopdoc's CHIP schema has no DATA/value/weight subrecord.
+        "CHIP" => (0, 0.0, false),
+        _ => (0, 0.0, false),
+    };
+    let mut flags = if record_flags & 0x0000_0400 != 0 { MASTER_ITEM_FLAG_QUEST } else { 0 };
+    if !non_playable {
+        flags |= MASTER_ITEM_FLAG_PLAYABLE;
+    }
+    (value, weight, flags)
+}
+
+fn append_master_item_string(pool: &mut Vec<u8>, text: &str) -> Result<(u32, u32), String> {
+    let offset = u32::try_from(pool.len()).map_err(|_| "items.it1 string pool exceeds u32".to_owned())?;
+    let len = u32::try_from(text.len()).map_err(|_| "items.it1 string exceeds u32".to_owned())?;
+    pool.extend_from_slice(text.as_bytes());
+    Ok((offset, len))
+}
+
+/// Bake all FalloutNV.esm item base forms into the compact `IT1\0` table.
+/// Returns the complete file bytes and counts in alphabetical type order.
+pub fn bake_items_it1(plugin: &Plugin) -> Result<(Vec<u8>, [usize; 11]), String> {
+    let mut rows = Vec::<MasterItemBake>::new();
+    let mut counts = [0usize; 11];
+    for (signature, kind) in MASTER_ITEM_TYPES {
+        let kind_code = master_item_kind_code(kind).ok_or_else(|| format!("unsupported item kind {kind}"))?;
+        for entry in plugin.records_of_type(FourCC::new(signature)) {
+            let record = plugin.record(entry)
+                .map_err(|e| format!("{kind} {:08X}: {e}", entry.header.form_id.0))?;
+            let data = record.get(FourCC::new(b"DATA")).map(|s| s.data.as_slice());
+            let dat2 = record.get(FourCC::new(b"DAT2")).map(|s| s.data.as_slice());
+            let enit = record.get(FourCC::new(b"ENIT")).map(|s| s.data.as_slice());
+            let bmdt = record.get(FourCC::new(b"BMDT")).map(|s| s.data.as_slice());
+            let dnam = record.get(FourCC::new(b"DNAM")).map(|s| s.data.as_slice());
+            let (value, weight, flags) = parse_master_item_fields(
+                kind, data, dat2, enit, bmdt, dnam, entry.header.flags,
+            );
+            let form_id = entry.header.form_id.0;
+            let name = record.full_name()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| record.editor_id().filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| format!("{kind} {form_id:08X}"));
+            let icon = record.get(FourCC::new(b"ICON"))
+                .map(|s| s.zstring())
+                .unwrap_or_default();
+            rows.push(MasterItemBake { form_id, kind_code, flags, value, weight, name, icon });
+            counts[(kind_code - 1) as usize] += 1;
+        }
+    }
+    rows.sort_unstable_by_key(|row| row.form_id);
+    for pair in rows.windows(2) {
+        if pair[0].form_id == pair[1].form_id {
+            return Err(format!("duplicate item FormID {:08X}", pair[0].form_id));
+        }
+    }
+
+    let mut strings = Vec::<u8>::new();
+    let mut entries = Vec::<u8>::with_capacity(rows.len() * MASTER_ITEM_ENTRY_BYTES);
+    for row in &rows {
+        let (name_offset, name_len) = append_master_item_string(&mut strings, &row.name)?;
+        let (icon_offset, icon_len) = append_master_item_string(&mut strings, &row.icon)?;
+        let mut entry = [0u8; MASTER_ITEM_ENTRY_BYTES];
+        entry[0..4].copy_from_slice(&row.form_id.to_le_bytes());
+        entry[4] = row.kind_code;
+        entry[5] = row.flags;
+        entry[8..12].copy_from_slice(&row.value.to_le_bytes());
+        entry[12..16].copy_from_slice(&row.weight.to_le_bytes());
+        entry[16..20].copy_from_slice(&name_offset.to_le_bytes());
+        entry[20..24].copy_from_slice(&name_len.to_le_bytes());
+        entry[24..28].copy_from_slice(&icon_offset.to_le_bytes());
+        entry[28..32].copy_from_slice(&icon_len.to_le_bytes());
+        entries.extend_from_slice(&entry);
+    }
+
+    let count = u32::try_from(rows.len()).map_err(|_| "too many item records for items.it1".to_owned())?;
+    let pool_len = u32::try_from(strings.len()).map_err(|_| "items.it1 string pool exceeds u32".to_owned())?;
+    let mut out = Vec::with_capacity(16 + entries.len() + strings.len());
+    out.extend_from_slice(b"IT1\0");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&pool_len.to_le_bytes());
+    out.extend_from_slice(&entries);
+    out.extend_from_slice(&strings);
+    Ok((out, counts))
+}
+
+#[cfg(test)]
+mod items_it1_tests {
+    use super::*;
+
+    fn put_i32(data: &mut [u8], offset: usize, value: i32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_f32(data: &mut [u8], offset: usize, value: f32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn decodes_each_falloutnv_item_record_layout() {
+        let mut weap = [0u8; 12];
+        put_i32(&mut weap, 0, 100);
+        put_f32(&mut weap, 8, 3.5);
+        let mut dnam = [0u8; 13];
+        dnam[12] = 0x80;
+        let (v, w, flags) = parse_master_item_fields("WEAP", Some(&weap), None, None, None, Some(&dnam), 0x400);
+        assert_eq!((v, w), (100, 3.5));
+        assert_eq!(flags, MASTER_ITEM_FLAG_QUEST);
+
+        let mut armo = [0u8; 12];
+        put_i32(&mut armo, 0, 50);
+        put_i32(&mut armo, 4, 150);
+        put_f32(&mut armo, 8, 12.0);
+        let mut bmdt = [0u8; 5];
+        bmdt[4] = 0x40;
+        let (v, w, flags) = parse_master_item_fields("ARMO", Some(&armo), None, None, Some(&bmdt), None, 0);
+        assert_eq!((v, w), (50, 12.0));
+        assert_eq!(flags & MASTER_ITEM_FLAG_PLAYABLE, 0);
+        let empty_bmdt = [0u8; 5];
+        let (_, _, header_flags) = parse_master_item_fields("ARMO", Some(&armo), None, None, Some(&empty_bmdt), None, 0x0000_0004);
+        assert_eq!(header_flags & MASTER_ITEM_FLAG_PLAYABLE, 0);
+
+        let mut ammo = [0u8; 13];
+        put_f32(&mut ammo, 0, 1.0);
+        put_i32(&mut ammo, 8, 25);
+        let mut dat2 = [0u8; 12];
+        put_f32(&mut dat2, 8, 0.02);
+        let (v, w, _) = parse_master_item_fields("AMMO", Some(&ammo), Some(&dat2), None, None, None, 0);
+        assert_eq!((v, w), (25, 0.02));
+
+        let mut misc = [0u8; 8];
+        put_i32(&mut misc, 0, 4);
+        put_f32(&mut misc, 4, 0.5);
+        assert_eq!(parse_master_item_fields("MISC", Some(&misc), None, None, None, None, 0).0, 4);
+        assert_eq!(parse_master_item_fields("KEYM", Some(&misc), None, None, None, None, 0).1, 0.5);
+        assert_eq!(parse_master_item_fields("IMOD", Some(&misc), None, None, None, None, 0).0, 4);
+
+        let mut alch_weight = [0u8; 4];
+        put_f32(&mut alch_weight, 0, 0.1);
+        let mut enit = [0u8; 8];
+        put_i32(&mut enit, 0, 10);
+        enit[4] = 0x02; // Food Item; not a non-playable bit.
+        let (v, w, flags) = parse_master_item_fields("ALCH", Some(&alch_weight), None, Some(&enit), None, None, 0);
+        assert_eq!((v, w), (10, 0.1));
+        assert_ne!(flags & MASTER_ITEM_FLAG_PLAYABLE, 0);
+
+        let mut book = [0u8; 10];
+        book[0] = 0x02; // Can't be taken.
+        put_i32(&mut book, 2, 75);
+        put_f32(&mut book, 6, 1.0);
+        let (v, w, flags) = parse_master_item_fields("BOOK", Some(&book), None, None, None, None, 0);
+        assert_eq!((v, w), (75, 1.0));
+        assert_eq!(flags & MASTER_ITEM_FLAG_PLAYABLE, 0);
+
+        let note = [1u8];
+        assert_eq!(parse_master_item_fields("NOTE", Some(&note), None, None, None, None, 0).0, 0);
+        assert_eq!(parse_master_item_fields("CHIP", None, None, None, None, None, 0).1, 0.0);
+        let mut ccrd = [0u8; 4];
+        put_i32(&mut ccrd, 0, 5);
+        assert_eq!(parse_master_item_fields("CCRD", Some(&ccrd), None, None, None, None, 0).0, 5);
+    }
+}

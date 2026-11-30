@@ -18,7 +18,8 @@ use game::host::{
     register_script_commands, FormMetadata, GameState, GlobalValue, HostLogKind,
     MessageKind, StageScriptRunner, Vec3, OP_SET_STAGE,
 };
-use game::params::{CommandTable, ImmediateOperandEvaluator};
+use game::params::CommandTable;
+use game::operands::ScriptOperandEvaluator; // c-190 (53-B2)
 use game::qpack::{Qpack, QpackLocal, QpackQuest, QpackScript, QpackStageScript, QpackWriter};
 use game::vm::{
     CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, ScriptHost,
@@ -957,7 +958,7 @@ fn run_prepared_quest(
         fixed_delta_opcode,
         conditioned_skips: RefCell::new(Vec::new()),
     };
-    let mut operand_evaluator = ImmediateOperandEvaluator;
+    let mut operand_evaluator = ScriptOperandEvaluator;
     let mut game = GameState::new(*table, PLAYER_REF_ID, &mut operand_evaluator);
     game.factions = base_factions.clone();
     let metadata_count = register_runtime_metadata(&mut game, metadata_cache, &all_form_ids)?;

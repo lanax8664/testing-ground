@@ -33,7 +33,7 @@ case "${1:-ping}" in
     [ "$fails" = 0 ] || { echo "upload failed for $fails file(s)"; give; exit 1; }
     vc "quit $TID" >/dev/null; r=$(vc "promote ux0:/data/pkg_fnvhouse"); echo "$r"; case "$r" in *rror*) give; exit 1 ;; esac; echo "installed $TID"
       curl -sS -q --ftp-method nocwd -Q "MKD /ux0:/data/fnvhouse/voice" "$FTP//ux0:/data/" >/dev/null 2>&1; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] || continue; rs=$(curl -sSI -q --ftp-method nocwd "$FTP//ux0:/data/fnvhouse/voice/$(basename "$f")" 2>/dev/null | awk '/Content-Length/{print $2+0}'); [ "$rs" = "$(stat -c %s "$f")" ] && continue; up "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")" || echo "FAILED $(basename "$f")"; done; echo "voice files synced"; give ;;
-  data) take; for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1; do [ -f "$f" ] || continue
+  data) take; for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/gmst.gms1; do [ -f "$f" ] || continue
       rs=$(curl -sSI -q --ftp-method nocwd "$FTP//ux0:/data/fnvhouse/$(basename "$f")" 2>/dev/null | awk '/Content-Length/{print $2+0}')
       # c-167: same size is not same content (a rebake moves vertices, not bytes): skip only when size AND the md5 we last sent match
       sum=$(md5sum "$f" | cut -c1-32); [ "$rs" = "$(stat -c %s "$f")" ] && grep -qx "$sum $(basename "$f")" logs/.vita_sent.md5 2>/dev/null && continue

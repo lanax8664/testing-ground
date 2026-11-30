@@ -1265,8 +1265,9 @@ fn geom_morph_data_for_shape(nif: &Nif, bytes: &[u8], shape_index: usize) -> Opt
     None
 }
 
-/// Read the first Morph target from NiMorphData. NifXML defines each Morph as
-/// Num Keys, Interpolation, scalar keys, then Num Vertices Vector3 values.
+/// Read the first Morph target from NiMorphData using the version-gated NifXML
+/// fields. The 20.2.0.7 layout has a Frame Name index followed directly by vectors.
+/// Legacy versions retain the historical key header where NifXML specifies it.
 /// Morph[0] is the original/base shape; later targets are the animated morphs.
 /// The returned positions are deliberately applied before the shape transform.
 fn parse_morph_base_positions(
@@ -1301,6 +1302,63 @@ fn parse_morph_base_positions(
     let vector_bytes = num_vertices
         .checked_mul(12)
         .ok_or_else(|| NifError::Other("NiMorphData vector byte count overflow".into()))?;
+    // NifXML Morph field gates: Frame Name since 10.1.0.106; Num Keys,
+    // Interpolation and Keys only until 10.1.0.0; Legacy Weight from
+    // 10.1.0.104 through 20.1.0.2 only when BS version is below 10.
+    // The string field is a SizedString through 20.0.0.5, then a string-table
+    // index from 20.1.0.3 onward.
+    if nif.version >= 0x0A01_0000 {
+        let has_frame_name = nif.version >= 0x0A01_006A;
+        let frame_name_is_index = nif.version >= 0x1401_0003;
+        let has_legacy_weight = nif.version >= 0x0A01_0068
+            && nif.version <= 0x1401_0002
+            && nif.bs_version < 10;
+        if num_morphs > 4096 {
+            return Err(NifError::Other(format!(
+                "NiMorphData morph count {num_morphs} exceeds 4096"
+            )));
+        }
+        let frame_name_bytes = if has_frame_name { 4usize } else { 0 };
+        let legacy_weight_bytes = if has_legacy_weight { 4usize } else { 0 };
+        let min_morph_bytes = frame_name_bytes
+            .checked_add(legacy_weight_bytes)
+            .and_then(|size| size.checked_add(vector_bytes))
+            .ok_or_else(|| NifError::Other("NiMorphData morph size overflow".into()))?;
+        let min_total = num_morphs
+            .checked_mul(min_morph_bytes)
+            .ok_or_else(|| NifError::Other("NiMorphData total size overflow".into()))?;
+        if min_total > c.d.len().saturating_sub(c.p) {
+            return Err(NifError::Other("NiMorphData counts exceed block length".into()));
+        }
+        let mut base = Vec::with_capacity(num_vertices);
+        for morph_index in 0..num_morphs {
+            if has_frame_name {
+                if frame_name_is_index {
+                    let _frame_name = c.string_idx(nif)?;
+                } else {
+                    let _frame_name = c.sized_string()?;
+                }
+            }
+            if has_legacy_weight {
+                let _legacy_weight = c.f32()?;
+            }
+            if morph_index == 0 {
+                for _ in 0..num_vertices {
+                    base.push(c.vec3()?);
+                }
+            } else {
+                c.skip(vector_bytes)?;
+            }
+        }
+        if c.p != blk.len() {
+            return Err(NifError::Size {
+                block: data_block,
+                expected: blk.len() as u32,
+                consumed: c.p,
+            });
+        }
+        return Ok(base);
+    }
     // Every Morph has an 8-byte key header (even when Num Keys is zero) and
     // exactly Num Vertices vectors. Reject impossible counts before looping.
     let min_morph_bytes = 8usize
@@ -1423,9 +1481,17 @@ pub fn geom_morph_debug_info(
                 "unavailable".to_owned(),
             ),
         };
+    let after_skin = if shape.skin >= 0 {
+        match bind_pose_mesh(nif, bytes, scene, shape_index, None) {
+            Ok(mesh) => morph_bounds_text(&mesh.positions),
+            Err(error) => format!("ERROR({error})"),
+        }
+    } else {
+        "n/a".to_owned()
+    };
     let texture = mat.textures.first().map(String::as_str).unwrap_or("<none>");
     Some(format!(
-        "data={morph_data} vertices={vertices} before={before} after={after} colors={color_count} black_rgb={black_rgb} zero_alpha={zero_alpha} shader_vertex_colors={} texture={:?} alpha={:?}",
+        "data={morph_data} vertices={vertices} before={before} after={after} after skin={after_skin} colors={color_count} black_rgb={black_rgb} zero_alpha={zero_alpha} shader_vertex_colors={} texture={:?} alpha={:?}",
         mat.vertex_colors, texture, mat.alpha
     ))
 }
@@ -1856,21 +1922,17 @@ mod skin_bind_tests {
         bytes.push(1); // Always Update
         put_u32(&mut bytes, 0); // Num Interpolators (empty table)
         let morpher_controller_len = bytes.len() - transform_controller_len;
-        // NiMorphData with an animated base target and a second target with no keys.
+        // NiMorphData 20.2.0.7: Frame Name index, then Num Vertices vectors.
         let morph_offset = bytes.len();
         put_u32(&mut bytes, 2); // Num Morphs
         put_u32(&mut bytes, 2); // Num Vertices
         bytes.push(1); // Relative Targets
-        put_u32(&mut bytes, 1); // Morph 0 Num Keys
-        put_u32(&mut bytes, 1); // Morph 0 Interpolation: linear
-        put_f32(&mut bytes, 0.0); // Morph 0 key time
-        put_f32(&mut bytes, 1.0); // Morph 0 key value
+        bytes.extend_from_slice(&2i32.to_le_bytes()); // Morph 0 Frame Name -> Base
         let base_positions = [[1.0, 2.0, 3.0], [-4.0, 5.0, 6.0]];
         for position in base_positions {
             put_vec3(&mut bytes, position);
         }
-        put_u32(&mut bytes, 0); // Morph 1 Num Keys
-        put_u32(&mut bytes, 4); // Morph 1 Interpolation is still serialized (Euler: time + value)
+        bytes.extend_from_slice(&3i32.to_le_bytes()); // Morph 1 Frame Name -> Wave
         put_vec3(&mut bytes, [0.0, 0.0, 1.0]); // Morph 1 relative target vertex 0
         put_vec3(&mut bytes, [0.0, 0.0, 2.0]); // Morph 1 relative target vertex 1
         let morph_len = bytes.len() - morph_offset;
@@ -1942,7 +2004,7 @@ mod skin_bind_tests {
                     size: node_len as u32,
                 },
             ],
-            strings: vec!["FlagShape".to_owned(), "FlagRoot".to_owned()],
+            strings: vec!["FlagShape".to_owned(), "FlagRoot".to_owned(), "Base".to_owned(), "Wave".to_owned()],
             roots: vec![4],
             file_len: bytes.len(),
         };

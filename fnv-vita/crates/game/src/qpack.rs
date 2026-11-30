@@ -1611,7 +1611,7 @@ fn run_quest_with_factions<'p, 'ct1>(
             fixed_delta_opcode,
             conditioned_skips: RefCell::new(0),
         };
-        let mut evaluator = crate::params::ImmediateOperandEvaluator;
+        let mut evaluator = crate::operands::ScriptOperandEvaluator;
         // GameState is intentionally boxed: on Vita its fixed reference,
         // inventory, quest and faction arrays are too large for the main stack.
         let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
@@ -2050,12 +2050,12 @@ mod tests {
         let ct1 = tiny_ct1();
         let game_table = CommandTable::parse(&ct1).unwrap();
         let runner_table = CommandTable::parse(&ct1).unwrap();
-        let mut evaluator = crate::params::ImmediateOperandEvaluator;
+        let mut evaluator = crate::operands::ScriptOperandEvaluator;
         let mut game = GameState::with_capacity(
             game_table,
             PLAYER_REF_ID,
             &mut evaluator,
-            GameCapacity::whole_game(),
+            crate::host::GameCapacity::whole_game(),
         );
         install_quest_runtime(&mut game, &pack, &runner_table).unwrap();
         assert!(game.quests.get(quest_id).unwrap().active);

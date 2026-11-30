@@ -645,10 +645,9 @@ const MAX_MENU_REQUESTS: usize = 8;
 
 pub struct GameState<'ct1, 'hooks> {
     command_table: CommandTable<'ct1>,
-    operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
+    operand_evaluator: Option<&'hooks mut dyn ParamOperandEvaluator>,
     stage_runner: Option<Rc<dyn StageScriptRunner + 'hooks>>,
     sound_sink: Option<&'hooks mut dyn SoundSink>,
-
     pub quests: QuestLog,
     pub factions: FactionTable,
     pub world: WorldState,
@@ -721,7 +720,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     ) -> Self {
         let mut state = Self {
             command_table,
-            operand_evaluator,
+            operand_evaluator: Some(operand_evaluator),
             stage_runner: None,
             sound_sink: None,
             quests: QuestLog::with_capacity(cap.quests),
@@ -1235,15 +1234,22 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             references,
             locals,
         };
-        let mut validator = GameFormValidator { forms: &self.forms[..self.form_count] };
-        decode_parameters(
-            command.params,
-            payload,
-            &context,
-            &mut *self.operand_evaluator,
-            &mut validator,
-        )
-        .map_err(|error: ParamError| { if std::env::var_os("FNV_PARAM_DEBUG").is_some() { eprintln!("param decode error: {error:?}"); } VmError::InvalidCommandParameter })
+        // Taking the injected evaluator out makes `self` available as the
+        // OperandRuntime. A nested X call sees None and uses a fresh, stateless
+        // production evaluator, so recursion never aliases this field.
+        let mut saved_evaluator = self.operand_evaluator.take();
+        let decoded = match saved_evaluator.as_deref_mut() {
+            Some(evaluator) => decode_parameters(command.params, payload, &context, evaluator, self),
+            None => {
+                let mut evaluator = crate::operands::ScriptOperandEvaluator;
+                decode_parameters(command.params, payload, &context, &mut evaluator, self)
+            }
+        };
+        self.operand_evaluator = saved_evaluator;
+        decoded.map_err(|error: ParamError| {
+            if std::env::var_os("FNV_PARAM_DEBUG").is_some() { eprintln!("param decode error: {error:?}"); }
+            VmError::InvalidCommandParameter
+        })
     }
 
     fn log_unknown_and_reject(&mut self, opcode: u16) -> VmError {
@@ -2162,6 +2168,60 @@ impl ScriptHost for GameState<'_, '_> {
                 Err(error)
             }
         }
+    }
+}
+impl FormReferenceValidator for GameState<'_, '_> {
+    fn accepts(
+        &mut self,
+        parameter_type: u32,
+        reference: ScriptReference,
+        context: &ParamEvalContext<'_>,
+    ) -> bool {
+        let mut validator = GameFormValidator { forms: &self.forms[..self.form_count] };
+        validator.accepts(parameter_type, reference, context)
+    }
+}
+impl crate::expr::ExprFunctions for GameState<'_, '_> {
+    fn global_value(&mut self, form_id: u32) -> Result<f64, crate::vm::ExprError> {
+        <Self as ScriptHost>::get_global_value(self, form_id)
+            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+    }
+    fn referenced_variable(
+        &mut self,
+        reference: ScriptReference,
+        variable_id: u16,
+    ) -> Result<f64, crate::vm::ExprError> {
+        <Self as ScriptHost>::get_reference_variable(self, reference, variable_id)
+            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+    }
+    fn call(
+        &mut self,
+        func_id: u16,
+        params: &[u8],
+        target: Option<ScriptReference>,
+        context: &crate::vm::ExprContext<'_>,
+    ) -> Result<f64, crate::vm::ExprError> {
+        let mut call = ExpressionCommandCall {
+            opcode: func_id,
+            name: "CExpression operand",
+            payload: params,
+            params: crate::vm::CommandParameterReader::new(params),
+            target,
+            script_form_id: context.script_form_id,
+            line_number: 0,
+            references: context.references,
+            locals: context.locals,
+        };
+        self.execute_expression_command(&mut call)
+            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+    }
+    fn is_known_function(&self, func_id: u16) -> bool {
+        self.command_table.lookup(func_id)
+            .map(|command| command.is_condition)
+            .unwrap_or(false)
+    }
+    fn log_unknown_function_once(&mut self, func_id: u16) {
+        self.log_once(func_id, HostLogKind::UnknownCommand);
     }
 }
 

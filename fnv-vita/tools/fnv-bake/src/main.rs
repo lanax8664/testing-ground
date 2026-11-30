@@ -35,6 +35,7 @@ mod simplify_ds;
 mod fog;
 mod exterior;
 mod world;
+mod navmesh_bake;
 #[allow(dead_code)]
 mod verify;
 mod dxt;
@@ -68,10 +69,10 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if let Some(v) = args.next() {
-                    if !v.starts_with('-') {
+                    if !v.starts_with('-') || v.contains(',') { // c-192: grid args like -17,0 are values, not options (from 54-C)
                         arg1 = v;
                     }
                 }
@@ -171,7 +172,19 @@ fn main() {
             println!("wrote {} bytes", b.len());
             Ok(())
         })(),
+        "navmesh" => navmesh_bake::run(&data, &out, &arg1), // c-192 (54-C)
         "talk" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; talk::run(&p, &arg1) })(),
+        "items-bake" => (|| -> Result<(), String> {
+            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let (b, counts) = items::bake_items_it1(&p)?;
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            std::fs::write(out.join("items.it1"), &b).map_err(|e| e.to_string())?;
+            for (kind, count) in ["ALCH", "AMMO", "ARMO", "BOOK", "CCRD", "CHIP", "IMOD", "KEYM", "MISC", "NOTE", "WEAP"].iter().zip(counts) {
+                println!("{kind}: {count}");
+            }
+            println!("items.it1: {} records, {} bytes", u32::from_le_bytes([b[8], b[9], b[10], b[11]]), b.len());
+            Ok(())
+        })(),
         "quests" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = quests::bake_quests(&p)?; std::fs::write(out.join("quests.qst"), &b).map_err(|e| e.to_string())?; println!("quests.qst {} bytes", b.len()); let mut log = Box::new(game::quests::QuestLog::new()); log.load_qst1(&b).map_err(|e| e.to_string())?; println!("runtime QuestLog loaded {} quests", log.count); for q in &log.quests[..log.count] { println!("  quest {:08X}", q.quest_id); } Ok(()) })(),
         "items" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = items::bake_cell_items(&p, &arg1)?; std::fs::write(out.join(format!("{arg1}.items")), &b).map_err(|e| e.to_string())?; println!("{arg1}.items {} bytes", b.len()); Ok(()) })(),
         "forms" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let t = std::time::Instant::now(); let b = forms::bake_all_forms(&p)?; std::fs::write(out.join("forms.frm"), &b).map_err(|e| e.to_string())?; println!("forms.frm {} bytes in {} ms", b.len(), t.elapsed().as_millis()); let mut st = Box::new(game::forms::FormStore::new()); let n = st.load_frm1(&b, None).map_err(|e| e.to_string())?; println!("runtime FormStore loaded {n} forms"); if let Some(e) = st.find(0x00104C0C) { println!("  00104C0C -> kind {:?} eid {}", e.kind, st.editor_id(e)); } else { println!("  00104C0C not found"); } Ok(()) })(),
@@ -345,7 +358,7 @@ fn main() {
         "check" => bake::run_check(&arg1),
         "render" => raster::run_render(&arg1, &out, w, h),
         "scan-scene" => bake::run_scan_scene(&data),
-        "physics-scan" => physics_scan::run(&data, &arg1),
+        "physics-scan" => physics_scan::run(&data, &arg1, std::env::var("FNV_SCAN_WORLD_N").ok().and_then(|v| v.parse().ok())), // c-192 (53-A2)
         "vis-selftest" => visibility::self_test(),
         "vis-house" => vis_harness::run(&arg1),
         "fog" => (|| -> Result<(), String> {
