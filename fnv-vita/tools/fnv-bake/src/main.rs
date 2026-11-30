@@ -40,7 +40,7 @@ mod verify;
 mod dxt;
 mod glb;
 mod raster;
-
+mod physics_scan;
 use std::env;
 use std::path::PathBuf;
 use std::process;
@@ -68,7 +68,7 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "packages" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if let Some(v) = args.next() {
                     if !v.starts_with('-') {
@@ -83,10 +83,9 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|asset-bake|asset-inspect|asset-store> [arg]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store> [arg]");
         process::exit(2);
     }
-
     let result = match cmd.as_str() {
         "bake" => {
             let eid = if arg1.is_empty() {
@@ -346,6 +345,7 @@ fn main() {
         "check" => bake::run_check(&arg1),
         "render" => raster::run_render(&arg1, &out, w, h),
         "scan-scene" => bake::run_scan_scene(&data),
+        "physics-scan" => physics_scan::run(&data, &arg1),
         "vis-selftest" => visibility::self_test(),
         "vis-house" => vis_harness::run(&arg1),
         "fog" => (|| -> Result<(), String> {

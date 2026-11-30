@@ -207,6 +207,12 @@ pub fn bake_actors_where(
             let Some((bytes, _)) = archives.read(&format!("meshes\\{path}")) else { continue };
             let Ok(nif) = nif::parse_header(&bytes) else { continue };
             let scene = nif::scene::parse_scene(&nif, &bytes);
+            if std::env::var_os("FNV_POSE_DEBUG").is_some() {
+                debug_skin_bone_pose(
+                    &path, &nif, &bytes, &scene, &bone_transforms,
+                    posed_bone_transforms.as_ref(), idle_animation.as_ref(),
+                );
+            }
             for (texture, material, verts) in extract_actor_part_geometry(
                 &nif, &bytes, &scene, &bone_transforms,
                 posed_bone_transforms.as_ref(),
@@ -490,6 +496,70 @@ fn normalise_mesh_path(path: &str) -> String {
 fn build_bone_map(scene: &nif::scene::Scene) -> HashMap<String, nif::scene::Transform> {
     nif::scene::node_world_transforms(scene)
 }
+
+/// c-184: compare every skinned shape's referenced bones with the actor
+/// skeleton and sampled KF pose. This is diagnostic only; it does not alter
+/// the pose or skinning inputs.
+fn debug_skin_bone_pose(
+    mesh_path: &str,
+    nif: &nif::Nif,
+    bytes: &[u8],
+    scene: &nif::scene::Scene,
+    bind_bones: &HashMap<String, nif::scene::Transform>,
+    posed_bones: Option<&HashMap<String, nif::scene::Transform>>,
+    animation: Option<&nif::kf::KfAnimation>,
+) {
+    for (shape_index, node) in scene.nodes.iter().enumerate() {
+        let nif::scene::SceneNode::Shape(shape) = node else { continue };
+        if shape.skin < 0 { continue; }
+        let shape_name = shape.name.as_deref().unwrap_or("<unnamed>");
+        let bone_names = match nif::scene::skin_bone_names(nif, bytes, scene, shape_index) {
+            Ok(names) => names,
+            Err(error) => {
+                eprintln!("POSE-SKIN-ERROR mesh={mesh_path} shape={shape_index}:{shape_name} {error:?}");
+                continue;
+            }
+        };
+        if let Some(anim) = animation {
+            let track_names: Vec<&str> = anim.tracks.iter()
+                .map(|track| track.bone_name.as_str())
+                .collect();
+            eprintln!("POSE-SKIN-KF-TRACKS mesh={mesh_path} shape={shape_index}:{shape_name} tracks={track_names:?}");
+        }
+        for (bone_index, name) in bone_names.iter().enumerate() {
+            let bind = bind_bones.get(name);
+            let posed = posed_bones.and_then(|bones| bones.get(name));
+            let exact_track = animation.is_some_and(|anim| {
+                anim.tracks.iter().any(|track| track.bone_name.as_str() == name.as_str())
+            });
+            let case_insensitive_track = animation.is_some_and(|anim| {
+                anim.tracks.iter().any(|track| track.bone_name.eq_ignore_ascii_case(name))
+            });
+            if bind.is_none() || (posed_bones.is_some() && posed.is_none()) {
+                eprintln!(
+                    "POSE-SKIN-MISSING mesh={mesh_path} shape={shape_index}:{shape_name} bone[{bone_index}]={name:?} actor_bind={} actor_posed={} kf_exact={} kf_case_insensitive={}",
+                    bind.is_some(), posed.is_some(), exact_track, case_insensitive_track,
+                );
+                continue;
+            }
+            if let (Some(bind), Some(posed)) = (bind, posed) {
+                let delta = [
+                    posed.translation[0] - bind.translation[0],
+                    posed.translation[1] - bind.translation[1],
+                    posed.translation[2] - bind.translation[2],
+                ];
+                let distance = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+                if distance > 40.0 {
+                    eprintln!(
+                        "POSE-SKIN-DELTA mesh={mesh_path} shape={shape_index}:{shape_name} bone[{bone_index}]={name:?} distance={distance:.1} bind={:?} posed={:?} kf_exact={exact_track}",
+                        bind.translation, posed.translation,
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Convert the KF (w,x,y,z) quaternion to the row-major rotation used by
 /// nif::scene::Transform. Invalid/zero quaternions safely become identity.
 fn quat_to_rotation(mut q: [f32; 4]) -> [[f32; 3]; 3] {

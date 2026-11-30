@@ -880,7 +880,73 @@ fn parent_node_name(scene: &Scene, target: usize) -> Option<String> {
     }
     None
 }
+/// Return the node indices above `target`, ordered root-to-parent. The path
+/// walk is cycle-safe because malformed NIF child references can form cycles.
+fn node_ancestor_indices(scene: &Scene, target: usize) -> Vec<usize> {
+    fn find(
+        scene: &Scene,
+        index: usize,
+        target: usize,
+        path: &mut Vec<usize>,
+    ) -> bool {
+        if index >= scene.nodes.len() || path.contains(&index) { return false; }
+        if index == target { return true; }
+        let SceneNode::Node(node) = &scene.nodes[index] else { return false };
+        path.push(index);
+        for &child in &node.children {
+            if child >= 0 && find(scene, child as usize, target, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let mut path = Vec::new();
+    for &root in &scene.roots {
+        if find(scene, root, target, &mut path) { return path; }
+        path.clear();
+    }
+    Vec::new()
+}
 
+/// Resolve a node against an external actor skeleton. Exact name matches use
+/// the actor's current world transform. If the skin contains an extra node
+/// absent from that skeleton, preserve its bind offset under the nearest
+/// ancestor whose name is present in both hierarchies:
+/// posed_child = posed_parent * inverse(bind_parent) * bind_child.
+/// This avoids mixing the part NIF's bind-world transform directly into the
+/// actor skeleton's world coordinate system.
+fn resolve_external_node_world(
+    scene: &Scene,
+    node_index: usize,
+    external_bones: Option<&HashMap<String, Transform>>,
+    local_nodes: &HashMap<String, Transform>,
+) -> Option<Transform> {
+    let name = match scene.nodes.get(node_index)? {
+        SceneNode::Node(node) => node.name.as_deref()?,
+        _ => return None,
+    };
+    if let Some(world) = external_bones.and_then(|bones| bones.get(name)) {
+        return Some(*world);
+    }
+    let bind_world = *local_nodes.get(name)?;
+    if let Some(external_bones) = external_bones {
+        for ancestor_index in node_ancestor_indices(scene, node_index).iter().rev() {
+            let Some(SceneNode::Node(ancestor)) = scene.nodes.get(*ancestor_index) else { continue };
+            let Some(ancestor_name) = ancestor.name.as_deref() else { continue };
+            let Some(bind_parent) = local_nodes.get(ancestor_name) else { continue };
+            let Some(posed_parent) = external_bones.get(ancestor_name) else { continue };
+            let Some(bind_parent_inverse) = inverse_transform(bind_parent) else { continue };
+            if std::env::var_os("FNV_POSE_DEBUG").is_some() {
+                eprintln!("POSE-SKIN-INHERIT bone={name:?} ancestor={ancestor_name:?}");
+            }
+            return Some(posed_parent.mul(&bind_parent_inverse).mul(&bind_world));
+        }
+    }
+    // Self-contained skins, or extra nodes with no actor-skeleton ancestor,
+    // retain their own bind-world transform as before.
+    Some(bind_world)
+}
 fn shape_world_transform(scene: &Scene, target: usize) -> Option<Transform> {
     fn visit(
         scene: &Scene,
@@ -976,7 +1042,30 @@ fn apply_skin_matrices(
     }
     Ok(posed)
 }
-
+/// Read the names referenced by one skinned shape's NiSkinInstance bone array.
+/// This is exposed for actor-pose diagnostics; it does not decode vertex weights.
+pub fn skin_bone_names(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+) -> Result<Vec<String>, NifError> {
+    let shape = match scene.nodes.get(shape_index) {
+        Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
+        _ => return Err(skin_error("shape index is not skinned")),
+    };
+    let instance = parse_skin_instance(nif, bytes, shape.skin as usize)?;
+    let mut names = Vec::with_capacity(instance.bone_refs.len());
+    for (bone_index, &bone_ref) in instance.bone_refs.iter().enumerate() {
+        if bone_ref < 0 { return Err(skin_error(format!("negative bone reference at index {bone_index}"))); }
+        let name = match scene.nodes.get(bone_ref as usize) {
+            Some(SceneNode::Node(node)) => node.name.as_ref(),
+            _ => None,
+        }.ok_or_else(|| skin_error(format!("bone {bone_index} is not a named NiNode")))?;
+        names.push(name.clone());
+    }
+    Ok(names)
+}
 /// Return one skinned shape's vertices in bind pose and model coordinates.
 /// `external_bones` substitutes a separate actor skeleton by matching node
 /// names; pass None for flags, banners and other self-contained skinned models.
@@ -1038,9 +1127,7 @@ pub fn bind_pose_mesh(
             Some(SceneNode::Node(node)) => node.name.as_deref(),
             _ => None,
         }.ok_or_else(|| skin_error(format!("bone {bone_index} is not a named NiNode")))?;
-        let bone_world = external_bones.and_then(|m| m.get(name))
-            .or_else(|| local_nodes.get(name))
-            .copied()
+        let bone_world = resolve_external_node_world(scene, bone_ref as usize, external_bones, &local_nodes)
             .ok_or_else(|| skin_error(format!("bone node {name:?} is absent from both skeletons")))?;
         let bone_to_root_parent = root_parent_inverse.mul(&bone_world);
         bone_matrices.push(
@@ -1076,33 +1163,100 @@ pub fn bind_pose_mesh(
 }
 /// Return the NiMorphData block attached to a shape by a NiGeomMorpherController.
 ///
-/// FNV's 20.2.0.7 NiGeomMorpherController extends NiMorpherController, which extends NiTimeController:
-/// Next Controller, Flags, Frequency, Phase, Start Time, Stop Time, Target,
-/// NiMorpherController::Data, Always Update. The Target pointer is a block index.
-/// We scan the controller blocks rather than relying on the ObjectNET controller
-/// link, which parse_av_object intentionally does not currently retain.
+/// FNV's 20.2.0.7 layout is NiTimeController fields, then NiGeomMorpherController's
+/// Morpher Flags (u16), Data, Always Update, and interpolator table. In particular,
+/// Morpher Flags sits between Target and Data; omitting it reads the wrong block ref.
+/// The shape's ObjectNET Controller ref starts the chain; each controller's first
+/// field is its Next Controller ref. Target is kept as a fallback for older/unlinked
+/// files, but is not assumed to equal the shape index (it may name an ancestor).
+fn parse_geom_morph_controller(
+    nif: &Nif,
+    bytes: &[u8],
+    block_index: usize,
+) -> Option<(i32, i32, i32)> {
+    if nif.blocks.get(block_index)?.type_name != "NiGeomMorpherController" {
+        return None;
+    }
+    let mut c = Cur::new(block_bytes(nif, bytes, block_index));
+    let parsed = (|| -> Result<(i32, i32, i32), NifError> {
+        let next = c.i32()?;
+        let _flags = c.u16()?;
+        for _ in 0..4 {
+            let _ = c.f32()?;
+        }
+        let target = c.i32()?;
+        let _morpher_flags = c.u16()?;
+        let data = c.i32()?;
+        let _always_update = c.u8()?;
+        Ok((next, target, data))
+    })();
+    parsed.ok()
+}
+fn morph_data_block(nif: &Nif, data: i32) -> Option<usize> {
+    let data_index = usize::try_from(data).ok()?;
+    if nif.blocks.get(data_index).map(|b| b.type_name.as_str()) == Some("NiMorphData") {
+        Some(data_index)
+    } else {
+        None
+    }
+}
 fn geom_morph_data_for_shape(nif: &Nif, bytes: &[u8], shape_index: usize) -> Option<usize> {
     let target_shape = i32::try_from(shape_index).ok()?;
+    // parse_scene stores one SceneNode per NIF block, in block-table order, so
+    // shape_index is also the NiTriShape/NiTriStrips block index.
+    nif.blocks.get(shape_index)?;
+    let first_controller = {
+        let mut c = Cur::new(block_bytes(nif, bytes, shape_index));
+        parse_object_net(&mut c, nif)
+            .map(|(_, _, controller)| controller)
+            .unwrap_or(-1)
+    };
+
+    // Follow NiObjectNET.Controller -> Next Controller. All NiTimeController
+    // subclasses begin with the Next Controller ref, so unrelated controllers
+    // in front of the morpher can be skipped without parsing their payloads.
+    if first_controller >= 0 {
+        let mut controller = first_controller;
+        for _ in 0..nif.blocks.len() {
+            let Ok(controller_index) = usize::try_from(controller) else {
+                break;
+            };
+            let Some(info) = nif.blocks.get(controller_index) else {
+                break;
+            };
+            let next = if info.type_name == "NiGeomMorpherController" {
+                let Some((next, _target, data)) =
+                    parse_geom_morph_controller(nif, bytes, controller_index)
+                else {
+                    break;
+                };
+                if let Some(data_index) = morph_data_block(nif, data) {
+                    return Some(data_index);
+                }
+                next
+            } else {
+                let mut c = Cur::new(block_bytes(nif, bytes, controller_index));
+                match c.i32() {
+                    Ok(next) => next,
+                    Err(_) => break,
+                }
+            };
+            if next < 0 {
+                break;
+            }
+            controller = next;
+        }
+    }
+
+    // Compatibility fallback: some files have a valid Target pointer but no
+    // usable ObjectNET.Controller chain on the shape.
     for (bi, info) in nif.blocks.iter().enumerate() {
         if info.type_name != "NiGeomMorpherController" {
             continue;
         }
-        let mut c = Cur::new(block_bytes(nif, bytes, bi));
-        let parsed = (|| -> Result<(i32, i32), NifError> {
-            let _next_controller = c.i32()?;
-            let _flags = c.u16()?;
-            for _ in 0..4 {
-                let _ = c.f32()?;
-            }
-            let target = c.i32()?;
-            let data = c.i32()?;
-            let _always_update = c.u8()?;
-            Ok((target, data))
-        })();
-        if let Ok((target, data)) = parsed {
-            if target == target_shape && data >= 0 {
-                let data_index = data as usize;
-                if nif.blocks.get(data_index).map(|b| b.type_name.as_str()) == Some("NiMorphData") {
+        if let Some((_, target, data)) = parse_geom_morph_controller(nif, bytes, bi) {
+            if target == target_shape {
+                if let Some(data_index) = morph_data_block(nif, data) {
                     return Some(data_index);
                 }
             }
@@ -1561,7 +1715,50 @@ pub fn property_layout_ok(nif: &Nif, bytes: &[u8], bi: usize) -> Option<bool> {
 #[cfg(test)]
 mod skin_bind_tests {
     use super::*;
-
+    #[test]
+    fn missing_skin_bone_inherits_nearest_actor_ancestor_pose_delta() {
+        let scene = Scene {
+            roots: vec![0],
+            nodes: vec![
+                SceneNode::Node(NodeData {
+                    name: Some("Scene Root".to_owned()), flags: 0,
+                    transform: Transform::default(), children: vec![1],
+                    properties: Vec::new(), extra_data: Vec::new(),
+                }),
+                SceneNode::Node(NodeData {
+                    name: Some("Bip01 Spine".to_owned()), flags: 0,
+                    transform: Transform { translation: [0.0, 0.0, 10.0], ..Transform::default() },
+                    children: vec![2], properties: Vec::new(), extra_data: Vec::new(),
+                }),
+                SceneNode::Node(NodeData {
+                    name: Some("Outfit Twist".to_owned()), flags: 0,
+                    transform: Transform { translation: [5.0, 0.0, 0.0], ..Transform::default() },
+                    children: vec![3], properties: Vec::new(), extra_data: Vec::new(),
+                }),
+                SceneNode::Node(NodeData {
+                    name: Some("Outfit Twist End".to_owned()), flags: 0,
+                    transform: Transform { translation: [2.0, 0.0, 0.0], ..Transform::default() },
+                    children: Vec::new(), properties: Vec::new(), extra_data: Vec::new(),
+                }),
+            ],
+            errors: Vec::new(),
+        };
+        let local = node_world_transforms(&scene);
+        let external = HashMap::from([
+            ("Scene Root".to_owned(), Transform { translation: [100.0, 0.0, 0.0], ..Transform::default() }),
+            ("Bip01 Spine".to_owned(), Transform {
+                translation: [0.0, 0.0, 20.0],
+                rotation: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                ..Transform::default()
+            }),
+        ]);
+        let resolved = resolve_external_node_world(&scene, 3, Some(&external), &local).unwrap();
+        // The nearest matching ancestor is Spine: bind z=10 -> posed z=20.
+        // Its 90-degree Z rotation also carries both outfit-only x offsets.
+        assert!(resolved.translation[0].abs() < 1.0e-5);
+        assert!((resolved.translation[1] - 7.0).abs() < 1.0e-5);
+        assert!((resolved.translation[2] - 20.0).abs() < 1.0e-5);
+    }
     #[test]
     fn synthetic_skinned_shape_blends_bind_pose_bone_matrices() {
         let scene = Scene {
@@ -1633,21 +1830,34 @@ mod skin_bind_tests {
                 put_f32(out, component);
             }
         }
-
-        // NiGeomMorpherController: Next, Flags, four time floats, Target, Data, Always Update.
+        // Shape Controller points to a non-morph controller first; its Next
+        // Controller link leads to the NiGeomMorpherController.
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // Next Controller -> block 1
         bytes.extend_from_slice(&0u16.to_le_bytes());
         put_f32(&mut bytes, 1.0); // Frequency
         put_f32(&mut bytes, 0.0); // Phase
         put_f32(&mut bytes, 0.0); // Start Time
         put_f32(&mut bytes, 1.0); // Stop Time
-        bytes.extend_from_slice(&2i32.to_le_bytes()); // Target shape block
-        bytes.extend_from_slice(&1i32.to_le_bytes()); // NiMorphData block
+        bytes.extend_from_slice(&4i32.to_le_bytes()); // Target ancestor NiNode block
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // NiTransformController Interpolator
+        let transform_controller_len = bytes.len();
+        // FNV 20.2.0.7 NiGeomMorpherController: Next, Flags, four time floats,
+        // Target, Morpher Flags, Data, Always Update, Num Interpolators.
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Next Controller
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // Flags
+        put_f32(&mut bytes, 1.0); // Frequency
+        put_f32(&mut bytes, 0.0); // Phase
+        put_f32(&mut bytes, 0.0); // Start Time
+        put_f32(&mut bytes, 1.0); // Stop Time
+        bytes.extend_from_slice(&4i32.to_le_bytes()); // Target ancestor NiNode block
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // Morpher Flags
+        bytes.extend_from_slice(&2i32.to_le_bytes()); // NiMorphData block
         bytes.push(1); // Always Update
-        let controller_len = bytes.len();
-
+        put_u32(&mut bytes, 0); // Num Interpolators (empty table)
+        let morpher_controller_len = bytes.len() - transform_controller_len;
         // NiMorphData with an animated base target and a second target with no keys.
+        let morph_offset = bytes.len();
         put_u32(&mut bytes, 2); // Num Morphs
         put_u32(&mut bytes, 2); // Num Vertices
         bytes.push(1); // Relative Targets
@@ -1663,36 +1873,81 @@ mod skin_bind_tests {
         put_u32(&mut bytes, 4); // Morph 1 Interpolation is still serialized (Euler: time + value)
         put_vec3(&mut bytes, [0.0, 0.0, 1.0]); // Morph 1 relative target vertex 0
         put_vec3(&mut bytes, [0.0, 0.0, 2.0]); // Morph 1 relative target vertex 1
-        let morph_len = bytes.len() - controller_len;
-
+        let morph_len = bytes.len() - morph_offset;
+        // Complete NiTriShape block, including its ObjectNET Controller ref.
+        let shape_offset = bytes.len();
+        bytes.extend_from_slice(&0i32.to_le_bytes()); // Name string index
+        put_u32(&mut bytes, 0); // Num Extra Data List
+        bytes.extend_from_slice(&0i32.to_le_bytes()); // Controller -> block 0
+        put_u32(&mut bytes, 0); // AVObject Flags
+        put_vec3(&mut bytes, [0.0, 0.0, 0.0]); // Translation
+        for value in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            put_f32(&mut bytes, value); // Rotation matrix
+        }
+        put_f32(&mut bytes, 1.0); // Scale
+        put_u32(&mut bytes, 0); // Num Properties
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Collision Object
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // NiTriShape Data
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Skin Instance
+        put_u32(&mut bytes, 0); // Num Materials
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Active Material
+        bytes.push(0); // Needs Update
+        let shape_len = bytes.len() - shape_offset;
+        // Parent NiNode is the controller's Target, distinct from the shape index.
+        let node_offset = bytes.len();
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // Name string index
+        put_u32(&mut bytes, 0); // Num Extra Data List
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Controller
+        put_u32(&mut bytes, 0); // AVObject Flags
+        put_vec3(&mut bytes, [0.0, 0.0, 0.0]); // Translation
+        for value in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            put_f32(&mut bytes, value); // Rotation matrix
+        }
+        put_f32(&mut bytes, 1.0); // Scale
+        put_u32(&mut bytes, 0); // Num Properties
+        bytes.extend_from_slice(&(-1i32).to_le_bytes()); // Collision Object
+        put_u32(&mut bytes, 1); // Num Children
+        bytes.extend_from_slice(&3i32.to_le_bytes()); // Child: shape block
+        put_u32(&mut bytes, 0); // Num Effects
+        let node_len = bytes.len() - node_offset;
         let nif = Nif {
             version: 0x1402_0007,
             user_version: 11,
             bs_version: 34,
-            block_types: vec!["NiGeomMorpherController".to_owned(), "NiMorphData".to_owned(), "NiTriShape".to_owned()],
+            block_types: vec!["NiTransformController".to_owned(), "NiGeomMorpherController".to_owned(), "NiMorphData".to_owned(), "NiTriShape".to_owned(), "NiNode".to_owned()],
             blocks: vec![
                 crate::BlockInfo {
-                    type_name: "NiGeomMorpherController".to_owned(),
+                    type_name: "NiTransformController".to_owned(),
                     offset: 0,
-                    size: controller_len as u32,
+                    size: transform_controller_len as u32,
+                },
+                crate::BlockInfo {
+                    type_name: "NiGeomMorpherController".to_owned(),
+                    offset: transform_controller_len,
+                    size: morpher_controller_len as u32,
                 },
                 crate::BlockInfo {
                     type_name: "NiMorphData".to_owned(),
-                    offset: controller_len,
+                    offset: morph_offset,
                     size: morph_len as u32,
                 },
                 crate::BlockInfo {
                     type_name: "NiTriShape".to_owned(),
-                    offset: bytes.len(),
-                    size: 0,
+                    offset: shape_offset,
+                    size: shape_len as u32,
+                },
+                crate::BlockInfo {
+                    type_name: "NiNode".to_owned(),
+                    offset: node_offset,
+                    size: node_len as u32,
                 },
             ],
-            strings: Vec::new(),
-            roots: vec![2],
+            strings: vec!["FlagShape".to_owned(), "FlagRoot".to_owned()],
+            roots: vec![4],
             file_len: bytes.len(),
         };
-        assert_eq!(geom_morph_data_for_shape(&nif, &bytes, 2), Some(1));
-        let actual = parse_morph_base_positions(&nif, &bytes, 1, 2).unwrap();
+        assert_eq!(geom_morph_data_for_shape(&nif, &bytes, 3), Some(2));
+        let actual = parse_morph_base_positions(&nif, &bytes, 2, 2).unwrap();
         assert_eq!(actual, base_positions);
     }
 }
