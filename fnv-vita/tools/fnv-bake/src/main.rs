@@ -14,6 +14,7 @@ mod cmdtable;
 mod menus;
 mod menus_fix;
 mod menu_eval;
+mod hud_driver; // c-176 (50-B): HUDMainMenu::Create + HP/AP meters
 mod gmst;
 mod uibake; // c-152 (47-A)
 mod questrun;
@@ -191,7 +192,22 @@ fn main() {
             );
             Ok(())
         })(),
-        "ui-bake" => (|| -> Result<(), String> { let s = uibake::run_ui_bake(&data, &out, &arg1)?; println!("{s}"); Ok(()) })(), // c-152
+        "ui-bake" => (|| -> Result<(), String> {
+            if std::env::var_os("FNV_HUD").is_some() {
+                // c-176: real-data probe for 50-B hud_driver: create_hud + update_hud on the real HUD, print HP/AP tiles
+                let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa"])?;
+                let mut m = menu_eval::MenuInstance::load(&arg1, 960.0, 544.0, |p| arch.read(p), &menu_eval::EmptyMenuEnvironment)?;
+                for w in hud_driver::create_hud(&mut m) { println!("warn: {w}"); }
+                hud_driver::update_hud(&mut m, &hud_driver::HudInputs { health: 75.0, health_max: 100.0, action_points: 40.0, action_points_max: 80.0, action_points_player_vcall_22c: 0 });
+                for t in m.evaluate(&menu_eval::EmptyMenuEnvironment) {
+                    if t.path.contains("HitPoints") || t.path.contains("ActionPoints") {
+                        println!("{} {} x={:?} y={:?} w={:?} h={:?} vis={:?}", t.kind, t.path, t.x, t.y, t.width, t.height, t.visible);
+                    }
+                }
+                return Ok(());
+            }
+            let s = uibake::run_ui_bake(&data, &out, &arg1)?; println!("{s}"); Ok(())
+        })(), // c-152
         "font-bake" => (|| -> Result<(), String> { let s = fonts::run(&data, &out)?; println!("{s}"); Ok(()) })(),
         "qpack" => (|| -> Result<(), String> { let s = questrun::build_qpack(&data, &out)?; println!("{s}"); Ok(()) })(), // c-114
         "questrun" => (|| -> Result<(), String> { let s = questrun::run_questrun(&data, &out, &arg1, std::env::var("FNV_QR_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5))?; print!("{s}"); Ok(()) })(),

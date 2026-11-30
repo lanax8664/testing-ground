@@ -236,6 +236,7 @@ pub struct MenuInstance {
     globals_root_index: Option<usize>,
     base_values: Vec<BTreeMap<String, MenuValue>>,
     runtime_values: Vec<BTreeMap<String, MenuValue>>,
+    templates: BTreeMap<String, XmlNode>,
     output_tiles: Vec<EvaluatedTile>,
     load_warnings: Vec<String>,
     warnings: Vec<String>,
@@ -325,6 +326,7 @@ impl MenuInstance {
             globals_root_index,
             base_values,
             runtime_values,
+            templates,
             output_tiles: Vec::new(),
             load_warnings: warnings.clone(),
             warnings,
@@ -340,6 +342,113 @@ impl MenuInstance {
         let Some(index) = self.tile_index(tile_path) else { return false; };
         self.runtime_values[index].insert(trait_name.to_ascii_lowercase(), value);
         true
+    }
+
+    /// Write a runtime trait by flattened tile index. This is needed for HUD
+    /// creation because the original creates repeated same-named children.
+    pub fn set_trait_index(&mut self, index: usize, trait_name: &str, value: MenuValue) -> bool {
+        if index >= self.main_tile_count || index >= self.runtime_values.len() { return false; }
+        self.runtime_values[index].insert(trait_name.to_ascii_lowercase(), value);
+        true
+    }
+
+    /// Read a raw seed/runtime trait value without running the operator fold.
+    /// The HUD meter's `_TotalWidth`, `_ImageWidth`, and `_OriginalX` are
+    /// literal template values, so this is sufficient for UpdateMeter.
+    pub fn trait_value(&self, tile_path: &str, trait_name: &str) -> Option<MenuValue> {
+        let index = self.tile_index(tile_path)?;
+        let name = trait_name.to_ascii_lowercase();
+        self.runtime_values.get(index).and_then(|m| m.get(&name)).cloned()
+            .or_else(|| self.base_values.get(index).and_then(|m| m.get(&name)).cloned())
+    }
+
+    /// Add a concrete template instance under a path in the main menu tree.
+    pub fn add_template_instance(
+        &mut self,
+        parent_path: &str,
+        template_name: &str,
+        tile_name: Option<&str>,
+    ) -> Result<usize, String> {
+        let parent_index = self.tile_index(parent_path).ok_or_else(|| {
+            format!("AddTileFromTemplate target container '{parent_path}' not found")
+        })?;
+        self.add_template_instance_at_index(parent_index, template_name, tile_name)
+    }
+
+    /// Index form used for same-named HUD parents whose component paths are
+    /// ambiguous (notably the three compass_icon_group instances).
+    pub(crate) fn add_template_instance_at_index(
+        &mut self,
+        parent_index: usize,
+        template_name: &str,
+        tile_name: Option<&str>,
+    ) -> Result<usize, String> {
+        if parent_index >= self.main_tile_count {
+            return Err(format!("template parent tile index {parent_index} is outside the main menu tree"));
+        }
+        let template = self.templates.get(&template_name.to_ascii_lowercase()).cloned()
+            .ok_or_else(|| format!("template '{template_name}' not found"))?;
+        let mut prototypes: Vec<XmlNode> = template.children.iter()
+            .filter(|node| is_tile_tag(&node.name))
+            .cloned()
+            .collect();
+        if let Some(rename) = tile_name {
+            if let Some(first) = prototypes.first_mut() { set_attribute(first, "name", rename); }
+        }
+        if prototypes.is_empty() {
+            return Err(format!("template '{template_name}' contains no tile prototypes"));
+        }
+
+        // Flatten into a temporary tree rooted at a copy of the real parent.
+        // Inserting immediately before globals keeps the main-tree prefix
+        // invariant used by tile_index() and evaluate().
+        let insertion_index = self.main_tile_count;
+        let mut staged = vec![self.tiles[parent_index].clone()];
+        staged[0].children.clear();
+        // c-176: flatten_tile_tree returns each root's index; it does not register it in the parent's children
+        let staged_roots: Vec<usize> = prototypes.iter().map(|prototype| flatten_tile_tree(prototype, Some(0), &mut staged)).collect();
+        let new_count = staged.len() - 1;
+        let mut ignored_seed_warnings = Vec::new();
+        let new_base_values = seed_values(&staged[1..], &EmptyMenuEnvironment, &mut ignored_seed_warnings);
+        let mut new_tiles = staged.split_off(1);
+
+        for tile in &mut new_tiles {
+            tile.parent = tile.parent.map(|parent| {
+                if parent == 0 { parent_index } else { insertion_index + parent - 1 }
+            });
+            for child in &mut tile.children {
+                *child = insertion_index + *child - 1;
+            }
+        }
+        for tile in &mut self.tiles {
+            if let Some(parent) = tile.parent {
+                if parent >= insertion_index { tile.parent = Some(parent + new_count); }
+            }
+            for child in &mut tile.children {
+                if *child >= insertion_index { *child += new_count; }
+            }
+        }
+        if self.main_root_index >= insertion_index { self.main_root_index += new_count; }
+        if let Some(globals_root) = self.globals_root_index.as_mut() {
+            if *globals_root >= insertion_index { *globals_root += new_count; }
+        }
+
+        self.tiles.splice(insertion_index..insertion_index, new_tiles);
+        self.base_values.splice(insertion_index..insertion_index, new_base_values);
+        self.runtime_values.splice(
+            insertion_index..insertion_index,
+            vec![BTreeMap::new(); new_count],
+        );
+        let new_roots: Vec<usize> = staged_roots.iter()
+            .map(|index| insertion_index + *index - 1)
+            .collect();
+        self.tiles[parent_index].children.extend(new_roots.iter().copied());
+        self.main_tile_count += new_count;
+        self.output_tiles.clear();
+        self.warnings = self.load_warnings.clone();
+        self.passes = 0;
+        self.converged = false;
+        Ok(new_roots[0])
     }
 
     /// Resolve a full tile component path to its flattened tree index.
@@ -373,6 +482,11 @@ impl MenuInstance {
             let mut pass_warnings = Vec::new();
             for tile_index in 0..self.tiles.len() {
                 for (trait_name, source) in &self.tiles[tile_index].source_traits {
+                    // A live engine write replaces this tile value; do not
+                    // re-apply the XML literal/operator on top of that write.
+                    if self.runtime_values[tile_index].contains_key(trait_name) {
+                        continue;
+                    }
                     // Every fold starts from the original XML seed or the most
                     // recent engine write, never the previous pass's result.
                     // This prevents additive traits from drifting on each pass.

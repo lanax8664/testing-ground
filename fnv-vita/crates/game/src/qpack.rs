@@ -22,10 +22,11 @@ use core::fmt;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
+use std::rc::Rc;
 
 use crate::factions::FactionTable;
 use crate::host::{
-    register_script_commands, FormMetadata, GameState, GlobalValue,
+    register_script_commands, FormMetadata, GameCapacity, GameState, GlobalValue,
     StageScriptRunner, Vec3, MAX_FORMS, MAX_GLOBALS,
 };
 use crate::params::CommandTable;
@@ -186,6 +187,7 @@ pub struct QpackQuest {
     pub quest_id: u32,
     pub editor_id: String,
     pub start_game_enabled: bool,
+    pub processing_delay: f32,
     pub stages: Vec<u16>,
     pub objectives: Vec<u32>,
     pub quest_script: Option<QpackScript>,
@@ -199,6 +201,7 @@ impl QpackQuest {
             quest_id,
             editor_id: editor_id.into(),
             start_game_enabled: false,
+            processing_delay: 5.0,
             stages: Vec::new(),
             objectives: Vec::new(),
             quest_script: None,
@@ -508,6 +511,8 @@ fn encode_quest_blob(quest: &QpackQuest) -> Result<Vec<u8>, QpackError> {
         push_u32(&mut out, u32_len(blob.len())?);
         out.extend_from_slice(&blob);
     }
+    let processing_delay = if quest.processing_delay == 0.0 { 5.0 } else { quest.processing_delay };
+    out.extend_from_slice(&processing_delay.to_le_bytes());
     Ok(out)
 }
 
@@ -831,6 +836,7 @@ pub struct QpackQuestView<'a> {
     pub quest_id: u32,
     pub editor_id: &'a str,
     pub start_game_enabled: bool,
+    pub processing_delay: f32,
     pub load_error: Option<&'a str>,
     bytes: &'a [u8],
     stages_at: usize,
@@ -882,11 +888,19 @@ impl<'a> QpackQuestView<'a> {
             cursor = cursor.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
             let _ = stage;
         }
-        if cursor != bytes.len() { return Err(QpackError::InvalidQuestBlob); }
+        let processing_delay = match bytes.len().checked_sub(cursor) {
+            Some(0) => 5.0,
+            Some(4) => {
+                let value = f32::from_bits(read_u32(bytes, cursor).ok_or(QpackError::InvalidQuestBlob)?);
+                if value == 0.0 { 5.0 } else { value }
+            }
+            _ => return Err(QpackError::InvalidQuestBlob),
+        };
         Ok(Self {
             quest_id,
             editor_id,
             start_game_enabled: flags & 1 != 0,
+            processing_delay,
             load_error,
             bytes,
             stages_at,
@@ -1392,6 +1406,153 @@ fn build_runtime_quest_script<'a>(quest: QpackQuestView<'a>) -> Result<Option<Ow
     }
 }
 
+struct PersistentQuestScript<'p> {
+    quest_id: u32,
+    script: OwnedRuntimeScript<'p>,
+    locals: RefCell<ScriptLocals>,
+}
+
+impl<'p> PersistentQuestScript<'p> {
+    fn new(quest_id: u32, script: OwnedRuntimeScript<'p>) -> Result<Self, VmError> {
+        let locals = ScriptLocals::from_definitions(&script.locals)?;
+        Ok(Self { quest_id, script, locals: RefCell::new(locals) })
+    }
+
+    fn run(&self, table: &CommandTable<'_>, host: &mut dyn ScriptHost) -> Result<(), VmError> {
+        let mut registry = CommandRegistry::new();
+        register_script_commands(table, &mut registry).map_err(|_| VmError::HostRejected)?;
+        let program = ScriptProgram {
+            form_id: self.quest_id,
+            code: self.script.code,
+            references: &self.script.references,
+        };
+        let mut locals = self.locals.borrow_mut();
+        let mut vm = ScriptVm::new();
+        vm.run(&program, &mut *locals, host, &mut registry).map(|_| ()) // c-176: RunReport not needed here
+    }
+}
+
+struct PersistentQuestRunner<'p, 't, 'ct1> {
+    table: &'t CommandTable<'ct1>,
+    quest_scripts: Vec<PersistentQuestScript<'p>>,
+    stage_scripts: Vec<(u32, OwnedRuntimeScript<'p>)>,
+}
+
+impl StageScriptRunner for PersistentQuestRunner<'_, '_, '_> {
+    fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
+        for (owner, script) in &self.stage_scripts {
+            if *owner != quest_form_id || script.stage != stage || script.conditioned { continue; }
+            let mut registry = CommandRegistry::new();
+            register_script_commands(self.table, &mut registry).map_err(|_| VmError::HostRejected)?;
+            let mut locals = ScriptLocals::from_definitions(&script.locals)?;
+            let program = ScriptProgram {
+                form_id: if script.form_id == 0 { quest_form_id } else { script.form_id },
+                code: script.code,
+                references: &script.references,
+            };
+            let mut vm = ScriptVm::new();
+            vm.run(&program, &mut locals, host, &mut registry)?;
+        }
+        Ok(())
+    }
+
+    fn has_quest_script(&self, quest_form_id: u32) -> bool {
+        self.quest_scripts.iter().any(|script| script.quest_id == quest_form_id)
+    }
+
+    fn run_quest_script(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
+        for script in self.quest_scripts.iter().filter(|script| script.quest_id == quest_form_id) {
+            script.run(self.table, host)?;
+        }
+        Ok(())
+    }
+}
+
+/// Install all QUST definitions and their scripts into a persistent GameState.
+/// Script locals for QUST scripts live in the owned runner and survive ticks.
+pub fn install_quest_runtime<'p, 't, 'ct1, 'hooks>(
+    game: &mut GameState<'ct1, 'hooks>,
+    pack: &Qpack<'p>,
+    runner_table: &'t CommandTable<'ct1>,
+) -> Result<(), String>
+where
+    'p: 'hooks,
+    't: 'hooks,
+    'ct1: 'hooks,
+{
+    let (base_factions, _) = load_base_factions(pack);
+    game.factions = *base_factions;
+    game.world = load_world_state(pack)?;
+    if pack.global_count() > game.globals.len() {
+        return Err(format!("{} GLOB records exceed GameState global capacity {}", pack.global_count(), game.globals.len()));
+    }
+
+    let mut form_ids = Vec::new();
+    for index in 0..pack.quest_count() {
+        let quest = pack.quest(index).ok_or_else(|| format!("invalid QUST row {index}"))?;
+        form_ids.extend(collect_quest_form_ids(pack, quest).map_err(|e| format!("collecting quest form references: {e:?}"))?);
+    }
+    form_ids.sort_unstable();
+    form_ids.dedup();
+    if form_ids.len() > game.forms.len() {
+        return Err(format!("quest form metadata needs {} slots; GameState capacity is {}", form_ids.len(), game.forms.len()));
+    }
+    for id in form_ids {
+        let metadata = pack.form_metadata(id).unwrap_or_else(|| FormMetadata::new(id, 0xff));
+        if !game.register_form(metadata) {
+            return Err(format!("GameState form metadata capacity exhausted at {id:08X}"));
+        }
+        if id == PLAYER_REF_ID && !game.register_reference(id, id, 0, Vec3::new(0.0, 0.0, 0.0)) {
+            return Err("GameState reference capacity exhausted while seeding PlayerRef".to_owned());
+        }
+    }
+
+    for index in 0..pack.global_count() {
+        let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
+        game.globals[index] = GlobalValue { form_id, value, used: true };
+    }
+
+    let mut quest_scripts = Vec::new();
+    let mut stage_scripts = Vec::new();
+    for index in 0..pack.quest_count() {
+        let quest = pack.quest(index).ok_or_else(|| format!("invalid QUST row {index}"))?;
+        let mut stages = Vec::with_capacity(quest.stage_count());
+        let mut objectives = Vec::with_capacity(quest.objective_count());
+        for stage_index in 0..quest.stage_count() {
+            stages.push(quest.stage_at(stage_index).ok_or_else(|| format!("invalid QUST stage {stage_index}"))?);
+        }
+        for objective_index in 0..quest.objective_count() {
+            objectives.push(quest.objective_at(objective_index).ok_or_else(|| format!("invalid QUST objective {objective_index}"))?);
+        }
+        if !game.register_quest_definition(quest.quest_id, &stages, &objectives) {
+            return Err(format!("quest definition/runtime capacity exhausted at {:08X}", quest.quest_id));
+        }
+        if !game.set_quest_processing_delay(quest.quest_id, f64::from(quest.processing_delay)) {
+            return Err(format!("invalid QUST processing delay for {:08X}", quest.quest_id));
+        }
+        if quest.start_game_enabled {
+            let state = game.quests.get_or_create(quest.quest_id)
+                .ok_or_else(|| "QuestLog capacity exhausted while activating start-enabled quest".to_owned())?;
+            state.active = true;
+        }
+        if quest.load_error.is_some() { continue; }
+        if let Some(script) = build_runtime_quest_script(quest).map_err(|e| format!("decoding quest script: {e:?}"))? {
+            quest_scripts.push(PersistentQuestScript::new(quest.quest_id, script)
+                .map_err(|e| format!("creating persistent quest locals: {e:?}"))?);
+        }
+        stage_scripts.extend(build_runtime_stage_scripts(quest)
+            .map_err(|e| format!("decoding stage scripts: {e:?}"))?
+            .into_iter().map(|script| (quest.quest_id, script)));
+    }
+
+    game.set_stage_runner_owned(Rc::new(PersistentQuestRunner {
+        table: runner_table,
+        quest_scripts,
+        stage_scripts,
+    }));
+    Ok(())
+}
+
 fn accumulate_unimplemented(counters: &FixedCounters, totals: &mut [u64; COMMAND_SLOTS * 2]) {
     let flags = counters.unimplemented.borrow();
     for index in 0..COMMAND_SLOTS {
@@ -1467,6 +1628,9 @@ fn run_quest_with_factions<'p, 'ct1>(
             &(0..quest.stage_count()).map(|i| quest.stage_at(i).unwrap_or(0)).collect::<Vec<_>>(),
             &(0..quest.objective_count()).map(|i| quest.objective_at(i).unwrap_or(0)).collect::<Vec<_>>())
         { return Err("quest definition exceeds GameState stage/objective capacity".to_owned()); }
+        if !game.set_quest_processing_delay(quest.quest_id, f64::from(quest.processing_delay)) {
+            return Err(format!("invalid QUST processing delay for {:08X}", quest.quest_id));
+        }
         for index in 0..pack.global_count() {
             let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
             game.globals[index] = GlobalValue { form_id, value, used: true };
@@ -1490,7 +1654,7 @@ fn run_quest_with_factions<'p, 'ct1>(
         let mut frame_vm = ScriptVm::new();
         if let Some(script) = quest_script.as_ref() {
             let mut locals = ScriptLocals::from_definitions(&script.locals).map_err(|e| format!("creating quest script locals: {e:?}"))?;
-            let program = ScriptProgram { form_id: script.form_id, code: script.code, references: &script.references };
+            let program = ScriptProgram { form_id: quest.quest_id, code: script.code, references: &script.references };
             for _frame in 0..steps {
                 report.steps += 1;
                 counters.clear_step();
@@ -1846,5 +2010,56 @@ mod tests {
         let mut bytes = writer.finish().unwrap();
         bytes[36..40].copy_from_slice(&0u32.to_le_bytes()); // v2: quest_index_at offset
         assert!(matches!(Qpack::parse(&bytes), Err(QpackError::BadHeader)));
+    }
+    #[test]
+    fn quest_processing_delay_round_trips_and_legacy_blob_defaults_to_five_seconds() {
+        let mut writer = QpackWriter::new();
+        let mut quest = QpackQuest::new(0x0100_0001, "DelayedQuest");
+        quest.processing_delay = 7.25;
+        writer.add_quest(quest).unwrap();
+        let bytes = writer.finish().unwrap();
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.quest(0).unwrap().processing_delay, 7.25);
+
+        // Remove the optional four-byte suffix to model a pre-change QPK v3
+        // quest blob. It must remain valid and receive the five-second default.
+        let mut legacy = bytes;
+        let index_at = read_u32(&legacy, 36).unwrap() as usize;
+        let row_at = index_at;
+        let blob_at = read_u32(&legacy, row_at + 4).unwrap() as usize;
+        let blob_len = read_u32(&legacy, row_at + 8).unwrap() as usize;
+        legacy.drain(blob_at + blob_len - 4..blob_at + blob_len);
+        legacy[row_at + 8..row_at + 12].copy_from_slice(&((blob_len - 4) as u32).to_le_bytes());
+        let total_len = read_u32(&legacy, 68).unwrap() as usize;
+        legacy[68..72].copy_from_slice(&((total_len - 4) as u32).to_le_bytes());
+        assert_eq!(Qpack::parse(&legacy).unwrap().quest(0).unwrap().processing_delay, 5.0);
+    }
+
+    #[test]
+    fn installed_qpack_runtime_runs_an_active_quest_on_its_tick_interval() {
+        let quest_id = 0x0100_0001;
+        let mut quest = QpackQuest::new(quest_id, "TickQuest");
+        quest.start_game_enabled = true;
+        quest.processing_delay = 0.25;
+        quest.quest_script = Some(QpackScript::new(0x0100_0002, Vec::new(), vec![0x11, 0, 0, 0]));
+        let mut writer = QpackWriter::new();
+        writer.add_quest(quest).unwrap();
+        let bytes = writer.finish().unwrap();
+        let pack = Qpack::parse(&bytes).unwrap();
+
+        let ct1 = tiny_ct1();
+        let game_table = CommandTable::parse(&ct1).unwrap();
+        let runner_table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = crate::params::ImmediateOperandEvaluator;
+        let mut game = GameState::with_capacity(
+            game_table,
+            PLAYER_REF_ID,
+            &mut evaluator,
+            GameCapacity::whole_game(),
+        );
+        install_quest_runtime(&mut game, &pack, &runner_table).unwrap();
+        assert!(game.quests.get(quest_id).unwrap().active);
+        game.tick(0.24).unwrap();
+        game.tick(0.02).unwrap();
     }
 }
