@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use crate::factions::FactionTable;
 use crate::host::{
-    register_script_commands, FormMetadata, GameCapacity, GameState, GlobalValue,
+    register_script_commands, FormMetadata, GameState, GlobalValue,
     StageScriptRunner, Vec3, MAX_FORMS, MAX_GLOBALS,
 };
 use crate::params::CommandTable;
