@@ -34,6 +34,7 @@ mod simplify_gpt;
 mod simplify_ds;
 mod fog;
 mod exterior;
+mod world;
 #[allow(dead_code)]
 mod verify;
 mod dxt;
@@ -67,7 +68,7 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if let Some(v) = args.next() {
                     if !v.starts_with('-') {
@@ -82,7 +83,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|check|render|scan-scene|asset-bake|asset-inspect> [arg]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|asset-bake|asset-inspect|asset-store> [arg]");
         process::exit(2);
     }
 
@@ -106,6 +107,10 @@ fn main() {
             if at.len() != 2 { Err("bad FNV_EXT_CELL".to_string()) } else {
                 bake::run_bake(&data, &out, &name, cap, chunk, &euler, Some(("WastelandNV", [at[0], at[1]], r)))
             }
+        }
+        "bake-world" => {
+            let worldspace = if arg1.is_empty() { "WastelandNV" } else { arg1.as_str() };
+            world::run_bake_world(&data, &out, worldspace, cap, chunk, &euler)
         }
         // round 14 (Gemini base + Claude): laptop cell verifier; FNV_SWEEP=1 adds the convention ranking
         "verify" => (|| -> Result<(), String> {
@@ -228,7 +233,8 @@ fn main() {
                 // c-176: real-data probe for 50-B hud_driver: create_hud + update_hud on the real HUD, print HP/AP tiles
                 let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa"])?;
                 let mut m = menu_eval::MenuInstance::load(&arg1, 960.0, 544.0, |p| arch.read(p), &menu_eval::EmptyMenuEnvironment)?;
-                for w in hud_driver::create_hud(&mut m) { println!("warn: {w}"); }
+                let hud_env = hud_driver::HudEnv::default();
+                for w in hud_driver::create_hud(&mut m, &hud_env) { println!("warn: {w}"); }
                 hud_driver::update_hud(&mut m, &hud_driver::HudInputs { health: 75.0, health_max: 100.0, action_points: 40.0, action_points_max: 80.0, action_points_player_vcall_22c: 0 });
                 for t in m.evaluate(&menu_eval::EmptyMenuEnvironment) {
                     if t.path.contains("HitPoints") || t.path.contains("ActionPoints") {
@@ -326,7 +332,7 @@ fn main() {
                 let Some((b, _)) = arch.read(p) else { continue };
                 match nif::kf::parse(&b) {
                     Ok(a) => { ok += 1; let k = a.key_count(); keys += k; tracks += a.tracks.len(); big.push((k, p.clone())); for s in &a.skipped_interpolators { *skipped.entry(s.clone()).or_default() += 1; } }
-                    Err(e) => { let kind = format!("{e}").chars().take(60).collect::<String>(); let f = fails.entry(kind).or_insert((0, p.clone())); f.0 += 1; }
+                    Err(e) => { if std::env::var_os("FNV_KF_FAILS").is_some() { eprintln!("KFFAIL {p}"); } let kind = format!("{e}").chars().take(60).collect::<String>(); let f = fails.entry(kind).or_insert((0, p.clone())); f.0 += 1; }
                 }
             }
             big.sort(); big.reverse();

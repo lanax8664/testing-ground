@@ -68,6 +68,25 @@ fn find_once(lines: &[String], old: &[String]) -> Result<usize, usize> {
     if hits.len() == 1 { Ok(hits[0]) } else { Err(hits.len()) }
 }
 
+/// c-181: chat UIs drop blank context lines from diffs. Fallback: match the non-blank old lines in order,
+/// skipping blank file lines in between; must be unique. Returns the file span [start, end) to replace.
+fn find_once_loose(lines: &[String], old: &[String]) -> Result<(usize, usize), usize> {
+    let want: Vec<String> = old.iter().map(|s| s.trim_end().to_string()).filter(|s| !s.trim().is_empty()).collect();
+    if want.is_empty() { return Err(0); }
+    let mut hits = Vec::new();
+    for start in 0..lines.len() {
+        if lines[start].trim_end() != want[0] { continue; }
+        let (mut i, mut k) = (start, 0);
+        while i < lines.len() && k < want.len() {
+            if lines[i].trim().is_empty() { i += 1; continue; }
+            if lines[i].trim_end() != want[k] { break; }
+            i += 1; k += 1;
+        }
+        if k == want.len() { hits.push((start, i)); }
+    }
+    if hits.len() == 1 { Ok(hits[0]) } else { Err(hits.len()) }
+}
+
 fn trim_blank(h: &mut Hunk) {
     while h.old.first().is_some_and(|s| s.trim().is_empty()) && h.new.first().is_some_and(|s| s.trim().is_empty()) { h.old.remove(0); h.new.remove(0); }
     while h.old.last().is_some_and(|s| s.trim().is_empty()) && h.new.last().is_some_and(|s| s.trim().is_empty()) { h.old.pop(); h.new.pop(); }
@@ -86,11 +105,15 @@ fn main() {
         let Some(file) = resolve(root, &h.path) else { println!("FAILED hunk {n} {}: file not found", h.path); failed += 1; continue };
         let text = fs::read_to_string(&file).expect("read file");
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-        match find_once(&lines, &h.old) {
-            Ok(at) => {
-                lines.splice(at..at + h.old.len(), h.new.iter().cloned());
+        let span = match find_once(&lines, &h.old) {
+            Ok(at) => Ok((at, at + h.old.len(), "")),
+            Err(c) => find_once_loose(&lines, &h.old).map(|(s, e)| (s, e, " (blank lines ignored)")).map_err(|_| c),
+        };
+        match span {
+            Ok((at, end, how)) => {
+                lines.splice(at..end, h.new.iter().cloned());
                 if !dry { fs::write(&file, lines.join("\n") + "\n").expect("write"); }
-                println!("ok     hunk {n} {} @ line {}", h.path, at + 1); ok += 1;
+                println!("ok     hunk {n} {} @ line {}{how}", h.path, at + 1); ok += 1;
             }
             Err(c) => { println!("FAILED hunk {n} {}: old text found {c}× (first old line: {:?})", h.path, h.old.first()); failed += 1; }
         }
