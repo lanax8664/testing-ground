@@ -1,0 +1,389 @@
+//! PKG1: zero-copy NPC AI-package selection data shared by the PC baker and Vita.
+//!
+//! The baker serializes the original PACK / NPC_ records. This reader borrows
+//! the file, does not allocate, and evaluates the NPC's ordered PKID list.
+//!
+//! PKG1 v1 (little-endian):
+//! - 44-byte header: magic/version/header-size, counts, then offsets for the
+//!   112-byte package table, 12-byte NPC table, u32 package-index list, 28-byte
+//!   CTDA pool, and variable data pool.
+//! - Each package row stores FormID, PKDT fields, PSDT fields, both PLDT/PLD2
+//!   locations, both PTDT/PTD2 targets, CTDA span, and EDID/opaque-data spans.
+//! - Each NPC row stores FormID and a span in the package-index list. Package
+//!   indices preserve PKID priority order; package rows themselves are sorted
+//!   by FormID for validation and compact lookup.
+//! - The data pool contains package EDIDs and tagged opaque subrecords. Opaque
+//!   data retains IDLF/IDLC/IDLT/IDLA, POBA/INAM/TNAM, package-specific data,
+//!   and embedded scripts without asking the runtime to parse them yet.
+//!
+//! Selection is top-to-bottom: first schedule + CTDA match wins. `None` means
+//! no package was eligible; the host should retain the engine's default AI.
+
+use crate::conditions::{eval_conditions, EvalDiagnostics, World, CTDA_SIZE};
+
+pub const PKG_MAGIC: &[u8; 4] = b"PKG1";
+pub const PKG_VERSION: u16 = 1;
+const HEADER_SIZE: usize = 44;
+const PACKAGE_SIZE: usize = 112;
+const NPC_SIZE: usize = 12;
+const MAX_PACKAGES: usize = 65_536;
+const MAX_NPCS: usize = 65_536;
+const MAX_NPC_PACKAGE_REFS: usize = 262_144;
+const MAX_CTDA_ROWS: usize = 262_144;
+const MAX_PACKAGE_CONDITIONS: usize = 64;
+const PLAYER_REF_ID: u32 = 0x0000_0014;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackageRef {
+    pub form_id: u32,
+    pub package_type: u8,
+    pub general_flags: u32,
+    pub fallout_flags: u16,
+    pub type_flags: u16,
+}
+
+/// Validated, borrowed PKG1 view. No table or per-frame heap allocation.
+pub struct PackageTable<'a> {
+    bytes: &'a [u8],
+    package_count: usize,
+    npc_count: usize,
+    npc_package_count: usize,
+    ctda_count: usize,
+    package_at: usize,
+    npc_at: usize,
+    npc_packages_at: usize,
+    ctda_at: usize,
+    data_at: usize,
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    let b = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
+    u32_at(bytes, at).map(|v| v as i32)
+}
+fn range_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    bytes.get(at..at.checked_add(len)?)
+}
+fn checked_section(at: u32, count: usize, stride: usize) -> Option<usize> {
+    (at as usize).checked_add(count.checked_mul(stride)?)
+}
+
+impl<'a> PackageTable<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        if bytes.len() < HEADER_SIZE {
+            return Err("PKG1 header too short");
+        }
+        if bytes.get(0..4) != Some(PKG_MAGIC.as_slice()) {
+            return Err("bad PKG1 magic");
+        }
+        if u16_at(bytes, 4) != Some(PKG_VERSION) {
+            return Err("unsupported PKG1 version");
+        }
+        if u16_at(bytes, 6).map(usize::from) != Some(HEADER_SIZE) {
+            return Err("bad PKG1 header size");
+        }
+        let package_count = u32_at(bytes, 8).ok_or("PKG1 missing package count")? as usize;
+        let npc_count = u32_at(bytes, 12).ok_or("PKG1 missing NPC count")? as usize;
+        let npc_package_count = u32_at(bytes, 16).ok_or("PKG1 missing NPC package count")? as usize;
+        let ctda_count = u32_at(bytes, 20).ok_or("PKG1 missing CTDA count")? as usize;
+        let package_at = u32_at(bytes, 24).ok_or("PKG1 missing package offset")? as usize;
+        let npc_at = u32_at(bytes, 28).ok_or("PKG1 missing NPC offset")? as usize;
+        let npc_packages_at = u32_at(bytes, 32).ok_or("PKG1 missing NPC package offset")? as usize;
+        let ctda_at = u32_at(bytes, 36).ok_or("PKG1 missing CTDA offset")? as usize;
+        let data_at = u32_at(bytes, 40).ok_or("PKG1 missing data offset")? as usize;
+
+        if package_count > MAX_PACKAGES || npc_count > MAX_NPCS
+            || npc_package_count > MAX_NPC_PACKAGE_REFS || ctda_count > MAX_CTDA_ROWS
+        {
+            return Err("PKG1 table count exceeds runtime capacity");
+        }
+        let expected_npc = checked_section(package_at as u32, package_count, PACKAGE_SIZE)
+            .ok_or("PKG1 package table overflow")?;
+        let expected_refs = expected_npc.checked_add(npc_count.checked_mul(NPC_SIZE).ok_or("PKG1 NPC table overflow")?)
+            .ok_or("PKG1 NPC table overflow")?;
+        let expected_ctda = expected_refs.checked_add(npc_package_count.checked_mul(4).ok_or("PKG1 NPC package list overflow")?)
+            .ok_or("PKG1 NPC package list overflow")?;
+        let expected_data = expected_ctda.checked_add(ctda_count.checked_mul(CTDA_SIZE).ok_or("PKG1 CTDA pool overflow")?)
+            .ok_or("PKG1 CTDA pool overflow")?;
+        if package_at != HEADER_SIZE || npc_at != expected_npc || npc_packages_at != expected_refs
+            || ctda_at != expected_ctda || data_at != expected_data || data_at > bytes.len()
+        {
+            return Err("PKG1 section offsets are inconsistent");
+        }
+
+        let mut previous_id = 0u32;
+        for index in 0..package_count {
+            let at = package_at + index * PACKAGE_SIZE;
+            let id = u32_at(bytes, at).ok_or("PKG1 truncated package row")?;
+            if id == 0 || (index != 0 && id <= previous_id) {
+                return Err("PKG1 package IDs are not strictly sorted");
+            }
+            previous_id = id;
+            let ctda_start = u32_at(bytes, at + 16).ok_or("PKG1 truncated package CTDA span")? as usize;
+            let ctda_len = u16_at(bytes, at + 14).ok_or("PKG1 truncated package CTDA count")? as usize;
+            if ctda_len > MAX_PACKAGE_CONDITIONS
+                || ctda_start.checked_add(ctda_len).filter(|end| *end <= ctda_count).is_none()
+            {
+                return Err("PKG1 package CTDA span is invalid");
+            }
+            for (off_at, len_at) in [(84usize, 88usize), (92, 96)] {
+                let off = u32_at(bytes, at + off_at).ok_or("PKG1 truncated package data span")? as usize;
+                let len = u32_at(bytes, at + len_at).ok_or("PKG1 truncated package data length")? as usize;
+                if range_at(bytes, data_at.checked_add(off).ok_or("PKG1 data offset overflow")?, len).is_none() {
+                    return Err("PKG1 package data span is out of bounds");
+                }
+            }
+        }
+
+        let mut previous_npc = 0u32;
+        for index in 0..npc_count {
+            let at = npc_at + index * NPC_SIZE;
+            let id = u32_at(bytes, at).ok_or("PKG1 truncated NPC row")?;
+            let start = u32_at(bytes, at + 4).ok_or("PKG1 truncated NPC package span")? as usize;
+            let count = u16_at(bytes, at + 8).ok_or("PKG1 truncated NPC package count")? as usize;
+            if id == 0 || (index != 0 && id <= previous_npc)
+                || start.checked_add(count).filter(|end| *end <= npc_package_count).is_none()
+            {
+                return Err("PKG1 NPC rows or package spans are invalid");
+            }
+            previous_npc = id;
+        }
+        for index in 0..npc_package_count {
+            let package_index = u32_at(bytes, npc_packages_at + index * 4)
+                .ok_or("PKG1 truncated NPC package index")? as usize;
+            if package_index >= package_count {
+                return Err("PKG1 NPC references an unknown package index");
+            }
+        }
+        Ok(Self {
+            bytes,
+            package_count,
+            npc_count,
+            npc_package_count,
+            ctda_count,
+            package_at,
+            npc_at,
+            npc_packages_at,
+            ctda_at,
+            data_at,
+        })
+    }
+
+    pub fn package_count(&self) -> usize { self.package_count }
+    pub fn npc_count(&self) -> usize { self.npc_count }
+
+    fn package_ref(&self, index: usize) -> Option<PackageRef> {
+        if index >= self.package_count { return None; }
+        let at = self.package_at + index * PACKAGE_SIZE;
+        Some(PackageRef {
+            form_id: u32_at(self.bytes, at)?,
+            package_type: *self.bytes.get(at + 4)?,
+            fallout_flags: u16_at(self.bytes, at + 6)?,
+            general_flags: u32_at(self.bytes, at + 8)?,
+            type_flags: u16_at(self.bytes, at + 12)?,
+        })
+    }
+
+    fn npc_row(&self, npc: u32) -> Option<(usize, usize)> {
+        let mut lo = 0usize;
+        let mut hi = self.npc_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let at = self.npc_at + mid * NPC_SIZE;
+            let id = u32_at(self.bytes, at)?;
+            match id.cmp(&npc) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => {
+                    let start = u32_at(self.bytes, at + 4)? as usize;
+                    let count = u16_at(self.bytes, at + 8)? as usize;
+                    return Some((start, count));
+                }
+            }
+        }
+        None
+    }
+
+    fn schedule_matches(&self, package_at: usize, game_hour: f32, day_of_week: u8) -> bool {
+        if !game_hour.is_finite() || !(0..=6).contains(&day_of_week) { return false; }
+        let month = *self.bytes.get(package_at + 20).unwrap_or(&0) as i8;
+        let day = *self.bytes.get(package_at + 21).unwrap_or(&0) as i8;
+        let date = *self.bytes.get(package_at + 22).unwrap_or(&0);
+        let start_hour = *self.bytes.get(package_at + 23).unwrap_or(&0) as i8;
+        let duration = match i32_at(self.bytes, package_at + 24) { Some(v) => v, None => return false };
+
+        // The requested runtime API supplies weekday/hour but no month or day
+        // of month. Do not falsely activate calendar-specific packages.
+        if month != -1 || date != 0 { return false; }
+        let day_matches = match day {
+            -1 => true,
+            0..=6 => day as u8 == day_of_week,
+            7 => (1..=5).contains(&day_of_week),
+            8 => day_of_week == 0 || day_of_week == 6,
+            9 => day_of_week == 1 || day_of_week == 3 || day_of_week == 5,
+            10 => day_of_week == 2 || day_of_week == 4,
+            _ => false,
+        };
+        if !day_matches || !(0..=23).contains(&start_hour) || duration <= 0 { return false; }
+        let elapsed = (game_hour.rem_euclid(24.0) - start_hour as f32).rem_euclid(24.0);
+        duration >= 24 || elapsed < duration as f32
+    }
+
+    /// First schedule-and-condition match in the actor's PKID order.
+    /// `None` means no package was eligible, leaving default AI to the host.
+    pub fn active_package(
+        &self,
+        npc: u32,
+        game_hour: f32,
+        day_of_week: u8,
+        world: &dyn World,
+    ) -> Option<PackageRef> {
+        let (start, count) = self.npc_row(npc)?;
+        for list_index in 0..count {
+            let package_index = u32_at(self.bytes, self.npc_packages_at + (start + list_index) * 4)? as usize;
+            let package_at = self.package_at + package_index * PACKAGE_SIZE;
+            if !self.schedule_matches(package_at, game_hour, day_of_week) { continue; }
+            let ctda_start = u32_at(self.bytes, package_at + 16)? as usize;
+            let ctda_count = u16_at(self.bytes, package_at + 14)? as usize;
+            let target1_type = i32_at(self.bytes, package_at + 52)?;
+            let target1 = u32_at(self.bytes, package_at + 56)?;
+            let target2_type = i32_at(self.bytes, package_at + 68)?;
+            let target2 = u32_at(self.bytes, package_at + 72)?;
+            let target_id = if target1_type == 0 && target1 != 0 { target1 }
+                else if target2_type == 0 { target2 } else { 0 };
+            let mut rows = [[0u8; CTDA_SIZE]; MAX_PACKAGE_CONDITIONS];
+            for row_index in 0..ctda_count {
+                let source_at = self.ctda_at + (ctda_start + row_index) * CTDA_SIZE;
+                let Some(source) = range_at(self.bytes, source_at, CTDA_SIZE) else { return None };
+                rows[row_index].copy_from_slice(source);
+            }
+            let mut diagnostics = EvalDiagnostics::default();
+            if !eval_conditions(world, &rows[..ctda_count], npc, PLAYER_REF_ID, target_id, &mut diagnostics) {
+                continue;
+            }
+            return self.package_ref(package_index);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestWorld { actor_value: f32 }
+    impl World for TestWorld {
+        fn quest_stage(&self, _quest_id: u32) -> u8 { 0 }
+        fn quest_var(&self, _quest_id: u32, _var_index: u32) -> f32 { 0.0 }
+        fn actor_value(&self, _who: u32, _av_code: u32) -> f32 { self.actor_value }
+        fn item_count(&self, _who: u32, _item_id: u32) -> i32 { 0 }
+        fn is_sex(&self, _who: u32) -> u8 { 0 }
+        fn in_cell(&self, _who: u32, _cell_id: u32) -> bool { false }
+        fn is_dead(&self, _who: u32) -> bool { false }
+        fn is_in_faction(&self, _who: u32, _faction_id: u32) -> bool { false }
+        fn random_percent(&self) -> f32 { 0.0 }
+    }
+
+    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_i32(bytes: &mut [u8], at: usize, value: i32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    // Two package records in FormID order, but the NPC's list controls priority.
+    fn test_pkg1(first_schedule: (i8, i8, u8, i8, i32), first_ctda: Option<[u8; 28]>) -> Vec<u8> {
+        let package_count = 2usize;
+        let npc_count = 1usize;
+        let npc_pkg_count = 2usize;
+        let ctda_count = usize::from(first_ctda.is_some());
+        let package_at = HEADER_SIZE;
+        let npc_at = package_at + package_count * PACKAGE_SIZE;
+        let refs_at = npc_at + npc_count * NPC_SIZE;
+        let ctda_at = refs_at + npc_pkg_count * 4;
+        let data_at = ctda_at + ctda_count * CTDA_SIZE;
+        let mut bytes = vec![0u8; data_at];
+        bytes[0..4].copy_from_slice(b"PKG1");
+        put_u16(&mut bytes, 4, 1);
+        put_u16(&mut bytes, 6, HEADER_SIZE as u16);
+        put_u32(&mut bytes, 8, package_count as u32);
+        put_u32(&mut bytes, 12, npc_count as u32);
+        put_u32(&mut bytes, 16, npc_pkg_count as u32);
+        put_u32(&mut bytes, 20, ctda_count as u32);
+        put_u32(&mut bytes, 24, package_at as u32);
+        put_u32(&mut bytes, 28, npc_at as u32);
+        put_u32(&mut bytes, 32, refs_at as u32);
+        put_u32(&mut bytes, 36, ctda_at as u32);
+        put_u32(&mut bytes, 40, data_at as u32);
+        for (index, id) in [0x100u32, 0x200].into_iter().enumerate() {
+            let at = package_at + index * PACKAGE_SIZE;
+            put_u32(&mut bytes, at, id);
+            bytes[at + 4] = if index == 0 { 12 } else { 5 };
+            bytes[at + 20] = if index == 0 { first_schedule.0 as u8 } else { 0xff }; // no month filter
+            bytes[at + 21] = if index == 0 { first_schedule.1 as u8 } else { 0xff };
+            bytes[at + 22] = if index == 0 { first_schedule.2 } else { 0 };
+            bytes[at + 23] = if index == 0 { first_schedule.3 as u8 } else { 0 };
+            put_i32(&mut bytes, at + 24, if index == 0 { first_schedule.4 } else { 24 });
+            if index == 0 {
+                if first_ctda.is_some() {
+                    put_u16(&mut bytes, at + 14, 1);
+                    put_u32(&mut bytes, at + 16, 0);
+                }
+            }
+        }
+        // NPC FormID 0x300; first listed package has highest priority.
+        put_u32(&mut bytes, npc_at, 0x300);
+        put_u32(&mut bytes, npc_at + 4, 0);
+        put_u16(&mut bytes, npc_at + 8, 2);
+        put_u32(&mut bytes, refs_at, 0);
+        put_u32(&mut bytes, refs_at + 4, 1);
+        if let Some(row) = first_ctda {
+            bytes[ctda_at..ctda_at + CTDA_SIZE].copy_from_slice(&row);
+        }
+        bytes
+    }
+
+    fn eq_actor_value(value: f32) -> [u8; 28] {
+        let mut row = [0u8; 28];
+        row[4..8].copy_from_slice(&value.to_le_bytes());
+        row[8..10].copy_from_slice(&14u16.to_le_bytes()); // GetActorValue
+        row[20..24].copy_from_slice(&0u32.to_le_bytes()); // run on subject
+        row
+    }
+
+    #[test]
+    fn schedule_miss_tries_next_package_in_pkid_order() {
+        let bytes = test_pkg1((-1, 1, 0, 8, 2), None);
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        let active = table.active_package(0x300, 10.0, 1, &world).unwrap();
+        assert_eq!(active.form_id, 0x200);
+        assert_eq!(active.package_type, 5);
+    }
+
+    #[test]
+    fn condition_miss_tries_next_package_in_pkid_order() {
+        let bytes = test_pkg1((-1, -1, 0, 0, 24), Some(eq_actor_value(1.0)));
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        let active = table.active_package(0x300, 12.0, 1, &world).unwrap();
+        assert_eq!(active.form_id, 0x200);
+    }
+
+    #[test]
+    fn no_matching_npc_or_package_returns_default_none() {
+        let bytes = test_pkg1((-1, -1, 0, 0, 24), None);
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert!(table.active_package(0x999, 12.0, 1, &world).is_none());
+    }
+}

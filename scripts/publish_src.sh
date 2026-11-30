@@ -33,7 +33,8 @@ scrub() {
 while IFS= read -r f; do
   case "$f" in */scripts/publish_src.sh) continue ;; esac
   scrub "$f"
-done < <(grep -rlE '/home/lana|192\.168\.[0-9]|/mnt/internal-dsk' --exclude-dir=.git "$M" 2>/dev/null || true)
+done < <(grep -rlE '/home/lana|192\.168\.[0-9]|/mnt/internal-dsk' --exclude-dir=.git --include='*.md' --include='*.sh' --include='*.txt' "$M" 2>/dev/null || true)
+# c-184: source files are NOT scrubbed (a scrubbed code line made helper hunks mismatch our real files)
 
 cd "$M"
 [ -d .git ] || git init -q -b main

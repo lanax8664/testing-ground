@@ -80,7 +80,7 @@ struct Cfg {
 }
 
 fn parse_args() -> Result<Cfg, String> {
-    let mut data = PathBuf::from("<steam-library>/Fallout New Vegas/Data");
+    let mut data = PathBuf::from("/mnt/internal-dsk/SteamLibrary/steamapps/common/Fallout New Vegas/Data");
     let mut out = PathBuf::from("../logs/inventory/");
     let mut pos: Vec<String> = Vec::new();
     let mut it = std::env::args().skip(1);

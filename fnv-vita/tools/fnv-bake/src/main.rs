@@ -30,6 +30,7 @@ mod doors;
 mod foliage;
 #[allow(dead_code)]
 mod actors;
+mod packages_bake; // c-184 (52-A)
 mod simplify_gpt;
 mod simplify_ds;
 mod fog;
@@ -47,7 +48,7 @@ use std::process;
 
 fn main() {
     let mut data = PathBuf::from(
-        "<steam-library>/Fallout New Vegas/Data",
+        "/mnt/internal-dsk/SteamLibrary/steamapps/common/Fallout New Vegas/Data",
     );
     let mut out = PathBuf::from("../logs/bake");
     let mut cap: u32 = 256; // owner 2026-11-28: 512 not visible at 960x544; halves the pack (28.5 -> 14.4 MB)
@@ -68,7 +69,7 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "forms-split" | "card-test" | "kf-scan" | "packages" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if let Some(v) = args.next() {
                     if !v.starts_with('-') {
@@ -110,7 +111,7 @@ fn main() {
         }
         "bake-world" => {
             let worldspace = if arg1.is_empty() { "WastelandNV" } else { arg1.as_str() };
-            world::run_bake_world(&data, &out, worldspace, cap, chunk, &euler)
+            world::run_world(&data, &out, worldspace, cap, chunk, &euler) // c-184 (51-C2)
         }
         // round 14 (Gemini base + Claude): laptop cell verifier; FNV_SWEEP=1 adds the convention ranking
         "verify" => (|| -> Result<(), String> {
@@ -356,6 +357,7 @@ fn main() {
             std::fs::write(out.join(format!("{w}.fog")), t).map_err(|e| e.to_string())
         })(),
         "vis-proof" => vis_harness::proof(&arg1),
+        "packages" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; packages_bake::run(&p, &out, &arg1) })(), // c-184 (52-A v2)
         _ => Err("unknown command".into()),
     };
     if let Err(e) = result {
