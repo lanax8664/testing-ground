@@ -18,7 +18,7 @@ pub fn run(plugin: &esm::Plugin, arch: &crate::bake::ArchiveSet, npc: &str, out:
             let q = eid(info.quest_form_id);
             for n in 1..=info.responses.len() as u32 {
                 let path = crate::sound::voice_path(&vt, &q, &t.editor_id, info.form_id, n);
-                let Some((ogg, _)) = arch.read(&path) else { missing += 1; continue };
+                let Some((ogg, _)) = arch.read(&path) else { missing += 1; if std::env::var_os("FNV_VOICE_MISSING").is_some() { eprintln!("MISSING {path}"); } continue }; // c-177
                 match decode(&ogg) {
                     Ok((rate, pcm)) => {
                         let mut b = b"VPC1".to_vec();

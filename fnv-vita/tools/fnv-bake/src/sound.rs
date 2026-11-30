@@ -116,8 +116,11 @@ pub fn voice_type_of(plugin: &Plugin, npc_fid: u32) -> Option<String> {
 pub fn voice_stem(quest: &str, topic: &str, info_fid: u32, response_n: u32) -> String {
     let q = quest.to_ascii_lowercase();
     let t = topic.to_ascii_lowercase();
+    // c-177 (verified on Voices1.bsa: quest+topic never exceed 25 chars; quest parts up to 22 exist when the sum fits):
+    // over 25 → quest capped at 10, topic fills the rest up to 25 (vdoctors_doctormedical33ye, vcg01_vcg01docmitchelltopi)
     let (q_part, t_part) = if q.len() + t.len() > 25 {
-        (q.get(..10).unwrap_or(&q), t.get(..15).unwrap_or(&t))
+        let qp = q.get(..10).unwrap_or(&q);
+        (qp, t.get(..25 - qp.len()).unwrap_or(&t))
     } else {
         (q.as_str(), t.as_str())
     };
@@ -285,7 +288,7 @@ mod tests {
     fn voice_stem_truncates_when_long() {
         assert_eq!(
             voice_stem("VCG02", "VCG02GSSunnySmilesTopic", 0x0010A214, 2),
-            "vcg02_vcg02gssunnysm_0010a214_2"
+            "vcg02_vcg02gssunnysmilesto_0010a214_2"
         );
     }
     #[test]
