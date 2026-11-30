@@ -1,0 +1,714 @@
+//! Bake an evaluated Gamebryo menu into a compact, texture-complete VUI1 file.
+//!
+//! VUI1 is deliberately a data format, not a renderer. Dynamic or unexposed
+//! traits remain unresolved and are identified by `known_mask`; the tile path
+//! lets the Vita runtime bind those values later. The current menu evaluator
+//! exposes x/y/width/height/depth/alpha/visible/filename/string. A separate
+//! XML pass recovers literal font/zoom and RGB traits (and the documented font-1
+//! default); expressions that need runtime evaluation remain unresolved.
+//!
+//! Layout (little-endian): 44-byte header, 72-byte tile rows, 24-byte texture
+//! rows, UTF-8 string pool, then tightly packed RGBA8 mip-0 pixel payloads.
+//! All offsets are absolute from the beginning of the file. The header stores
+//! version/header-size, screen width/height, tile/texture counts, table offsets,
+//! string/data offsets, and total length. Tile rows store parent index, kind,
+//! flags, eight f32 slots (x/y/w/h/depth/alpha/visible/zoom), RGBA color word,
+//! known-value mask, texture index, path/text offset+length pairs, font index,
+//! and a reserved u16. Texture rows store width/height, pixel offset/length, and
+//! source-path offset/length. Parent/texture index `u32::MAX` means absent.
+
+use crate::bake::ArchiveSet;
+use crate::dxt::decode_mip0_rgba;
+use crate::menu_eval::{self, MenuEvaluation, MenuValue};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+const MAGIC: &[u8; 4] = b"VUI1";
+const VERSION: u16 = 1;
+const HEADER_SIZE: usize = 44;
+const TILE_SIZE: usize = 72;
+const TEXTURE_SIZE: usize = 24;
+const NO_INDEX: u32 = u32::MAX;
+const NO_FONT: u16 = u16::MAX;
+
+const K_X: u32 = 1 << 0;
+const K_Y: u32 = 1 << 1;
+const K_WIDTH: u32 = 1 << 2;
+const K_HEIGHT: u32 = 1 << 3;
+const K_DEPTH: u32 = 1 << 4;
+const K_ALPHA: u32 = 1 << 5;
+const K_VISIBLE: u32 = 1 << 6;
+const K_COLOR: u32 = 1 << 7;
+const K_ZOOM: u32 = 1 << 8;
+const K_FONT: u32 = 1 << 9;
+
+const TF_HAS_TEXT: u8 = 1 << 0;
+const TF_HAS_TEXTURE: u8 = 1 << 1;
+
+// Tile kind ids: 1=image, 2=text, 3=rect/container, 4=nif, 0=unknown.
+// `known_mask` uses K_* bits; an unset bit means the value is unresolved.
+// The font slot is u16::MAX when no literal font index was recoverable.
+
+#[derive(Debug, Clone)]
+struct BakedTile {
+    parent: u32,
+    kind: u8,
+    flags: u8,
+    values: [f32; 8], // x, y, width, height, depth, alpha, visible, zoom
+    color: u32,       // 0xRRGGBBAA; populated from literal red/green/blue XML traits
+    known: u32,
+    texture: u32,
+    path: String,
+    text: String,
+    font: u16,
+}
+
+#[derive(Debug, Clone)]
+struct BakedTexture {
+    path: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ExtraTileTraits {
+    font: Option<u16>,
+    zoom: Option<f32>,
+    color: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+struct BuildStats {
+    resolved_values: usize,
+    unresolved_values: usize,
+    texture_failures: usize,
+}
+
+fn numeric(value: &Option<MenuValue>) -> Option<f32> {
+    let number = value.as_ref()?.as_number()?;
+    if number.is_finite() && number >= f32::MIN as f64 && number <= f32::MAX as f64 {
+        Some(number as f32)
+    } else {
+        None
+    }
+}
+
+fn kind_id(kind: &str) -> u8 {
+    match kind.to_ascii_lowercase().as_str() {
+        "image" => 1,
+        "text" => 2,
+        "rect" | "menu" | "hotrect" | "window" | "radial" => 3,
+        "nif" => 4,
+        _ => 0,
+    }
+}
+
+fn value_text(value: &Option<MenuValue>) -> String {
+    value.as_ref().map(MenuValue::as_text).unwrap_or_default()
+}
+
+fn texture_path(filename: &str) -> Option<String> {
+    let mut path = filename.trim().trim_matches('"').replace('/', "\\");
+    if path.is_empty() || !path.to_ascii_lowercase().ends_with(".dds") {
+        return None;
+    }
+    let mut components = Vec::new();
+    for component in path.split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => { components.pop(); }
+            value => components.push(value.to_ascii_lowercase()),
+        }
+    }
+    path = components.join("\\");
+    if let Some(rest) = path.strip_prefix("data\\") { path = rest.to_owned(); }
+    if !path.starts_with("textures\\") { path = format!("textures\\{path}"); }
+    Some(path)
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn decode_dds(path: &str, bytes: &[u8]) -> Result<BakedTexture, String> {
+    if bytes.len() < 128 || bytes.get(0..4) != Some(&b"DDS "[..]) {
+        return Err(format!("{path}: missing or truncated DDS header"));
+    }
+    let height = read_u32(bytes, 12).ok_or_else(|| format!("{path}: truncated height"))?;
+    let width = read_u32(bytes, 16).ok_or_else(|| format!("{path}: truncated width"))?;
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(format!("{path}: invalid DDS dimensions {width}x{height}"));
+    }
+    let fourcc = std::str::from_utf8(bytes.get(84..88).unwrap_or_default())
+        .unwrap_or("????").trim_end_matches('\0');
+    let rgba = decode_mip0_rgba(fourcc, width, height, &bytes[128..])
+        .ok_or_else(|| format!("{path}: unsupported or truncated DDS pixel format {fourcc:?}"))?;
+    let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| format!("{path}: RGBA size overflow"))?;
+    if rgba.len() != expected {
+        return Err(format!("{path}: decoder returned {} bytes, expected {expected}", rgba.len()));
+    }
+    Ok(BakedTexture { path: path.to_owned(), width, height, rgba })
+}
+
+fn push_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
+fn push_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+fn push_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to_bits().to_le_bytes()); }
+fn as_u32(value: usize, what: &str) -> Result<u32, String> {
+    u32::try_from(value).map_err(|_| format!("VUI1 {what} exceeds 4 GiB"))
+}
+
+fn append_string(pool: &mut Vec<u8>, base: usize, value: &str) -> Result<(u32, u32), String> {
+    if value.is_empty() { return Ok((0, 0)); }
+    let offset = base.checked_add(pool.len()).ok_or("VUI1 string offset overflow")?;
+    let offset = as_u32(offset, "string offset")?;
+    let len = as_u32(value.len(), "string length")?;
+    pool.extend_from_slice(value.as_bytes());
+    Ok((offset, len))
+}
+
+fn attr_ci<'a>(node: &'a crate::menus::XmlNode, name: &str) -> Option<&'a str> {
+    node.attributes.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+}
+
+fn normalize_menu_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    for component in path.replace('/', "\\").split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => { parts.pop(); }
+            value => parts.push(value.to_ascii_lowercase()),
+        }
+    }
+    let joined = parts.join("\\");
+    joined.strip_prefix("data\\").unwrap_or(&joined).to_owned()
+}
+
+fn include_paths(current: &str, include: &str) -> Vec<String> {
+    let raw = include.replace('/', "\\");
+    let normalized = normalize_menu_path(&raw);
+    if normalized.starts_with("menus\\") { return vec![normalized]; }
+    let parent = current.rsplit_once('\\').map(|(p, _)| p).unwrap_or("menus");
+    let mut out = Vec::new();
+    for value in [format!("{parent}\\{raw}"), format!("menus\\{raw}"), format!("menus\\prefabs\\{raw}")] {
+        let value = normalize_menu_path(&value);
+        if !out.contains(&value) { out.push(value); }
+    }
+    out
+}
+
+/// Match menu_eval's narrowly scoped repair for vanilla `<name</name>` tags.
+/// The separate trait scan must parse the same HUD source, including the
+/// known malformed `<systemcolor</systemcolor>` in the shipped HUD XML.
+fn repair_unclosed_start_tags(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut index = 0;
+    let mut last = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'<' {
+            let start = index + 1;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'.') { end += 1; }
+            let name = &text[start..end];
+            if end > start && text[end..].starts_with("</") && text[end + 2..].starts_with(name) {
+                out.push_str(&text[last..end]);
+                out.push('>');
+                last = end;
+            }
+            index = end.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn load_menu_xml_for_traits<F>(
+    path: &str,
+    read_file: &mut F,
+    stack: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    depth: usize,
+) -> Option<crate::menus::XmlNode>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    if depth >= 64 {
+        warnings.push(format!("trait scan: include depth limit reached at {path}"));
+        return None;
+    }
+    if stack.iter().any(|entry| entry == path) {
+        warnings.push(format!("trait scan: include cycle ignored at {path}"));
+        return None;
+    }
+    let Some(bytes) = read_file(path) else { return None };
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) => { warnings.push(format!("trait scan: {path} is not UTF-8: {error}")); return None; }
+    };
+    let repaired = repair_unclosed_start_tags(text);
+    let mut root = match crate::menus::parse_document(&repaired) {
+        Ok(document) => document.root,
+        Err(error) => { warnings.push(format!("trait scan: could not parse {path}: {error}")); return None; }
+    };
+    stack.push(path.to_owned());
+    expand_menu_includes_for_traits(&mut root, path, read_file, stack, warnings, depth);
+    stack.pop();
+    Some(root)
+}
+
+fn expand_menu_includes_for_traits<F>(
+    node: &mut crate::menus::XmlNode,
+    current_path: &str,
+    read_file: &mut F,
+    stack: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    depth: usize,
+)
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let mut expanded = Vec::new();
+    for mut child in std::mem::take(&mut node.children) {
+        if child.name.eq_ignore_ascii_case("include") {
+            let Some(src) = attr_ci(&child, "src") else {
+                warnings.push(format!("trait scan: {current_path}: include without src"));
+                continue;
+            };
+            let mut found = None;
+            for candidate in include_paths(current_path, src) {
+                if let Some(included) = load_menu_xml_for_traits(&candidate, read_file, stack, warnings, depth + 1) {
+                    found = Some(included);
+                    break;
+                }
+            }
+            if let Some(included) = found { expanded.extend(included.children); }
+            else { warnings.push(format!("trait scan: {current_path}: unresolved include '{src}'")); }
+        } else {
+            expand_menu_includes_for_traits(&mut child, current_path, read_file, stack, warnings, depth);
+            expanded.push(child);
+        }
+    }
+    node.children = expanded;
+}
+
+fn literal_number(node: &crate::menus::XmlNode) -> Option<f64> {
+    let source = if node.children.is_empty() {
+        node.text.trim()
+    } else if node.children.len() == 1 {
+        let child = &node.children[0];
+        if child.name.eq_ignore_ascii_case("copy")
+            && child.attributes.is_empty()
+            && child.children.is_empty()
+        {
+            child.text.trim()
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let value = source.parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
+}
+
+fn integer_font(node: &crate::menus::XmlNode) -> Option<u16> {
+    let value = literal_number(node)?;
+    if value.fract() == 0.0 && value >= 0.0 && value < u16::MAX as f64 {
+        Some(value as u16)
+    } else {
+        None
+    }
+}
+
+fn color_channel(node: &crate::menus::XmlNode) -> Option<u8> {
+    let value = literal_number(node)?;
+    if value.fract() == 0.0 && (0.0..=255.0).contains(&value) {
+        Some(value as u8)
+    } else {
+        None
+    }
+}
+
+fn collect_extra_tiles(
+    node: &crate::menus::XmlNode,
+    parent_path: Option<&str>,
+    index: &mut usize,
+    output: &mut BTreeMap<String, ExtraTileTraits>,
+) {
+    const TILE_TAGS: &[&str] = &["menu", "rect", "image", "text", "nif", "hotrect", "window", "radial"];
+    let kind = node.name.to_ascii_lowercase();
+    // menu_eval flattens the document root unconditionally, including the
+    // synthetic #fragment wrapper used for multiple top-level elements.
+    if kind != "#fragment" && !TILE_TAGS.contains(&kind.as_str()) { return; }
+    let name = attr_ci(node, "name").map(str::to_owned);
+    let my_index = *index;
+    *index += 1;
+    let segment = match (parent_path, name) {
+        (Some(_), Some(name)) => name,
+        (Some(_), None) => format!("{kind}[{my_index}]"),
+        (None, Some(name)) => name,
+        (None, None) => kind.clone(),
+    };
+    let path = parent_path.map_or(segment.clone(), |parent| format!("{parent}/{segment}"));
+
+    let child_trait = |trait_name: &str| node.children.iter()
+        .find(|child| child.name.eq_ignore_ascii_case(trait_name));
+    let mut extra = ExtraTileTraits::default();
+    if kind == "text" {
+        // GECK's Font trait uses the INI font index; absent or invalid values
+        // default to font 1. Expressions that need menu evaluation stay unknown.
+        extra.font = match child_trait("font") {
+            None => Some(1),
+            Some(font) => integer_font(font).or_else(|| if font.children.is_empty() { Some(1) } else { None }),
+        };
+    }
+    extra.zoom = match child_trait("zoom") {
+        Some(source) => literal_number(source).and_then(|zoom| {
+            if zoom >= f32::MIN as f64 && zoom <= f32::MAX as f64 { Some(zoom as f32) } else { None }
+        }),
+        // GECK documents 100 as the default zoom for image/hotrect tiles.
+        None if kind == "image" || kind == "hotrect" => Some(100.0),
+        None => None,
+    };
+    let red = child_trait("red").and_then(color_channel);
+    let green = child_trait("green").and_then(color_channel);
+    let blue = child_trait("blue").and_then(color_channel);
+    if let (Some(r), Some(g), Some(b)) = (red, green, blue) {
+        extra.color = Some(((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | 0xff);
+    }
+    output.insert(path.clone(), extra);
+
+    for child in &node.children {
+        if TILE_TAGS.contains(&child.name.to_ascii_lowercase().as_str()) {
+            collect_extra_tiles(child, Some(&path), index, output);
+        }
+    }
+}
+
+fn collect_menu_extras<F>(menu_path: &str, mut read_file: F) -> (BTreeMap<String, ExtraTileTraits>, Vec<String>)
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let path = normalize_menu_path(menu_path);
+    let mut warnings = Vec::new();
+    let mut stack = Vec::new();
+    let Some(root) = load_menu_xml_for_traits(&path, &mut read_file, &mut stack, &mut warnings, 0) else {
+        warnings.push("trait scan: literal font/zoom/color values remain unresolved".to_owned());
+        return (BTreeMap::new(), warnings);
+    };
+    let mut extras = BTreeMap::new();
+    let mut index = 0;
+    collect_extra_tiles(&root, None, &mut index, &mut extras);
+    (extras, warnings)
+}
+
+fn build_tiles<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, mut read_texture: F) -> (Vec<BakedTile>, Vec<BakedTexture>, BuildStats, Vec<String>)
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let mut path_to_index = BTreeMap::<String, u32>::new();
+    let mut tiles = Vec::with_capacity(evaluation.tiles.len());
+    let mut textures = Vec::<BakedTexture>::new();
+    let mut texture_ids = BTreeMap::<String, u32>::new();
+    let mut stats = BuildStats::default();
+    let mut warnings = Vec::new();
+
+    for tile in &evaluation.tiles {
+        let parent = tile.path.rsplit_once('/')
+            .and_then(|(parent, _)| path_to_index.get(parent).copied())
+            .unwrap_or(NO_INDEX);
+        let mut values = [0.0f32; 8];
+        let mut known = 0u32;
+        let properties = [
+            (&tile.x, K_X, 0usize), (&tile.y, K_Y, 1),
+            (&tile.width, K_WIDTH, 2), (&tile.height, K_HEIGHT, 3),
+            (&tile.depth, K_DEPTH, 4), (&tile.alpha, K_ALPHA, 5),
+            (&tile.visible, K_VISIBLE, 6),
+        ];
+        for (value, bit, index) in properties {
+            if let Some(number) = numeric(value) {
+                values[index] = number;
+                known |= bit;
+                stats.resolved_values += 1;
+            } else {
+                stats.unresolved_values += 1;
+            }
+        }
+        // These traits are not part of EvaluatedTile, so only safe XML literals
+        // are copied from the original tree; computed traits remain unresolved.
+        let extra = extras.get(&tile.path).copied().unwrap_or_default();
+        let font = if tile.kind.eq_ignore_ascii_case("text") {
+            match extra.font {
+                Some(value) => { known |= K_FONT; stats.resolved_values += 1; value }
+                None => { stats.unresolved_values += 1; NO_FONT }
+            }
+        } else { NO_FONT };
+        if let Some(zoom) = extra.zoom { values[7] = zoom; known |= K_ZOOM; stats.resolved_values += 1; }
+        else { stats.unresolved_values += 1; }
+        let color = if let Some(color) = extra.color { known |= K_COLOR; stats.resolved_values += 1; color }
+            else { stats.unresolved_values += 1; 0 };
+
+        let text = if tile.kind.eq_ignore_ascii_case("text") { value_text(&tile.string) } else { String::new() };
+        let mut flags = if text.is_empty() { 0 } else { TF_HAS_TEXT };
+        let mut texture = NO_INDEX;
+        if tile.kind.eq_ignore_ascii_case("image") {
+            if let Some(path) = tile.filename.as_ref().map(MenuValue::as_text).and_then(|v| texture_path(&v)) {
+                if let Some(existing) = texture_ids.get(&path) {
+                    texture = *existing;
+                } else if let Some(bytes) = read_texture(&path) {
+                    match decode_dds(&path, &bytes) {
+                        Ok(image) => {
+                            texture = textures.len() as u32;
+                            texture_ids.insert(path, texture);
+                            textures.push(image);
+                            flags |= TF_HAS_TEXTURE;
+                        }
+                        Err(error) => { stats.texture_failures += 1; warnings.push(error); }
+                    }
+                } else {
+                    stats.texture_failures += 1;
+                    warnings.push(format!("missing texture: {path}"));
+                }
+            }
+        }
+        if texture != NO_INDEX { flags |= TF_HAS_TEXTURE; }
+        let index = tiles.len() as u32;
+        path_to_index.insert(tile.path.clone(), index);
+        tiles.push(BakedTile {
+            parent,
+            kind: kind_id(&tile.kind),
+            flags,
+            values,
+            color,
+            known,
+            texture,
+            path: tile.path.clone(),
+            text,
+            font,
+        });
+    }
+    (tiles, textures, stats, warnings)
+}
+
+fn encode_vui<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, read_texture: F) -> Result<(Vec<u8>, usize, usize, usize, Vec<String>), String>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let (tiles, textures, stats, warnings) = build_tiles(evaluation, extras, read_texture);
+    let tile_offset = HEADER_SIZE;
+    let texture_offset = tile_offset.checked_add(tiles.len().checked_mul(TILE_SIZE).ok_or("VUI1 tile table overflow")?)
+        .ok_or("VUI1 tile offset overflow")?;
+    let strings_offset = texture_offset.checked_add(textures.len().checked_mul(TEXTURE_SIZE).ok_or("VUI1 texture table overflow")?)
+        .ok_or("VUI1 strings offset overflow")?;
+
+    let mut strings = Vec::new();
+    let mut tile_string_refs = Vec::with_capacity(tiles.len());
+    for tile in &tiles {
+        let path = append_string(&mut strings, strings_offset, &tile.path)?;
+        let text = append_string(&mut strings, strings_offset, &tile.text)?;
+        tile_string_refs.push((path, text));
+    }
+    let mut texture_string_refs = Vec::with_capacity(textures.len());
+    for texture in &textures {
+        texture_string_refs.push(append_string(&mut strings, strings_offset, &texture.path)?);
+    }
+    let data_offset_unaligned = strings_offset.checked_add(strings.len()).ok_or("VUI1 data offset overflow")?;
+    let data_offset = data_offset_unaligned.checked_add(3).ok_or("VUI1 data alignment overflow")? & !3;
+    let mut data_offsets = Vec::with_capacity(textures.len());
+    let mut pixel_data = Vec::new();
+    for texture in &textures {
+        let offset = data_offset.checked_add(pixel_data.len()).ok_or("VUI1 pixel offset overflow")?;
+        data_offsets.push((as_u32(offset, "pixel offset")?, as_u32(texture.rgba.len(), "pixel length")?));
+        pixel_data.extend_from_slice(&texture.rgba);
+    }
+    let total_len = data_offset.checked_add(pixel_data.len()).ok_or("VUI1 total length overflow")?;
+    let total_len_u32 = as_u32(total_len, "file size")?;
+
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(MAGIC);
+    push_u16(&mut out, VERSION);
+    push_u16(&mut out, HEADER_SIZE as u16);
+    push_u32(&mut out, evaluation.screen_width.round().clamp(0.0, u32::MAX as f64) as u32);
+    push_u32(&mut out, evaluation.screen_height.round().clamp(0.0, u32::MAX as f64) as u32);
+    push_u32(&mut out, as_u32(tiles.len(), "tile count")?);
+    push_u32(&mut out, as_u32(textures.len(), "texture count")?);
+    push_u32(&mut out, as_u32(tile_offset, "tile table offset")?);
+    push_u32(&mut out, as_u32(texture_offset, "texture table offset")?);
+    push_u32(&mut out, as_u32(strings_offset, "string table offset")?);
+    push_u32(&mut out, as_u32(data_offset, "pixel data offset")?);
+    push_u32(&mut out, total_len_u32);
+
+    for (tile, (path_ref, text_ref)) in tiles.iter().zip(tile_string_refs) {
+        push_u32(&mut out, tile.parent);
+        out.push(tile.kind);
+        out.push(tile.flags);
+        push_u16(&mut out, 0);
+        for value in tile.values { push_f32(&mut out, value); }
+        push_u32(&mut out, tile.color);
+        push_u32(&mut out, tile.known);
+        push_u32(&mut out, tile.texture);
+        push_u32(&mut out, path_ref.0);
+        push_u32(&mut out, path_ref.1);
+        push_u32(&mut out, text_ref.0);
+        push_u32(&mut out, text_ref.1);
+        push_u16(&mut out, tile.font);
+        push_u16(&mut out, 0);
+    }
+    for ((texture, path_ref), (data_ref, data_len)) in textures.iter().zip(texture_string_refs).zip(data_offsets) {
+        push_u32(&mut out, texture.width);
+        push_u32(&mut out, texture.height);
+        push_u32(&mut out, data_ref);
+        push_u32(&mut out, data_len);
+        push_u32(&mut out, path_ref.0);
+        push_u32(&mut out, path_ref.1);
+    }
+    out.extend_from_slice(&strings);
+    out.resize(data_offset, 0);
+    out.extend_from_slice(&pixel_data);
+    if out.len() != total_len { return Err(format!("VUI1 size mismatch: encoded {} expected {total_len}", out.len())); }
+    Ok((out, stats.resolved_values, stats.unresolved_values, stats.texture_failures, warnings))
+}
+
+/// Bake `<menu path>` to `<out>/ui/<menu-file-stem>.vui`.
+pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<String, String> {
+    if menu_path.trim().is_empty() { return Err("ui-bake requires a menu XML path, e.g. menus\\main\\hud_main_menu.xml".to_owned()); }
+    let archives = ArchiveSet::open(data_dir, &[
+        "Update.bsa", "Fallout - Misc.bsa", "Fallout - Textures.bsa", "Fallout - Textures2.bsa", // c-152: interface DDS live in Textures2
+    ])?;
+    let evaluation = menu_eval::evaluate_menu_960x544(
+        menu_path,
+        |path| archives.read(path),
+        &menu_eval::EmptyMenuEnvironment,
+    )?;
+    let (extra_traits, extra_warnings) = collect_menu_extras(menu_path, |path| archives.read(path).map(|v| v.0));
+    let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui(&evaluation, &extra_traits, |path| archives.read(path).map(|v| v.0))?;
+    warnings.extend(extra_warnings);
+
+    let normalized_menu = menu_path.replace('\\', "/");
+    let stem = Path::new(&normalized_menu)
+        .file_stem().and_then(|s| s.to_str()).ok_or("menu path has no file name")?;
+    let output_dir = out_dir.join("ui");
+    fs::create_dir_all(&output_dir).map_err(|e| format!("creating {}: {e}", output_dir.display()))?;
+    let output = output_dir.join(format!("{stem}.vui"));
+    fs::write(&output, &bytes).map_err(|e| format!("writing {}: {e}", output.display()))?;
+
+    let tile_count = evaluation.tiles.len();
+    let texture_count = read_u32(&bytes, 20).unwrap_or(0);
+    eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len());
+    for warning in warnings { eprintln!("  warning: {warning}"); }
+    for warning in &evaluation.warnings { eprintln!("  menu-eval: {warning}"); }
+    Ok(format!("Wrote {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn test_dds_rgba_4x4() -> Vec<u8> {
+        let mut bytes = vec![0u8; 128 + 4 * 4 * 4];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(b"RGBA");
+        for px in bytes[128..].chunks_exact_mut(4) { px.copy_from_slice(&[10, 20, 30, 255]); }
+        bytes
+    }
+
+    #[test]
+    fn synthetic_menu_round_trips_tiles_parent_text_and_deduplicated_rgba_texture() {
+        let xml = r#"<menu name="Root"><rect name="Panel"><image name="Icon"><filename>Interface\\HUD\\icon.dds</filename><x>12</x><zoom>60</zoom><red>255</red><green>0</green><blue>0</blue></image><text name="Label"><font>2</font><string>&-sStatsXP;</string><y>23</y></text><image name="Icon2"><filename>textures\\interface\\hud\\icon.dds</filename></image></rect></menu>"#;
+        let mut files = BTreeMap::new();
+        files.insert("menus\\test.xml".to_owned(), (xml.as_bytes().to_vec(), "test".to_owned()));
+        let evaluation = menu_eval::evaluate_menu_960x544(
+            "menus\\test.xml",
+            |path| files.get(path).cloned(),
+            &menu_eval::EmptyMenuEnvironment,
+        ).unwrap();
+        assert_eq!(evaluation.tiles.len(), 5);
+        let dds = test_dds_rgba_4x4();
+        let (extras, extra_warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).map(|entry| entry.0.clone()));
+        assert!(extra_warnings.is_empty(), "{extra_warnings:?}");
+        let (bytes, resolved, unresolved, texture_failures, warnings) = encode_vui(&evaluation, &extras, |path| {
+            if path == "textures\\interface\\hud\\icon.dds" { Some(dds.clone()) } else { None }
+        }).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(texture_failures, 0);
+        assert!(resolved >= 2);
+        assert!(unresolved >= 2); // unspecified/dynamic traits stay explicitly unresolved
+        assert_eq!(&bytes[0..4], MAGIC);
+        assert_eq!(read_u32(&bytes, 16), Some(5)); // five tile records
+        assert_eq!(read_u32(&bytes, 20), Some(1)); // duplicate path was stored once
+        let tile_offset = read_u32(&bytes, 24).unwrap() as usize;
+        assert_eq!(read_u32(&bytes, tile_offset), Some(NO_INDEX)); // root parent
+        let panel_offset = tile_offset + TILE_SIZE;
+        assert_eq!(read_u32(&bytes, panel_offset), Some(0)); // Panel -> Root
+        let icon_index = evaluation.tiles.iter().position(|t| t.name.as_deref() == Some("Icon")).unwrap();
+        let icon_at = tile_offset + icon_index * TILE_SIZE;
+        assert_eq!(u32::from_le_bytes(bytes[icon_at + 40..icon_at + 44].try_into().unwrap()), 0xFF00_00FF);
+        assert_eq!(f32::from_bits(read_u32(&bytes, icon_at + 36).unwrap()), 60.0);
+        let icon_known = read_u32(&bytes, icon_at + 44).unwrap();
+        assert_ne!(icon_known & K_COLOR, 0);
+        assert_ne!(icon_known & K_ZOOM, 0);
+        let icon2_index = evaluation.tiles.iter().position(|t| t.name.as_deref() == Some("Icon2")).unwrap();
+        let icon2_at = tile_offset + icon2_index * TILE_SIZE;
+        assert_eq!(f32::from_bits(read_u32(&bytes, icon2_at + 36).unwrap()), 100.0);
+        let label_index = evaluation.tiles.iter().position(|t| t.name.as_deref() == Some("Label")).unwrap();
+        let label_at = tile_offset + label_index * TILE_SIZE;
+        assert_eq!(u16::from_le_bytes([bytes[label_at + 68], bytes[label_at + 69]]), 2);
+        assert_eq!(bytes[label_at + 70], 0); // reserved field remains independent
+        let text_off = read_u32(&bytes, label_at + 60).unwrap() as usize;
+        let text_len = read_u32(&bytes, label_at + 64).unwrap() as usize;
+        assert_eq!(&bytes[text_off..text_off + text_len], b"&-sStatsXP;");
+        assert!(bytes.len() > read_u32(&bytes, 36).unwrap() as usize);
+    }
+
+    #[test]
+    fn literal_extra_traits_follow_includes_and_keep_dynamic_values_unresolved() {
+        let mut files = BTreeMap::new();
+        files.insert("menus\\main\\hud.xml".to_owned(), br#"<menu name="Root"><systemcolor</systemcolor><include src="shared.xml"/><text name="Local"><font>3</font><zoom>75</zoom><red>255</red><green>0</green><blue>0</blue></text><text name="DefaultFont"/><text name="Dynamic"><font><copy src="parent()" trait="font"/></font></text></menu>"#.to_vec());
+        files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text></prefab>"#.to_vec());
+        let (extras, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
+        assert_eq!(extras.get("Root/Local").and_then(|v| v.font), Some(3));
+        assert_eq!(extras.get("Root/Local").and_then(|v| v.zoom), Some(75.0));
+        assert_eq!(extras.get("Root/Local").and_then(|v| v.color), Some(0xFF00_00FF));
+        assert_eq!(extras.get("Root/Included").and_then(|v| v.font), Some(4));
+        assert_eq!(extras.get("Root/Included").and_then(|v| v.zoom), Some(80.0));
+        assert_eq!(extras.get("Root/DefaultFont").and_then(|v| v.font), Some(1));
+        assert_eq!(extras.get("Root/Dynamic").and_then(|v| v.font), None);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn unnamed_root_and_fragment_paths_match_menu_eval() {
+        let mut files = BTreeMap::new();
+        files.insert("menus\\test.xml".to_owned(), b"<menu><text><font>5</font></text></menu>".to_vec());
+        let (extras, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        assert_eq!(extras.get("menu/text[1]").and_then(|v| v.font), Some(5));
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        files.insert("menus\\fragment.xml".to_owned(), b"<menu><text><font>6</font></text></menu><menu><text><font>7</font></text></menu>".to_vec());
+        let (extras, warnings) = collect_menu_extras("menus\\fragment.xml", |path| files.get(path).cloned());
+        assert_eq!(extras.get("#fragment/menu[1]/text[2]").and_then(|v| v.font), Some(6));
+        assert_eq!(extras.get("#fragment/menu[3]/text[4]").and_then(|v| v.font), Some(7));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn missing_or_non_dds_textures_remain_unbound_and_reported() {
+        let xml = r#"<menu name="Root"><image name="Missing"><filename>Interface\\HUD\\missing.dds</filename></image></menu>"#;
+        let mut files = BTreeMap::new();
+        files.insert("menus\\test.xml".to_owned(), (xml.as_bytes().to_vec(), "test".to_owned()));
+        let evaluation = menu_eval::evaluate_menu_960x544("menus\\test.xml", |p| files.get(p).cloned(), &menu_eval::EmptyMenuEnvironment).unwrap();
+        let (_bytes, _resolved, _unresolved, texture_failures, warnings) = encode_vui(&evaluation, &BTreeMap::new(), |_| None).unwrap();
+        assert_eq!(texture_failures, 1);
+        assert!(warnings.iter().any(|w| w.contains("missing texture")));
+    }
+}

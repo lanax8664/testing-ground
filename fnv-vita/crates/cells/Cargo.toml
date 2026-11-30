@@ -1,0 +1,10 @@
+[package]
+name = "cells"
+version = "0.1.0"
+edition = "2021"
+publish = false
+# Cell load/unload + door triggers for the Vita app (round 11, Grok base + fixes). GL behind a trait: PC tests use a mock.
+
+[dependencies]
+vpak = { path = "../vpak" }
+collide = { path = "../collide" }

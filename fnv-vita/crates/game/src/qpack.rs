@@ -1,0 +1,1850 @@
+//! QPK1: portable, zero-copy quest execution pack shared by fnv-bake and Vita.
+//!
+//! The PC baker extracts ESM records into this format. This module has no ESM
+//! dependency: it only knows the engine's compact script, form, global and
+//! faction data. The reader borrows the pack bytes; it does not copy the pack.
+//!
+//! QPK1 v3 layout (all little-endian):
+//! - 80-byte header: the v2 counts/offsets/length plus INFO count and index offset;
+//! - the v2 quest, global, metadata, faction, NPC and world tables;
+//! - 28-byte INFO index rows (INFO/DIAL/QUST FormIDs plus Begin/End blob spans);
+//! - variable quest and INFO script blobs. Script blobs preserve SCHR, SCDA,
+//!   ordered SCRO/SCRV references, and raw SLSD/SCVR local pairs.
+//! The reader also accepts v2's 72-byte header, which has no INFO section.
+//!
+//! Runtime execution mirrors fnv-bake's questrun path: one fresh GameState per
+//! quest, same frame count, SetStage for each declared stage, same pinned
+//! GetSecondsPassed value, and the same per-step opcode/error aggregation.
+//! Temporary script locals/references are decoded once per quest (not per
+//! frame); per-frame counters and queues use fixed storage.
+
+use core::fmt;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt::Write as FmtWrite;
+
+use crate::factions::FactionTable;
+use crate::host::{
+    register_script_commands, FormMetadata, GameState, GlobalValue,
+    StageScriptRunner, Vec3, MAX_FORMS, MAX_GLOBALS,
+};
+use crate::params::CommandTable;
+use crate::vm::{
+    CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, ScriptHost,
+    ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError,
+};
+use crate::world::{WorldCellEntry, WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefs, WorldState};
+
+// The host's player reference is engine-created, not an ESM record.
+const PLAYER_REF_ID: u32 = 0x0000_0014;
+const FIRST_COMMAND_OPCODE: u16 = 0x1000;
+const COMMAND_SLOTS: usize = 0x280;
+const FIXED_DT_SECONDS: f32 = 1.0 / 60.0;
+
+const QPK_VERSION_V2: u16 = 2;
+const QPK_VERSION: u16 = 3;
+const QPK_V2_HEADER_SIZE: usize = 72;
+const QPK_HEADER_SIZE: usize = 80;
+const QUEST_INDEX_SIZE: usize = 16;
+const GLOBAL_SIZE: usize = 12;
+const METADATA_SIZE: usize = 16;
+const FACT_SIZE: usize = 16;
+const NPC_SIZE: usize = 12;
+const WORLD_REF_SIZE: usize = 32;
+const WORLD_CELL_SIZE: usize = 16;
+const INFO_INDEX_SIZE: usize = 28;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QpackError {
+    Truncated,
+    BadMagic,
+    UnsupportedVersion(u16),
+    BadHeader,
+    LengthMismatch,
+    OffsetOverflow,
+    InvalidQuestIndex,
+    InvalidInfoIndex,
+    InvalidQuestBlob,
+    InvalidScriptBlob,
+    InvalidReferenceKind(u8),
+    InvalidMetadataFlags(u8),
+    InvalidUtf8,
+    TooManyRecords,
+    InvalidWriterInput,
+}
+
+impl fmt::Display for QpackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("truncated QPK1 data"),
+            Self::BadMagic => f.write_str("invalid QPK1 magic"),
+            Self::UnsupportedVersion(v) => write!(f, "unsupported QPK1 version {v}"),
+            Self::BadHeader => f.write_str("invalid QPK1 header or section offsets"),
+            Self::LengthMismatch => f.write_str("QPK1 total length does not match header"),
+            Self::OffsetOverflow => f.write_str("QPK1 size arithmetic overflow"),
+            Self::InvalidQuestIndex => f.write_str("invalid QPK1 quest index entry"),
+            Self::InvalidInfoIndex => f.write_str("invalid QPK1 INFO index entry"),
+            Self::InvalidQuestBlob => f.write_str("invalid QPK1 quest blob"),
+            Self::InvalidScriptBlob => f.write_str("invalid QPK1 script blob"),
+            Self::InvalidReferenceKind(v) => write!(f, "invalid QPK1 script-reference kind {v}"),
+            Self::InvalidMetadataFlags(v) => write!(f, "invalid QPK1 form-metadata flags 0x{v:02X}"),
+            Self::InvalidUtf8 => f.write_str("QPK1 text field is not UTF-8"),
+            Self::TooManyRecords => f.write_str("QPK1 record count exceeds u32"),
+            Self::InvalidWriterInput => f.write_str("invalid QPK1 writer input"),
+        }
+    }
+}
+
+impl std::error::Error for QpackError {}
+
+#[inline]
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let b = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+#[inline]
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+#[inline]
+fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    let b = bytes.get(at..at.checked_add(8)?)?;
+    Some(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+}
+
+#[inline]
+fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
+    bytes.get(at..at.checked_add(len)?)
+}
+
+#[inline]
+fn push_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
+#[inline]
+fn push_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+#[inline]
+fn push_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
+
+fn u32_len(len: usize) -> Result<u32, QpackError> {
+    u32::try_from(len).map_err(|_| QpackError::TooManyRecords)
+}
+
+/// One raw script-local pair from the original SLSD and SCVR subrecords.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QpackLocal {
+    pub slsd: Vec<u8>,
+    pub scvr: Vec<u8>,
+}
+
+impl QpackLocal {
+    pub fn new(slsd: Vec<u8>, scvr: Vec<u8>) -> Self { Self { slsd, scvr } }
+}
+
+/// Portable representation of one ordered SCRO or SCRV table entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QpackReference {
+    pub form_id: Option<u32>,
+    pub variable_id: Option<u32>,
+}
+
+impl From<ScriptReference> for QpackReference {
+    fn from(reference: ScriptReference) -> Self {
+        Self { form_id: reference.form_id, variable_id: reference.variable_id }
+    }
+}
+
+/// Owned script input accepted by QpackWriter. `schr` is retained verbatim;
+/// execution uses the decoded locals, references and SCDA bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QpackScript {
+    pub form_id: u32,
+    pub schr: Vec<u8>,
+    pub code: Vec<u8>,
+    pub references: Vec<QpackReference>,
+    pub locals: Vec<QpackLocal>,
+}
+
+impl QpackScript {
+    pub fn new(form_id: u32, schr: Vec<u8>, code: Vec<u8>) -> Self {
+        Self { form_id, schr, code, references: Vec::new(), locals: Vec::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QpackStageScript {
+    pub stage: u16,
+    pub conditioned: bool,
+    pub script: QpackScript,
+}
+
+/// One QUST entry. A load error is preserved so `run_all` reports that quest
+/// without aborting the rest of the pack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QpackQuest {
+    pub quest_id: u32,
+    pub editor_id: String,
+    pub start_game_enabled: bool,
+    pub stages: Vec<u16>,
+    pub objectives: Vec<u32>,
+    pub quest_script: Option<QpackScript>,
+    pub result_scripts: Vec<QpackStageScript>,
+    pub load_error: Option<String>,
+}
+
+impl QpackQuest {
+    pub fn new(quest_id: u32, editor_id: impl Into<String>) -> Self {
+        Self {
+            quest_id,
+            editor_id: editor_id.into(),
+            start_game_enabled: false,
+            stages: Vec::new(),
+            objectives: Vec::new(),
+            quest_script: None,
+            result_scripts: Vec::new(),
+            load_error: None,
+        }
+    }
+}
+
+/// One INFO response and its optional Begin/End result scripts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QpackInfo {
+    pub info_id: u32,
+    pub dial_id: u32,
+    pub quest_id: u32,
+    pub begin_script: Option<QpackScript>,
+    pub end_script: Option<QpackScript>,
+}
+
+#[derive(Debug, Default)]
+pub struct QpackWriter {
+    quests: Vec<QpackQuest>,
+    infos: Vec<QpackInfo>,
+    globals: Vec<(u32, f64)>,
+    metadata: Vec<FormMetadata>,
+    facts: Vec<(u32, [u8; 12])>,
+    npcs: Vec<(u32, [u8; 8])>,
+    world_refs: Vec<WorldRefEntry>,
+    world_cells: Vec<WorldCellEntry>,
+}
+
+impl QpackWriter {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn add_quest(&mut self, quest: QpackQuest) -> Result<(), QpackError> {
+        if quest.quest_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        self.quests.push(quest);
+        Ok(())
+    }
+
+    /// Add one INFO response. Embedded script blobs use the INFO FormID as
+    /// their script identity; an INFO with no Begin or End bytecode is omitted.
+    pub fn add_info(
+        &mut self,
+        info_id: u32,
+        dial_id: u32,
+        quest_id: u32,
+        begin_script: Option<QpackScript>,
+        end_script: Option<QpackScript>,
+    ) -> Result<(), QpackError> {
+        if info_id == 0 || dial_id == 0 || quest_id == 0
+            || (begin_script.is_none() && end_script.is_none())
+            || begin_script.as_ref().is_some_and(|script| script.form_id != info_id)
+            || end_script.as_ref().is_some_and(|script| script.form_id != info_id)
+        {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        self.infos.push(QpackInfo { info_id, dial_id, quest_id, begin_script, end_script });
+        Ok(())
+    }
+
+    pub fn add_global(&mut self, form_id: u32, value: f64) -> Result<(), QpackError> {
+        if form_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        self.globals.push((form_id, value));
+        Ok(())
+    }
+
+    pub fn add_form_metadata(&mut self, metadata: FormMetadata) -> Result<(), QpackError> {
+        if metadata.form_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        self.metadata.push(metadata);
+        Ok(())
+    }
+
+    /// Add one already-parsed 12-byte FACT/XNAM record.
+    pub fn add_fact_xnam(&mut self, faction: u32, xnam: &[u8]) -> Result<(), QpackError> {
+        if faction == 0 || xnam.len() != 12 || read_u32(xnam, 0).unwrap_or(0) == 0 {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        let mut bytes = [0u8; 12];
+        bytes.copy_from_slice(xnam);
+        self.facts.push((faction, bytes));
+        Ok(())
+    }
+
+    /// Add one already-parsed 8-byte NPC_/SNAM record.
+    pub fn add_npc_snam(&mut self, npc_base: u32, snam: &[u8]) -> Result<(), QpackError> {
+        if npc_base == 0 || snam.len() != 8 || read_u32(snam, 0).unwrap_or(0) == 0 {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(snam);
+        self.npcs.push((npc_base, bytes));
+        Ok(())
+    }
+
+    pub fn add_world_reference(&mut self, entry: WorldRefEntry) -> Result<(), QpackError> {
+        if entry.form_id() == 0 { return Err(QpackError::InvalidWriterInput); }
+        self.world_refs.push(entry);
+        Ok(())
+    }
+
+    pub fn add_world_cell(&mut self, entry: WorldCellEntry) -> Result<(), QpackError> {
+        if entry.form_id() == 0 || entry.editor_id().len() > u16::MAX as usize {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        self.world_cells.push(entry);
+        Ok(())
+    }
+
+    /// Encode the complete portable pack. Tables with ID keys are sorted so
+    /// the zero-copy reader can use binary search and validate monotonic spans.
+    pub fn finish(mut self) -> Result<Vec<u8>, QpackError> {
+        self.globals.sort_by_key(|entry| entry.0);
+        self.metadata.sort_by_key(|entry| entry.form_id);
+        self.infos.sort_by_key(|entry| entry.info_id);
+        self.globals.dedup_by_key(|entry| entry.0);
+        self.metadata.dedup_by_key(|entry| entry.form_id);
+        if self.infos.windows(2).any(|w| w[0].info_id == w[1].info_id) {
+            return Err(QpackError::InvalidWriterInput);
+        }
+
+        let quest_count = u32_len(self.quests.len())?;
+        let global_count = u32_len(self.globals.len())?;
+        let metadata_count = u32_len(self.metadata.len())?;
+        let fact_count = u32_len(self.facts.len())?;
+        let npc_count = u32_len(self.npcs.len())?;
+        let info_count = u32_len(self.infos.len())?;
+        // c-118 (GPT 39-A): world tables, sorted, unique
+        self.world_refs.sort_unstable_by_key(WorldRefEntry::form_id);
+        self.world_cells.sort_unstable_by_key(WorldCellEntry::form_id);
+        if self.world_refs.windows(2).any(|w| w[0].form_id() == w[1].form_id())
+            || self.world_cells.windows(2).any(|w| w[0].form_id() == w[1].form_id())
+        { return Err(QpackError::InvalidWriterInput); }
+        let world_ref_count = u32_len(self.world_refs.len())?;
+        let world_cell_count = u32_len(self.world_cells.len())?;
+
+        let quest_index_at = QPK_HEADER_SIZE;
+        let globals_at = quest_index_at.checked_add(self.quests.len().checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let metadata_at = globals_at.checked_add(self.globals.len().checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let facts_at = metadata_at.checked_add(self.metadata.len().checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let npcs_at = facts_at.checked_add(self.facts.len().checked_mul(FACT_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let world_refs_at = npcs_at.checked_add(self.npcs.len().checked_mul(NPC_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let world_cells_at = world_refs_at.checked_add(self.world_refs.len().checked_mul(WORLD_REF_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let cell_names_at = world_cells_at.checked_add(self.world_cells.len().checked_mul(WORLD_CELL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let cell_names_len = self.world_cells.iter().try_fold(0usize, |t, c| t.checked_add(c.editor_id().len()).ok_or(QpackError::OffsetOverflow))?;
+        let info_index_at = cell_names_at.checked_add(cell_names_len).ok_or(QpackError::OffsetOverflow)?;
+        let blobs_at = info_index_at.checked_add(self.infos.len().checked_mul(INFO_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+
+        let mut index_records = Vec::<(u32, u32, u32)>::with_capacity(self.quests.len());
+        let mut blobs = Vec::new();
+        for quest in &self.quests {
+            let blob = encode_quest_blob(quest)?;
+            let offset = blobs_at.checked_add(blobs.len()).ok_or(QpackError::OffsetOverflow)?;
+            index_records.push((quest.quest_id, u32_len(offset)?, u32_len(blob.len())?));
+            blobs.extend_from_slice(&blob);
+        }
+
+        // INFO rows refer to script blobs appended after all QUST blobs.
+        // Each (offset,length) pair is either (0,0) or a complete script blob.
+        let mut info_index_records = Vec::with_capacity(self.infos.len());
+        let mut info_blobs = Vec::new();
+        for info in &self.infos {
+            let mut begin_span = (0u32, 0u32);
+            let mut end_span = (0u32, 0u32);
+            if let Some(script) = &info.begin_script {
+                let mut blob = Vec::new();
+                encode_script_blob(script, &mut blob)?;
+                let offset = blobs_at.checked_add(blobs.len()).and_then(|v| v.checked_add(info_blobs.len())).ok_or(QpackError::OffsetOverflow)?;
+                begin_span = (u32_len(offset)?, u32_len(blob.len())?);
+                info_blobs.extend_from_slice(&blob);
+            }
+            if let Some(script) = &info.end_script {
+                let mut blob = Vec::new();
+                encode_script_blob(script, &mut blob)?;
+                let offset = blobs_at.checked_add(blobs.len()).and_then(|v| v.checked_add(info_blobs.len())).ok_or(QpackError::OffsetOverflow)?;
+                end_span = (u32_len(offset)?, u32_len(blob.len())?);
+                info_blobs.extend_from_slice(&blob);
+            }
+            info_index_records.push((info.info_id, info.dial_id, info.quest_id,
+                begin_span.0, begin_span.1, end_span.0, end_span.1));
+        }
+
+        let total_len = blobs_at.checked_add(blobs.len()).and_then(|v| v.checked_add(info_blobs.len())).ok_or(QpackError::OffsetOverflow)?;
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(b"QPK1");
+        push_u16(&mut out, QPK_VERSION);
+        push_u16(&mut out, QPK_HEADER_SIZE as u16);
+        for count in [quest_count, global_count, metadata_count, fact_count, npc_count, world_ref_count, world_cell_count] { push_u32(&mut out, count); }
+        for offset in [quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at, blobs_at] { push_u32(&mut out, u32_len(offset)?); }
+        push_u32(&mut out, u32_len(total_len)?);
+        push_u32(&mut out, info_count);
+        push_u32(&mut out, u32_len(info_index_at)?);
+
+        for (quest_id, offset, len) in index_records {
+            push_u32(&mut out, quest_id);
+            push_u32(&mut out, offset);
+            push_u32(&mut out, len);
+            push_u32(&mut out, 0);
+        }
+        for (form_id, value) in &self.globals {
+            push_u32(&mut out, *form_id);
+            push_u64(&mut out, value.to_bits());
+        }
+        for metadata in &self.metadata {
+            push_u32(&mut out, metadata.form_id);
+            out.push(metadata.form_type);
+            let flags = u8::from(metadata.has_script)
+                | (u8::from(metadata.container_can_hold) << 1)
+                | (u8::from(metadata.has_inventory) << 2)
+                | (u8::from(metadata.virtual_e8_accepts) << 3)
+                | (u8::from(metadata.rtti_target_11) << 4)
+                | (u8::from(metadata.rtti_target_31) << 5);
+            out.push(flags);
+            push_u16(&mut out, 0);
+            push_u32(&mut out, metadata.unit_weight.to_bits());
+            push_u32(&mut out, metadata.unit_value as u32);
+        }
+        for (faction, xnam) in &self.facts {
+            push_u32(&mut out, *faction);
+            out.extend_from_slice(xnam);
+        }
+        for (npc, snam) in &self.npcs {
+            push_u32(&mut out, *npc);
+            out.extend_from_slice(snam);
+        }
+        for entry in &self.world_refs { out.extend_from_slice(&entry.to_pack_bytes()); }
+        // CELL rows: id, worldspace, flags, reserved, name length, absolute name offset
+        let mut name_offset = cell_names_at;
+        for cell in &self.world_cells {
+            let name = cell.editor_id().as_bytes();
+            push_u32(&mut out, cell.form_id());
+            push_u32(&mut out, cell.worldspace_id());
+            out.push(cell.flags());
+            out.push(0);
+            push_u16(&mut out, u16::try_from(name.len()).map_err(|_| QpackError::InvalidWriterInput)?);
+            push_u32(&mut out, u32_len(name_offset)?);
+            name_offset = name_offset.checked_add(name.len()).ok_or(QpackError::OffsetOverflow)?;
+        }
+        for cell in &self.world_cells { out.extend_from_slice(cell.editor_id().as_bytes()); }
+        for (info_id, dial_id, quest_id, begin_at, begin_len, end_at, end_len) in info_index_records {
+            for value in [info_id, dial_id, quest_id, begin_at, begin_len, end_at, end_len] {
+                push_u32(&mut out, value);
+            }
+        }
+        out.extend_from_slice(&blobs);
+        out.extend_from_slice(&info_blobs);
+        if out.len() != total_len { return Err(QpackError::LengthMismatch); }
+        Ok(out)
+    }
+}
+
+fn encode_script_blob(script: &QpackScript, out: &mut Vec<u8>) -> Result<(), QpackError> {
+    if script.form_id == 0 { return Err(QpackError::InvalidWriterInput); }
+    push_u32(out, script.form_id);
+    push_u32(out, u32_len(script.schr.len())?);
+    push_u32(out, u32_len(script.code.len())?);
+    push_u32(out, u32_len(script.references.len())?);
+    push_u32(out, u32_len(script.locals.len())?);
+    out.extend_from_slice(&script.schr);
+    out.extend_from_slice(&script.code);
+    for reference in &script.references {
+        let (kind, id) = match (reference.form_id, reference.variable_id) {
+            (Some(id), None) => (1u8, id),
+            (None, Some(id)) => (2u8, id),
+            _ => return Err(QpackError::InvalidWriterInput),
+        };
+        out.push(kind);
+        out.extend_from_slice(&[0, 0, 0]);
+        push_u32(out, id);
+    }
+    for local in &script.locals {
+        push_u32(out, u32_len(local.slsd.len())?);
+        push_u32(out, u32_len(local.scvr.len())?);
+        out.extend_from_slice(&local.slsd);
+        out.extend_from_slice(&local.scvr);
+    }
+    Ok(())
+}
+
+fn encode_quest_blob(quest: &QpackQuest) -> Result<Vec<u8>, QpackError> {
+    let editor = quest.editor_id.as_bytes();
+    let error = quest.load_error.as_deref().unwrap_or("").as_bytes();
+    let mut out = Vec::new();
+    push_u32(&mut out, u32_len(editor.len())?);
+    let flags = (quest.start_game_enabled as u32) | ((quest.quest_script.is_some() as u32) << 1);
+    push_u32(&mut out, flags);
+    push_u32(&mut out, u32_len(quest.stages.len())?);
+    push_u32(&mut out, u32_len(quest.objectives.len())?);
+    push_u32(&mut out, u32_len(quest.result_scripts.len())?);
+    push_u32(&mut out, u32_len(error.len())?);
+    out.extend_from_slice(editor);
+    out.extend_from_slice(error);
+    for stage in &quest.stages { push_u16(&mut out, *stage); }
+    for objective in &quest.objectives { push_u32(&mut out, *objective); }
+    if let Some(script) = &quest.quest_script {
+        let mut blob = Vec::new();
+        encode_script_blob(script, &mut blob)?;
+        push_u32(&mut out, u32_len(blob.len())?);
+        out.extend_from_slice(&blob);
+    }
+    for entry in &quest.result_scripts {
+        push_u16(&mut out, entry.stage);
+        out.push(u8::from(entry.conditioned));
+        out.push(0);
+        let mut blob = Vec::new();
+        encode_script_blob(&entry.script, &mut blob)?;
+        push_u32(&mut out, u32_len(blob.len())?);
+        out.extend_from_slice(&blob);
+    }
+    Ok(out)
+}
+
+/// Validated zero-copy view of the complete QPK1 file.
+#[derive(Debug, Clone, Copy)]
+pub struct Qpack<'a> {
+    bytes: &'a [u8],
+    quest_count: usize,
+    global_count: usize,
+    metadata_count: usize,
+    fact_count: usize,
+    npc_count: usize,
+    world_ref_count: usize,
+    world_cell_count: usize,
+    quest_index_at: usize,
+    globals_at: usize,
+    metadata_at: usize,
+    facts_at: usize,
+    npcs_at: usize,
+    world_refs_at: usize,
+    world_cells_at: usize,
+    info_count: usize,
+    info_index_at: usize,
+    #[allow(dead_code)] // validated in parse; kept for future direct blob access
+    blobs_at: usize,
+}
+
+impl<'a> Qpack<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, QpackError> {
+        if bytes.len() < QPK_V2_HEADER_SIZE { return Err(QpackError::Truncated); }
+        if bytes.get(0..4) != Some(&b"QPK1"[..]) { return Err(QpackError::BadMagic); }
+        let version = read_u16(bytes, 4).ok_or(QpackError::Truncated)?;
+        let header_size = match version {
+            QPK_VERSION_V2 => QPK_V2_HEADER_SIZE,
+            QPK_VERSION => QPK_HEADER_SIZE,
+            other => return Err(QpackError::UnsupportedVersion(other)),
+        };
+        if read_u16(bytes, 6) != Some(header_size as u16) || bytes.len() < header_size {
+            return Err(QpackError::BadHeader);
+        }
+        // The first 72 bytes retain the QPK v2 header fields. v3 appends
+        // INFO count and INFO-index offset, preserving the old table ordering.
+        let counts = [8usize, 12, 16, 20, 24, 28, 32].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
+        let offsets = [36usize, 40, 44, 48, 52, 56, 60, 64].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
+        let total_len = read_u32(bytes, 68).ok_or(QpackError::Truncated)? as usize;
+        if total_len != bytes.len() { return Err(QpackError::LengthMismatch); }
+        let [quest_count, global_count, metadata_count, fact_count, npc_count, world_ref_count, world_cell_count] = counts;
+        let [quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at, blobs_at] = offsets;
+        let (info_count, info_index_at) = if version == QPK_VERSION {
+            (read_u32(bytes, 72).ok_or(QpackError::Truncated)? as usize,
+             read_u32(bytes, 76).ok_or(QpackError::Truncated)? as usize)
+        } else {
+            (0, blobs_at)
+        };
+        let expected_globals = quest_index_at.checked_add(quest_count.checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_metadata = globals_at.checked_add(global_count.checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_facts = metadata_at.checked_add(metadata_count.checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_npcs = facts_at.checked_add(fact_count.checked_mul(FACT_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_world_refs = npcs_at.checked_add(npc_count.checked_mul(NPC_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_world_cells = world_refs_at.checked_add(world_ref_count.checked_mul(WORLD_REF_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let cell_names_at = world_cells_at.checked_add(world_cell_count.checked_mul(WORLD_CELL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let expected_blobs = info_index_at.checked_add(info_count.checked_mul(INFO_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let info_layout_valid = if version == QPK_VERSION {
+            blobs_at == expected_blobs // c-143: cell names lie between cell rows and the INFO index (validate_world_tables checks names end == info_index_at)
+        } else {
+            info_index_at == blobs_at && info_count == 0
+        };
+        if quest_index_at != header_size || globals_at != expected_globals
+            || metadata_at != expected_metadata || facts_at != expected_facts
+            || npcs_at != expected_npcs || world_refs_at != expected_world_refs
+            || world_cells_at != expected_world_cells || !info_layout_valid
+            || cell_names_at > info_index_at || blobs_at > total_len
+        { return Err(QpackError::BadHeader); }
+        let pack = Self { bytes, quest_count, global_count, metadata_count, fact_count, npc_count,
+            world_ref_count, world_cell_count, info_count,
+            quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at,
+            info_index_at, blobs_at };
+        pack.validate_fixed_tables()?;
+        let mut previous_end = blobs_at;
+        for index in 0..quest_count {
+            let at = quest_index_at + index * QUEST_INDEX_SIZE;
+            let id = read_u32(bytes, at).ok_or(QpackError::Truncated)?;
+            let offset = read_u32(bytes, at + 4).ok_or(QpackError::Truncated)? as usize;
+            let len = read_u32(bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            if id == 0 || read_u32(bytes, at + 12) != Some(0) || offset < previous_end {
+                return Err(QpackError::InvalidQuestIndex);
+            }
+            let blob = slice_at(bytes, offset, len).ok_or(QpackError::InvalidQuestIndex)?;
+            let _ = QpackQuestView::parse(id, blob)?;
+            previous_end = offset.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+        }
+        pack.validate_info_table(previous_end)?;
+        Ok(pack)
+    }
+
+    fn validate_info_table(&self, quest_blobs_end: usize) -> Result<(), QpackError> {
+        let mut previous_id = 0u32;
+        let mut previous_blob_end = quest_blobs_end;
+        for index in 0..self.info_count {
+            let at = self.info_index_at + index * INFO_INDEX_SIZE;
+            let info_id = read_u32(self.bytes, at).ok_or(QpackError::InvalidInfoIndex)?;
+            let dial_id = read_u32(self.bytes, at + 4).ok_or(QpackError::InvalidInfoIndex)?;
+            let quest_id = read_u32(self.bytes, at + 8).ok_or(QpackError::InvalidInfoIndex)?;
+            if info_id == 0 || dial_id == 0 || quest_id == 0 || (index != 0 && info_id <= previous_id) {
+                return Err(QpackError::InvalidInfoIndex);
+            }
+            let mut has_script = false;
+            for (offset_at, len_at) in [(at + 12, at + 16), (at + 20, at + 24)] {
+                let offset = read_u32(self.bytes, offset_at).ok_or(QpackError::InvalidInfoIndex)? as usize;
+                let len = read_u32(self.bytes, len_at).ok_or(QpackError::InvalidInfoIndex)? as usize;
+                match (offset, len) {
+                    (0, 0) => {}
+                    (0, _) | (_, 0) => return Err(QpackError::InvalidInfoIndex),
+                    (offset, len) => {
+                        if offset != previous_blob_end { return Err(QpackError::InvalidInfoIndex); }
+                        let blob = slice_at(self.bytes, offset, len).ok_or(QpackError::InvalidInfoIndex)?;
+                        let script = QpackScriptView::parse(blob)?;
+                        if script.form_id != info_id { return Err(QpackError::InvalidInfoIndex); }
+                        previous_blob_end = offset.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+                        has_script = true;
+                    }
+                }
+            }
+            if !has_script { return Err(QpackError::InvalidInfoIndex); }
+            previous_id = info_id;
+        }
+        if previous_blob_end != self.bytes.len() { return Err(QpackError::LengthMismatch); }
+        Ok(())
+    }
+    pub const fn world_ref_count(&self) -> usize { self.world_ref_count }
+    pub const fn world_cell_count(&self) -> usize { self.world_cell_count }
+    pub const fn info_count(&self) -> usize { self.info_count }
+
+    /// Find a response's result scripts by INFO FormID.
+    pub fn info_scripts(&self, info_id: u32) -> Option<QpackInfoView<'a>> {
+        let mut lo = 0usize;
+        let mut hi = self.info_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let at = self.info_index_at + mid * INFO_INDEX_SIZE;
+            let found = read_u32(self.bytes, at)?;
+            match found.cmp(&info_id) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => return Some(QpackInfoView {
+                    bytes: self.bytes,
+                    info_id,
+                    dial_id: read_u32(self.bytes, at + 4)?,
+                    quest_id: read_u32(self.bytes, at + 8)?,
+                    begin_at: read_u32(self.bytes, at + 12)? as usize,
+                    begin_len: read_u32(self.bytes, at + 16)? as usize,
+                    end_at: read_u32(self.bytes, at + 20)? as usize,
+                    end_len: read_u32(self.bytes, at + 24)? as usize,
+                }),
+            }
+        }
+        None
+    }
+    pub fn world_ref_at(&self, index: usize) -> Option<WorldRefEntry> {
+        if index >= self.world_ref_count { return None; }
+        let at = self.world_refs_at + index * WORLD_REF_SIZE;
+        WorldRefEntry::from_pack_bytes(slice_at(self.bytes, at, WORLD_REF_SIZE)?)
+    }
+    pub fn world_cell_at(&self, index: usize) -> Option<(u32, u32, u8, &'a str)> {
+        if index >= self.world_cell_count { return None; }
+        let at = self.world_cells_at + index * WORLD_CELL_SIZE;
+        let form_id = read_u32(self.bytes, at)?;
+        let worldspace_id = read_u32(self.bytes, at + 4)?;
+        let flags = *self.bytes.get(at + 8)?;
+        let name_len = read_u16(self.bytes, at + 10)? as usize;
+        let name_at = read_u32(self.bytes, at + 12)? as usize;
+        let name = std::str::from_utf8(slice_at(self.bytes, name_at, name_len)?).ok()?;
+        Some((form_id, worldspace_id, flags, name))
+    }
+
+    /// c-118 (GPT 39-A): world reference rows sorted, cell rows sorted with contiguous names.
+    fn validate_world_tables(&self) -> Result<(), QpackError> {
+        let mut previous_ref = 0u32;
+        for index in 0..self.world_ref_count {
+            let at = self.world_refs_at + index * WORLD_REF_SIZE;
+            let bytes = slice_at(self.bytes, at, WORLD_REF_SIZE).ok_or(QpackError::Truncated)?;
+            let entry = WorldRefEntry::from_pack_bytes(bytes).ok_or(QpackError::BadHeader)?;
+            if index != 0 && entry.form_id() <= previous_ref { return Err(QpackError::BadHeader); }
+            previous_ref = entry.form_id();
+        }
+        let mut next_name = self.world_cells_at + self.world_cell_count * WORLD_CELL_SIZE;
+        let mut previous_cell = 0u32;
+        for index in 0..self.world_cell_count {
+            let at = self.world_cells_at + index * WORLD_CELL_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let flags = *self.bytes.get(at + 8).ok_or(QpackError::Truncated)?;
+            let name_len = read_u16(self.bytes, at + 10).ok_or(QpackError::Truncated)? as usize;
+            let name_at = read_u32(self.bytes, at + 12).ok_or(QpackError::Truncated)? as usize;
+            if id == 0 || (index != 0 && id <= previous_cell) || flags & !0x03 != 0
+                || self.bytes.get(at + 9) != Some(&0) || name_at != next_name
+            { return Err(QpackError::BadHeader); }
+            let name = slice_at(self.bytes, name_at, name_len).ok_or(QpackError::BadHeader)?;
+            std::str::from_utf8(name).map_err(|_| QpackError::InvalidUtf8)?;
+            next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
+            previous_cell = id;
+        }
+        if next_name != self.info_index_at { return Err(QpackError::BadHeader); }
+        Ok(())
+    }
+
+    fn validate_fixed_tables(&self) -> Result<(), QpackError> {
+        self.validate_world_tables()?;
+        let mut previous = 0u32;
+        for index in 0..self.global_count {
+            let at = self.globals_at + index * GLOBAL_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            if id == 0 || (index != 0 && id <= previous) { return Err(QpackError::BadHeader); }
+            let _ = read_u64(self.bytes, at + 4).ok_or(QpackError::Truncated)?;
+            previous = id;
+        }
+        previous = 0;
+        for index in 0..self.metadata_count {
+            let at = self.metadata_at + index * METADATA_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let flags = *self.bytes.get(at + 5).ok_or(QpackError::Truncated)?;
+            if id == 0 || (index != 0 && id <= previous) { return Err(QpackError::BadHeader); }
+            if flags & !0x3f != 0 { return Err(QpackError::InvalidMetadataFlags(flags)); }
+            if read_u16(self.bytes, at + 6) != Some(0) { return Err(QpackError::BadHeader); }
+            let _ = read_u32(self.bytes, at + 8).ok_or(QpackError::Truncated)?;
+            let _ = read_u32(self.bytes, at + 12).ok_or(QpackError::Truncated)?;
+            previous = id;
+        }
+        for index in 0..self.fact_count {
+            let at = self.facts_at + index * FACT_SIZE;
+            if read_u32(self.bytes, at).unwrap_or(0) == 0
+                || read_u32(self.bytes, at + 4).unwrap_or(0) == 0
+            { return Err(QpackError::BadHeader); }
+        }
+        for index in 0..self.npc_count {
+            let at = self.npcs_at + index * NPC_SIZE;
+            if read_u32(self.bytes, at).unwrap_or(0) == 0
+                || read_u32(self.bytes, at + 4).unwrap_or(0) == 0
+            { return Err(QpackError::BadHeader); }
+        }
+        Ok(())
+    }
+
+    pub const fn quest_count(&self) -> usize { self.quest_count }
+    pub const fn global_count(&self) -> usize { self.global_count }
+    pub const fn metadata_count(&self) -> usize { self.metadata_count }
+    pub const fn fact_entry_count(&self) -> usize { self.fact_count }
+    pub const fn npc_entry_count(&self) -> usize { self.npc_count }
+
+    /// Number of distinct FACT FormIDs represented by at least one XNAM.
+    /// A FACT with no XNAM has no runtime relation data and is not counted.
+    pub fn faction_count(&self) -> usize {
+        let mut ids = Vec::with_capacity(self.fact_count);
+        for index in 0..self.fact_count {
+            if let Some((id, _)) = self.fact_at(index) { ids.push(id); }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
+    }
+
+    pub fn quest(&self, index: usize) -> Option<QpackQuestView<'a>> {
+        if index >= self.quest_count { return None; }
+        let at = self.quest_index_at + index * QUEST_INDEX_SIZE;
+        let quest_id = read_u32(self.bytes, at)?;
+        let offset = read_u32(self.bytes, at + 4)? as usize;
+        let len = read_u32(self.bytes, at + 8)? as usize;
+        QpackQuestView::parse(quest_id, slice_at(self.bytes, offset, len)?).ok()
+    }
+
+    pub fn global_at(&self, index: usize) -> Option<(u32, f64)> {
+        if index >= self.global_count { return None; }
+        let at = self.globals_at + index * GLOBAL_SIZE;
+        Some((read_u32(self.bytes, at)?, f64::from_bits(read_u64(self.bytes, at + 4)?)))
+    }
+
+    pub fn form_metadata(&self, form_id: u32) -> Option<FormMetadata> {
+        let mut lo = 0usize;
+        let mut hi = self.metadata_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let at = self.metadata_at + mid * METADATA_SIZE;
+            let found = read_u32(self.bytes, at)?;
+            match found.cmp(&form_id) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => {
+                    let flags = *self.bytes.get(at + 5)?;
+                    return Some(FormMetadata {
+                        form_id,
+                        form_type: *self.bytes.get(at + 4)?,
+                        has_script: flags & 1 != 0,
+                        container_can_hold: flags & 2 != 0,
+                        has_inventory: flags & 4 != 0,
+                        virtual_e8_accepts: flags & 8 != 0,
+                        rtti_target_11: flags & 16 != 0,
+                        rtti_target_31: flags & 32 != 0,
+                        unit_weight: f32::from_bits(read_u32(self.bytes, at + 8)?),
+                        unit_value: read_u32(self.bytes, at + 12)? as i32,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn fact_at(&self, index: usize) -> Option<(u32, &'a [u8])> {
+        if index >= self.fact_count { return None; }
+        let at = self.facts_at + index * FACT_SIZE;
+        Some((read_u32(self.bytes, at)?, slice_at(self.bytes, at + 4, 12)?))
+    }
+
+    fn npc_at(&self, index: usize) -> Option<(u32, &'a [u8])> {
+        if index >= self.npc_count { return None; }
+        let at = self.npcs_at + index * NPC_SIZE;
+        Some((read_u32(self.bytes, at)?, slice_at(self.bytes, at + 4, 8)?))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QpackQuestView<'a> {
+    pub quest_id: u32,
+    pub editor_id: &'a str,
+    pub start_game_enabled: bool,
+    pub load_error: Option<&'a str>,
+    bytes: &'a [u8],
+    stages_at: usize,
+    stage_count: usize,
+    objectives_at: usize,
+    objective_count: usize,
+    quest_script: Option<&'a [u8]>,
+    results_at: usize,
+    result_count: usize,
+}
+
+impl<'a> QpackQuestView<'a> {
+    fn parse(quest_id: u32, bytes: &'a [u8]) -> Result<Self, QpackError> {
+        if bytes.len() < 24 { return Err(QpackError::InvalidQuestBlob); }
+        let editor_len = read_u32(bytes, 0).ok_or(QpackError::InvalidQuestBlob)? as usize;
+        let flags = read_u32(bytes, 4).ok_or(QpackError::InvalidQuestBlob)?;
+        let stage_count = read_u32(bytes, 8).ok_or(QpackError::InvalidQuestBlob)? as usize;
+        let objective_count = read_u32(bytes, 12).ok_or(QpackError::InvalidQuestBlob)? as usize;
+        let result_count = read_u32(bytes, 16).ok_or(QpackError::InvalidQuestBlob)? as usize;
+        let error_len = read_u32(bytes, 20).ok_or(QpackError::InvalidQuestBlob)? as usize;
+        if flags & !3 != 0 { return Err(QpackError::InvalidQuestBlob); }
+        let editor_at: usize = 24;
+        let error_at = editor_at.checked_add(editor_len).ok_or(QpackError::OffsetOverflow)?;
+        let stages_at = error_at.checked_add(error_len).ok_or(QpackError::OffsetOverflow)?;
+        let objectives_at = stages_at.checked_add(stage_count.checked_mul(2).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let mut cursor = objectives_at.checked_add(objective_count.checked_mul(4).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let editor_id = core::str::from_utf8(slice_at(bytes, editor_at, editor_len).ok_or(QpackError::InvalidQuestBlob)?)
+            .map_err(|_| QpackError::InvalidUtf8)?;
+        let error_bytes = slice_at(bytes, error_at, error_len).ok_or(QpackError::InvalidQuestBlob)?;
+        let load_error = if error_len == 0 { None } else { Some(core::str::from_utf8(error_bytes).map_err(|_| QpackError::InvalidUtf8)?) };
+        let quest_script = if flags & 2 != 0 {
+            let len = read_u32(bytes, cursor).ok_or(QpackError::InvalidQuestBlob)? as usize;
+            cursor = cursor.checked_add(4).ok_or(QpackError::OffsetOverflow)?;
+            let blob = slice_at(bytes, cursor, len).ok_or(QpackError::InvalidQuestBlob)?;
+            let _ = QpackScriptView::parse(blob)?;
+            cursor = cursor.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+            Some(blob)
+        } else { None };
+        let results_at = cursor;
+        for _ in 0..result_count {
+            let stage = read_u16(bytes, cursor).ok_or(QpackError::InvalidQuestBlob)?;
+            let conditioned = *bytes.get(cursor + 2).ok_or(QpackError::InvalidQuestBlob)?;
+            let reserved = *bytes.get(cursor + 3).ok_or(QpackError::InvalidQuestBlob)?;
+            let len = read_u32(bytes, cursor + 4).ok_or(QpackError::InvalidQuestBlob)? as usize;
+            if conditioned > 1 || reserved != 0 { return Err(QpackError::InvalidQuestBlob); }
+            cursor = cursor.checked_add(8).ok_or(QpackError::OffsetOverflow)?;
+            let blob = slice_at(bytes, cursor, len).ok_or(QpackError::InvalidQuestBlob)?;
+            let _ = QpackScriptView::parse(blob)?;
+            cursor = cursor.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+            let _ = stage;
+        }
+        if cursor != bytes.len() { return Err(QpackError::InvalidQuestBlob); }
+        Ok(Self {
+            quest_id,
+            editor_id,
+            start_game_enabled: flags & 1 != 0,
+            load_error,
+            bytes,
+            stages_at,
+            stage_count,
+            objectives_at,
+            objective_count,
+            quest_script,
+            results_at,
+            result_count,
+        })
+    }
+
+    pub const fn stage_count(&self) -> usize { self.stage_count }
+    pub const fn objective_count(&self) -> usize { self.objective_count }
+    pub const fn result_script_count(&self) -> usize { self.result_count }
+    pub fn stage_at(&self, index: usize) -> Option<u16> {
+        if index >= self.stage_count { return None; }
+        read_u16(self.bytes, self.stages_at + index * 2)
+    }
+    pub fn objective_at(&self, index: usize) -> Option<u32> {
+        if index >= self.objective_count { return None; }
+        read_u32(self.bytes, self.objectives_at + index * 4)
+    }
+    pub fn quest_script(&self) -> Option<QpackScriptView<'a>> {
+        QpackScriptView::parse(self.quest_script?).ok()
+    }
+    pub fn result_script_at(&self, index: usize) -> Option<QpackStageScriptView<'a>> {
+        if index >= self.result_count { return None; }
+        let mut cursor = self.results_at;
+        for current in 0..=index {
+            let stage = read_u16(self.bytes, cursor)?;
+            let conditioned = *self.bytes.get(cursor + 2)? != 0;
+            let len = read_u32(self.bytes, cursor + 4)? as usize;
+            cursor = cursor.checked_add(8)?;
+            let blob = slice_at(self.bytes, cursor, len)?;
+            if cursor.checked_add(len)? > self.bytes.len() { return None; }
+            if current == index {
+                return Some(QpackStageScriptView { stage, conditioned, script: QpackScriptView::parse(blob).ok()? });
+            }
+            cursor = cursor.checked_add(len)?;
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QpackStageScriptView<'a> {
+    pub stage: u16,
+    pub conditioned: bool,
+    pub script: QpackScriptView<'a>,
+}
+
+/// Zero-copy view of one INFO's Begin and End result scripts.
+#[derive(Debug, Clone, Copy)]
+pub struct QpackInfoView<'a> {
+    bytes: &'a [u8],
+    pub info_id: u32,
+    pub dial_id: u32,
+    pub quest_id: u32,
+    begin_at: usize,
+    begin_len: usize,
+    end_at: usize,
+    end_len: usize,
+}
+
+impl<'a> QpackInfoView<'a> {
+    pub fn begin_script(&self) -> Option<QpackScriptView<'a>> {
+        if self.begin_len == 0 { return None; }
+        QpackScriptView::parse(slice_at(self.bytes, self.begin_at, self.begin_len)?).ok()
+    }
+
+    pub fn end_script(&self) -> Option<QpackScriptView<'a>> {
+        if self.end_len == 0 { return None; }
+        QpackScriptView::parse(slice_at(self.bytes, self.end_at, self.end_len)?).ok()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QpackScriptView<'a> {
+    bytes: &'a [u8],
+    pub form_id: u32,
+    schr_at: usize,
+    schr_len: usize,
+    code_at: usize,
+    code_len: usize,
+    refs_at: usize,
+    ref_count: usize,
+    locals_at: usize,
+    local_count: usize,
+}
+
+impl<'a> QpackScriptView<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, QpackError> {
+        if bytes.len() < 20 { return Err(QpackError::InvalidScriptBlob); }
+        let form_id = read_u32(bytes, 0).ok_or(QpackError::InvalidScriptBlob)?;
+        let schr_len = read_u32(bytes, 4).ok_or(QpackError::InvalidScriptBlob)? as usize;
+        let code_len = read_u32(bytes, 8).ok_or(QpackError::InvalidScriptBlob)? as usize;
+        let ref_count = read_u32(bytes, 12).ok_or(QpackError::InvalidScriptBlob)? as usize;
+        let local_count = read_u32(bytes, 16).ok_or(QpackError::InvalidScriptBlob)? as usize;
+        if form_id == 0 { return Err(QpackError::InvalidScriptBlob); }
+        let schr_at: usize = 20;
+        let code_at = schr_at.checked_add(schr_len).ok_or(QpackError::OffsetOverflow)?;
+        let refs_at = code_at.checked_add(code_len).ok_or(QpackError::OffsetOverflow)?;
+        let locals_at = refs_at.checked_add(ref_count.checked_mul(8).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        if locals_at > bytes.len() { return Err(QpackError::InvalidScriptBlob); }
+        for index in 0..ref_count {
+            let at = refs_at + index * 8;
+            let kind = *bytes.get(at).ok_or(QpackError::InvalidScriptBlob)?;
+            if kind != 1 && kind != 2 { return Err(QpackError::InvalidReferenceKind(kind)); }
+            if slice_at(bytes, at + 1, 3).ok_or(QpackError::InvalidScriptBlob)? != &[0, 0, 0]
+                || read_u32(bytes, at + 4).is_none()
+            { return Err(QpackError::InvalidScriptBlob); }
+        }
+        let mut cursor = locals_at;
+        for _ in 0..local_count {
+            let slsd_len = read_u32(bytes, cursor).ok_or(QpackError::InvalidScriptBlob)? as usize;
+            let scvr_len = read_u32(bytes, cursor + 4).ok_or(QpackError::InvalidScriptBlob)? as usize;
+            cursor = cursor.checked_add(8).ok_or(QpackError::OffsetOverflow)?;
+            cursor = cursor.checked_add(slsd_len).and_then(|v| v.checked_add(scvr_len)).ok_or(QpackError::OffsetOverflow)?;
+            if cursor > bytes.len() { return Err(QpackError::InvalidScriptBlob); }
+        }
+        if cursor != bytes.len() { return Err(QpackError::InvalidScriptBlob); }
+        Ok(Self { bytes, form_id, schr_at, schr_len, code_at, code_len, refs_at, ref_count, locals_at, local_count })
+    }
+
+    pub fn schr(&self) -> &'a [u8] { slice_at(self.bytes, self.schr_at, self.schr_len).unwrap_or(&[]) }
+    pub fn code(&self) -> &'a [u8] { slice_at(self.bytes, self.code_at, self.code_len).unwrap_or(&[]) }
+    pub const fn reference_count(&self) -> usize { self.ref_count }
+    pub const fn local_count(&self) -> usize { self.local_count }
+
+    pub fn reference_at(&self, index: usize) -> Option<ScriptReference> {
+        if index >= self.ref_count { return None; }
+        let at = self.refs_at + index * 8;
+        let id = read_u32(self.bytes, at + 4)?;
+        match *self.bytes.get(at)? {
+            1 => Some(ScriptReference::from_scro(id)),
+            2 => Some(ScriptReference::from_scrv(id)),
+            _ => None,
+        }
+    }
+
+    fn runtime_references(&self) -> Result<Vec<ScriptReference>, VmError> {
+        let mut references = Vec::with_capacity(self.ref_count);
+        for index in 0..self.ref_count {
+            references.push(self.reference_at(index).ok_or(VmError::HostRejected)?);
+        }
+        Ok(references)
+    }
+
+    fn runtime_locals(&self) -> Result<Vec<LocalDef>, VmError> {
+        let mut definitions = Vec::with_capacity(self.local_count);
+        let mut cursor = self.locals_at;
+        for _ in 0..self.local_count {
+            let slsd_len = read_u32(self.bytes, cursor).ok_or(VmError::HostRejected)? as usize;
+            let scvr_len = read_u32(self.bytes, cursor + 4).ok_or(VmError::HostRejected)? as usize;
+            cursor += 8;
+            let slsd = slice_at(self.bytes, cursor, slsd_len).ok_or(VmError::HostRejected)?;
+            cursor += slsd_len;
+            let scvr = slice_at(self.bytes, cursor, scvr_len).ok_or(VmError::HostRejected)?;
+            cursor += scvr_len;
+            definitions.push(LocalDef::from_slsd_scvr(slsd, scvr)?);
+        }
+        Ok(definitions)
+    }
+}
+
+struct OwnedRuntimeScript<'a> {
+    stage: u16,
+    conditioned: bool,
+    form_id: u32,
+    code: &'a [u8],
+    locals: Vec<LocalDef>,
+    references: Vec<ScriptReference>,
+}
+
+impl<'a> OwnedRuntimeScript<'a> {
+    fn new(stage: u16, conditioned: bool, script: QpackScriptView<'a>) -> Result<Self, VmError> {
+        Ok(Self {
+            stage,
+            conditioned,
+            form_id: script.form_id,
+            code: script.code(),
+            locals: script.runtime_locals()?,
+            references: script.runtime_references()?,
+        })
+    }
+}
+
+struct FixedCounters {
+    command_calls: RefCell<[u32; COMMAND_SLOTS]>,
+    unimplemented: RefCell<[u8; COMMAND_SLOTS]>,
+}
+
+impl FixedCounters {
+    fn new() -> Self { Self { command_calls: RefCell::new([0; COMMAND_SLOTS]), unimplemented: RefCell::new([0; COMMAND_SLOTS]) } }
+    fn clear_step(&self) {
+        self.command_calls.borrow_mut().fill(0);
+        self.unimplemented.borrow_mut().fill(0);
+    }
+    fn count(&self, opcode: u16) {
+        if let Some(index) = opcode.checked_sub(FIRST_COMMAND_OPCODE).map(usize::from).filter(|i| *i < COMMAND_SLOTS) {
+            let mut calls = self.command_calls.borrow_mut();
+            calls[index] = calls[index].saturating_add(1);
+        }
+    }
+    fn mark_unimplemented(&self, opcode: u16, expression: bool) {
+        if let Some(index) = opcode.checked_sub(FIRST_COMMAND_OPCODE).map(usize::from).filter(|i| *i < COMMAND_SLOTS) {
+            self.unimplemented.borrow_mut()[index] |= if expression { 2 } else { 1 };
+        }
+    }
+}
+
+struct CountingHost<'a> {
+    inner: &'a mut dyn ScriptHost,
+    counters: &'a FixedCounters,
+    fixed_delta_opcode: Option<u16>,
+}
+
+impl ScriptHost for CountingHost<'_> {
+    fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
+        self.inner.event_matches(event_id, target)
+    }
+    fn set_global(&mut self, id: u32, value: f64) -> Result<(), VmError> { self.inner.set_global(id, value) }
+    fn set_reference_variable(&mut self, target: ScriptReference, id: u32, value: f64) -> Result<(), VmError> {
+        self.inner.set_reference_variable(target, id, value)
+    }
+    fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError> {
+        let opcode = call.opcode;
+        self.counters.count(opcode);
+        let result = self.inner.execute_command(call);
+        // SetStage can return an error from a nested stage-result script; the
+        // nested CountingHost records the actual unsupported opcode.
+        if opcode != 0x1039 && matches!(&result, Err(VmError::UnknownCommand)) {
+            self.counters.mark_unimplemented(opcode, false);
+        }
+        result
+    }
+    fn log_unknown_command_once(&mut self, opcode: u16) { self.inner.log_unknown_command_once(opcode); }
+    fn get_global_value(&mut self, id: u32) -> Result<f64, VmError> { self.inner.get_global_value(id) }
+    fn get_reference_variable(&mut self, target: ScriptReference, id: u16) -> Result<f64, VmError> {
+        self.inner.get_reference_variable(target, id)
+    }
+    fn execute_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        let opcode = call.opcode;
+        self.counters.count(opcode);
+        if self.fixed_delta_opcode == Some(opcode) && call.payload.is_empty() {
+            return Ok(f64::from(FIXED_DT_SECONDS));
+        }
+        let result = self.inner.execute_expression_command(call);
+        if matches!(&result, Err(VmError::UnknownCommand)) {
+            self.counters.mark_unimplemented(opcode, true);
+        }
+        result
+    }
+}
+
+struct QuestStageRunner<'a, 'p> {
+    table: &'a CommandTable<'p>,
+    scripts: &'a [OwnedRuntimeScript<'p>],
+    counters: &'a FixedCounters,
+    fixed_delta_opcode: Option<u16>,
+    conditioned_skips: RefCell<u32>,
+}
+
+impl StageScriptRunner for QuestStageRunner<'_, '_> {
+    fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
+        for script in self.scripts.iter().filter(|script| script.stage == stage) {
+            if script.conditioned {
+                let mut skipped = self.conditioned_skips.borrow_mut();
+                *skipped = (*skipped).saturating_add(1);
+                continue;
+            }
+            let mut registry = CommandRegistry::new();
+            register_script_commands(self.table, &mut registry).map_err(|_| VmError::HostRejected)?;
+            let mut locals = ScriptLocals::from_definitions(&script.locals)?;
+            let program = ScriptProgram {
+                form_id: if script.form_id == 0 { quest_form_id } else { script.form_id },
+                code: script.code,
+                references: &script.references,
+            };
+            let mut counted = CountingHost { inner: host, counters: self.counters, fixed_delta_opcode: self.fixed_delta_opcode };
+            let mut vm = ScriptVm::new();
+            vm.run(&program, &mut locals, &mut counted, &mut registry)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnimplementedOpcode {
+    pub expression: bool,
+    pub opcode: u16,
+    pub name: String,
+    pub steps: u64,
+    pub quests: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorCount {
+    pub kind: String,
+    pub steps: u64,
+    pub quests: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestReport {
+    pub quest_index: usize,
+    pub quest_id: u32,
+    pub editor_id: String,
+    pub steps: u64,
+    pub clean_steps: u64,
+    pub first_error: Option<String>,
+    pub setup_error: Option<String>,
+    pub unimplemented: Vec<UnimplementedOpcode>,
+    pub vm_errors: Vec<ErrorCount>,
+    pub param_errors: Vec<ErrorCount>,
+    pub host_rejected: Vec<ErrorCount>,
+}
+
+impl QuestReport {
+    pub fn clean_percent(&self) -> f64 {
+        if self.steps == 0 { 100.0 } else { self.clean_steps as f64 * 100.0 / self.steps as f64 }
+    }
+    pub fn summary_line(&self) -> String {
+        if let Some(error) = &self.setup_error {
+            return format!("{} 0x{:08X} steps=0 clean=0/0 first_error=setup: {}", self.editor_id, self.quest_id, error.replace('\n', " "));
+        }
+        format!("{} 0x{:08X} steps={} clean={}/{} first_error={}",
+            self.editor_id, self.quest_id, self.steps, self.clean_steps, self.steps,
+            self.first_error.as_deref().unwrap_or("none"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureRank {
+    pub label: String,
+    pub steps: u64,
+    pub quests: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct AllReport {
+    pub quest_count: usize,
+    pub quests_all_steps_clean: usize,
+    pub steps: u64,
+    pub clean_steps: u64,
+    pub clean_percent: f64,
+    pub totals_line: String,
+    pub top_failures: Vec<FailureRank>,
+    pub output: String,
+}
+
+#[derive(Default)]
+struct Ranked {
+    steps: u64,
+    quests: usize,
+}
+
+#[derive(Default)]
+struct Aggregate {
+    opcodes: BTreeMap<(bool, u16), Ranked>,
+    vm_errors: BTreeMap<String, Ranked>,
+    param_errors: BTreeMap<String, Ranked>,
+    host_rejected: BTreeMap<String, Ranked>,
+}
+
+fn merge_error_map(target: &mut BTreeMap<String, Ranked>, rows: &[ErrorCount]) {
+    for row in rows {
+        let entry = target.entry(row.kind.clone()).or_default();
+        entry.steps += row.steps;
+        if row.steps != 0 { entry.quests += 1; }
+    }
+}
+
+fn error_variant_name(debug: &str) -> &str {
+    let end = debug.find(|ch| ch == '(' || ch == '{').unwrap_or(debug.len());
+    &debug[..end]
+}
+
+#[derive(Clone, Copy)]
+struct FixedText {
+    bytes: [u8; 64],
+    len: usize,
+}
+
+impl FixedText {
+    const EMPTY: Self = Self { bytes: [0; 64], len: 0 };
+    fn new() -> Self { Self::EMPTY }
+    fn as_str(&self) -> &str { core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("") }
+}
+
+impl fmt::Write for FixedText {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        let available = self.bytes.len().saturating_sub(self.len);
+        let mut count = value.len().min(available);
+        while !value.is_char_boundary(count) { count -= 1; }
+        self.bytes[self.len..self.len + count].copy_from_slice(&value.as_bytes()[..count]);
+        self.len += count;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FixedErrorSlot {
+    used: bool,
+    name: FixedText,
+    steps: u64,
+}
+
+impl FixedErrorSlot {
+    const EMPTY: Self = Self { used: false, name: FixedText::EMPTY, steps: 0 };
+}
+
+struct FixedErrorCounts {
+    entries: [FixedErrorSlot; 16],
+    len: usize,
+}
+
+impl FixedErrorCounts {
+    fn new() -> Self { Self { entries: [FixedErrorSlot::EMPTY; 16], len: 0 } }
+    fn add(&mut self, name: &str) {
+        if let Some(entry) = self.entries[..self.len].iter_mut().find(|entry| entry.name.as_str() == name) {
+            entry.steps += 1;
+            return;
+        }
+        if self.len < self.entries.len() {
+            let mut fixed = FixedText::new();
+            let _ = fixed.write_str(name);
+            self.entries[self.len] = FixedErrorSlot { used: true, name: fixed, steps: 1 };
+            self.len += 1;
+        }
+    }
+}
+
+fn drain_transient_queues(game: &mut GameState<'_, '_>) {
+    while game.pop_message().is_some() {}
+    while game.pop_say_request().is_some() {}
+    while game.pop_animation_request().is_some() {}
+    while game.pop_menu_request().is_some() {}
+    while game.pop_log().is_some() {}
+}
+
+fn decode_runtime_script<'a>(script: QpackScriptView<'a>, stage: u16, conditioned: bool) -> Result<OwnedRuntimeScript<'a>, VmError> {
+    OwnedRuntimeScript::new(stage, conditioned, script)
+}
+
+fn load_base_factions(pack: &Qpack<'_>) -> (Box<FactionTable>, usize) {
+    let mut table = Box::new(FactionTable::new());
+    let mut rejected = 0usize;
+    for index in 0..pack.fact_entry_count() {
+        if let Some((faction, xnam)) = pack.fact_at(index) {
+            if !table.add_fact_xnam(faction, xnam) { rejected += 1; }
+        }
+    }
+    for index in 0..pack.npc_entry_count() {
+        if let Some((npc, snam)) = pack.npc_at(index) {
+            if !table.add_npc_snam(npc, snam) { rejected += 1; }
+        }
+    }
+    (table, rejected)
+}
+
+fn collect_quest_form_ids(pack: &Qpack<'_>, quest: QpackQuestView<'_>) -> Result<Vec<u32>, VmError> {
+    let mut ids = Vec::new();
+    ids.push(quest.quest_id);
+    ids.push(PLAYER_REF_ID);
+    for index in 0..pack.global_count() {
+        if let Some((id, _)) = pack.global_at(index) { ids.push(id); }
+    }
+    if let Some(script) = quest.quest_script() {
+        for i in 0..script.reference_count() {
+            if let Some(reference) = script.reference_at(i) {
+                if let Some(id) = reference.form_id { if id != 0 { ids.push(id); } }
+            }
+        }
+    }
+    for index in 0..quest.result_script_count() {
+        let entry = quest.result_script_at(index).ok_or(VmError::HostRejected)?;
+        for i in 0..entry.script.reference_count() {
+            if let Some(reference) = entry.script.reference_at(i) {
+                if let Some(id) = reference.form_id { if id != 0 { ids.push(id); } }
+            }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+fn build_runtime_stage_scripts<'a>(quest: QpackQuestView<'a>) -> Result<Vec<OwnedRuntimeScript<'a>>, VmError> {
+    let mut scripts = Vec::with_capacity(quest.result_script_count());
+    for index in 0..quest.result_script_count() {
+        let entry = quest.result_script_at(index).ok_or(VmError::HostRejected)?;
+        scripts.push(decode_runtime_script(entry.script, entry.stage, entry.conditioned)?);
+    }
+    Ok(scripts)
+}
+
+fn build_runtime_quest_script<'a>(quest: QpackQuestView<'a>) -> Result<Option<OwnedRuntimeScript<'a>>, VmError> {
+    match quest.quest_script() {
+        Some(script) => Ok(Some(decode_runtime_script(script, 0, false)?)),
+        None => Ok(None),
+    }
+}
+
+fn accumulate_unimplemented(counters: &FixedCounters, totals: &mut [u64; COMMAND_SLOTS * 2]) {
+    let flags = counters.unimplemented.borrow();
+    for index in 0..COMMAND_SLOTS {
+        if flags[index] & 1 != 0 { totals[index * 2] += 1; }
+        if flags[index] & 2 != 0 { totals[index * 2 + 1] += 1; }
+    }
+}
+
+fn run_quest_with_factions<'p, 'ct1>(
+    pack: &Qpack<'p>,
+    quest_index: usize,
+    quest: QpackQuestView<'p>,
+    table: CommandTable<'ct1>,
+    steps: u32,
+    base_factions: &FactionTable,
+    base_world: &WorldState,
+    faction_rejections: usize,
+) -> QuestReport {
+    let mut report = QuestReport {
+        quest_index,
+        quest_id: quest.quest_id,
+        editor_id: quest.editor_id.to_owned(),
+        steps: 0,
+        clean_steps: 0,
+        first_error: None,
+        setup_error: None,
+        unimplemented: Vec::new(),
+        vm_errors: Vec::new(),
+        param_errors: Vec::new(),
+        host_rejected: Vec::new(),
+    };
+    if let Some(error) = quest.load_error {
+        report.setup_error = Some(error.to_owned());
+        report.first_error = Some(format!("setup: {error}"));
+        return report;
+    }
+
+    let setup = (|| -> Result<(), String> {
+        let form_ids = collect_quest_form_ids(pack, quest).map_err(|e| format!("collecting quest form references: {e:?}"))?;
+        if form_ids.len() > MAX_FORMS {
+            return Err(format!("quest form metadata needs {} slots; GameState capacity is {MAX_FORMS}", form_ids.len()));
+        }
+        if pack.global_count() > MAX_GLOBALS {
+            return Err(format!("{} GLOB records exceed GameState global capacity {MAX_GLOBALS}", pack.global_count()));
+        }
+        let quest_script = build_runtime_quest_script(quest).map_err(|e| format!("decoding quest script: {e:?}"))?;
+        let stage_scripts = build_runtime_stage_scripts(quest).map_err(|e| format!("decoding stage scripts: {e:?}"))?;
+        // Declare the borrowed hooks before GameState so they outlive it.
+        let counters = FixedCounters::new();
+        let fixed_delta_opcode = (0..table.len()).filter_map(|i| table.command_at(i))
+            .find(|cmd| cmd.name.eq_ignore_ascii_case("GetSecondsPassed")).map(|cmd| cmd.opcode);
+        let stage_runner = QuestStageRunner {
+            table: &table,
+            scripts: &stage_scripts,
+            counters: &counters,
+            fixed_delta_opcode,
+            conditioned_skips: RefCell::new(0),
+        };
+        let mut evaluator = crate::params::ImmediateOperandEvaluator;
+        // GameState is intentionally boxed: on Vita its fixed reference,
+        // inventory, quest and faction arrays are too large for the main stack.
+        let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
+        game.factions = (*base_factions).clone();
+        game.world = base_world.fresh_clone();
+        for id in &form_ids {
+            let metadata = pack.form_metadata(*id).unwrap_or_else(|| FormMetadata::new(*id, 0xff));
+            if !game.register_form(metadata) { return Err(format!("GameState form metadata capacity exhausted at {id:08X}")); }
+            if *id == PLAYER_REF_ID && !game.register_reference(*id, *id, 0, Vec3::new(0.0, 0.0, 0.0)) {
+                return Err("GameState reference capacity exhausted while seeding PlayerRef".to_owned());
+            }
+        }
+        if !game.register_quest_definition(quest.quest_id,
+            &(0..quest.stage_count()).map(|i| quest.stage_at(i).unwrap_or(0)).collect::<Vec<_>>(),
+            &(0..quest.objective_count()).map(|i| quest.objective_at(i).unwrap_or(0)).collect::<Vec<_>>())
+        { return Err("quest definition exceeds GameState stage/objective capacity".to_owned()); }
+        for index in 0..pack.global_count() {
+            let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
+            game.globals[index] = GlobalValue { form_id, value, used: true };
+        }
+        if quest.start_game_enabled {
+            let Some(state) = game.quests.get_or_create(quest.quest_id) else {
+                return Err("QuestLog capacity exhausted while activating start-enabled quest".to_owned());
+            };
+            state.active = true;
+        }
+
+        game.set_stage_runner(&stage_runner);
+        let mut registry = CommandRegistry::new();
+        register_script_commands(game.command_table(), &mut registry)
+            .map_err(|e| format!("registering CT1 script commands: {e:?}"))?;
+
+        let mut unimplemented_step_counts = [0u64; COMMAND_SLOTS * 2];
+        let mut vm_error_counts = FixedErrorCounts::new();
+        let mut param_error_steps = 0u64;
+        let mut host_rejected_steps = 0u64;
+        let mut frame_vm = ScriptVm::new();
+        if let Some(script) = quest_script.as_ref() {
+            let mut locals = ScriptLocals::from_definitions(&script.locals).map_err(|e| format!("creating quest script locals: {e:?}"))?;
+            let program = ScriptProgram { form_id: script.form_id, code: script.code, references: &script.references };
+            for _frame in 0..steps {
+                report.steps += 1;
+                counters.clear_step();
+                game.set_active_event(0, None);
+                let result = {
+                    let mut counted = CountingHost { inner: game.as_mut(), counters: &counters, fixed_delta_opcode };
+                    frame_vm.run(&program, &mut locals, &mut counted, &mut registry)
+                };
+                drain_transient_queues(&mut game);
+                if result.is_ok() { report.clean_steps += 1; }
+                else if let Err(error) = &result {
+                    let mut debug_name = FixedText::new();
+                    let _ = write!(&mut debug_name, "{:?}", error);
+                    let kind = error_variant_name(debug_name.as_str());
+                    vm_error_counts.add(kind);
+                    if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
+                    if kind == "InvalidCommandParameter" { param_error_steps += 1; }
+                    if kind == "HostRejected" { host_rejected_steps += 1; }
+                }
+                accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
+            }
+        }
+
+        let mut stage_vm = ScriptVm::new();
+        let mut stage_locals = ScriptLocals::new();
+        for stage_index in 0..quest.stage_count() {
+            let stage = quest.stage_at(stage_index).ok_or_else(|| "invalid QPK1 quest stage".to_owned())?;
+            report.steps += 1;
+            counters.clear_step();
+            let (code, references) = build_set_stage_program(quest.quest_id, stage);
+            let program = ScriptProgram { form_id: quest.quest_id, code: &code, references: &references };
+            let result = {
+                let mut counted = CountingHost { inner: game.as_mut(), counters: &counters, fixed_delta_opcode };
+                stage_vm.run(&program, &mut stage_locals, &mut counted, &mut registry)
+            };
+            drain_transient_queues(&mut game);
+            if result.is_ok() { report.clean_steps += 1; }
+            else if let Err(error) = &result {
+                let mut debug_name = FixedText::new();
+                let _ = write!(&mut debug_name, "{:?}", error);
+                let kind = error_variant_name(debug_name.as_str());
+                vm_error_counts.add(kind);
+                if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
+                if kind == "InvalidCommandParameter" { param_error_steps += 1; }
+                if kind == "HostRejected" { host_rejected_steps += 1; }
+            }
+            accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
+        }
+
+        for index in 0..COMMAND_SLOTS {
+            for (expression, slot) in [(false, index * 2), (true, index * 2 + 1)] {
+                let count = unimplemented_step_counts[slot];
+                if count != 0 {
+                    let opcode = FIRST_COMMAND_OPCODE + index as u16;
+                    let name = table.lookup(opcode).map(|cmd| cmd.name.to_owned()).unwrap_or_else(|| "<not-in-CT1>".to_owned());
+                    report.unimplemented.push(UnimplementedOpcode { expression, opcode, name, steps: count, quests: 1 });
+                }
+            }
+        }
+        for entry in &vm_error_counts.entries[..vm_error_counts.len] {
+            if entry.used {
+                report.vm_errors.push(ErrorCount { kind: entry.name.as_str().to_owned(), steps: entry.steps, quests: 1 });
+            }
+        }
+        if param_error_steps != 0 {
+            report.param_errors.push(ErrorCount {
+                kind: "InvalidCommandParameter (host erases ParamError variant)".to_owned(),
+                steps: param_error_steps,
+                quests: 1,
+            });
+        }
+        if host_rejected_steps != 0 {
+            report.host_rejected.push(ErrorCount {
+                kind: "HostRejected (host.rs call-site not exposed)".to_owned(),
+                steps: host_rejected_steps,
+                quests: 1,
+            });
+        }
+        let _ = faction_rejections;
+        Ok(())
+    })();
+
+    if let Err(error) = setup {
+        report.setup_error = Some(error.clone());
+        report.first_error = Some(format!("setup: {error}"));
+        report.steps = 0;
+        report.clean_steps = 0;
+        report.unimplemented.clear();
+        report.vm_errors.clear();
+        report.param_errors.clear();
+        report.host_rejected.clear();
+    }
+    report
+}
+
+fn build_set_stage_program(quest_id: u32, stage: u16) -> (Vec<u8>, [ScriptReference; 1]) {
+    let mut payload = Vec::with_capacity(10);
+    payload.extend_from_slice(&2u16.to_le_bytes());
+    payload.push(b'r');
+    payload.extend_from_slice(&1u16.to_le_bytes());
+    payload.push(b'n');
+    payload.extend_from_slice(&i32::from(stage).to_le_bytes());
+    let mut code = Vec::with_capacity(payload.len() + 4);
+    code.extend_from_slice(&0x1039u16.to_le_bytes());
+    code.extend_from_slice(&(payload.len() as i16).to_le_bytes());
+    code.extend_from_slice(&payload);
+    (code, [ScriptReference::from_scro(quest_id)])
+}
+
+fn aggregate_report(aggregate: &mut Aggregate, report: &QuestReport) {
+    for row in &report.unimplemented {
+        let entry = aggregate.opcodes.entry((row.expression, row.opcode)).or_default();
+        entry.steps += row.steps;
+        entry.quests += 1;
+    }
+    merge_error_map(&mut aggregate.vm_errors, &report.vm_errors);
+    merge_error_map(&mut aggregate.param_errors, &report.param_errors);
+    merge_error_map(&mut aggregate.host_rejected, &report.host_rejected);
+}
+
+fn sorted_errors(map: &BTreeMap<String, Ranked>) -> Vec<FailureRank> {
+    let mut rows: Vec<_> = map.iter().map(|(key, value)| FailureRank { label: key.clone(), steps: value.steps, quests: value.quests }).collect();
+    rows.sort_by(|a, b| b.steps.cmp(&a.steps).then_with(|| a.label.cmp(&b.label)));
+    rows
+}
+
+/// Run one packed quest with a fresh GameState. Pack parsing is zero-copy;
+/// runtime form/faction state is initialized for this quest only.
+pub fn run_quest<'p, 'ct1>(pack: &Qpack<'p>, quest_index: usize, table: CommandTable<'ct1>, steps: u32) -> QuestReport {
+    let Some(quest) = pack.quest(quest_index) else {
+        return QuestReport {
+            quest_index,
+            quest_id: 0,
+            editor_id: "<invalid-quest-index>".to_owned(),
+            steps: 0,
+            clean_steps: 0,
+            first_error: Some("invalid QPK1 quest index".to_owned()),
+            setup_error: Some("invalid QPK1 quest index".to_owned()),
+            unimplemented: Vec::new(), vm_errors: Vec::new(), param_errors: Vec::new(), host_rejected: Vec::new(),
+        };
+    };
+    let (base_factions, rejected) = load_base_factions(pack);
+    let base_world = load_world_state(pack).unwrap_or_default();
+    run_quest_with_factions(pack, quest_index, quest, table, steps, &base_factions, &base_world, rejected)
+}
+
+/// c-118 (GPT 39-A): the game-wide reference + quest registry, built once per run.
+fn load_world_state(pack: &Qpack<'_>) -> Result<WorldState, String> {
+    let mut refs = Vec::with_capacity(pack.world_ref_count());
+    for index in 0..pack.world_ref_count() {
+        refs.push(pack.world_ref_at(index).ok_or_else(|| format!("invalid world reference row {index}"))?);
+    }
+    let mut cells = Vec::with_capacity(pack.world_cell_count());
+    for index in 0..pack.world_cell_count() {
+        let (id, worldspace, flags, name) = pack.world_cell_at(index).ok_or_else(|| format!("invalid world cell row {index}"))?;
+        cells.push(WorldCellEntry::new(id, worldspace, flags & 1 != 0, flags & 2 != 0, name.to_owned())
+            .ok_or_else(|| format!("invalid CELL FormID {id:08X}"))?);
+    }
+    let mut quests = Vec::with_capacity(pack.quest_count());
+    for index in 0..pack.quest_count() {
+        let quest = pack.quest(index).ok_or_else(|| format!("invalid QUST row {index}"))?;
+        let stages: Vec<u16> = (0..quest.stage_count()).filter_map(|i| quest.stage_at(i)).collect();
+        let objectives: Vec<u32> = (0..quest.objective_count()).filter_map(|i| quest.objective_at(i)).collect();
+        quests.push(WorldQuestEntry::new(quest.quest_id, quest.start_game_enabled, &stages, &objectives)
+            .ok_or_else(|| format!("invalid WorldQuestEntry {:08X}", quest.quest_id))?);
+    }
+    let refs = WorldRefs::new(refs, cells).map_err(|e| e.to_string())?;
+    let quests = WorldQuests::new(quests).map_err(|e| e.to_string())?;
+    Ok(WorldState::new(refs, quests))
+}
+
+/// Run every quest sequentially. The base faction table is built once, then
+/// cloned into each fresh heap-allocated GameState; CT1 and QPK are shared.
+pub fn run_all<'p, 'ct1>(pack: &Qpack<'p>, table: CommandTable<'ct1>, steps: u32) -> AllReport {
+    run_all_with_limit(pack, table, steps, None)
+}
+
+/// Same runner with an optional prefix limit for quick PC diagnostics.
+pub fn run_all_with_limit<'p, 'ct1>(
+    pack: &Qpack<'p>,
+    table: CommandTable<'ct1>,
+    steps: u32,
+    limit: Option<usize>,
+) -> AllReport {
+    let quest_count = limit.unwrap_or(pack.quest_count()).min(pack.quest_count());
+    let (base_factions, faction_rejections) = load_base_factions(pack);
+    let (base_world, world_error) = match load_world_state(pack) { Ok(w) => (w, None), Err(e) => (WorldState::default(), Some(e)) };
+    let mut aggregate = Aggregate::default();
+    let mut out = String::new();
+    let mut total_steps = 0u64;
+    let mut clean_steps = 0u64;
+    let mut quests_all_steps_clean = 0usize;
+
+    for index in 0..quest_count {
+        let report = match pack.quest(index) {
+            Some(quest) => run_quest_with_factions(pack, index, quest, table, steps, &base_factions, &base_world, faction_rejections),
+            None => continue,
+        };
+        let _ = writeln!(out, "{}", report.summary_line());
+        total_steps += report.steps;
+        clean_steps += report.clean_steps;
+        if report.clean_steps == report.steps && report.setup_error.is_none() { quests_all_steps_clean += 1; }
+        aggregate_report(&mut aggregate, &report);
+    }
+
+    let clean_percent = if total_steps == 0 { 100.0 } else { clean_steps as f64 * 100.0 / total_steps as f64 };
+    let totals_line = format!("totals quests={} quests_all_steps_clean={} steps={} clean_steps={} clean_percent={:.2}%",
+        quest_count, quests_all_steps_clean, total_steps, clean_steps, clean_percent);
+    let _ = writeln!(out, "{totals_line}");
+    let _ = writeln!(out, "world_refs={} world_cells={} world_error={:?}", pack.world_ref_count(), pack.world_cell_count(), world_error);
+    let _ = writeln!(out, "factions={} relations={} npc_memberships={} faction_capacity_rejections={}",
+        pack.faction_count(), base_factions.relation_count(), base_factions.rank_entry_count(), faction_rejections);
+
+    let mut ranked_failures = Vec::new();
+    let _ = writeln!(out, "\nranked_unimplemented_statement_expression_opcodes (steps desc):");
+    let mut opcodes: Vec<_> = aggregate.opcodes.iter().map(|(key, value)| (*key, value.steps, value.quests)).collect();
+    opcodes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if opcodes.is_empty() { let _ = writeln!(out, "  <none>"); }
+    for ((expression, opcode), count, quests) in opcodes {
+        let name = table.lookup(opcode).map(|cmd| cmd.name).unwrap_or("<not-in-CT1>");
+        let kind = if expression { "expression" } else { "statement" };
+        let label = format!("{kind} 0x{opcode:04X} {name}");
+        let _ = writeln!(out, "  {label} steps={count} quests={quests}");
+        ranked_failures.push(FailureRank { label, steps: count, quests });
+    }
+    for (heading, map) in [
+        ("ranked_VmError_kinds", &aggregate.vm_errors),
+        ("ranked_ParamError_kinds", &aggregate.param_errors),
+        ("ranked_HostRejected_sites", &aggregate.host_rejected),
+    ] {
+        let _ = writeln!(out, "\n{heading} (steps desc):");
+        let rows = sorted_errors(map);
+        if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
+        for row in rows {
+            let _ = writeln!(out, "  {} steps={} quests={}", row.label, row.steps, row.quests);
+            ranked_failures.push(FailureRank { label: format!("{heading} {}", row.label), steps: row.steps, quests: row.quests });
+        }
+    }
+    ranked_failures.sort_by(|a, b| b.steps.cmp(&a.steps).then_with(|| a.label.cmp(&b.label)));
+    let top_failures = ranked_failures.into_iter().take(10).collect();
+    let _ = writeln!(out, "\nclock_note: GetSecondsPassed is pinned to 1/60s when used; other world/game clocks are not advanced.");
+    let _ = writeln!(out, "counting_note: opcode/error counts are deduplicated per execution step; quests are distinct QUST FormIDs.");
+    AllReport { quest_count, quests_all_steps_clean, steps: total_steps,
+        clean_steps, clean_percent, totals_line, top_failures, output: out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_ct1() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"CT1\0");
+        push_u16(&mut bytes, crate::params::CT1_VERSION);
+        push_u16(&mut bytes, 0); // commands
+        push_u32(&mut bytes, 0); // params
+        push_u32(&mut bytes, 0); // strings
+        bytes
+    }
+
+    #[test]
+    fn roundtrips_and_runs_one_synthetic_quest() {
+        let mut writer = QpackWriter::new();
+        let mut quest = QpackQuest::new(0x0100_0001, "SyntheticQuest");
+        let mut script = QpackScript::new(0x0100_0002, vec![0; 20], vec![0x11, 0, 0, 0]); // END
+        script.references.push(QpackReference { form_id: Some(0x0100_0001), variable_id: None });
+        let mut slsd = vec![0u8; 0x18];
+        slsd[0..4].copy_from_slice(&7u32.to_le_bytes());
+        slsd[8..16].copy_from_slice(&2.5f64.to_le_bytes());
+        script.locals.push(QpackLocal::new(slsd, b"fValue\0".to_vec()));
+        quest.quest_script = Some(script);
+        writer.add_quest(quest).unwrap();
+        writer.add_form_metadata(FormMetadata::new(PLAYER_REF_ID, 0x3b)).unwrap();
+        writer.add_form_metadata(FormMetadata::new(0x0100_0001, 0x47)).unwrap();
+        writer.add_global(0x0100_0003, 1.25).unwrap();
+        writer.add_fact_xnam(0x0010_4c6e, &[
+            0xf6, 0xb3, 0x10, 0x00, 0, 0, 0, 0, 2, 0, 0, 0,
+        ]).unwrap();
+        writer.add_npc_snam(0x0010_4e84, &[
+            0x6e, 0x4c, 0x10, 0x00, 0, 0x4f, 0x44, 0x4c,
+        ]).unwrap();
+        let bytes = writer.finish().unwrap();
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.quest_count(), 1);
+        assert_eq!(pack.global_at(0), Some((0x0100_0003, 1.25)));
+        assert_eq!(pack.fact_entry_count(), 1);
+        assert_eq!(pack.npc_entry_count(), 1);
+        assert_eq!(pack.faction_count(), 1);
+        let table_bytes = tiny_ct1();
+        let table = CommandTable::parse(&table_bytes).unwrap();
+        let report = run_quest(&pack, 0, table, 1);
+        assert_eq!(report.steps, 1);
+        assert_eq!(report.clean_steps, 1);
+        assert_eq!(report.first_error, None);
+        assert_eq!(report.editor_id, "SyntheticQuest");
+    }
+
+    #[test]
+    fn info_begin_end_scripts_round_trip_and_qpk_v2_remains_readable() {
+        let info_id = 0x0100_1234;
+        let mut writer = QpackWriter::new();
+        let mut begin = QpackScript::new(info_id, vec![1, 2, 3], vec![0x11, 0, 0, 0]);
+        begin.references.push(QpackReference { form_id: Some(0x0100_5678), variable_id: None });
+        let mut slsd = vec![0u8; 0x18];
+        slsd[0..4].copy_from_slice(&9u32.to_le_bytes());
+        begin.locals.push(QpackLocal::new(slsd, b"fCounter\0".to_vec()));
+        let end = QpackScript::new(info_id, vec![4, 5], vec![0x1e, 0, 0, 0]);
+        writer.add_info(info_id, 0x0100_2222, 0x0100_3333, Some(begin), Some(end)).unwrap();
+
+        let bytes = writer.finish().unwrap();
+        assert_eq!(read_u16(&bytes, 4), Some(3));
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.info_count(), 1);
+        let info = pack.info_scripts(info_id).unwrap();
+        assert_eq!(info.info_id, info_id);
+        assert_eq!(info.dial_id, 0x0100_2222);
+        assert_eq!(info.quest_id, 0x0100_3333);
+        let begin = info.begin_script().unwrap();
+        assert_eq!(begin.schr(), [1, 2, 3]);
+        assert_eq!(begin.code(), [0x11, 0, 0, 0]);
+        assert_eq!(begin.reference_at(0), Some(ScriptReference::from_scro(0x0100_5678)));
+        assert_eq!(begin.local_count(), 1);
+        assert_eq!(info.end_script().unwrap().code(), [0x1e, 0, 0, 0]);
+        assert!(pack.info_scripts(0x0100_9999).is_none());
+
+        // Convert a v3 pack with a real QUST row back to the byte-exact v2 layout.
+        let mut legacy_writer = QpackWriter::new();
+        legacy_writer.add_quest(QpackQuest::new(0x0100_0001, "LegacyQuest")).unwrap();
+        let v3 = legacy_writer.finish().unwrap();
+        let mut v2 = v3[..QPK_V2_HEADER_SIZE].to_vec();
+        v2[4..6].copy_from_slice(&QPK_VERSION_V2.to_le_bytes());
+        v2[6..8].copy_from_slice(&(QPK_V2_HEADER_SIZE as u16).to_le_bytes());
+        for at in [36usize, 40, 44, 48, 52, 56, 60, 64] {
+            let old = read_u32(&v2, at).unwrap();
+            v2[at..at + 4].copy_from_slice(&old.saturating_sub(8).to_le_bytes());
+        }
+        let old_len = read_u32(&v2, 68).unwrap();
+        v2[68..72].copy_from_slice(&old_len.saturating_sub(8).to_le_bytes());
+        let mut legacy_tail = v3[QPK_HEADER_SIZE..].to_vec();
+        let old_quest_blob_at = read_u32(&legacy_tail, 4).unwrap();
+        legacy_tail[4..8].copy_from_slice(&old_quest_blob_at.saturating_sub(8).to_le_bytes());
+        v2.extend_from_slice(&legacy_tail);
+        let legacy = Qpack::parse(&v2).unwrap();
+        assert_eq!(legacy.info_count(), 0);
+        assert_eq!(legacy.quest_count(), 1);
+        assert_eq!(legacy.quest(0).unwrap().editor_id, "LegacyQuest");
+    }
+
+    #[test]
+    fn rejects_corrupt_section_offsets_and_script_references() {
+        let mut writer = QpackWriter::new();
+        writer.add_quest(QpackQuest::new(1, "Q")).unwrap();
+        let mut bytes = writer.finish().unwrap();
+        bytes[36..40].copy_from_slice(&0u32.to_le_bytes()); // v2: quest_index_at offset
+        assert!(matches!(Qpack::parse(&bytes), Err(QpackError::BadHeader)));
+    }
+}

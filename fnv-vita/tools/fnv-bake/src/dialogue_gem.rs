@@ -1,0 +1,406 @@
+use std::collections::HashMap;
+
+use esm::plugin::Plugin;
+use esm::record::Record;
+use esm::types::{sig, FormId, FourCC};
+
+pub const DLG_MAGIC: &[u8; 4] = b"DLG1";
+pub const DLG_VERSION: u32 = 2; // c-085: + INFO prompt (RNAM) off/len
+pub const CTDA_LEN: usize = 28;
+
+const SIG_DIAL: FourCC = FourCC::new(b"DIAL");
+const SIG_INFO: FourCC = FourCC::new(b"INFO");
+const SIG_QSTI: FourCC = FourCC::new(b"QSTI");
+const SIG_TRDT: FourCC = FourCC::new(b"TRDT");
+const SIG_NAM1: FourCC = FourCC::new(b"NAM1");
+const SIG_NAM2: FourCC = FourCC::new(b"NAM2");
+const SIG_NAM3: FourCC = FourCC::new(b"NAM3");
+const SIG_TCLT: FourCC = FourCC::new(b"TCLT");
+const SIG_CTDA: FourCC = FourCC::new(b"CTDA");
+const SIG_SCHR: FourCC = FourCC::new(b"SCHR");
+const SIG_SCDA: FourCC = FourCC::new(b"SCDA");
+const SIG_SCRO: FourCC = FourCC::new(b"SCRO");
+
+#[derive(Debug, Clone)]
+pub struct ResponseData {
+    pub emotion: u32,
+    pub emotion_value: i32,
+    pub text: String,
+    pub nam2_len: u32,
+    pub nam3_len: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScriptSummary {
+    pub has_schr: bool,
+    pub scda_len: u32,
+    pub scro_count: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct InfoData {
+    pub form_id: u32,
+    pub topic_form_id: u32,
+    pub quest_form_id: u32,
+    pub flags: u32,
+    pub responses: Vec<ResponseData>,
+    pub choices: Vec<u32>,
+    pub add_topics: Vec<u32>,
+    pub conditions: Vec<[u8; CTDA_LEN]>,
+    pub script: ScriptSummary,
+    /// c-085: INFO RNAM "prompt" — the line the player clicks (overrides the topic name in the menu)
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TopicData {
+    pub form_id: u32,
+    pub editor_id: String,
+    pub full_name: String,
+    pub dial_type: u8,
+    pub infos: Vec<InfoData>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DialogueBake {
+    pub npc_form_id: u32,
+    pub npc_editor_id: String,
+    pub topics: Vec<TopicData>,
+}
+
+fn read_u32_le(b: &[u8], off: usize) -> u32 {
+    if off + 4 > b.len() {
+        return 0;
+    }
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn read_i32_le(b: &[u8], off: usize) -> i32 {
+    if off + 4 > b.len() {
+        return 0;
+    }
+    i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
+    let flags = rec
+        .get(sig::DATA)
+        .and_then(|s| {
+            if s.data.len() >= 4 {
+                Some(read_u32_le(&s.data, 0))
+            } else if !s.data.is_empty() {
+                Some(s.data[0] as u32)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    let quest_form_id = rec
+        .get(SIG_QSTI)
+        .filter(|s| s.data.len() >= 4)
+        .map(|s| read_u32_le(&s.data, 0))
+        .unwrap_or(0);
+
+    let mut responses = Vec::new();
+    let mut pending_trdt: Option<(u32, i32)> = None;
+    let mut pending_nam2_len: u32 = 0;
+    let mut pending_nam3_len: u32 = 0;
+
+    for sub in &rec.subrecords {
+        if sub.kind == SIG_TRDT {
+            if let Some((emo, val)) = pending_trdt.take() {
+                responses.push(ResponseData {
+                    emotion: emo,
+                    emotion_value: val,
+                    text: String::new(),
+                    nam2_len: pending_nam2_len,
+                    nam3_len: pending_nam3_len,
+                });
+                pending_nam2_len = 0;
+                pending_nam3_len = 0;
+            }
+            let emo = read_u32_le(&sub.data, 0);
+            let val = read_i32_le(&sub.data, 4);
+            pending_trdt = Some((emo, val));
+        } else if sub.kind == SIG_NAM2 {
+            pending_nam2_len = sub.data.len() as u32;
+        } else if sub.kind == SIG_NAM3 {
+            pending_nam3_len = sub.data.len() as u32;
+        } else if sub.kind == SIG_NAM1 {
+            let text = esm::text::decode_cp1252(
+                sub.data
+                    .split(|&c| c == 0)
+                    .next()
+                    .unwrap_or(&sub.data),
+            );
+            let (emo, val) = pending_trdt.take().unwrap_or((0, 0));
+            responses.push(ResponseData {
+                emotion: emo,
+                emotion_value: val,
+                text,
+                nam2_len: pending_nam2_len,
+                nam3_len: pending_nam3_len,
+            });
+            pending_nam2_len = 0;
+            pending_nam3_len = 0;
+        }
+    }
+    if let Some((emo, val)) = pending_trdt.take() {
+        responses.push(ResponseData {
+            emotion: emo,
+            emotion_value: val,
+            text: String::new(),
+            nam2_len: pending_nam2_len,
+            nam3_len: pending_nam3_len,
+        });
+    }
+
+    let choices = rec
+        .get_all(SIG_TCLT)
+        .filter(|s| s.data.len() >= 4)
+        .map(|s| read_u32_le(&s.data, 0))
+        .collect();
+
+    let add_topics = rec
+        .get_all(sig::NAME)
+        .filter(|s| s.data.len() >= 4)
+        .map(|s| read_u32_le(&s.data, 0))
+        .collect();
+
+    let mut conditions = Vec::new();
+    for sub in rec.get_all(SIG_CTDA) {
+        if sub.data.len() >= CTDA_LEN {
+            let mut arr = [0u8; CTDA_LEN];
+            arr.copy_from_slice(&sub.data[..CTDA_LEN]);
+            conditions.push(arr);
+        }
+    }
+
+    let has_schr = rec.get(SIG_SCHR).is_some();
+    let scda_len = rec
+        .get(SIG_SCDA)
+        .map(|s| s.data.len() as u32)
+        .unwrap_or(0);
+    let scro_count = rec.get_all(SIG_SCRO).count() as u32;
+
+    InfoData {
+        prompt: rec.get(FourCC::new(b"RNAM")).map(|s| s.zstring()).unwrap_or_default(),
+        form_id: rec.header.form_id.0,
+        topic_form_id: topic_fid,
+        quest_form_id,
+        flags,
+        responses,
+        choices,
+        add_topics,
+        conditions,
+        script: ScriptSummary {
+            has_schr,
+            scda_len,
+            scro_count,
+        },
+    }
+}
+
+pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBake, String> {
+    let npc_fid: FormId = plugin
+        .find_by_editor_id(npc_eid, Some(sig::NPC_)).map_err(|e| e.to_string())?
+        .map(|e| e.header.form_id).ok_or_else(|| format!("NPC {} not found", npc_eid))?;
+
+
+    let mut topics: Vec<TopicData> = Vec::new();
+    let mut topic_idx_by_fid: HashMap<u32, usize> = HashMap::new();
+    let mut current_topic_idx: Option<usize> = None;
+
+    for entry in plugin.records() {
+        let kind = entry.header.kind;
+        if kind == SIG_DIAL {
+            let rec = plugin
+                .record(entry)
+                .map_err(|e| format!("failed reading DIAL {:08x}: {e}", entry.header.form_id.0))?;
+            // c-075: DIAL DATA = [type, flags]; flag 0x02 "top-level" (player menu) is packed into bit 7 of dial_type
+            let dd = rec.get(sig::DATA).map(|s| s.data.clone()).unwrap_or_default();
+            let dial_type = dd.first().copied().unwrap_or(0) & 0x7F | if dd.get(1).map_or(false, |f| f & 0x02 != 0) { 0x80 } else { 0 };
+
+
+
+            let idx = topics.len();
+            let fid = entry.header.form_id.0;
+            topic_idx_by_fid.insert(fid, idx);
+            topics.push(TopicData {
+                form_id: fid,
+                editor_id: rec.editor_id().unwrap_or_default(),
+                full_name: rec.full_name().unwrap_or_default(),
+                dial_type,
+                infos: Vec::new(),
+            });
+            current_topic_idx = Some(idx);
+        } else if kind == SIG_INFO {
+            let target_idx = entry
+                .topic
+                .and_then(|t| topic_idx_by_fid.get(&t.0).copied())
+                .or(current_topic_idx);
+            let Some(t_idx) = target_idx else {
+                continue;
+            };
+            let rec = plugin
+                .record(entry)
+                .map_err(|e| format!("failed reading INFO {:08x}: {e}", entry.header.form_id.0))?;
+            let topic_fid = topics[t_idx].form_id;
+            let info = parse_info_record(&rec, topic_fid);
+            let matches_npc = info.conditions.iter().any(|c| {
+                let func = u16::from_le_bytes([c[8], c[9]]);
+                let p1 = u32::from_le_bytes([c[12], c[13], c[14], c[15]]);
+                func == 72 && p1 == npc_fid.0
+            });
+            if matches_npc {
+                topics[t_idx].infos.push(info);
+            }
+        } else if entry.top_group != SIG_DIAL {
+            current_topic_idx = None;
+        }
+    }
+
+    topics.retain(|t| !t.infos.is_empty());
+
+    Ok(DialogueBake {
+        npc_form_id: npc_fid.0,
+        npc_editor_id: npc_eid.to_string(),
+        topics,
+    })
+}
+
+pub fn serialize_dialogue(bake: &DialogueBake) -> Vec<u8> {
+    let mut string_blob: Vec<u8> = Vec::new();
+    let mut push_str = |s: &str| -> (u32, u32) {
+        let off = string_blob.len() as u32;
+        let bytes = s.as_bytes();
+        string_blob.extend_from_slice(bytes);
+        (off, bytes.len() as u32)
+    };
+
+    let mut body: Vec<u8> = Vec::new();
+    body.extend_from_slice(&bake.npc_form_id.to_le_bytes());
+    body.extend_from_slice(&(bake.topics.len() as u32).to_le_bytes());
+
+    let mut all_infos: Vec<&InfoData> = Vec::new();
+    for topic in &bake.topics {
+        let (edid_off, edid_len) = push_str(&topic.editor_id);
+        let (full_off, full_len) = push_str(&topic.full_name);
+        body.extend_from_slice(&topic.form_id.to_le_bytes());
+        body.extend_from_slice(&edid_off.to_le_bytes());
+        body.extend_from_slice(&edid_len.to_le_bytes());
+        body.extend_from_slice(&full_off.to_le_bytes());
+        body.extend_from_slice(&full_len.to_le_bytes());
+        body.push(topic.dial_type);
+        body.extend_from_slice(&[0u8; 3]);
+        body.extend_from_slice(&(topic.infos.len() as u32).to_le_bytes());
+        for info in &topic.infos {
+            all_infos.push(info);
+        }
+    }
+
+    body.extend_from_slice(&(all_infos.len() as u32).to_le_bytes());
+    let mut all_responses: Vec<&ResponseData> = Vec::new();
+    let mut all_refs: Vec<u32> = Vec::new();
+    let mut all_ctda: Vec<[u8; CTDA_LEN]> = Vec::new();
+
+    for info in &all_infos {
+        let resp_start = all_responses.len() as u32;
+        all_responses.extend(info.responses.iter());
+
+        let choice_start = all_refs.len() as u32;
+        all_refs.extend_from_slice(&info.choices);
+
+        let add_topic_start = all_refs.len() as u32;
+        all_refs.extend_from_slice(&info.add_topics);
+
+        let ctda_start = all_ctda.len() as u32;
+        all_ctda.extend_from_slice(&info.conditions);
+
+        body.extend_from_slice(&info.form_id.to_le_bytes());
+        body.extend_from_slice(&info.topic_form_id.to_le_bytes());
+        body.extend_from_slice(&info.quest_form_id.to_le_bytes());
+        body.extend_from_slice(&info.flags.to_le_bytes());
+        body.extend_from_slice(&resp_start.to_le_bytes());
+        body.extend_from_slice(&(info.responses.len() as u32).to_le_bytes());
+        body.extend_from_slice(&choice_start.to_le_bytes());
+        body.extend_from_slice(&(info.choices.len() as u32).to_le_bytes());
+        body.extend_from_slice(&add_topic_start.to_le_bytes());
+        body.extend_from_slice(&(info.add_topics.len() as u32).to_le_bytes());
+        body.extend_from_slice(&ctda_start.to_le_bytes());
+        body.extend_from_slice(&(info.conditions.len() as u32).to_le_bytes());
+        body.push(if info.script.has_schr { 1 } else { 0 });
+        body.extend_from_slice(&[0u8; 3]);
+        body.extend_from_slice(&info.script.scda_len.to_le_bytes());
+        body.extend_from_slice(&info.script.scro_count.to_le_bytes());
+        let (pr_off, pr_len) = push_str(&info.prompt); // c-085 DLG1 v2
+        body.extend_from_slice(&pr_off.to_le_bytes());
+        body.extend_from_slice(&pr_len.to_le_bytes());
+    }
+
+    body.extend_from_slice(&(all_responses.len() as u32).to_le_bytes());
+    for r in &all_responses {
+        let (txt_off, txt_len) = push_str(&r.text);
+        body.extend_from_slice(&r.emotion.to_le_bytes());
+        body.extend_from_slice(&r.emotion_value.to_le_bytes());
+        body.extend_from_slice(&txt_off.to_le_bytes());
+        body.extend_from_slice(&txt_len.to_le_bytes());
+        body.extend_from_slice(&r.nam2_len.to_le_bytes());
+        body.extend_from_slice(&r.nam3_len.to_le_bytes());
+    }
+
+    body.extend_from_slice(&(all_refs.len() as u32).to_le_bytes());
+    for fid in &all_refs {
+        body.extend_from_slice(&fid.to_le_bytes());
+    }
+
+    body.extend_from_slice(&(all_ctda.len() as u32).to_le_bytes());
+    for c in &all_ctda {
+        body.extend_from_slice(c);
+    }
+
+    body.extend_from_slice(&(string_blob.len() as u32).to_le_bytes());
+    body.extend_from_slice(&string_blob);
+
+    let mut out = Vec::with_capacity(12 + body.len());
+    out.extend_from_slice(DLG_MAGIC);
+    out.extend_from_slice(&DLG_VERSION.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+pub fn bake_dialogue(plugin: &Plugin, npc_eid: &str) -> Result<Vec<u8>, String> {
+    let bake = build_dialogue_data(plugin, npc_eid)?;
+    Ok(serialize_dialogue(&bake))
+}
+
+pub fn run_dialogue_summary(plugin: &Plugin, npc_eid: &str) -> Result<(), String> {
+    let bake = build_dialogue_data(plugin, npc_eid)?;
+    let total_infos: usize = bake.topics.iter().map(|t| t.infos.len()).sum();
+    let total_resps: usize = bake
+        .topics
+        .iter()
+        .flat_map(|t| t.infos.iter())
+        .map(|i| i.responses.len())
+        .sum();
+    let total_ctda: usize = bake
+        .topics
+        .iter()
+        .flat_map(|t| t.infos.iter())
+        .map(|i| i.conditions.len())
+        .sum();
+    println!(
+        "dialogue npc={} (0x{:08X}): topics={} infos={} responses={} ctda={}",
+        bake.npc_editor_id, bake.npc_form_id, bake.topics.len(), total_infos, total_resps, total_ctda
+    );
+    for t in &bake.topics {
+        println!(
+            "  topic 0x{:08X} eid='{}' full='{}' type={} infos={}",
+            t.form_id, t.editor_id, t.full_name, t.dial_type, t.infos.len()
+        );
+    }
+    Ok(())
+}
+

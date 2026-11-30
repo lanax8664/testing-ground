@@ -1,0 +1,28 @@
+[package]
+name = "vita-house"
+version = "0.1.0"
+edition = "2021"
+publish = false
+# Build: cd fnv-vita/apps/vita-house && cargo vita build vpk --release   (nightly + build-std, VitaSDK, vitaGL installed)
+
+[workspace]  # standalone: not part of the host workspace
+
+[dependencies]
+game = { path = "../../crates/game" }
+vpak = { path = "../../crates/vpak" }
+vitagl-sys = "0.1.3"
+collide = { path = "../../crates/collide" }
+cells = { path = "../../crates/cells" }
+
+[package.metadata.vita]
+title_id = "FNVHOUSE1"
+title_name = "FNV House"
+build_std = "std,panic_abort"
+vita_mksfoex_flags = ["-d", "ATTRIBUTE2=12"]
+
+[profile.release]
+opt-level = 3
+debug = 1
+
+[package.metadata.vita.profile.release]
+strip_symbols = false  # keep symbols so crash dumps can be symbolised (addr2line/nm)

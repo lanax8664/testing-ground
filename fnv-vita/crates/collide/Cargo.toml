@@ -1,0 +1,8 @@
+[package]
+name = "collide"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Player capsule vs static triangle world + .vcol format (round 10, GPT-6); used by fnv-bake and the Vita app"
+
+[dependencies]

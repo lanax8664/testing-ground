@@ -1,0 +1,1652 @@
+//! Baker-side Fallout: New Vegas menu trait evaluator.
+//!
+//! This module builds on `crate::menus` (the dependency-free XML reader) and
+//! deliberately keeps menu evaluation separate from XML parsing. It repairs
+//! the vanilla menu loader's permissive end-tag behaviour, expands includes
+//! and script-requested template instances, resolves entity shortcuts, and folds
+//! the documented trait operators in source order until the tile values stop
+//! changing.
+//!
+//! The screen defaults to 960x544. Runtime-only values (UI input/io traits and
+//! `&-sName;` string settings) are supplied by `MenuEnvironment`; no game text
+//! or controller state is fabricated here.
+//!
+//! Unlike the original offline-only implementation, `MenuInstance` retains
+//! the parsed/expanded tile tree and accepts live trait writes between folds.
+//! The evaluator remains renderer-independent and uses no filesystem APIs.
+
+
+// SELF-CHECK (Request 50-A)
+// Calls: menus::parse_document (menus.rs); evaluate_trait_source/apply_operator/resolve_source (menu_eval.rs).
+// Runtime API: MenuEnvironment::template_instances and TemplateInstance (menu_eval.rs); no guessed engine APIs.
+// Not verified: native HP/Compass tile-creation call sites and exact template IDs.
+// First real-data test: compare HUDMainMenu tile paths/counts, then check ActionPoints and HitPoints/compass_window children.
+
+use crate::menus::{self, XmlNode};
+use std::collections::BTreeMap;
+use std::fmt::Write as FmtWrite;
+
+const DEFAULT_SCREEN_WIDTH: f64 = 960.0;
+const DEFAULT_SCREEN_HEIGHT: f64 = 544.0;
+const MAX_INCLUDE_DEPTH: usize = 64;
+/// Hard safety cap. The actual iteration budget is derived from the flattened
+/// tile count, so dependency chains are not arbitrarily limited to 64 levels.
+const MAX_FIXED_POINT_PASSES: usize = 4096;
+
+/// c-120: vanilla hud_main_menu.xml contains `<systemcolor</systemcolor>` (a start tag
+/// with no `>`); the game's loader accepts it as an empty element. Generic repair:
+/// `<name</name>` → `<name></name>` for any tag name.
+fn repair_unclosed_start_tags(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    let mut last = 0;
+    while i < b.len() {
+        if b[i] == b'<' {
+            let start = i + 1;
+            let mut j = start;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'.') { j += 1; }
+            let name = &text[start..j];
+            if j > start && text[j..].starts_with("</") && text[j + 2..].starts_with(name) {
+                out.push_str(&text[last..j]);
+                out.push('>');
+                last = j;
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+// menus::decode_entities lower-cases unknown entity names before preserving
+// them, so these spellings intentionally remain lower-case.
+const TRUE_ENTITY_SENTINEL: &str = "__fnv_menu_true_1__";
+const FALSE_ENTITY_SENTINEL: &str = "__fnv_menu_false_0__";
+
+const TILE_TAGS: &[&str] = &[
+    "menu", "rect", "image", "text", "nif", "hotrect", "window", "radial",
+];
+const OPERATOR_TAGS: &[&str] = &[
+    "copy", "add", "sub", "mul", "mult", "div", "mod", "min", "max", "abs",
+    "ceil", "floor", "round", "rand", "and", "or", "not", "eq", "neq", "lt", "gt",
+    "lte", "gte", "onlyif", "onlyifnot", "sqrt", "pow", "sin", "cos", "tan",
+    "asin", "acos", "atan", "log", "land", "lor", "shl", "shr", "bt", "recipr", "neg",
+];
+
+/// A trait value is either numeric or textual, as in the original tile system.
+#[derive(Debug, Clone)]
+pub enum MenuValue {
+    Number(f64),
+    Text(String),
+}
+
+impl PartialEq for MenuValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.to_bits() == b.to_bits(),
+            (Self::Text(a), Self::Text(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl MenuValue {
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Self::Number(v) => Some(*v),
+            Self::Text(v) => v.trim().parse::<f64>().ok(),
+        }
+    }
+
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Number(v) if v.is_finite() => {
+                if *v == 0.0 { "0".to_owned() } else { v.to_string() }
+            }
+            Self::Number(v) => v.to_string(),
+            Self::Text(v) => v.clone(),
+        }
+    }
+
+    /// The condition operators use the logical result sentinel 2 for true.
+    /// This differs from the literal XML entities (`&true;` = 1,
+    /// `&false;` = 0) and from raw mouse/input traits (1/0).
+    pub fn is_true(&self) -> bool {
+        self.as_number().is_some_and(|v| v == 2.0)
+    }
+}
+
+/// Dynamic values which cannot be recovered from menu XML alone.
+///
+/// `resolve_game_string` receives the full spelling after the ampersand and
+/// before the semicolon, e.g. `-sAccept`. Implementations should resolve it
+/// against the game's string GameSettings table (an `s`-prefixed GMST has a
+/// string DATA value). This is separate from the tile traits in
+/// `menus\\globals.xml`, which are loaded by `MenuInstance::load`.
+///
+/// `io_trait` provides values exposed by the engine's menu IO tile (mouse,
+/// controller, input and mod-defined IO traits). `screen_trait` can add
+/// engine-specific screen traits beyond width/height.
+pub trait MenuEnvironment {
+    fn resolve_game_string(&self, _entity: &str) -> Option<String> { None }
+    fn io_trait(&self, _trait_name: &str) -> Option<MenuValue> { None }
+    fn screen_trait(&self, _trait_name: &str) -> Option<MenuValue> { None }
+
+    /// Resolve a source in another already-loaded menu, principally the
+    /// persistent HUDMainMenu when evaluating a non-HUD menu. Same-menu named
+    /// containers are resolved directly from the parsed tile tree first.
+    fn named_menu_trait(&self, _menu_name: &str, _trait_name: &str) -> Option<MenuValue> { None }
+
+    /// Return the engine RNG's integer result in `0..upper_exclusive` for the
+    /// standard `<rand>` directive. `None` means no RNG is available; the
+    /// evaluator then preserves the prior value and emits a warning.
+    fn random_integer(&self, _upper_exclusive: u32) -> Option<u32> { None }
+
+    /// Supply the concrete AddTileFromTemplate calls that have already been
+    /// observed while running menu scripts. XML only defines a template; it
+    /// does not instantiate one. Keeping the calls explicit avoids guessing
+    /// which script branches execute or inventing tile names.
+    fn template_instances(&self, _menu_path: &str) -> Vec<TemplateInstance> { Vec::new() }
+}
+
+/// A script-observed JIP `AddTileFromTemplate` invocation. `parent_path` is
+/// the component path of the target container, `template_name` selects the
+/// `<template name="...">` definition, and `tile_name` is the optional
+/// alternate name passed to the function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateInstance {
+    pub parent_path: String,
+    pub template_name: String,
+    pub tile_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EmptyMenuEnvironment;
+impl MenuEnvironment for EmptyMenuEnvironment {}
+
+#[derive(Debug, Clone, Default)]
+pub struct MenuEvaluation {
+    pub source_path: String,
+    pub screen_width: f64,
+    pub screen_height: f64,
+    pub passes: usize,
+    pub converged: bool,
+    pub tiles: Vec<EvaluatedTile>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EvaluatedTile {
+    pub path: String,
+    pub name: Option<String>,
+    pub kind: String,
+    pub x: Option<MenuValue>,
+    pub y: Option<MenuValue>,
+    pub width: Option<MenuValue>,
+    pub height: Option<MenuValue>,
+    pub visible: Option<MenuValue>,
+    pub alpha: Option<MenuValue>,
+    pub depth: Option<MenuValue>,
+    pub filename: Option<MenuValue>,
+    pub string: Option<MenuValue>,
+}
+
+#[derive(Debug, Clone)]
+struct TraitSource {
+    nodes: Vec<XmlNode>,
+}
+
+#[derive(Debug, Clone)]
+struct Tile {
+    name: Option<String>,
+    kind: String,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    path: String,
+    source_traits: BTreeMap<String, TraitSource>,
+}
+
+#[derive(Debug, Clone)]
+enum SourceRef {
+    Tile(usize),
+    Screen,
+    Io,
+    Globals,
+}
+
+/// A parsed, include-expanded, template-expanded menu that can be evaluated
+/// repeatedly after the engine writes live traits.
+///
+/// `load` performs XML parsing, include reads, template expansion, and tree
+/// flattening once. Each `evaluate` call allocates fresh value maps and output
+/// tiles and clones maps for fixed-point passes; it does not re-read or
+/// re-parse XML. The allocations are deliberate and bounded by the menu tree
+/// and convergence budget; this evaluator is not intended to run every frame.
+#[derive(Debug, Clone)]
+pub struct MenuInstance {
+    source_path: String,
+    screen_width: f64,
+    screen_height: f64,
+    tiles: Vec<Tile>,
+    main_root_index: usize,
+    main_tile_count: usize,
+    globals_root_index: Option<usize>,
+    base_values: Vec<BTreeMap<String, MenuValue>>,
+    runtime_values: Vec<BTreeMap<String, MenuValue>>,
+    output_tiles: Vec<EvaluatedTile>,
+    load_warnings: Vec<String>,
+    warnings: Vec<String>,
+    passes: usize,
+    converged: bool,
+}
+
+impl MenuInstance {
+    /// Parse and expand a menu once, retaining its tile tree for subsequent
+    /// runtime evaluations. `read_file` must apply the caller's archive/loose
+    /// file precedence and returns `(bytes, source_description)`.
+    pub fn load<F>(
+        menu_path: &str,
+        screen_w: f64,
+        screen_h: f64,
+        mut read_file: F,
+        environment: &dyn MenuEnvironment,
+    ) -> Result<MenuInstance, String>
+    where
+        F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+    {
+        let source_path = normalize_path(menu_path);
+        let mut warnings = Vec::new();
+        let main_root = load_expanded_root(
+            &source_path,
+            &mut read_file,
+            &mut warnings,
+            &mut Vec::new(),
+            0,
+        )?
+        .ok_or_else(|| format!("menu file not found: {source_path}"))?;
+
+        let globals_path = "menus\\globals.xml";
+        let globals_root = load_expanded_root(
+            globals_path,
+            &mut read_file,
+            &mut warnings,
+            &mut Vec::new(),
+            0,
+        )?;
+
+        let mut templates = BTreeMap::new();
+        collect_templates(&main_root, &mut templates);
+        if let Some(root) = &globals_root { collect_templates(root, &mut templates); }
+
+        // Templates are not XML-level <copy> macros: the documented engine
+        // path instantiates them through AddTileFromTemplate at script runtime.
+        // Expand only concrete invocations provided by the caller's trace.
+        let instances = environment.template_instances(&source_path);
+        if !templates.is_empty() && instances.is_empty() {
+            warnings.push(format!(
+                "{} template definitions found; none instantiated because no AddTileFromTemplate script trace was supplied",
+                templates.len()
+            ));
+        }
+        let mut expanded_main = main_root;
+        for instance in &instances {
+            let Some(template) = templates.get(&instance.template_name.to_ascii_lowercase()) else {
+                warnings.push(format!("unresolved AddTileFromTemplate template '{}'", instance.template_name));
+                continue;
+            };
+            if !append_template_instance(&mut expanded_main, template, instance) {
+                warnings.push(format!(
+                    "AddTileFromTemplate target container '{}' not found for template '{}'",
+                    instance.parent_path, instance.template_name
+                ));
+            }
+        }
+
+        let mut tiles = Vec::new();
+        let main_root_index = flatten_tile_tree(&expanded_main, None, &mut tiles);
+        let main_tile_count = tiles.len();
+        let globals_root_index = globals_root.as_ref().map(|root| flatten_tile_tree(root, None, &mut tiles));
+
+        let width = if screen_w.is_finite() && screen_w > 0.0 { screen_w } else { DEFAULT_SCREEN_WIDTH };
+        let height = if screen_h.is_finite() && screen_h > 0.0 { screen_h } else { DEFAULT_SCREEN_HEIGHT };
+        let base_values = seed_values(&tiles, environment, &mut warnings);
+        let runtime_values = vec![BTreeMap::new(); tiles.len()];
+
+        Ok(MenuInstance {
+            source_path,
+            screen_width: width,
+            screen_height: height,
+            tiles,
+            main_root_index,
+            main_tile_count,
+            globals_root_index,
+            base_values,
+            runtime_values,
+            output_tiles: Vec::new(),
+            load_warnings: warnings.clone(),
+            warnings,
+            passes: 0,
+            converged: false,
+        })
+    }
+
+    /// Write or replace a runtime trait on a tile. Paths are case-insensitive
+    /// and accept either `/` or `\\` separators. Returns false if the tile
+    /// path does not identify a tile in this menu tree.
+    pub fn set_trait(&mut self, tile_path: &str, trait_name: &str, value: MenuValue) -> bool {
+        let Some(index) = self.tile_index(tile_path) else { return false; };
+        self.runtime_values[index].insert(trait_name.to_ascii_lowercase(), value);
+        true
+    }
+
+    /// Resolve a full tile component path to its flattened tree index.
+    pub fn tile_index(&self, path: &str) -> Option<usize> {
+        let wanted = normalize_path(path);
+        self.tiles.iter().take(self.main_tile_count).position(|tile| normalize_path(&tile.path) == wanted)
+    }
+
+    /// Re-evaluate the retained tree using the current runtime writes and the
+    /// supplied environment. The returned slice is valid until the next
+    /// mutable operation on this instance.
+    pub fn evaluate(&mut self, environment: &dyn MenuEnvironment) -> &[EvaluatedTile] {
+        let mut initial_values = self.base_values.clone();
+        for (index, runtime) in self.runtime_values.iter().enumerate() {
+            for (name, value) in runtime {
+                initial_values[index].insert(name.clone(), value.clone());
+            }
+        }
+
+        let mut values = initial_values.clone();
+        let mut converged = false;
+        let mut passes = 0usize;
+        let mut final_pass_warnings = Vec::new();
+        let mut random_cache: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+        let pass_budget = self.tiles.len().saturating_add(8).max(64).min(MAX_FIXED_POINT_PASSES);
+
+        for pass in 0..pass_budget {
+            passes = pass + 1;
+            let old = values.clone();
+            let mut next = old.clone();
+            let mut pass_warnings = Vec::new();
+            for tile_index in 0..self.tiles.len() {
+                for (trait_name, source) in &self.tiles[tile_index].source_traits {
+                    // Every fold starts from the original XML seed or the most
+                    // recent engine write, never the previous pass's result.
+                    // This prevents additive traits from drifting on each pass.
+                    let prior = initial_values[tile_index].get(trait_name).cloned();
+                    let value = evaluate_trait_source(
+                        source,
+                        prior,
+                        tile_index,
+                        &self.tiles,
+                        &old,
+                        self.main_root_index,
+                        self.globals_root_index,
+                        self.screen_width,
+                        self.screen_height,
+                        environment,
+                        &mut pass_warnings,
+                        &mut random_cache,
+                    );
+                    if let Some(value) = value {
+                        next[tile_index].insert(trait_name.clone(), value);
+                    }
+                }
+            }
+            final_pass_warnings = pass_warnings;
+            if values_equal(&old, &next) {
+                values = next;
+                converged = true;
+                break;
+            }
+            values = next;
+        }
+
+        let mut warnings = self.load_warnings.clone();
+        warnings.extend(final_pass_warnings);
+        if !converged {
+            warnings.push(format!(
+                "trait evaluation did not reach a fixed point after {passes} passes (budget {pass_budget}); cyclic or externally varying references may remain unresolved"
+            ));
+        }
+        warnings.sort();
+        warnings.dedup();
+
+        let mut output_tiles = Vec::with_capacity(self.main_tile_count);
+        for (index, tile) in self.tiles.iter().enumerate().take(self.main_tile_count) {
+            output_tiles.push(EvaluatedTile {
+                path: tile.path.clone(),
+                name: tile.name.clone(),
+                kind: tile.kind.clone(),
+                x: values[index].get("x").cloned(),
+                y: values[index].get("y").cloned(),
+                width: values[index].get("width").cloned(),
+                height: values[index].get("height").cloned(),
+                visible: values[index].get("visible").cloned(),
+                alpha: values[index].get("alpha").cloned(),
+                depth: values[index].get("depth").cloned(),
+                filename: values[index].get("filename").cloned(),
+                string: values[index].get("string").cloned(),
+            });
+        }
+
+        self.output_tiles = output_tiles;
+        self.warnings = warnings;
+        self.passes = passes;
+        self.converged = converged;
+        &self.output_tiles
+    }
+
+    /// Warnings from the most recent evaluation (or load, before evaluation).
+    pub fn warnings(&self) -> &[String] { &self.warnings }
+
+    /// Number of fixed-point passes used by the most recent evaluation.
+    pub fn passes(&self) -> usize { self.passes }
+
+    /// Whether the most recent evaluation reached a stable value map.
+    pub fn converged(&self) -> bool { self.converged }
+
+    fn into_evaluation(self) -> MenuEvaluation {
+        MenuEvaluation {
+            source_path: self.source_path,
+            screen_width: self.screen_width,
+            screen_height: self.screen_height,
+            passes: self.passes,
+            converged: self.converged,
+            tiles: self.output_tiles,
+            warnings: self.warnings,
+        }
+    }
+}
+
+/// Evaluate one menu, recursively included prefabs, and supplied template calls.
+///
+/// `read_file` is normally `|p| archives.read(p)` and must apply the owner's
+/// loose/mod overlay precedence. The function additionally reads
+/// `menus\\globals.xml` when available. It does not evaluate arbitrary XML
+/// scripts or invoke NVSE commands.
+pub fn evaluate_menu<F>(
+    menu_path: &str,
+    screen_width: f64,
+    screen_height: f64,
+    read_file: F,
+    environment: &dyn MenuEnvironment,
+) -> Result<MenuEvaluation, String>
+where
+    F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+{
+    let mut instance = MenuInstance::load(menu_path, screen_width, screen_height, read_file, environment)?;
+    instance.evaluate(environment);
+    Ok(instance.into_evaluation())
+}
+
+/// Convenience entry point using the requested baseline 960x544 screen.
+pub fn evaluate_menu_960x544<F>(
+    menu_path: &str,
+    read_file: F,
+    environment: &dyn MenuEnvironment,
+) -> Result<MenuEvaluation, String>
+where
+    F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+{
+    evaluate_menu(menu_path, DEFAULT_SCREEN_WIDTH, DEFAULT_SCREEN_HEIGHT, read_file, environment)
+}
+
+/// Convenience wrapper for the `menu-eval <menu-path>` baker subcommand.
+pub fn run_menu_eval<F>(
+    menu_path: &str,
+    read_file: F,
+    environment: &dyn MenuEnvironment,
+) -> Result<String, String>
+where
+    F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+{
+    let result = evaluate_menu_960x544(menu_path, read_file, environment)?;
+    Ok(format_evaluation(&result))
+}
+
+fn normalize_path(path: &str) -> String {
+    let normalized = path.replace('/', "\\");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in normalized.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => { parts.pop(); }
+            value => parts.push(value),
+        }
+    }
+    let joined = parts.join("\\").to_ascii_lowercase();
+    if let Some(rest) = joined.strip_prefix("data\\") { rest.to_owned() } else { joined }
+}
+
+fn include_candidates(current: &str, include: &str) -> Vec<String> {
+    let raw = include.replace('/', "\\");
+    let normalized_raw = normalize_path(&raw);
+    if normalized_raw.starts_with("menus\\") { return vec![normalized_raw]; }
+    let parent = current.rsplit_once('\\').map(|(p, _)| p).unwrap_or("menus");
+    let mut candidates = Vec::new();
+    for candidate in [
+        format!("{parent}\\{raw}"),
+        format!("menus\\{raw}"),
+        format!("menus\\prefabs\\{raw}"),
+    ] {
+        let candidate = normalize_path(&candidate);
+        if !candidates.contains(&candidate) { candidates.push(candidate); }
+    }
+    candidates
+}
+
+fn load_expanded_root<F>(
+    path: &str,
+    read_file: &mut F,
+    warnings: &mut Vec<String>,
+    stack: &mut Vec<String>,
+    depth: usize,
+) -> Result<Option<XmlNode>, String>
+where
+    F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+{
+    if depth >= MAX_INCLUDE_DEPTH {
+        warnings.push(format!("include depth limit reached at {path}"));
+        return Ok(None);
+    }
+    if stack.iter().any(|entry| entry == path) {
+        warnings.push(format!("include cycle ignored: {} -> {path}", stack.join(" -> ")));
+        return Ok(None);
+    }
+    let Some((bytes, source)) = read_file(path) else { return Ok(None); };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("menu XML {path} from {source} is not UTF-8: {e}"))?;
+    let (repaired, repairs) = repair_mismatched_end_tags(&repair_unclosed_start_tags(text));
+    for repair in repairs { warnings.push(format!("{path}: {repair}")); }
+    // Protect the two boolean entities so the evaluator is explicitly tied
+    // to the documented XML values (true=1, false=0).
+    let protected = protect_boolean_entities(&repaired);
+    let mut document = menus::parse_document(&protected)
+        .map_err(|e| {
+            // c-120: show the markup around the error (menu XML is UI markup, not game text)
+            let a = e.offset.saturating_sub(300).min(protected.len());
+            let b = (e.offset + 200).min(protected.len());
+            let ctx = protected.get(a..b).unwrap_or("");
+            format!("menu XML parse failed for {path}: {e}\n--- context bytes {a}..{b} ---\n{ctx}\n---")
+        })?;
+    replace_boolean_sentinels(&mut document.root);
+    for entity in document.unresolved_entities.iter() {
+        if entity != TRUE_ENTITY_SENTINEL
+            && entity != FALSE_ENTITY_SENTINEL
+            && !entity.starts_with("-s")
+        {
+            warnings.push(format!(
+                "{path}: unresolved XML entity '&{entity};' (not a built-in shortcut or internal DTD entity)"
+            ));
+        }
+    }
+
+    stack.push(path.to_owned());
+    expand_includes_in_node(&mut document.root, path, read_file, warnings, stack, depth)?;
+    stack.pop();
+    Ok(Some(document.root))
+}
+
+fn protect_boolean_entities(input: &str) -> String {
+    let mut out = input.replace("&true;", "&__fnv_menu_true_1__;");
+    out = out.replace("&TRUE;", "&__fnv_menu_true_1__;");
+    out = out.replace("&false;", "&__fnv_menu_false_0__;");
+    out.replace("&FALSE;", "&__fnv_menu_false_0__;")
+}
+
+fn replace_boolean_sentinels(node: &mut XmlNode) {
+    for (_, value) in &mut node.attributes {
+        *value = value
+            .replace(&format!("&{TRUE_ENTITY_SENTINEL};"), "1")
+            .replace(&format!("&{FALSE_ENTITY_SENTINEL};"), "0");
+    }
+    node.text = node.text
+        .replace(&format!("&{TRUE_ENTITY_SENTINEL};"), "1")
+        .replace(&format!("&{FALSE_ENTITY_SENTINEL};"), "0");
+    for child in &mut node.children { replace_boolean_sentinels(child); }
+}
+
+fn expand_includes_in_node<F>(
+    node: &mut XmlNode,
+    current_path: &str,
+    read_file: &mut F,
+    warnings: &mut Vec<String>,
+    stack: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> Option<(Vec<u8>, String)>,
+{
+    let old = std::mem::take(&mut node.children);
+    let mut expanded = Vec::new();
+    for mut child in old {
+        if child.name.eq_ignore_ascii_case("include") {
+            let Some(src) = child.attribute("src") else {
+                warnings.push(format!("{current_path}: <include> missing src attribute"));
+                continue;
+            };
+            let mut included = None;
+            let mut tried = Vec::new();
+            for candidate in include_candidates(current_path, src) {
+                tried.push(candidate.clone());
+                if let Some(root) = load_expanded_root(&candidate, read_file, warnings, stack, depth + 1)? {
+                    included = Some(root);
+                    break;
+                }
+            }
+            if let Some(root) = included {
+                // GECK's include imports the included file's traits into the
+                // tile that contains the include. A menu/root document is
+                // therefore flattened to its direct children here.
+                expanded.extend(root.children);
+            } else {
+                warnings.push(format!("{current_path}: unresolved include '{src}' (tried {})", tried.join(", ")));
+            }
+        } else {
+            expand_includes_in_node(&mut child, current_path, read_file, warnings, stack, depth)?;
+            expanded.push(child);
+        }
+    }
+    node.children = expanded;
+    Ok(())
+}
+
+/// Make the base parser tolerant of malformed end tags in shipped menu XML.
+/// When an end tag matches an ancestor, intervening open elements are closed
+/// synthetically and a warning is recorded. An end tag with no open match is
+/// ignored with a warning. Remaining elements are closed at end of input.
+fn repair_mismatched_end_tags(input: &str) -> (String, Vec<String>) {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len() + 64);
+    let mut warnings = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut p = 0usize;
+    while p < bytes.len() {
+        if bytes[p] != b'<' {
+            let start = p;
+            while p < bytes.len() && bytes[p] != b'<' { p += 1; }
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        if bytes[p..].starts_with(b"<!--") {
+            let start = p;
+            p += 4;
+            if let Some(rel) = find_bytes(&bytes[p..], b"-->") { p += rel + 3; } else { p = bytes.len(); }
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        if bytes[p..].starts_with(b"<![CDATA[") {
+            let start = p;
+            p += 9;
+            if let Some(rel) = find_bytes(&bytes[p..], b"]]>") { p += rel + 3; } else { p = bytes.len(); }
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        if bytes[p..].starts_with(b"<?") {
+            let start = p;
+            p += 2;
+            if let Some(rel) = find_bytes(&bytes[p..], b"?>") { p += rel + 2; } else { p = bytes.len(); }
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        if bytes[p..].starts_with(b"<!") {
+            let start = p;
+            p = scan_markup_end(bytes, p);
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        let start = p;
+        let end = scan_markup_end(bytes, p);
+        if end <= p { output.push('<'); p += 1; continue; }
+        let tag = &input[start..end];
+        if tag.starts_with("</") {
+            let name = tag[2..tag.len().saturating_sub(1)].trim().split_whitespace().next().unwrap_or("");
+            if let Some(position) = stack.iter().rposition(|open| open == name) {
+                while stack.len() - 1 > position {
+                    if let Some(orphan) = stack.pop() {
+                        let _ = write!(output, "</{orphan}>");
+                        warnings.push(format!("auto-closed <{orphan}> before </{name}>"));
+                    }
+                }
+                stack.pop();
+                output.push_str(tag);
+            } else {
+                warnings.push(format!("ignored unmatched closing tag </{name}>"));
+            }
+        } else {
+            output.push_str(tag);
+            if !tag.trim_end().ends_with("/>") {
+                if let Some(name) = start_tag_name(tag) { stack.push(name); }
+            }
+        }
+        p = end;
+    }
+    while let Some(name) = stack.pop() {
+        let _ = write!(output, "</{name}>");
+        warnings.push(format!("auto-closed unclosed <{name}> at end of file"));
+    }
+    (output, warnings)
+}
+
+fn scan_markup_end(bytes: &[u8], start: usize) -> usize {
+    let mut quote = None;
+    let mut p = start;
+    while let Some(&b) = bytes.get(p) {
+        if let Some(q) = quote {
+            if b == q { quote = None; }
+        } else {
+            match b {
+                b'\'' | b'"' => quote = Some(b),
+                b'>' => return p + 1,
+                _ => {}
+            }
+        }
+        p += 1;
+    }
+    bytes.len()
+}
+
+fn start_tag_name(tag: &str) -> Option<String> {
+    let inner = tag.strip_prefix('<')?;
+    let name: String = inner.chars().take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>').collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn collect_templates(node: &XmlNode, templates: &mut BTreeMap<String, XmlNode>) {
+    if node.name.eq_ignore_ascii_case("template") {
+        if let Some(name) = node.attribute("name") {
+            templates.insert(name.to_ascii_lowercase(), node.clone());
+        }
+    }
+    for child in &node.children { collect_templates(child, templates); }
+}
+
+fn append_template_instance(root: &mut XmlNode, template: &XmlNode, instance: &TemplateInstance) -> bool {
+    let target = instance.parent_path.trim_matches('\\').trim_matches('/');
+    let path_parts: Vec<&str> = target.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    if path_parts.is_empty() { return false; }
+    append_template_at_path(root, &path_parts, template, instance)
+}
+
+fn append_template_at_path(
+    node: &mut XmlNode,
+    remaining: &[&str],
+    template: &XmlNode,
+    instance: &TemplateInstance,
+) -> bool {
+    if remaining.is_empty() { return false; }
+    let name_matches = node.attribute("name").is_some_and(|name| name.eq_ignore_ascii_case(remaining[0]));
+    if name_matches {
+        if remaining.len() == 1 {
+            let mut prototypes: Vec<XmlNode> = template.children.iter().filter(|n| is_tile_tag(&n.name)).cloned().collect();
+            if let Some(rename) = instance.tile_name.as_deref() {
+                if let Some(first) = prototypes.first_mut() { set_attribute(first, "name", rename); }
+            }
+            node.children.extend(prototypes);
+            return true;
+        }
+        for child in &mut node.children {
+            if append_template_at_path(child, &remaining[1..], template, instance) { return true; }
+        }
+        return false;
+    }
+    // The full path usually begins with the root menu name. For callers that
+    // provide a path relative to the root, permit the root to be implicit.
+    for child in &mut node.children {
+        if append_template_at_path(child, remaining, template, instance) { return true; }
+    }
+    false
+}
+
+fn set_attribute(node: &mut XmlNode, key: &str, value: &str) {
+    if let Some((_, old)) = node.attributes.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+        *old = value.to_owned();
+    } else {
+        node.attributes.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+fn is_tile_tag(name: &str) -> bool { TILE_TAGS.contains(&name.to_ascii_lowercase().as_str()) }
+fn is_operator_tag(name: &str) -> bool { OPERATOR_TAGS.contains(&name.to_ascii_lowercase().as_str()) }
+
+fn flatten_tile_tree(node: &XmlNode, parent: Option<usize>, tiles: &mut Vec<Tile>) -> usize {
+    let name = node.attribute("name").map(str::to_owned);
+    let kind = node.name.to_ascii_lowercase();
+    let index = tiles.len();
+    let path = if let Some(parent_index) = parent {
+        let parent_path = tiles[parent_index].path.clone();
+        let segment = name.clone().unwrap_or_else(|| format!("{}[{index}]", kind));
+        format!("{parent_path}/{segment}")
+    } else {
+        name.clone().unwrap_or_else(|| kind.clone())
+    };
+    let mut source_traits: BTreeMap<String, TraitSource> = BTreeMap::new();
+    let mut children = Vec::new();
+    tiles.push(Tile { name, kind, parent, children: Vec::new(), path, source_traits: BTreeMap::new() });
+    for child in &node.children {
+        if is_tile_tag(&child.name) {
+            let child_index = flatten_tile_tree(child, Some(index), tiles);
+            children.push(child_index);
+        } else if child.name.eq_ignore_ascii_case("template") || child.name.eq_ignore_ascii_case("include") {
+            // Normally removed by the expansion phases; ignore if still present.
+        } else {
+            let trait_name = child.name.to_ascii_lowercase();
+            // GECK's XML schema states that when a tile has multiple traits
+            // of the same name, the last property wins.
+            source_traits.insert(trait_name, TraitSource { nodes: vec![child.clone()] });
+        }
+    }
+    tiles[index].children = children;
+    tiles[index].source_traits = source_traits;
+    index
+}
+
+fn seed_values(tiles: &[Tile], environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> Vec<BTreeMap<String, MenuValue>> {
+    let mut all = Vec::with_capacity(tiles.len());
+    for tile in tiles {
+        let mut map = BTreeMap::new();
+        for (name, source) in &tile.source_traits {
+            let mut seed = None;
+            for node in &source.nodes {
+                let text = resolve_entities(node.text.trim(), environment, warnings);
+                if !text.trim().is_empty() {
+                    seed = Some(parse_value(&text));
+                }
+                if !node.children.is_empty() { break; }
+            }
+            if let Some(value) = seed { map.insert(name.clone(), value); }
+        }
+        all.push(map);
+    }
+    all
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_trait_source(
+    source: &TraitSource,
+    prior: Option<MenuValue>,
+    current_tile: usize,
+    tiles: &[Tile],
+    values: &[BTreeMap<String, MenuValue>],
+    main_root: usize,
+    globals_root: Option<usize>,
+    screen_width: f64,
+    screen_height: f64,
+    environment: &dyn MenuEnvironment,
+    warnings: &mut Vec<String>,
+    random_cache: &mut BTreeMap<(usize, usize), u32>,
+) -> Option<MenuValue> {
+    let mut current = prior;
+    let mut previous_was_copy = false;
+    for node in &source.nodes {
+        let direct_text = resolve_entities(node.text.trim(), environment, warnings);
+        if !direct_text.trim().is_empty() {
+            current = Some(parse_value(&direct_text));
+            previous_was_copy = false;
+        }
+        for operator in &node.children {
+            if is_operator_tag(&operator.name) {
+                let is_copy = operator.name.eq_ignore_ascii_case("copy");
+                current = apply_operator(
+                    &operator.name.to_ascii_lowercase(), operator, current,
+                    previous_was_copy,
+                    current_tile, tiles, values, main_root, globals_root,
+                    screen_width, screen_height, environment, warnings, random_cache,
+                );
+                previous_was_copy = is_copy;
+            } else if is_tile_tag(&operator.name) {
+                warnings.push(format!("nested tile <{}> inside trait <{}> ignored", operator.name, node.name));
+                previous_was_copy = false;
+            }
+        }
+    }
+    current
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_operator(
+    operator: &str,
+    node: &XmlNode,
+    current: Option<MenuValue>,
+    previous_was_copy: bool,
+    current_tile: usize,
+    tiles: &[Tile],
+    values: &[BTreeMap<String, MenuValue>],
+    main_root: usize,
+    globals_root: Option<usize>,
+    screen_width: f64,
+    screen_height: f64,
+    environment: &dyn MenuEnvironment,
+    warnings: &mut Vec<String>,
+    random_cache: &mut BTreeMap<(usize, usize), u32>,
+) -> Option<MenuValue> {
+    let mut current = current;
+    if matches!(operator, "abs" | "ceil" | "floor" | "round") {
+        // These operators are normally empty. GECK documents an odd edge
+        // case: nested content is added to the accumulated trait value before
+        // the unary operation runs.
+        let nested = if !node.text.trim().is_empty() || node.children.iter().any(|c| is_operator_tag(&c.name)) {
+            eval_nested_expression(
+                node, None, current_tile, tiles, values, main_root, globals_root,
+                screen_width, screen_height, environment, warnings, random_cache,
+            )
+        } else { None };
+        if let Some(extra) = nested {
+            current = match (current, extra) {
+                (Some(MenuValue::Number(a)), MenuValue::Number(b)) => Some(MenuValue::Number(a + b)),
+                (Some(MenuValue::Text(a)), MenuValue::Text(b)) => Some(MenuValue::Text(format!("{a}{b}"))),
+                (None, value) => Some(value),
+                (Some(left), right) => match (left.as_number(), right.as_number()) {
+                    (Some(a), Some(b)) => Some(MenuValue::Number(a + b)),
+                    _ => Some(MenuValue::Text(format!("{}{}", left.as_text(), right.as_text()))),
+                },
+            };
+        }
+        let Some(number) = current.as_ref().and_then(MenuValue::as_number) else {
+            warnings.push(format!("<{operator}> requires a numeric accumulated value"));
+            return current;
+        };
+        let result = match operator { "abs" => number.abs(), "ceil" => number.ceil(), "floor" => number.floor(), _ => number.round() };
+        return Some(MenuValue::Number(result));
+    }
+
+    if operator == "onlyif" || operator == "onlyifnot" {
+        let condition = eval_nested_expression(
+            node, current.clone(), current_tile, tiles, values, main_root, globals_root,
+            screen_width, screen_height, environment, warnings, random_cache,
+        );
+        let yes = condition.as_ref().is_some_and(MenuValue::is_true);
+        let applies = (operator == "onlyif" && yes) || (operator == "onlyifnot" && !yes);
+        // These are conditional directives, not boolean-producing operators:
+        // when the nested condition passes, keep the accumulated trait value;
+        // otherwise suppress it to the engine's false/zero value.
+        return if applies { current } else { Some(MenuValue::Number(0.0)) };
+    }
+
+    if operator == "not" {
+        let operand = operator_operand(node, current_tile, tiles, values, main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache);
+        let input = operand.or_else(|| current.clone());
+        return Some(MenuValue::Number(if input.as_ref().is_some_and(MenuValue::is_true) { 1.0 } else { 2.0 }));
+    }
+
+    let operand = operator_operand(node, current_tile, tiles, values, main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache);
+    match operator {
+        "copy" => {
+            let Some(rhs) = operand else { return current; };
+            // GECK documents a special two-copy form used to prefix a string
+            // with a literal and append a second copied trait. Only the
+            // immediately preceding copy participates in this concatenation.
+            if previous_was_copy {
+                if let Some(MenuValue::Text(prefix)) = current {
+                    return Some(MenuValue::Text(format!("{prefix}{}", rhs.as_text())));
+                }
+            }
+            Some(rhs)
+        }
+        "add" => {
+            let rhs = operand?;
+            match (current.unwrap_or(MenuValue::Number(0.0)), rhs) {
+                (MenuValue::Text(a), MenuValue::Text(b)) => Some(MenuValue::Text(format!("{a}{b}"))),
+                (a, b) => Some(MenuValue::Number(a.as_number()? + b.as_number()?)),
+            }
+        }
+        "sub" | "mul" | "mult" | "div" | "mod" | "min" | "max" => {
+            let left = current.unwrap_or(MenuValue::Number(0.0)).as_number()?;
+            let right = operand?.as_number()?;
+            let result = match operator {
+                "sub" => left - right,
+                "mul" | "mult" => left * right,
+                "div" => left / right,
+                "mod" => left % right,
+                "min" => left.min(right),
+                "max" => left.max(right),
+                _ => unreachable!(),
+            };
+            Some(MenuValue::Number(result))
+        }
+        "rand" => {
+            let Some(limit) = operand.and_then(|v| v.as_number()) else {
+                warnings.push("<rand> requires a numeric upper bound".to_owned());
+                return current;
+            };
+            if !limit.is_finite() || limit <= 0.0 || limit > u32::MAX as f64 {
+                warnings.push(format!("<rand> upper bound {limit} is outside the supported positive u32 range"));
+                return current;
+            }
+            let upper = limit.trunc() as u32;
+            let key = (current_tile, node as *const XmlNode as usize);
+            let sampled = if let Some(value) = random_cache.get(&key) {
+                Some(*value)
+            } else {
+                match environment.random_integer(upper) {
+                    Some(value) if value < upper => {
+                        random_cache.insert(key, value);
+                        Some(value)
+                    }
+                    Some(value) => {
+                        warnings.push(format!("MenuEnvironment returned out-of-range <rand> value {value} for 0..{upper}"));
+                        None
+                    }
+                    None => {
+                        warnings.push("<rand> not evaluated because MenuEnvironment has no engine RNG".to_owned());
+                        None
+                    }
+                }
+            };
+            sampled.map(|value| MenuValue::Number(f64::from(value))).or(current)
+        }
+        "and" | "or" => {
+            let left = current.as_ref().is_some_and(MenuValue::is_true);
+            let right = operand.as_ref().is_some_and(MenuValue::is_true);
+            let result = if operator == "and" { left && right } else { left || right };
+            Some(MenuValue::Number(if result { 2.0 } else { 1.0 }))
+        }
+        "eq" | "neq" | "lt" | "gt" | "lte" | "gte" => {
+            let left = current?;
+            let right = operand?;
+            let comparison = compare_values(&left, &right, operator);
+            Some(MenuValue::Number(if comparison { 2.0 } else { 1.0 }))
+        }
+        _ => {
+            warnings.push(format!("unsupported menu operator <{operator}>"));
+            current
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_nested_expression(
+    node: &XmlNode,
+    initial: Option<MenuValue>,
+    current_tile: usize,
+    tiles: &[Tile],
+    values: &[BTreeMap<String, MenuValue>],
+    main_root: usize,
+    globals_root: Option<usize>,
+    screen_width: f64,
+    screen_height: f64,
+    environment: &dyn MenuEnvironment,
+    warnings: &mut Vec<String>,
+    random_cache: &mut BTreeMap<(usize, usize), u32>,
+) -> Option<MenuValue> {
+    let mut current = initial;
+    let mut previous_was_copy = false;
+    let direct = resolve_entities(node.text.trim(), environment, warnings);
+    if !direct.trim().is_empty() { current = Some(parse_value(&direct)); }
+    for child in &node.children {
+        if is_operator_tag(&child.name) {
+            let is_copy = child.name.eq_ignore_ascii_case("copy");
+            current = apply_operator(
+                &child.name.to_ascii_lowercase(), child, current, previous_was_copy, current_tile, tiles, values,
+                main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache,
+            );
+            previous_was_copy = is_copy;
+        }
+    }
+    current
+}
+
+#[allow(clippy::too_many_arguments)]
+fn operator_operand(
+    node: &XmlNode,
+    current_tile: usize,
+    tiles: &[Tile],
+    values: &[BTreeMap<String, MenuValue>],
+    main_root: usize,
+    globals_root: Option<usize>,
+    screen_width: f64,
+    screen_height: f64,
+    environment: &dyn MenuEnvironment,
+    warnings: &mut Vec<String>,
+    random_cache: &mut BTreeMap<(usize, usize), u32>,
+) -> Option<MenuValue> {
+    if let (Some(src), Some(trait_name)) = (node.attribute("src"), node.attribute("trait")) {
+        let resolved = resolve_source(src, current_tile, tiles, main_root, globals_root);
+        return match resolved {
+            Some(SourceRef::Tile(index)) => {
+                let value = values.get(index).and_then(|m| m.get(&trait_name.to_ascii_lowercase())).cloned();
+                if value.is_none() {
+                    warnings.push(format!("src '{}' has no evaluated trait '{}'", src, trait_name));
+                }
+                value
+            }
+            Some(SourceRef::Screen) => {
+                let value = screen_value(trait_name, screen_width, screen_height, environment);
+                if value.is_none() { warnings.push(format!("screen() has no trait '{}'", trait_name)); }
+                value
+            }
+            Some(SourceRef::Io) => {
+                let value = environment.io_trait(trait_name);
+                if value.is_none() { warnings.push(format!("io() has no runtime trait '{}'", trait_name)); }
+                value
+            }
+            Some(SourceRef::Globals) => {
+                let value = globals_root.and_then(|i| values.get(i)).and_then(|m| m.get(&trait_name.to_ascii_lowercase()).cloned());
+                if value.is_none() { warnings.push(format!("globals has no evaluated trait '{}'", trait_name)); }
+                value
+            }
+            None => {
+                if let Some(value) = environment.named_menu_trait(src, trait_name) {
+                    Some(value)
+                } else {
+                    warnings.push(format!("unresolved src reference '{}' trait '{}'", src, trait_name));
+                    None
+                }
+            }
+        };
+    }
+    let text = resolve_entities(node.text.trim(), environment, warnings);
+    if !text.trim().is_empty() { return Some(parse_value(&text)); }
+    if node.children.iter().any(|child| is_operator_tag(&child.name)) {
+        return eval_nested_expression(node, None, current_tile, tiles, values, main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache);
+    }
+    None
+}
+
+fn resolve_source(
+    source: &str,
+    current: usize,
+    tiles: &[Tile],
+    main_root: usize,
+    globals_root: Option<usize>,
+) -> Option<SourceRef> {
+    let src = source.trim();
+    let lower = src.to_ascii_lowercase();
+    if lower == "screen" || lower == "screen()" { return Some(SourceRef::Screen); }
+    if lower == "io" || lower == "io()" { return Some(SourceRef::Io); }
+    if lower == "globals" || lower == "globals()" { return Some(SourceRef::Globals); }
+    let (function, argument) = parse_source_function(&lower);
+    match function.as_str() {
+        "me" => return Some(SourceRef::Tile(current)),
+        "parent" => {
+            let mut ancestor = tiles.get(current)?.parent;
+            if let Some(wanted) = argument {
+                while let Some(index) = ancestor {
+                    if tiles[index].name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted)) {
+                        return Some(SourceRef::Tile(index));
+                    }
+                    ancestor = tiles[index].parent;
+                }
+                return None;
+            }
+            return ancestor.map(SourceRef::Tile);
+        }
+        "grandparent" => {
+            let parent = tiles.get(current)?.parent?;
+            return tiles.get(parent)?.parent.map(SourceRef::Tile);
+        }
+        "child" => {
+            // GECK documents child(name) as a descendant search (children,
+            // grandchildren and below); the last matching descendant wins.
+            // The no-name form is documented as dependent on the engine's
+            // latest-container state, which this static evaluator cannot see.
+            let wanted = argument?;
+            let mut found = None;
+            for index in 0..tiles.len() {
+                if index == current { continue; }
+                let mut ancestor = tiles[index].parent;
+                let mut belongs = false;
+                while let Some(parent) = ancestor {
+                    if parent == current { belongs = true; break; }
+                    ancestor = tiles[parent].parent;
+                }
+                if belongs && tiles[index].name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted)) {
+                    found = Some(index);
+                }
+            }
+            return found.map(SourceRef::Tile);
+        }
+        "sibling" => {
+            let tile = tiles.get(current)?;
+            let parent = tile.parent?;
+            let siblings = &tiles[parent].children;
+            let position = siblings.iter().position(|i| *i == current)?;
+            // Resolve named siblings on either side. For the unnamed form,
+            // preserve the historical nearest-previous preference, then use
+            // the nearest following sibling when there is no previous one.
+            for distance in 1..siblings.len() {
+                if position >= distance {
+                    let index = siblings[position - distance];
+                    if argument.map_or(true, |wanted| tiles[index].name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted))) {
+                        return Some(SourceRef::Tile(index));
+                    }
+                }
+                if position + distance < siblings.len() {
+                    let index = siblings[position + distance];
+                    if argument.map_or(true, |wanted| tiles[index].name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted))) {
+                        return Some(SourceRef::Tile(index));
+                    }
+                }
+            }
+            return None;
+        }
+        _ => {}
+    }
+    if lower == "hudmainmenu" {
+        let root_name = tiles.get(main_root)?.name.as_deref().unwrap_or("");
+        if root_name.eq_ignore_ascii_case("HUDMainMenu") { return Some(SourceRef::Tile(main_root)); }
+    }
+    if let Some(index) = tiles.iter().position(|tile| tile.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(src))) {
+        return Some(SourceRef::Tile(index));
+    }
+    if lower.starts_with("globals") && globals_root.is_some() { return Some(SourceRef::Globals); }
+    None
+}
+
+fn parse_source_function(source: &str) -> (String, Option<&str>) {
+    if let Some(open) = source.find('(') {
+        if let Some(close) = source.rfind(')') {
+            if close > open {
+                let arg = source[open + 1..close].trim();
+                return (source[..open].trim().to_owned(), if arg.is_empty() { None } else { Some(arg) });
+            }
+        }
+    }
+    (source.trim().to_owned(), None)
+}
+
+fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvironment) -> Option<MenuValue> {
+    match name.to_ascii_lowercase().as_str() {
+        "width" | "screenwidth" => Some(MenuValue::Number(width)),
+        "height" | "screenheight" => Some(MenuValue::Number(height)),
+        _ => environment.screen_trait(name),
+    }
+}
+
+fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
+    match (left.as_number(), right.as_number()) {
+        (Some(a), Some(b)) => match op {
+            "eq" => a == b, "neq" => a != b, "lt" => a < b, "gt" => a > b, "lte" => a <= b, "gte" => a >= b, _ => false,
+        },
+        _ => {
+            let (a, b) = (left.as_text(), right.as_text());
+            match op {
+                "eq" => a == b, "neq" => a != b, "lt" => a < b, "gt" => a > b, "lte" => a <= b, "gte" => a >= b, _ => false,
+            }
+        }
+    }
+}
+
+fn parse_value(input: &str) -> MenuValue {
+    let trimmed = input.trim();
+    if let Ok(value) = trimmed.parse::<f64>() { MenuValue::Number(value) }
+    else { MenuValue::Text(trimmed.to_owned()) }
+}
+
+fn resolve_entities(input: &str, environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> String {
+    let bytes = input.as_bytes();
+    let mut output = String::with_capacity(input.len());
+    let mut p = 0usize;
+    while p < bytes.len() {
+        if bytes[p] != b'&' {
+            let start = p;
+            while p < bytes.len() && bytes[p] != b'&' { p += 1; }
+            output.push_str(&input[start..p]);
+            continue;
+        }
+        let Some(relative) = bytes[p + 1..].iter().position(|b| *b == b';') else {
+            output.push('&'); p += 1; continue;
+        };
+        let end = p + 1 + relative;
+        let entity = &input[p + 1..end];
+        if entity.starts_with("-s") {
+            if let Some(value) = environment.resolve_game_string(entity) {
+                output.push_str(&value);
+            } else {
+                warnings.push(format!("unresolved string entity '&{entity};' (provide it through MenuEnvironment::resolve_game_string)"));
+                output.push_str(&input[p..end + 1]);
+            }
+        } else {
+            // Most documented hardcoded shortcuts have already been decoded
+            // by menus::parse_document; this path preserves unresolved tokens.
+            output.push_str(&input[p..end + 1]);
+        }
+        p = end + 1;
+    }
+    output
+}
+
+fn values_equal(a: &[BTreeMap<String, MenuValue>], b: &[BTreeMap<String, MenuValue>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left == right)
+}
+
+/// Format the evaluated tile list for the `menu-eval` baker subcommand.
+pub fn format_evaluation(result: &MenuEvaluation) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Menu: {} ({}x{})", result.source_path, result.screen_width, result.screen_height);
+    let _ = writeln!(out, "Tiles: {} | fixed-point passes: {} | converged: {}", result.tiles.len(), result.passes, result.converged);
+    let _ = writeln!(out, "PATH | KIND | X | Y | WIDTH | HEIGHT | VISIBLE | ALPHA | DEPTH | FILENAME | STRING");
+    for tile in &result.tiles {
+        let _ = writeln!(out, "{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}",
+            tile.path, tile.kind, show_value(&tile.x), show_value(&tile.y), show_value(&tile.width),
+            show_value(&tile.height), show_value(&tile.visible), show_value(&tile.alpha),
+            show_value(&tile.depth), show_value(&tile.filename), show_value(&tile.string));
+    }
+    if !result.warnings.is_empty() {
+        let _ = writeln!(out, "\nWarnings:");
+        for warning in &result.warnings { let _ = writeln!(out, "- {warning}"); }
+    }
+    out
+}
+
+fn show_value(value: &Option<MenuValue>) -> String {
+    value.as_ref().map(MenuValue::as_text).unwrap_or_else(|| "-".to_owned())
+}
+
+/*
+HUD CHILD-TREE INVESTIGATION NOTES (no runtime assumption is encoded here)
+
+- The main HUD XML includes `HUDTemplates.xml`, and that shared file is reported
+  to hold many HUD elements as templates. Verified (source) as a community
+  documentation of the vanilla menu relationship; see the NMA HUD XML example
+  and the Nexus HUD discussion:
+  https://www.nma-fallout.com/threads/minimal-ui-mod-revelation-thread.185049/page-4
+  https://forums.nexusmods.com/topic/8856303-amm-counter-in-the-hud-xml/
+- `template_justify_right_text` is an actual template definition, and the
+  `justify_right_text:1` element is reported under
+  `HUDMainMenu\ActionPoints`. Verified (source) for the template name and
+  reported parent/path; the exact vanilla engine invocation that creates each
+  instance is not identified in those sources.
+- `HUDMainMenu\HitPoints\compass_window` is a reported live path. The same
+  discussion states that the compass is contained in the HitPoints block and
+  directs readers to `main\hud_main_menu.xml` plus `prefabs\hudtemplates.xml`.
+  Verified (source) as a reported component relationship, not as proof of the
+  exact template name or native call site:
+  https://www.moddb.com/mods/vanilla-ui-plus/forum/thread/ui-bug-question
+- `<template>` definitions do not create children by themselves. Verified
+  (source): GECK says AddTileFromTemplate is required to use a template, and
+  its arguments include the target component path, template name, and optional
+  alternate name:
+  https://geckwiki.com/index.php?title=Template
+  https://geckwiki.com/index.php?title=AddTileFromTemplate
+- Runtime trees may also gain nodes from includes, InjectUIComponent,
+  InjectUIXML, AddTileFromTemplate, UIO, and the game itself. Verified
+  (source): GECK XML Node Viewer documentation:
+  https://geckwiki.com/index.php?title=XML_Node_Viewer
+- Exact child creation for the vanilla HitPoints compass sub-tree and any
+  additional ActionPoints/Compass children, including every template instance
+  and native AddTileFromTemplate parent path, remains unverified. No engine
+  call site or vanilla script trace is available here; do not synthesize
+  children until the real menu files or runtime trace identify them.
+*/
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    fn file_reader(xml: &'static str) -> impl FnMut(&str) -> Option<(Vec<u8>, String)> {
+        move |path| {
+            if path.eq_ignore_ascii_case("menus\\test.xml") {
+                Some((xml.as_bytes().to_vec(), "runtime-test".to_owned()))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn evaluated_number(tiles: &[EvaluatedTile], path: &str, field: &str) -> f64 {
+        let tile = tiles.iter().find(|tile| tile.path.eq_ignore_ascii_case(path)).unwrap();
+        let value = match field {
+            "x" => &tile.x,
+            "y" => &tile.y,
+            "width" => &tile.width,
+            "height" => &tile.height,
+            _ => panic!("unsupported test field"),
+        };
+        value.as_ref().unwrap().as_number().unwrap()
+    }
+
+    #[test]
+    fn runtime_trait_write_recomputes_dependent_copy() {
+        let xml = r#"<menu name="Root"><rect name="Bar"><width><copy src="me()" trait="user1"/><mul>100</mul></width></rect></menu>"#;
+        let mut instance = MenuInstance::load("menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment).unwrap();
+        assert_eq!(instance.tile_index("Root/Bar"), Some(1));
+        assert!(instance.set_trait("Root/Bar", "user1", MenuValue::Number(0.25)));
+        let first = instance.evaluate(&EmptyMenuEnvironment);
+        assert_eq!(evaluated_number(first, "Root/Bar", "width"), 25.0);
+        assert!(instance.set_trait("Root/Bar", "user1", MenuValue::Number(0.75)));
+        let second = instance.evaluate(&EmptyMenuEnvironment);
+        assert_eq!(evaluated_number(second, "Root/Bar", "width"), 75.0);
+        assert!(!instance.set_trait("Root/Missing", "user1", MenuValue::Number(1.0)));
+    }
+
+    #[test]
+    fn named_sibling_reference_resolves_when_target_is_after_source() {
+        let xml = r#"<menu name="Root"><rect name="Consumer"><x><copy src="sibling(target)" trait="width"/></x></rect><rect name="target"><width>37</width></rect></menu>"#;
+        let mut instance = MenuInstance::load("menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment).unwrap();
+        let tiles = instance.evaluate(&EmptyMenuEnvironment);
+        assert_eq!(evaluated_number(tiles, "Root/Consumer", "x"), 37.0);
+        assert!(instance.converged());
+    }
+
+    #[test]
+    fn offline_wrapper_matches_persistent_instance_evaluation() {
+        let xml = r#"<menu name="Root"><rect name="A"><x><copy>10</copy><add>5</add></x><width><copy src="screen()" trait="width"/><div>2</div></width></rect></menu>"#;
+        let wrapped = evaluate_menu("menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment).unwrap();
+        let mut instance = MenuInstance::load("menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment).unwrap();
+        instance.evaluate(&EmptyMenuEnvironment);
+        let retained = instance.into_evaluation();
+        assert_eq!(format_evaluation(&wrapped), format_evaluation(&retained));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct TestEnvironment {
+        strings: BTreeMap<String, String>,
+        io: BTreeMap<String, MenuValue>,
+        templates: Vec<TemplateInstance>,
+        named_menu: BTreeMap<(String, String), MenuValue>,
+        random: Option<u32>,
+    }
+    impl MenuEnvironment for TestEnvironment {
+        fn resolve_game_string(&self, entity: &str) -> Option<String> { self.strings.get(entity).cloned() }
+        fn io_trait(&self, name: &str) -> Option<MenuValue> { self.io.get(&name.to_ascii_lowercase()).cloned() }
+        fn template_instances(&self, _menu_path: &str) -> Vec<TemplateInstance> { self.templates.clone() }
+        fn named_menu_trait(&self, menu: &str, trait_name: &str) -> Option<MenuValue> {
+            self.named_menu.get(&(menu.to_ascii_lowercase(), trait_name.to_ascii_lowercase())).cloned()
+        }
+        fn random_integer(&self, upper_exclusive: u32) -> Option<u32> {
+            self.random.filter(|v| *v < upper_exclusive)
+        }
+    }
+
+    fn eval(xml_files: &[(&str, &str)], main: &str, env: &dyn MenuEnvironment) -> MenuEvaluation {
+        let mut data = BTreeMap::new();
+        for (path, xml) in xml_files { data.insert(normalize_path(path), (xml.as_bytes().to_vec(), "test".to_owned())); }
+        evaluate_menu(main, 960.0, 544.0, |p| data.get(p).cloned(), env).unwrap()
+    }
+
+    fn tile<'a>(result: &'a MenuEvaluation, name: &str) -> &'a EvaluatedTile {
+        result.tiles.iter().find(|t| t.name.as_deref() == Some(name)).unwrap()
+    }
+
+    fn number(value: &Option<MenuValue>) -> f64 { value.as_ref().unwrap().as_number().unwrap() }
+
+    #[test]
+    fn repairs_mismatched_end_tags_and_warns_instead_of_failing() {
+        let result = eval(&[("menus\\test.xml", "<menu name='Root'><rect name='A'><hotrect name='B'></rect></rect></hotrect></menu>")], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(result.tiles.len(), 3);
+        assert!(!result.warnings.is_empty());
+    }
+
+    #[test]
+    fn expands_include_and_script_observed_template_instance() {
+        let files = [
+            ("menus\\test.xml", r#"<menu name="Root"><include src="prefab.xml"/><rect name="Parent"/><template name="card"><rect name="prototype"><width>64</width><height>20</height></rect></template></menu>"#),
+            ("menus\\prefab.xml", r#"<prefab><rect name="included"><x>7</x></rect></prefab>"#),
+        ];
+        let mut env = TestEnvironment::default();
+        env.templates.push(TemplateInstance {
+            parent_path: "Root/Parent".to_owned(),
+            template_name: "card".to_owned(),
+            tile_name: Some("cardA".to_owned()),
+        });
+        let result = eval(&files, "menus\\test.xml", &env);
+        assert!(result.tiles.iter().any(|t| t.name.as_deref() == Some("included")));
+        assert!(result.tiles.iter().any(|t| t.name.as_deref() == Some("cardA")));
+        assert!(!result.tiles.iter().any(|t| t.name.as_deref() == Some("prototype")));
+    }
+
+    #[test]
+    fn folds_math_conditionals_and_screen_references() {
+        let xml = r#"<menu name="Root"><rect name="A"><x><copy>10</copy><add>5</add><mul>2</mul></x><width><copy src="screen()" trait="width"/><div>2</div></width><visible><copy>1</copy><onlyif><copy>2</copy><eq>2</eq></onlyif></visible><alpha><copy>10</copy><abs/></alpha></rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.x), 30.0);
+        assert_eq!(number(&a.width), 480.0);
+        assert_eq!(number(&a.visible), 1.0);
+        assert_eq!(number(&a.alpha), 10.0);
+    }
+
+    #[test]
+    fn covers_remaining_arithmetic_and_comparison_operators() {
+        let xml = r#"<menu name="Root"><rect name="A">
+            <x><copy>10</copy><sub>2</sub></x>
+            <y><copy>8</copy><mod>3</mod></y>
+            <width><copy>10</copy><min>5</min></width>
+            <height><copy>10</copy><max>15</max></height>
+            <visible><copy>5</copy><lte>5</lte></visible>
+            <alpha><copy>5</copy><gte>6</gte></alpha>
+            <depth><copy>5</copy><neq>5</neq></depth>
+        </rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.x), 8.0);
+        assert_eq!(number(&a.y), 2.0);
+        assert_eq!(number(&a.width), 5.0);
+        assert_eq!(number(&a.height), 15.0);
+        assert_eq!(number(&a.visible), 2.0);
+        assert_eq!(number(&a.alpha), 1.0);
+        assert_eq!(number(&a.depth), 1.0);
+    }
+
+    #[test]
+    fn covers_or_not_string_copy_and_unary_rounding() {
+        let xml = r#"<menu name="Root"><rect name="A">
+            <x><copy>0</copy><or>2</or></x>
+            <y><copy>1</copy><not>1</not></y>
+            <width><copy>th</copy><copy>ousand</copy></width>
+            <height><copy>2.6</copy><floor/></height>
+            <alpha><copy>2.1</copy><ceil/></alpha>
+            <depth><copy>2.5</copy><round/></depth>
+        </rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.x), 2.0);
+        assert_eq!(number(&a.y), 2.0);
+        assert_eq!(a.width.as_ref().unwrap().as_text(), "thousand");
+        assert_eq!(number(&a.height), 2.0);
+        assert_eq!(number(&a.alpha), 3.0);
+        assert_eq!(number(&a.depth), 3.0);
+    }
+
+    #[test]
+    fn unary_abs_applies_after_the_documented_nested_addition() {
+        let xml = r#"<menu name="Root"><rect name="A"><x><copy>5</copy><abs>-5</abs></x></rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(number(&tile(&result, "A").x), 0.0);
+    }
+
+    #[test]
+    fn random_operator_uses_environment_rng_instead_of_fabricating_a_value() {
+        let xml = r#"<menu name="Root"><rect name="A"><x><copy>0</copy><rand>10</rand></x></rect></menu>"#;
+        let mut env = TestEnvironment::default();
+        env.random = Some(7);
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &env);
+        assert_eq!(number(&tile(&result, "A").x), 7.0);
+
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert!(result.warnings.iter().any(|w| w.contains("no engine RNG")));
+    }
+
+    #[test]
+    fn resolves_sibling_parent_and_io_references() {
+        let xml = r#"<menu name="Root"><rect name="First"><width>21</width></rect><rect name="Second"><x><copy src="sibling()" trait="width"/></x><y><copy src="parent()" trait="width"/></y><alpha><copy src="io()" trait="_custom"/></alpha></rect><width>90</width></menu>"#;
+        let mut env = TestEnvironment::default();
+        env.io.insert("_custom".into(), MenuValue::Number(0.75));
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &env);
+        let second = tile(&result, "Second");
+        assert_eq!(number(&second.x), 21.0);
+        assert_eq!(number(&second.y), 90.0);
+        assert_eq!(number(&second.alpha), 0.75);
+    }
+
+    #[test]
+    fn resolves_persistent_or_other_menu_traits_through_environment() {
+        let xml = r#"<menu name="DialogMenu"><rect name="A"><x><copy src="HUDMainMenu" trait="_hud_x"/></x></rect></menu>"#;
+        let mut env = TestEnvironment::default();
+        env.named_menu.insert(("hudmainmenu".into(), "_hud_x".into()), MenuValue::Number(123.0));
+        let result = eval(&[("menus\\dialog\\dialog_menu.xml", xml)], "menus\\dialog\\dialog_menu.xml", &env);
+        assert_eq!(number(&tile(&result, "A").x), 123.0);
+    }
+
+    #[test]
+    fn resolves_me_child_descendants_and_globals() {
+        let files = [
+            ("menus\\test.xml", r#"<menu name="Root"><rect name="Parent"><width>33</width><x><copy src="me()" trait="width"/></x><rect name="WrapperA"><rect name="Pick"><height>17</height></rect></rect><rect name="WrapperB"><rect name="Pick"><height>29</height></rect></rect><y><copy src="child(Pick)" trait="height"/></y><alpha><copy src="globals" trait="_line"/></alpha></rect></menu>"#),
+            ("menus\\globals.xml", r#"<globals><_line>0.625</_line></globals>"#),
+        ];
+        let result = eval(&files, "menus\\test.xml", &EmptyMenuEnvironment);
+        let parent = tile(&result, "Parent");
+        assert_eq!(number(&parent.x), 33.0);
+        // The last matching descendant wins, not the first direct child.
+        assert_eq!(number(&parent.y), 29.0);
+        assert_eq!(number(&parent.alpha), 0.625);
+    }
+
+    #[test]
+    fn resolves_true_false_and_string_entities_without_inventing_string_text() {
+        let xml = r#"<menu name="Root"><rect name="A"><visible>&true;</visible><alpha>&false;</alpha><string>&-sAccept;</string></rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.visible), 1.0);
+        assert_eq!(number(&a.alpha), 0.0);
+        assert!(a.string.as_ref().unwrap().as_text().contains("-sAccept"));
+        assert!(result.warnings.iter().any(|w| w.contains("-sAccept")));
+
+        let mut env = TestEnvironment::default();
+        env.strings.insert("-sAccept".into(), "Accept".into());
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &env);
+        assert_eq!(tile(&result, "A").string.as_ref().unwrap().as_text(), "Accept");
+    }
+
+    #[test]
+    fn logical_comparisons_and_onlyifnot_use_true_false_sentinels() {
+        let xml = r#"<menu name="Root"><rect name="A"><x><copy>5</copy><gt>2</gt></x><y><copy>5</copy><eq>4</eq></y><visible><copy>1</copy><onlyifnot><copy>0</copy></onlyifnot></visible><alpha><copy>2</copy><and>2</and></alpha></rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.x), 2.0);
+        assert_eq!(number(&a.y), 1.0);
+        assert_eq!(number(&a.visible), 1.0);
+        assert_eq!(number(&a.alpha), 2.0);
+    }
+
+    #[test]
+    fn include_cycles_and_unresolved_template_invocations_report_warnings() {
+        let files = [
+            ("menus\\a.xml", r#"<menu name="A"><include src="b.xml"/></menu>"#),
+            ("menus\\b.xml", r#"<menu name="B"><include src="a.xml"/></menu>"#),
+        ];
+        let mut env = TestEnvironment::default();
+        env.templates.push(TemplateInstance {
+            parent_path: "A".to_owned(),
+            template_name: "missing".to_owned(),
+            tile_name: None,
+        });
+        let result = eval(&files, "menus\\a.xml", &env);
+        assert!(result.warnings.iter().any(|w| w.contains("cycle")));
+        assert!(result.warnings.iter().any(|w| w.contains("unresolved AddTileFromTemplate")));
+    }
+}

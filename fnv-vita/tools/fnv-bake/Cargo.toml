@@ -1,0 +1,18 @@
+[package]
+name = "fnv-bake"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# esm/bsa = nv-rs (GPL-3.0-or-later), PC-only; never linked into the Vita binary (docu §13).
+[dependencies]
+esm = { path = "../../../ref/nv-rs/crates/esm" }
+bsa = { path = "../../../ref/nv-rs/crates/bsa" }
+nif = { path = "../../crates/nif" }
+vpak = { path = "../../crates/vpak" }
+collide = { path = "../../crates/collide" }
+game = { path = "../../crates/game" }
+# c-043 owner 2026-11-28: a few non-Rust libraries are OK in PC tools only (never in the Vita game). meshoptimizer (C++).
+meshopt = "0.7"
+# c-083: Ogg Vorbis decoder for voice lines (PC baker only; pure Rust)
+lewton = "0.10"

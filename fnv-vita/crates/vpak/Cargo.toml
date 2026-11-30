@@ -1,0 +1,12 @@
+[package]
+name = "vpak"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "vpak v1 cell pack format: core-only zero-copy reader (Vita + PC) and std writer (PC)"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]

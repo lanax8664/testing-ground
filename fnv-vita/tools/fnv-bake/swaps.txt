@@ -1,0 +1,21 @@
+# fnv-bake swap list (owner idea 2026-11-28): simplify the game by dropping or replacing heavy secondary models.
+# Applied at bake time, so it is reversible: comment a line out and rebake. Format: <model> -> <replacement model> | drop
+# Paths are as in the ESM (relative to meshes\), case and slashes don't matter. Dropped refs also lose collision;
+# replaced refs get the replacement's collision (collision is baked from the drawn triangles).
+#
+# Simplest props in the owner's install (fnv-bake prop-scan), static variants preferred (the others are physics clutter):
+#   clutter\trashbin01.nif                       12 tris
+#   clutter\sandbag\sandbag_single01.nif         82
+#   clutter\junk\cinderblock01static.nif        164
+#   clutter\garbagecan\garbagecanurban01.nif    258
+#   clutter\barrel03static.nif                  264
+#   clutter\junk\tire01static.nif               384
+#
+# Measured cost over the 3 baked Goodsprings exterior cells (362 664 tris before swaps):
+#   scol\maizewitheredgroup2b.nif 95 472 (2 refs, 26 %) · creosote small 32 256 (32) · Goodsprings fence SCOL 15 790 (1)
+#   wood cart 15 736 (4) · motorcycle 10 383 (3)
+#
+# Active (owner 2026-11-28: "use some of them"):
+scol\maizewitheredgroup2b.nif -> drop
+vehicles\motorcycle01.nif -> clutter\trashbin01.nif
+vehicles\nv_woodcart.nif -> clutter\barrel03static.nif

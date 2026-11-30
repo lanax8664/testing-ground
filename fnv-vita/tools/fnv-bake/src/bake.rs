@@ -1,0 +1,1380 @@
+//! Core bake pipeline.
+
+use crate::cell::{euler_matrix, load_cell, LightInstance};
+use crate::dxt::{decode_mip0_rgba, strip_mips};
+use crate::glb;
+use bsa::Archive;
+use esm::Plugin;
+use nif::scene::{material, parse_mesh, parse_scene, world_meshes, world_shapes, Transform};
+use nif::{parse_bsx_flags, parse_header, block_bytes};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use vpak::assets::{AssetStore, AssetWriter};
+use vpak::{fnv1a_hash, f16_from_f32, ChunkEntry, MaterialEntry, Pak, PakWriter};
+
+pub struct ArchiveSet {
+    pub archives: Vec<(String, Archive)>,
+    /// c-054 test-mod overlay (owner 2026-11-28, non-release, see RELEASE_STRIP.md): lower-case `meshes\\…` path → loose file
+    loose: BTreeMap<String, std::path::PathBuf>,
+    /// every overlay file actually read (for RELEASE_STRIP.md / logs/bake/mods_used.txt)
+    pub mods_used: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl ArchiveSet {
+    pub fn open(data: &Path, names: &[&str]) -> Result<Self, String> {
+        let mut archives = Vec::new();
+        // c-054: mods first (they win). Root: FNV_MODS or ../mods-test (one sub-folder per mod, Data layout inside;
+        // folders sorted by name, a later folder wins). The game install itself is never written to (C-01).
+        let mut loose = BTreeMap::new();
+        let root = std::path::PathBuf::from(std::env::var("FNV_MODS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../mods-test").into()));
+        if let Ok(rd) = fs::read_dir(&root) {
+            let mut mods: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            mods.sort();
+            for m in mods.iter().rev() {
+                if let Ok(rd2) = fs::read_dir(m) { for e in rd2.flatten() { let p = e.path(); if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("bsa")) { if let Ok(a) = Archive::open(&p) { archives.push((format!("mod:{}", p.display()), a)); } } } }
+            }
+            for m in &mods { index_loose(m, m, &mut loose); } // later folders overwrite earlier ones
+            if !loose.is_empty() || !archives.is_empty() { eprintln!("mod overlay {}: {} loose files, {} mod archives", root.display(), loose.len(), archives.len()); }
+        }
+        for n in names {
+            let p = data.join(n);
+            if p.exists() {
+                if let Ok(a) = Archive::open(&p) {
+                    archives.push((n.to_string(), a));
+                }
+            }
+        }
+        Ok(Self { archives, loose, mods_used: Default::default() })
+    }
+    pub fn read(&self, path: &str) -> Option<(Vec<u8>, String)> {
+        let key = path.replace('/', "\\").to_lowercase();
+        if let Some(f) = self.loose.get(&key) {
+            if let Ok(b) = fs::read(f) { if let Ok(mut u) = self.mods_used.lock() { u.insert(f.display().to_string()); } return Some((b, format!("mod:{}", f.display()))); }
+        }
+        for (n, a) in &self.archives {
+            if let Some(fe) = a.find(path) {
+                if let Ok(b) = a.read(fe) {
+                    if n.starts_with("mod:") { if let Ok(mut u) = self.mods_used.lock() { u.insert(format!("{n}::{path}")); } }
+                    return Some((b, n.clone()));
+                }
+            }
+        }
+        None
+    }
+}
+
+pub fn norm_mesh(m: &str) -> String {
+    let mut s = m.replace('/', "\\").to_lowercase();
+    if !s.starts_with("meshes\\") {
+        s = format!("meshes\\{s}");
+    }
+    s
+}
+fn norm_tex(t: &str) -> String {
+    let mut s = t.replace('/', "\\").to_lowercase();
+    if s.starts_with("data\\") {
+        s = s[5..].to_string();
+    }
+    if !s.starts_with("textures\\") {
+        s = format!("textures\\{s}");
+    }
+    s
+}
+
+// material key → id (ids are assigned while collecting triangles; materials are written after the textures)
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq)]
+struct MatKey {
+    diffuse: String,
+    glow: String,
+    flags: u16,
+    alpha_ref: u8,
+}
+
+fn mat_id_for(map: &mut BTreeMap<MatKey, u32>, list: &mut Vec<MatKey>, k: MatKey) -> u32 {
+    if let Some(&id) = map.get(&k) { return id; }
+    let id = list.len() as u32;
+    list.push(k.clone());
+    map.insert(k, id);
+    id
+}
+
+/// [c-022] texel density: world units covered by one UV unit, sqrt(world area / uv area) per triangle.
+fn add_density(d: &mut BTreeMap<String, Vec<f32>>, path: &str, v: &[BakedVert; 3]) {
+    if path.is_empty() { return; }
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (e1, e2) = (sub(v[1].pos, v[0].pos), sub(v[2].pos, v[0].pos));
+    let c = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    let aw = 0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    let (u1, u2) = ([v[1].uv[0] - v[0].uv[0], v[1].uv[1] - v[0].uv[1]], [v[2].uv[0] - v[0].uv[0], v[2].uv[1] - v[0].uv[1]]);
+    let auv = 0.5 * (u1[0] * u2[1] - u1[1] * u2[0]).abs();
+    if auv > 1e-9 && aw > 1e-6 { d.entry(path.to_string()).or_default().push((aw / auv).sqrt()); }
+}
+
+/// Texture edge for one texture: the 90th-percentile density × screen pixels per world unit at TEX_DIST,
+/// rounded up to a power of two, clamped to [min_cap, cap]. Owner (v11): walls pixelated at 128, objects fine
+/// → big tiled surfaces get the max, small objects the min.
+fn edge_for(d: Option<&Vec<f32>>, min_cap: u32, cap: u32) -> u32 {
+    let dist: f32 = std::env::var("FNV_TEX_DIST").ok().and_then(|s| s.parse().ok()).unwrap_or(500.0); // 500: walls/floor/ceiling + large furniture → 256, rest 128 (house: 33 vs 116; 800 dropped the floor)
+    let px_per_unit = 544.0 / (2.0 * dist * (35.0f32).to_radians().tan()); // 960×544, 70° vertical fov (app)
+    let Some(d) = d.filter(|d| !d.is_empty()) else { return cap };
+    let mut s = d.clone();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p90 = s[(s.len() * 9 / 10).min(s.len() - 1)];
+    ((p90 * px_per_unit).max(1.0) as u32).next_power_of_two().clamp(min_cap, cap)
+}
+
+fn load_texture(tex_bsa: &ArchiveSet, writer: &mut PakWriter, path: &str, cap: u32) -> Option<u32> {
+    let (tdata, _) = tex_bsa.read(path)?;
+    if tdata.len() < 128 || &tdata[0..4] != b"DDS " { return None; }
+    let height = u32::from_le_bytes([tdata[12], tdata[13], tdata[14], tdata[15]]);
+    let width = u32::from_le_bytes([tdata[16], tdata[17], tdata[18], tdata[19]]);
+    let mips = u32::from_le_bytes([tdata[28], tdata[29], tdata[30], tdata[31]]).max(1);
+    let fourcc = std::str::from_utf8(&tdata[84..88]).unwrap_or("????").trim_end_matches('\0').to_string();
+    let payload = &tdata[128..];
+    let (ow, oh, om, stripped) = strip_mips(&fourcc, width, height, mips, payload, cap);
+    let fcc = match fourcc.as_str() { "DXT1" => *b"DXT1", "DXT3" => *b"DXT3", "DXT5" => *b"DXT5", _ => *b"RGBA" };
+    let data = if &fcc == b"RGBA" { decode_mip0_rgba(&fourcc, width, height, payload).unwrap_or(stripped) } else { stripped };
+    Some(writer.add_texture(fcc, ow as u16, oh as u16, om as u16, fnv1a_hash(path), data))
+}
+/// Consolidate processed texture payloads from every VPAK in the output
+/// directory. This is intentionally a post-bake step: existing cell packs and
+/// the legacy run_bake path are left untouched.
+pub fn run_asset_bake(out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| format!("creating {}: {e}", out.display()))?;
+    let mut packs = Vec::new();
+    for entry in fs::read_dir(out).map_err(|e| format!("listing {}: {e}", out.display()))? {
+        let path = entry.map_err(|e| format!("reading output directory entry: {e}"))?.path();
+        if path.extension().and_then(|s| s.to_str()).map_or(false, |s| s.eq_ignore_ascii_case("vpak")) {
+            packs.push(path);
+        }
+    }
+    packs.sort();
+    if packs.is_empty() {
+        return Err(format!("no .vpak cell packs found in {}", out.display()));
+    }
+
+    let mut writer = AssetWriter::new();
+    let (mut texture_refs, mut duplicates) = (0usize, 0usize);
+    for path in &packs {
+        let bytes = fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let pak = Pak::parse(&bytes).map_err(|e| format!("parsing {}: {e}", path.display()))?;
+        for (index, texture) in pak.textures.iter().enumerate() {
+            let payload = pak.texture_data(index)
+                .ok_or_else(|| format!("{} texture {index} has an invalid payload range", path.display()))?;
+            let before = writer.len();
+            writer.add_texture(
+                texture.name_hash,
+                texture.fourcc,
+                texture.width,
+                texture.height,
+                texture.mips,
+                payload.to_vec(),
+            ).map_err(|e| format!("{} texture {index}: {e}", path.display()))?;
+            if writer.len() == before { duplicates += 1; }
+            texture_refs += 1;
+        }
+    }
+
+    let unique_variants = writer.len();
+    let bytes = writer.build().map_err(|e| format!("building VAST: {e}"))?;
+    let path = out.join("assets.vast");
+    fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    println!(
+        "VAST {}: cell_packs={} texture_refs={} unique_variants={} duplicate_refs={} bytes={}",
+        path.display(), packs.len(), texture_refs, unique_variants, duplicates, bytes.len()
+    );
+    Ok(())
+}
+
+/// Inspect a VAST file without copying its payloads beyond the input buffer.
+pub fn run_asset_inspect(path: &Path) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let store = AssetStore::parse(&bytes).map_err(|e| format!("parsing {}: {e}", path.display()))?;
+    let mut by_kind = BTreeMap::<String, usize>::new();
+    let mut payload_bytes = 0u64;
+    for entry in store.entries() {
+        *by_kind.entry(String::from_utf8_lossy(&entry.kind).into_owned()).or_default() += 1;
+        payload_bytes = payload_bytes.saturating_add(entry.data_len);
+    }
+    println!(
+        "VAST v1: {} unique assets, {} payload bytes, {} file bytes, kinds {:?}",
+        store.len(), payload_bytes, bytes.len(), by_kind
+    );
+    let limit = std::env::var("FNV_ASSET_INSPECT_LIMIT")
+        .ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(200);
+    for index in 0..store.len().min(limit) {
+        let Some(entry) = store.entry(index) else { continue };
+        println!(
+            "  id={:016X} source={:016X} {:4} {:4} {:>5}x{:<5} mips={} bytes={} content={:016X}",
+            entry.id, entry.source_hash, String::from_utf8_lossy(&entry.kind),
+            String::from_utf8_lossy(&entry.format), entry.width, entry.height,
+            entry.mips, entry.data_len, entry.content_hash
+        );
+    }
+    if store.len() > limit {
+        println!("  ... {} entries omitted (FNV_ASSET_INSPECT_LIMIT)", store.len() - limit);
+    }
+    Ok(())
+}
+
+#[derive(Copy)]
+struct BakedVert {
+    pos: [f32; 3],
+    nrm: [f32; 3],
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
+fn bake_lighting(
+    pos: [f32; 3],
+    nrm: [f32; 3],
+    vcol: [f32; 4],
+    ambient: [f32; 3],
+    directional: [f32; 3],
+    lights: &[LightInstance],
+) -> [u8; 4] {
+    let mut c = ambient;
+    // simple directional (assume -Z sun for interiors if non-zero)
+    if directional[0] + directional[1] + directional[2] > 0.01 {
+        let sun = [0.0f32, 0.0, 1.0];
+        let nd = (nrm[0] * sun[0] + nrm[1] * sun[1] + nrm[2] * sun[2]).max(0.0);
+        c[0] += directional[0] * nd;
+        c[1] += directional[1] * nd;
+        c[2] += directional[2] * nd;
+    }
+    for l in lights {
+        let dx = l.pos[0] - pos[0];
+        let dy = l.pos[1] - pos[1];
+        let dz = l.pos[2] - pos[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if dist >= l.radius || l.radius < 1e-3 {
+            continue;
+        }
+        let inv = 1.0 / dist;
+        let ld = [dx * inv, dy * inv, dz * inv];
+        let ndl = (nrm[0] * ld[0] + nrm[1] * ld[1] + nrm[2] * ld[2]).max(0.0);
+        let att = (1.0 - dist / l.radius).max(0.0).powf(l.falloff.max(0.01));
+        let lr = l.color[0] as f32 / 255.0;
+        let lg = l.color[1] as f32 / 255.0;
+        let lb = l.color[2] as f32 / 255.0;
+        c[0] += lr * ndl * att;
+        c[1] += lg * ndl * att;
+        c[2] += lb * ndl * att;
+    }
+    let r = (c[0] * vcol[0]).clamp(0.0, 1.0) * 255.0;
+    let g = (c[1] * vcol[1]).clamp(0.0, 1.0) * 255.0;
+    let b = (c[2] * vcol[2]).clamp(0.0, 1.0) * 255.0;
+    let a = (vcol[3].clamp(0.0, 1.0) * 255.0) as u8;
+    [r as u8, g as u8, b as u8, a]
+}
+
+pub fn run_bake(
+    data: &Path,
+    out: &Path,
+    editor_id: &str,
+    cap: u32,
+    chunk_size: f32,
+    euler: &str,
+    ext: Option<(&str, [f32; 2], i32)>, // exterior: (worldspace EDID, centre xy, radius in cells); None = interior CELL
+) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+    let (cell, terrain) = match ext {
+        Some((w, c, r)) => crate::exterior::load_exterior(&plugin, w, c, r, editor_id)?,
+        None => (load_cell(&plugin, editor_id)?, Vec::new()),
+    };
+    eprintln!("{editor_id}: {} refs, {} terrain tris", cell.refs.len(), terrain.len());
+
+    let meshes_bsa = ArchiveSet::open(
+        data,
+        &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"],
+    )?;
+    let tex_bsa = ArchiveSet::open(
+        data,
+        &[
+            "Update.bsa",
+            "Fallout - Textures.bsa",
+            "Fallout - Textures2.bsa",
+            "Fallout - Misc.bsa",
+        ],
+    )?;
+
+    let ambient = [
+        cell.ambient[0] as f32 / 255.0,
+        cell.ambient[1] as f32 / 255.0,
+        cell.ambient[2] as f32 / 255.0,
+    ];
+    let directional = [
+        cell.directional[0] as f32 / 255.0,
+        cell.directional[1] as f32 / 255.0,
+        cell.directional[2] as f32 / 255.0,
+    ];
+
+    let mut mat_map: BTreeMap<MatKey, u32> = BTreeMap::new();
+    let mut alpha_cache: BTreeMap<String, crate::blend::TextureAlphaStats> = BTreeMap::new(); // c-040
+    // c-046 (owner idea): per-model swap list, applied at bake. `model -> replacement` or `model -> drop` (also drops its
+    // collision). Default file tools/fnv-bake/swaps.txt (override: FNV_SWAPS=<file>, FNV_SWAPS=off disables).
+    let swaps = load_swaps();
+    let (mut crushed_before, mut crushed_after) = (0usize, 0usize); // c-048
+    let mut lod_tris = [0usize; 2]; // c-053: source tris in LOD0 / LOD1
+    let (mut swap_dropped, mut swap_replaced) = (0u32, 0u32);
+    let mut mat_list: Vec<MatKey> = Vec::new(); // id → key (materials are written after the textures)
+    let mut density: BTreeMap<String, Vec<f32>> = BTreeMap::new(); // diffuse path → world units per UV unit, per triangle
+    let mut tex_map: BTreeMap<String, u32> = BTreeMap::new(); // path → tex id
+    let mut writer = PakWriter::new();
+
+    // collect all world-space triangles grouped by (mat, spatial cell)
+    struct Tri {
+        verts: [BakedVert; 3],
+        mat_id: u32,
+        // c-053 LOD: bit0 = in LOD0 (full), bit1 = in LOD1 (simplified); class 0..3 S/M/L/XL or 255; far tier + building group
+        lod: u8,
+        class: u8,
+        group: u16,
+        far: bool,
+        center: [f32; 3],
+        actor: bool, // c-067: NPC geometry and skinned static cloth (drawn, never collides, never occludes)
+    }
+    let mut all_tris: Vec<Tri> = Vec::new();
+    let mut nif_errors = 0u32;
+    let mut mesh_count = 0u32;
+    let mut skinned_static_shapes = 0usize;
+    let mut skinned_static_tris = 0usize;
+
+    let mut untextured_skipped = 0u32;
+    let mut tri_ref: Vec<u32> = Vec::new(); // source ref index per triangle (decal-fit debugging)
+    // c-053: one near job per ref + one far job for XL buildings.
+    // Far jobs always use game-authored geometry: _lod.nif when present,
+    // otherwise the original full mesh. Never synthesize proxy geometry.
+    // Exteriors only (interiors keep full detail: class 255). FNV_LOD=off disables the whole LOD bake.
+    let lod_on = ext.is_some() && std::env::var("FNV_LOD").as_deref() != Ok("off");
+    let lod_list = std::env::var("FNV_LOD_LIST").as_deref() == Ok("1");
+    let mut jobs: Vec<(usize, String, bool, u8, u16)> = Vec::new(); // (ref, mesh, far, class, group)
+    let mut next_group: u16 = 0;
+    let mut lod_stats = [0usize; 6]; // refs per class S M L XL, far jobs, XL without _lod
+    for (ref_i, ri) in cell.refs.iter().enumerate() {
+        let mut mpath = norm_mesh(&ri.modl);
+        match swaps.get(&mpath).map(|s| s.as_str()) {
+            Some("drop") => { swap_dropped += 1; continue; }
+            Some(rep) => { mpath = norm_mesh(rep); swap_replaced += 1; }
+            None => {}
+        }
+        if !lod_on { jobs.push((ref_i, mpath, false, vpak::CLASS_NONE, vpak::FAR_NONE)); continue; }
+        let r = ref_radius(&meshes_bsa, &mpath, ri.scale);
+        let class = if r < 40.0 { 0 } else if r < 150.0 { 1 } else if r < 400.0 { 2 } else { 3 };
+        lod_stats[class as usize] += 1;
+        let mut group = vpak::FAR_NONE;
+        if class == 3 {
+            let lod_path = format!("{}_lod.nif", mpath.trim_end_matches(".nif"));
+            let has_lod = meshes_bsa.read(&lod_path).is_some();
+            let mut far_job = "none";
+            if has_lod && next_group < 0xFFFE {
+                group = next_group; next_group += 1; lod_stats[4] += 1;
+                jobs.push((ref_i, lod_path.clone(), true, class, group));
+                far_job = "lod";
+            } else if !has_lod && next_group < 0xFFFE {
+                // No artist-made LOD: reuse the original full mesh in the far range.
+                group = next_group; next_group += 1; lod_stats[5] += 1;
+                jobs.push((ref_i, mpath.clone(), true, class, group));
+                far_job = "full";
+            }
+            if lod_list {
+                eprintln!(
+                    "LOD-REF {:08X} model={} has_lod={} jobs=near:{} far:{}",
+                    ri.form_id.0, mpath, has_lod, mpath,
+                    if far_job == "lod" { lod_path.as_str() } else if far_job == "full" { mpath.as_str() } else { "none" }
+                );
+            }
+        }
+        jobs.push((ref_i, mpath, false, class, group));
+    }
+    for (ref_i, mpath, job_far, job_class, job_group) in jobs {
+        let ri = &cell.refs[ref_i];
+        let Some((nbytes, _)) = meshes_bsa.read(&mpath) else {
+            eprintln!("MISSING mesh {mpath} (ref {:08X})", ri.form_id.0);
+            continue;
+        };
+        let nif = match parse_header(&nbytes) {
+            Ok(n) => n,
+            Err(_) => {
+                nif_errors += 1;
+                continue;
+            }
+        };
+        // skip editor-marker BSXFlags
+        let mut skip = false;
+        for (i, bi) in nif.blocks.iter().enumerate() {
+            if bi.type_name == "BSXFlags" {
+                if let Ok(v) = parse_bsx_flags(block_bytes(&nif, &nbytes, i)) {
+                    // c-029 (round 14 S-4, 3/4 helpers + PyFFI/CommonLib: bit 5 = "EditorMarkers present", no bit means
+                    // "do not render"): never skip a whole NIF for it; EditorMarker nodes are already skipped by name.
+                    if v & 0x20 != 0 && std::env::var("FNV_BSX_SKIP").is_ok() {
+                        skip = true;
+                    }
+                }
+            }
+        }
+        if skip {
+            eprintln!("BSX-SKIP {mpath}");
+            continue;
+        }
+        // c-029: effect meshes (glow billboards, light rays) need alpha blending (round 14 S-5); drawn opaque they are
+        // solid columns. Skip until the runtime honours NiAlphaProperty. FNV_EFFECTS=1 keeps them.
+        if mpath.to_lowercase().starts_with("meshes\\effects\\") && std::env::var("FNV_EFFECTS").is_err() {
+            eprintln!("FX-SKIP {mpath}");
+            continue;
+        }
+
+        let scene = parse_scene(&nif, &nbytes);
+        nif_errors += scene.errors.len() as u32;
+        if std::env::var("FNV_NODES").is_ok() { eprintln!("MESH {mpath}"); }
+        // Bake NIF node/shape transforms and skin deformation into model-space geometry.
+        // FNV_SKIP_SKINNED=1 makes world_meshes omit skinned shapes like the legacy walker.
+        let shapes = world_meshes(&nif, &nbytes, &scene);
+        if std::env::var("FNV_SHAPES").is_ok() {
+            let total = nif.blocks.iter().filter(|b| b.type_name == "NiTriShape" || b.type_name == "NiTriStrips").count();
+            if shapes.len() < total { let kinds: std::collections::BTreeSet<&str> = nif.blocks.iter().map(|b| b.type_name.as_str()).filter(|t| t.contains("Node") || t.contains("Switch") || t.contains("LOD")).collect(); eprintln!("SHAPES {mpath}: emitted {} of {total}; nodes {kinds:?}", shapes.len()); }
+        }
+
+        // ref transform
+        let rot = euler_matrix(ri.rot, euler);
+        let ref_xf = Transform {
+            translation: ri.pos,
+            rotation: rot,
+            scale: ri.scale,
+        };
+
+        if let Ok(p) = std::env::var("FNV_COLCHECK") {
+            if mpath.to_lowercase().contains(&p) {
+                // colcheck consumes the legacy transform-only shape list.
+                let legacy_shapes = world_shapes(&nif, &nbytes, &scene);
+                colcheck(&nif, &nbytes, &scene, &legacy_shapes, &mpath);
+            }
+        }
+        for (shape_idx, props, source_mesh) in &shapes {
+            if let Ok(p) = std::env::var("FNV_XF") { if mpath.to_lowercase().contains(&p) { eprintln!("XF {mpath} ref={:08X} shape={shape_idx}: shape transform is baked into model-space vertices", ri.form_id.0); } }
+            let sd = match &scene.nodes[*shape_idx] {
+                nif::scene::SceneNode::Shape(s) => s,
+                _ => continue,
+            };
+            if sd.data < 0 {
+                continue;
+            }
+            // world_meshes has parsed the mesh and applied its local node/shape transforms.
+            let mut mesh = source_mesh.clone();
+            if ext.is_some() {
+                if let Some(r) = std::env::var("FNV_CRUSH").ok().and_then(|s| s.parse::<f32>().ok()) {
+                    crushed_before += mesh.triangles.len();
+                    mesh.triangles = crush_tris(&mesh.positions, &mesh.triangles, r);
+                    crushed_after += mesh.triangles.len();
+                }
+            }
+            let mat = material(&nif, &nbytes, props);
+            // c-025: BSShaderNoLightingProperty with an empty file name and no other texture = effect/backing planes
+            // (window light planes, poster backs). Drawn untextured they showed as flat lavender walls (v13 screenshots).
+            let no_tex = mat.textures.get(0).map_or(true, |t| t.is_empty());
+            if no_tex && props.iter().any(|&p| p >= 0 && nif.blocks.get(p as usize).map_or(false, |b| b.type_name == "BSShaderNoLightingProperty")) {
+                untextured_skipped += 1;
+                continue;
+            }
+            if std::env::var("FNV_NOTEX").is_ok() && mat.textures.get(0).map_or(true, |t| t.is_empty()) {
+                let pk: Vec<&str> = props.iter().filter_map(|&p| nif.blocks.get(p as usize).map(|b| b.type_name.as_str())).collect();
+                eprintln!("NOTEX {mpath} props={pk:?}");
+                for &p in props.iter() { if p >= 0 && nif.blocks[p as usize].type_name == "BSShaderNoLightingProperty" { let b = nif::block_bytes(&nif, &nbytes, p as usize); eprintln!("NOLIGHT len={} {:02x?}", b.len(), &b[..b.len().min(80)]); } }
+            }
+            // Shape/node transforms are already baked into the model-space mesh.
+            let world = ref_xf;
+
+            // resolve textures
+            let diffuse = mat
+                .textures
+                .get(0)
+                .map(|t| norm_tex(t))
+                .unwrap_or_default();
+            let glow = if mat.glow {
+                mat.textures
+                    .get(2)
+                    .map(|t| norm_tex(t))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+
+            // c-040 (round 16): bits 0-4 as before + bit 5 translucent pass + bits 8-15 src/dst blend factors
+            let (flags, thresh) = crate::blend::blend_bits(&mat, mat.zbuf);
+            // blend flag + texture alpha decides the pass: fractional alpha (or material alpha < 1) → sorted translucent pass,
+            // binary 0/255 coverage → opaque pass (cut-outs handled by the shader discard)
+            let flags = if flags & 2 != 0 && !diffuse.is_empty() {
+                let st = *alpha_cache.entry(diffuse.clone()).or_insert_with(|| tex_alpha_stats(&tex_bsa, &diffuse));
+                crate::blend::apply_texture_alpha_classification(flags, st, mat.alpha_mul)
+            } else { flags };
+            // alpha-tested + blended = soft-edged cut-out (plants, signs): stays in the depth-writing pass
+            let flags = if flags & 1 != 0 { flags & !32 } else { flags };
+            let alpha_ref = if flags & 1 != 0 { thresh } else { 0 };
+
+            let mkey = MatKey {
+                diffuse: diffuse.clone(),
+                glow: glow.clone(),
+                flags,
+                alpha_ref,
+            };
+            let mat_id = mat_id_for(&mut mat_map, &mut mat_list, mkey);
+
+            // c-053: LOD1 per shape (meshopt, class policy: S/M/L no border lock err 16 ratio 0.35; XL lock err 4 ratio 0.5).
+            // Emit LOD0 ∪ LOD1 with membership bits; far jobs and unclassed refs emit their triangles as both.
+            let canon = |t: [u32; 3]| { let m = if t[0] <= t[1] && t[0] <= t[2] { 0 } else if t[1] <= t[2] { 1 } else { 2 }; [t[m], t[(m + 1) % 3], t[(m + 2) % 3]] };
+            let lod0: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+            let lod1: Vec<[u32; 3]> = if lod_on && !job_far && job_class <= 3 && !lod0.is_empty() {
+                let n = mesh.positions.len();
+                let uvs: Vec<[f32; 2]> = if mesh.uvs.len() == n { mesh.uvs.clone() } else { vec![[0.0; 2]; n] };
+                let nrm: Vec<[f32; 3]> = if mesh.normals.len() == n { mesh.normals.clone() } else { vec![[0.0, 0.0, 1.0]; n] };
+                let (ratio, err, lock) = if job_class == 3 { (0.5, 4.0, true) } else { (0.35, 16.0, false) };
+                // c-058 (round 21): foliage (alpha-tested plant / tree cards) keeps whole cards by area instead of edge collapses
+                let lm = mpath.to_lowercase();
+                if flags & 1 != 0 && (lm.contains("creosote") || lm.contains("\\plants\\") || lm.contains("\\trees\\")) {
+                    crate::foliage::thin_alpha_cards(&mesh.positions, &uvs, &lod0, 0.35)
+                } else {
+                    meshopt_lod_with(&mesh.positions, &uvs, &nrm, &lod0, ratio, err, lock)
+                }
+            } else { lod0.clone() };
+            let set1: std::collections::HashSet<[u32; 3]> = lod1.iter().map(|t| canon(*t)).collect();
+            let set0: std::collections::HashSet<[u32; 3]> = lod0.iter().map(|t| canon(*t)).collect();
+            let mut emit: Vec<([u32; 3], u8)> = lod0.iter().map(|t| (*t, if set1.contains(&canon(*t)) { 3u8 } else { 1u8 })).collect();
+            emit.extend(lod1.iter().filter(|t| !set0.contains(&canon(**t))).map(|t| (*t, 2u8)));
+            lod_tris[0] += lod0.len(); lod_tris[1] += lod1.len();
+            if sd.skin >= 0 {
+                skinned_static_shapes += 1; if std::env::var_os("FNV_SKINNED_LIST").is_some() { eprintln!("SKINNED-STATIC {mpath} shape {shape_idx} tex {diffuse}"); }
+                skinned_static_tris += emit.len();
+            }
+            for (tri, lod_bits) in &emit {
+                let mut bv = [BakedVert {
+                    pos: [0.0; 3],
+                    nrm: [0.0, 1.0, 0.0],
+                    uv: [0.0; 2],
+                    color: [255; 4],
+                }; 3];
+                for k in 0..3 {
+                    let vi = tri[k] as usize;
+                    let p = mesh.positions.get(vi).copied().unwrap_or([0.0; 3]);
+                    let n = mesh.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    let uv = mesh.uvs.get(vi).copied().unwrap_or([0.0; 2]);
+                    let vc = mesh.colors.get(vi).copied().unwrap_or([1.0; 4]);
+                    let wp = world.transform_point(p);
+                    let wn = world.transform_normal(n);
+                    let col = bake_lighting(wp, wn, vc, ambient, directional, &cell.lights);
+                    bv[k] = BakedVert {
+                        pos: wp,
+                        nrm: wn,
+                        uv,
+                        color: col,
+                    };
+                }
+                add_density(&mut density, &diffuse, &bv);
+                tri_ref.push(ref_i as u32);
+                all_tris.push(Tri {
+                    verts: bv,
+                    mat_id,
+                    lod: *lod_bits,
+                    class: job_class,
+                    group: job_group,
+                    far: job_far,
+                    center: ri.pos,
+                    // Reuse the actor exclusion flag: bind-pose cloth is render-only.
+                    actor: sd.skin >= 0,
+                });
+            }
+            mesh_count += 1;
+        }
+    }
+    eprintln!("skinned static shapes: {skinned_static_shapes} (tris {skinned_static_tris})");
+
+    if std::env::var("FNV_TILTED").is_ok() { for r in &cell.refs { if r.rot[0].abs() > 0.01 || r.rot[1].abs() > 0.01 { eprintln!("TILT {:08X} rot=[{:.3},{:.3},{:.3}] pos=[{:.0},{:.0},{:.0}] {}", r.form_id.0, r.rot[0], r.rot[1], r.rot[2], r.pos[0], r.pos[1], r.pos[2], r.modl); } } }
+    if std::env::var("FNV_TILT_FIT").is_ok() {
+        let flat = |m: &str| { let m = m.to_lowercase(); ["sign", "poster", "mirror", "painting"].iter().any(|w| m.contains(w)) };
+        let is_t: Vec<bool> = cell.refs.iter().map(|r| flat(&r.modl) && (r.rot[0].abs() > 0.01 || r.rot[1].abs() > 0.01)).collect();
+        let (mut dec, mut sol) = (Vec::new(), Vec::new());
+        for (ti, t) in all_tris.iter().enumerate() { if ti >= tri_ref.len() { break; } let p = [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos]; let r = tri_ref[ti] as usize; if is_t[r] { dec.push(p) } else if !flat(&cell.refs[r].modl) { sol.push(p) } }
+        if std::env::var("FNV_TILT_FIT").as_deref() == Ok("each") {
+            for (ri, r) in cell.refs.iter().enumerate() { if !is_t[ri] { continue; }
+                let mine: Vec<_> = all_tris.iter().enumerate().filter(|(ti, _)| *ti < tri_ref.len() && tri_ref[*ti] as usize == ri).map(|(_, t)| [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos]).collect();
+                let (_, m, p) = decal_fit(&mine, &sol);
+                eprintln!("TFIT {:08X} rot=[{:.3},{:.3},{:.3}] med {m:.1} p90 {p:.1} {}", r.form_id.0, r.rot[0], r.rot[1], r.rot[2], r.modl);
+            }
+        }
+        let (n, med, p90) = decal_fit(&dec, &sol);
+        eprintln!("tilt_fit euler={euler}: {} tilted flat refs, {} tris (sampled {n}), median {med:.2}, p90 {p90:.2}", is_t.iter().filter(|b| **b).count(), dec.len());
+    }
+    if let Ok(pat) = std::env::var("FNV_NORMALS") {
+        // area-weighted |normal.z| of the triangles of refs whose mesh path contains pat (1 = horizontal, 0 = vertical)
+        let (mut sum, mut wsum) = (0.0f32, 0.0f32);
+        for (ti, t) in all_tris.iter().enumerate() { if ti >= tri_ref.len() { break; } if !cell.refs[tri_ref[ti] as usize].modl.to_lowercase().contains(&pat) { continue; }
+            let (a, b, c) = (t.verts[0].pos, t.verts[1].pos, t.verts[2].pos); let e1 = [b[0]-a[0], b[1]-a[1], b[2]-a[2]]; let e2 = [c[0]-a[0], c[1]-a[1], c[2]-a[2]];
+            let n = [e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0]]; let l = (n[0]*n[0]+n[1]*n[1]+n[2]*n[2]).sqrt(); if l > 0.0 { sum += n[2].abs(); wsum += l; } }
+        eprintln!("normals {pat}: area-weighted |nz| = {:.3}", sum / wsum.max(1e-9));
+    }
+    if let Ok(s) = std::env::var("FNV_NEAR") { // c-030: "x,y,r" → refs near a SHOT eye with their geometry bbox
+        let v: Vec<f32> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if v.len() == 3 { for (i, r) in cell.refs.iter().enumerate() { let (dx, dy) = (r.pos[0] - v[0], r.pos[1] - v[1]); if dx * dx + dy * dy > v[2] * v[2] { continue; }
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]); let mut n = 0;
+            for (ti, t) in all_tris.iter().enumerate() { if ti >= tri_ref.len() || tri_ref[ti] as usize != i { continue; } n += 1; for vv in &t.verts { for k in 0..3 { lo[k] = lo[k].min(vv.pos[k]); hi[k] = hi[k].max(vv.pos[k]); } } }
+            eprintln!("NEAR {:08X} {} tris={n} pos=[{:.0},{:.0},{:.0}] rot=[{:.2},{:.2},{:.2}] zext={:.0} {}", r.form_id.0, r.base_kind, r.pos[0], r.pos[1], r.pos[2], r.rot[0], r.rot[1], r.rot[2], hi[2] - lo[2], r.modl); } }
+    }
+    if std::env::var("FNV_ZERO_REFS").is_ok() {
+        let mut n = vec![0u32; cell.refs.len()];
+        for &r in &tri_ref { n[r as usize] += 1; }
+        for (i, r) in cell.refs.iter().enumerate() { if n[i] == 0 { eprintln!("ZERO {:08X} {} {}", r.form_id.0, r.base_kind, r.modl); } }
+    }
+
+    // [M-18] exterior terrain (round 12): LAND triangles, one material per diffuse, vertex colours
+    for t in &terrain {
+        let diffuse = if t.diffuse.is_empty() { String::new() } else { norm_tex(&t.diffuse) };
+        let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags: 16, alpha_ref: 0 });
+        let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
+        for k in 0..3 {
+            let vc = [t.color[k][0] as f32 / 255.0, t.color[k][1] as f32 / 255.0, t.color[k][2] as f32 / 255.0, 1.0];
+            bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color: bake_lighting(t.pos[k], t.nrm[k], vc, ambient, directional, &cell.lights) };
+        }
+        add_density(&mut density, &diffuse, &bv);
+        all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
+    }
+
+    // c-067 (round 23 BIG-1): placed NPCs (ACHR) in bind pose, one material per skinned shape (its diffuse),
+    // no LOD class (always drawn near), excluded from collision/occluders. FNV_ACTORS=0 disables.
+    if std::env::var("FNV_ACTORS").as_deref() != Ok("0") {
+        // c-074: exteriors take worldspace ACHRs (persistent cell) whose position lies in this cell's terrain block
+        let (mut tmn, mut tmx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for t in &terrain { for p in &t.pos { for k in 0..2 { tmn[k] = tmn[k].min(p[k]); tmx[k] = tmx[k].max(p[k]); } } }
+        let found = if terrain.is_empty() { crate::actors::bake_actors(&plugin, cell.form_id, &meshes_bsa) } else {
+            crate::actors::bake_actors_where(&plugin, &meshes_bsa, &|e, p| e.top_group == esm::sig::WRLD && p[0] >= tmn[0] && p[0] < tmx[0] && p[1] >= tmn[1] && p[1] < tmx[1])
+        };
+        match found {
+            Ok(actors) => {
+                let mut n_tris = 0usize;
+                for a in &actors {
+                    let xf = Transform { translation: a.pos, rotation: euler_matrix(a.rot, euler), scale: 1.0 };
+                    let origin = xf.transform_point([0.0; 3]);
+                    for (si, (tex, verts)) in a.shapes.iter().enumerate() {
+                        let diffuse = if tex.is_empty() { String::new() } else { norm_tex(tex) };
+                        // c-171: NPC parts use their NIF material like statics (was flags 0 = solid: hair, brows and
+                        // beards drew as blocks). Same classification: alpha test/blend bits + the texture's own alpha.
+                        let (flags, alpha_ref) = match a.shape_materials.get(si) {
+                            Some(mat) => {
+                                let (flags, thresh) = crate::blend::blend_bits(mat, mat.zbuf);
+                                let flags = if flags & 2 != 0 && !diffuse.is_empty() {
+                                    let st = *alpha_cache.entry(diffuse.clone()).or_insert_with(|| tex_alpha_stats(&tex_bsa, &diffuse));
+                                    crate::blend::apply_texture_alpha_classification(flags, st, mat.alpha_mul)
+                                } else { flags };
+                                let flags = if flags & 1 != 0 { flags & !32 } else { flags };
+                                (flags, if flags & 1 != 0 { thresh } else { 0 })
+                            }
+                            None => (0, 0),
+                        };
+                        let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags, alpha_ref });
+                        for tri in verts.chunks_exact(3) {
+                            let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
+                            for k in 0..3 {
+                                let p = xf.transform_point(tri[k].0);
+                                let q = xf.transform_point(tri[k].1);
+                                let n = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
+                                bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &cell.lights) };
+                            }
+                            add_density(&mut density, &diffuse, &bv);
+                            all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: a.pos, actor: true });
+                            n_tris += 1;
+                        }
+                    }
+                }
+                eprintln!("actors: {} NPCs, {n_tris} tris", actors.len());
+                // c-076: <cell>.npcs = "BASE_EDID x y z" per actor (feet position) for the runtime look-at / dialogue lookup
+                let npcs: String = actors.iter().map(|a| format!("{} {} {} {}\n", a.base_edid, a.pos[0], a.pos[1], a.pos[2])).collect();
+                fs::write(out.join(format!("{editor_id}.npcs")), npcs).map_err(|e| e.to_string())?;
+
+                // c-076: bake a DLG1 table for each unique NPC base EDID in this cell.
+                // DLG1's topic count is the second u32 in its body (file bytes 16..20).
+                let mut dialogue_seen = std::collections::HashSet::new();
+                let mut dialogue_written = 0usize;
+                let mut dialogue_skipped = 0usize;
+                for a in &actors {
+                    if !dialogue_seen.insert(a.base_edid.as_str()) { continue; }
+                    let dialogue_path = out.join(format!("{}.dialogue", a.base_edid));
+                    match crate::dialogue_gem::bake_dialogue(&plugin, &a.base_edid) {
+                        Ok(bytes) => {
+                            let topic_count = bytes.get(16..20).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
+                            if topic_count == 0 {
+                                if dialogue_path.exists() {
+                                    fs::remove_file(&dialogue_path).map_err(|e| format!("remove stale {}: {e}", dialogue_path.display()))?;
+                                }
+                                dialogue_skipped += 1;
+                                continue;
+                            }
+                            fs::write(&dialogue_path, bytes).map_err(|e| e.to_string())?;
+                            dialogue_written += 1;
+                            // c-162: voices too (generic, every talkable NPC; was a hand-run `fnv-bake voice <NPC>`)
+                            match ArchiveSet::open(data, &["Update.bsa", "Fallout - Voices1.bsa"]).and_then(|va| crate::voice::run(&plugin, &va, &a.base_edid, out)) {
+                                Ok(()) => {}
+                                Err(e) => eprintln!("voice {}: skipped ({e})", a.base_edid),
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("dialogue {}: skipped ({e})", a.base_edid);
+                            if dialogue_path.exists() {
+                                fs::remove_file(&dialogue_path).map_err(|e| format!("remove stale {}: {e}", dialogue_path.display()))?;
+                            }
+                            dialogue_skipped += 1;
+                        }
+                    }
+                }
+                eprintln!("dialogue: wrote {dialogue_written} tables; skipped {dialogue_skipped} empty/unavailable NPCs");
+            }
+            Err(e) => eprintln!("actors: skipped ({e})"),
+        }
+    }
+
+    if let Ok(pat) = std::env::var("FNV_GROUND") { // c-030: ref geometry vs LAND height under it (roads should sit on the terrain)
+        let tz = |x: f32, y: f32| -> Option<f32> { for t in &terrain { let [a, b, c] = t.pos; let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]); if d.abs() < 1e-6 { continue; }
+            let l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d; let l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d; let l3 = 1.0 - l1 - l2;
+            if l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 { return Some(l1 * a[2] + l2 * b[2] + l3 * c[2]); } } None };
+        let mut ds = Vec::new();
+        for (ti, t) in all_tris.iter().enumerate() { if ti >= tri_ref.len() || ti % 7 != 0 { continue; } let r = &cell.refs[tri_ref[ti] as usize]; if !r.modl.to_lowercase().contains(&pat) { continue; }
+            for v in &t.verts { if let Some(z) = tz(v.pos[0], v.pos[1]) { ds.push(v.pos[2] - z); } } }
+        ds.sort_by(|a, b| a.total_cmp(b)); let q = |f: f32| ds.get(((ds.len() as f32 - 1.0) * f) as usize).copied().unwrap_or(f32::NAN);
+        eprintln!("ground {pat}: {} verts, vertex z minus terrain z: p10 {:.1} median {:.1} p90 {:.1}", ds.len(), q(0.1), q(0.5), q(0.9));
+    }
+
+    // textures, each sized from its measured texel density (FNV_MIN_CAP default 128 .. --cap), then materials
+    let min_cap: u32 = std::env::var("FNV_MIN_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(128).min(cap);
+    let mut edge_hist: BTreeMap<u32, u32> = BTreeMap::new();
+    for k in &mat_list {
+        for path in [&k.diffuse, &k.glow] {
+            if path.is_empty() || tex_map.contains_key(path) { continue; }
+            let edge = edge_for(density.get(path), min_cap, cap);
+            if std::env::var("FNV_TEX_DEBUG").is_ok() { let n = density.get(path).map_or(0, |d| d.len()); eprintln!("tex {edge:4} {n:6} tris  {path}"); }
+            if let Some(id) = load_texture(&tex_bsa, &mut writer, path, edge) {
+                *edge_hist.entry(edge).or_default() += 1;
+                tex_map.insert(path.clone(), id);
+            } else {
+                eprintln!("TEX-FAIL {path}");
+            }
+        }
+    }
+    for k in &mat_list {
+        writer.add_material(MaterialEntry {
+            diffuse_tex: tex_map.get(&k.diffuse).copied().unwrap_or(u32::MAX),
+            glow_tex: tex_map.get(&k.glow).copied().unwrap_or(u32::MAX),
+            flags: k.flags,
+            alpha_ref: k.alpha_ref,
+        });
+    }
+    eprintln!("texture caps (edge: count): {edge_hist:?}");
+    if std::env::var("FNV_MATS").is_ok() { for k in &mat_list { if k.flags & 3 != 0 { eprintln!("MAT flags={:#06x} translucent={} ref={} {}", k.flags, k.flags & 32 != 0, k.alpha_ref, k.diffuse); } } }
+
+    if std::env::var("FNV_DECAL_FIT").is_ok() {
+        let is_decal: Vec<bool> = mat_list.iter().map(|k| k.flags & 8 != 0 || ["stain", "decal", "dirt", "grime", "blood"].iter().any(|w| k.diffuse.contains(w))).collect();
+        let (mut dec, mut sol) = (Vec::new(), Vec::new());
+        for t in &all_tris { let p = [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos]; if is_decal[t.mat_id as usize] { dec.push(p) } else { sol.push(p) } }
+        let (n, med, p90) = decal_fit(&dec, &sol);
+        // per source ref: max decal distance (the floating ones)
+        let mut per: BTreeMap<u32, f32> = BTreeMap::new();
+        for (ti, t) in all_tris.iter().enumerate() {
+            if !is_decal[t.mat_id as usize] || ti >= tri_ref.len() { continue; }
+            let p = [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos];
+            let c = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0, (p[0][2] + p[1][2] + p[2][2]) / 3.0];
+            let e = per.entry(tri_ref[ti]).or_insert(0.0);
+            if *e < 1e9 { let d = sol.iter().map(|s| point_tri_dist(c, s)).fold(f32::MAX, f32::min); if d > *e { *e = d; } }
+        }
+        for (ri, d) in &per { let r = &cell.refs[*ri as usize]; eprintln!("decal_ref {:08X} {:>7.1} rot=[{:.2},{:.2},{:.2}] scale={:.2} {}", r.form_id.0, d, r.rot[0], r.rot[1], r.rot[2], r.scale, r.modl); }
+        eprintln!("decal_fit euler={euler}: {} decal tris (sampled {n}), median {med:.2}, p90 {p90:.2} units", dec.len());
+    }
+
+    // [M-16] collision (round 10, collide crate by GPT-6): every opaque triangle (before hunting) → <EDID>.vcol,
+    // plus a spawn point (feet) = walkable sample nearest the cell centre → <EDID>.spawn ("x y z" text).
+    let (coll_tris, spawn) = {
+        let mut flags_by_id: BTreeMap<u32, u16> = BTreeMap::new();
+        for (k, &id) in &mat_map { flags_by_id.insert(id, k.flags); }
+        // c-053: simplified-only (lod bit0 clear) and far-tier triangles never collide and never count as see-through samples
+        let see: Vec<bool> = all_tris.iter().map(|t| t.actor || t.lod & 1 == 0 || t.far || flags_by_id.get(&t.mat_id).map_or(false, |f| f & 0b11 != 0)).collect();
+        let tris: Vec<[[f32; 3]; 3]> = all_tris.iter().map(|t| [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos]).collect();
+        let coll: Vec<collide::CollTri> = tris.iter().zip(&see).filter(|(_, s)| !**s).map(|(t, _)| collide::CollTri { v: *t }).collect();
+        let samples = crate::vis_harness::house_samples(&tris, &see);
+        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for t in &tris { for v in t { for k in 0..3 { mn[k] = mn[k].min(v[k]); mx[k] = mx[k].max(v[k]); } } }
+        let c = [(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5];
+        let spawn = samples.iter().copied().min_by(|a, b| {
+            let da = (a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2);
+            let db = (b[0] - c[0]).powi(2) + (b[1] - c[1]).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        }).map(|s| [s[0], s[1], s[2] - 110.0 + 2.0]).unwrap_or([c[0], c[1], mn[2]]);
+        (coll, spawn)
+    };
+    let world = collide::World::build(&coll_tris, 64.0);
+    let vcol = world.to_bytes();
+    fs::write(out.join(format!("{editor_id}.vcol")), &vcol).map_err(|e| e.to_string())?;
+    fs::write(out.join(format!("{editor_id}.spawn")), format!("{} {} {}\n", spawn[0], spawn[1], spawn[2])).map_err(|e| e.to_string())?;
+    let doors = if terrain.is_empty() { crate::doors::doors_text(&plugin, cell.form_id) } else {
+        // exterior: every worldspace door inside the terrain block (xy bounds)
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for t in &terrain { for p in &t.pos { for k in 0..2 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); } } }
+        crate::doors::doors_text_where(&plugin, &|e, p| e.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
+    };
+    fs::write(out.join(format!("{editor_id}.doors")), &doors).map_err(|e| e.to_string())?;
+    eprintln!("doors: {} linked, {} skipped", doors.lines().filter(|l| !l.starts_with('#')).count(), doors.lines().filter(|l| l.starts_with("# skip")).count());
+    eprintln!("collision: {} tris, {} bytes; spawn {:?}", world.tri_count(), vcol.len(), spawn);
+
+    // [P-19] triangle hunting (round 8, GPT-6 version A): FNV_HUNT=1 drops triangles never visible
+    // from walkable sample points (two-sided test: the Vita draws with culling off).
+    let hunt_removed = if std::env::var("FNV_HUNT").as_deref() == Ok("1") {
+        let mut flags_by_id: BTreeMap<u32, u16> = BTreeMap::new();
+        for (k, &id) in &mat_map { flags_by_id.insert(id, k.flags); }
+        let tris: Vec<[[f32; 3]; 3]> = all_tris.iter().map(|t| [t.verts[0].pos, t.verts[1].pos, t.verts[2].pos]).collect();
+        let see: Vec<bool> = all_tris.iter().map(|t| flags_by_id.get(&t.mat_id).map_or(false, |f| f & 0b11 != 0)).collect();
+        let two = vec![true; tris.len()];
+        let samples = crate::vis_harness::house_samples(&tris, &see);
+        let r = crate::visibility::compute_visibility(
+            &crate::visibility::VisInput { tris: &tris, see_through: &see, two_sided: &two, samples: &samples },
+            &crate::visibility::VisParams { face_res: 128, front_is_cw: true },
+        );
+        let before = all_tris.len();
+        let mut i = 0usize;
+        all_tris.retain(|_| { let keep = r.visible[i]; i += 1; keep });
+        eprintln!("hunt: samples={} removed {} of {} triangles in {} ms", samples.len(), before - all_tris.len(), before, r.millis);
+        before - all_tris.len()
+    } else { 0 };
+
+    // spatial chunking + quantisation
+    // c-053: key adds size class, building group (XL only) and far flag, so each LOD unit switches as one draw
+    let mut chunk_map: BTreeMap<(i32, i32, i32, u32, u8, u16, bool), Vec<usize>> = BTreeMap::new();
+    for (ti, t) in all_tris.iter().enumerate() {
+        let cx = ((t.verts[0].pos[0] + t.verts[1].pos[0] + t.verts[2].pos[0]) / 3.0 / chunk_size).floor() as i32;
+        let cy = ((t.verts[0].pos[1] + t.verts[1].pos[1] + t.verts[2].pos[1]) / 3.0 / chunk_size).floor() as i32;
+        let cz = ((t.verts[0].pos[2] + t.verts[1].pos[2] + t.verts[2].pos[2]) / 3.0 / chunk_size).floor() as i32;
+        chunk_map.entry((cx, cy, cz, t.mat_id, t.class, if t.class == 3 { t.group } else { vpak::FAR_NONE }, t.far)).or_default().push(ti);
+    }
+    // within a chunk: LOD0-only, shared, LOD1-only → LOD0 and LOD1 are two contiguous index ranges
+    let order = |l: u8| match l { 1 => 0, 3 => 1, _ => 2 };
+    for v in chunk_map.values_mut() { v.sort_by_key(|&ti| order(all_tris[ti].lod)); }
+
+    let mut vert_buf = Vec::new();
+    let mut idx_buf = Vec::new();
+    let mut total_verts = 0u32;
+    let mut total_idx = 0u32;
+
+    for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far), tri_indices) in &chunk_map {
+        // split at 65535 verts
+        let mut start = 0;
+        while start < tri_indices.len() {
+            let mut local_verts: Vec<BakedVert> = Vec::new();
+            let mut local_idx: Vec<u16> = Vec::new();
+            // simple no-dedup for speed; quant later
+            let mut end = start;
+            while end < tri_indices.len() && local_verts.len() + 3 <= 65535 {
+                let t = &all_tris[tri_indices[end]];
+                for k in 0..3 {
+                    local_idx.push(local_verts.len() as u16);
+                    local_verts.push(t.verts[k].clone());
+                }
+                end += 1;
+            }
+            // quantise
+            let mut aabb_min = [f32::MAX; 3];
+            let mut aabb_max = [f32::MIN; 3];
+            for v in &local_verts {
+                for i in 0..3 {
+                    aabb_min[i] = aabb_min[i].min(v.pos[i]);
+                    aabb_max[i] = aabb_max[i].max(v.pos[i]);
+                }
+            }
+            let origin = aabb_min;
+            let extent = [
+                (aabb_max[0] - aabb_min[0]).max(1e-3),
+                (aabb_max[1] - aabb_min[1]).max(1e-3),
+                (aabb_max[2] - aabb_min[2]).max(1e-3),
+            ];
+            let scale = extent[0].max(extent[1]).max(extent[2]) / 32767.0;
+
+            let first_vertex = total_verts;
+            let first_index = total_idx;
+            for v in &local_verts {
+                let qx = ((v.pos[0] - origin[0]) / scale).round().clamp(-32768.0, 32767.0) as i16;
+                let qy = ((v.pos[1] - origin[1]) / scale).round().clamp(-32768.0, 32767.0) as i16;
+                let qz = ((v.pos[2] - origin[2]) / scale).round().clamp(-32768.0, 32767.0) as i16;
+                vert_buf.extend_from_slice(&qx.to_le_bytes());
+                vert_buf.extend_from_slice(&qy.to_le_bytes());
+                vert_buf.extend_from_slice(&qz.to_le_bytes());
+                vert_buf.extend_from_slice(&0i16.to_le_bytes()); // pad
+                let u = f16_from_f32(v.uv[0]);
+                let vv = f16_from_f32(v.uv[1]);
+                vert_buf.extend_from_slice(&u.to_le_bytes());
+                vert_buf.extend_from_slice(&vv.to_le_bytes());
+                vert_buf.extend_from_slice(&v.color);
+            }
+            for &ix in &local_idx {
+                idx_buf.extend_from_slice(&ix.to_le_bytes());
+            }
+            total_verts += local_verts.len() as u32;
+            total_idx += local_idx.len() as u32;
+
+            let (mut n1, mut n3, mut n2) = (0u32, 0u32, 0u32);
+            for &ti in &tri_indices[start..end] { match all_tris[ti].lod { 1 => n1 += 1, 3 => n3 += 1, _ => n2 += 1 } }
+            let center = if *ch_class == 3 && *ch_group != vpak::FAR_NONE { all_tris[tri_indices[start]].center } else { [(aabb_min[0] + aabb_max[0]) * 0.5, (aabb_min[1] + aabb_max[1]) * 0.5, (aabb_min[2] + aabb_max[2]) * 0.5] };
+            let has_far = *ch_group != vpak::FAR_NONE;
+            writer.add_chunk(ChunkEntry {
+                material: *mat_id,
+                first_index,
+                index_count: (n1 + n3) * 3, // c-053: LOD0 range (the LOD1-only tail is excluded)
+                first_vertex,
+                vertex_count: local_verts.len() as u32,
+                aabb_min,
+                aabb_max,
+                quant_origin: origin,
+                quant_scale: scale,
+                // c-053: LOD0 = [first_index, (n1+n3)*3); LOD1 = [first_index + n1*3, (n3+n2)*3)
+                lod1_first_index: first_index + n1 * 3,
+                lod1_index_count: (n3 + n2) * 3,
+                size_class: *ch_class,
+                flags: if *ch_far { vpak::CHUNK_FAR } else if has_far { vpak::CHUNK_XL_NEAR } else { 0 },
+                far_group: *ch_group,
+                group_center: center,
+            });
+            start = end;
+        }
+    }
+
+
+    writer.set_vertices(vert_buf);
+    writer.set_indices(idx_buf);
+
+    // lights
+    for l in &cell.lights {
+        writer.add_light(vpak::LightEntry {
+            position: l.pos,
+            radius: l.radius,
+            color: l.color,
+            flags: l.flags,
+            falloff: l.falloff,
+        });
+    }
+
+    let pak_bytes = writer.build();
+    let pak_path = out.join(format!("{editor_id}.vpak"));
+    fs::write(&pak_path, &pak_bytes).map_err(|e| e.to_string())?;
+
+    // glb
+    let glb_path = out.join(format!("{editor_id}.glb"));
+    glb::write_glb(&pak_bytes, &glb_path)?;
+
+    // report
+    let mut report = String::new();
+    report.push_str(&format!("CELL {editor_id}\n"));
+    report.push_str(&format!("refs used: {}\n", cell.refs.len()));
+    report.push_str(&format!("refs skipped: {}\n", cell.skipped.len()));
+    for (id, reason) in cell.skipped.iter().take(50) {
+        report.push_str(&format!("  skip {id}: {reason}\n"));
+    }
+    report.push_str(&format!("meshes processed: {mesh_count}\n"));
+    report.push_str(&format!("swap list: {swap_dropped} refs dropped, {swap_replaced} refs replaced\n"));
+    if lod_on { report.push_str(&format!("LOD: refs S {} M {} L {} XL {} (far _lod {} / none {}), source tris LOD0 {} LOD1 {}\n", lod_stats[0], lod_stats[1], lod_stats[2], lod_stats[3], lod_stats[4], lod_stats[5], lod_tris[0], lod_tris[1])); }
+    if crushed_before > 0 { report.push_str(&format!("CRUSH experiment: object tris {crushed_before} -> {crushed_after}\n")); }
+    report.push_str(&format!("nif errors: {nif_errors}\n"));
+    report.push_str(&format!("untextured no-lighting shapes skipped: {untextured_skipped}\n"));
+    report.push_str(&format!("textures: {}\n", tex_map.len()));
+    report.push_str(&format!("materials: {}\n", mat_map.len()));
+    report.push_str(&format!("triangles: {} (hunt removed {})\n", all_tris.len(), hunt_removed));
+    report.push_str(&format!("chunks: {}\n", chunk_map.len()));
+    report.push_str(&format!("pack bytes: {}\n", pak_bytes.len()));
+    report.push_str(&format!(
+        "under_80mib: {}\n",
+        pak_bytes.len() <= 80 * 1024 * 1024
+    ));
+    let report_path = out.join(format!("{editor_id}_report.txt"));
+    fs::write(&report_path, &report).map_err(|e| e.to_string())?;
+    print!("{report}");
+    Ok(())
+}
+
+pub fn run_check(path: &str) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let pak = Pak::parse(&bytes).map_err(|e| e.to_string())?;
+    let mut tris = 0u32;
+    for c in &pak.chunks {
+        tris += c.index_count / 3;
+    }
+    println!("textures: {}", pak.textures.len());
+    println!("materials: {}", pak.materials.len());
+    println!("chunks: {}", pak.chunks.len());
+    println!("lights: {}", pak.lights.len());
+    println!("vertices: {} bytes", pak.vertices.len());
+    println!("indices: {} bytes", pak.indices.len());
+    println!("triangles: {tris}");
+    println!("draw_calls: {}", pak.chunks.len());
+    println!("total: {} bytes", bytes.len());
+    Ok(())
+}
+
+pub fn run_scan_scene(data: &Path) -> Result<(), String> {
+    let meshes = ArchiveSet::open(
+        data,
+        &["Fallout - Meshes.bsa", "Update.bsa"],
+    )?;
+    let mut type_stats: BTreeMap<String, (u32, u32)> = BTreeMap::new(); // type → (count, mismatch)
+    let mut files = 0u32;
+    for (_, arch) in &meshes.archives {
+        for fe in arch.files() {
+            if !fe.path.ends_with(".nif") {
+                continue;
+            }
+            files += 1;
+            if files % 2000 == 0 {
+                eprintln!("scan-scene: {files} ...");
+            }
+            let Ok(bytes) = arch.read(fe) else { continue };
+            let Ok(nif) = parse_header(&bytes) else { continue };
+            let scene = parse_scene(&nif, &bytes);
+            for (bi, err) in &scene.errors {
+                if err.contains("size mismatch") {
+                    let tn = nif.blocks.get(*bi).map(|b| b.type_name.as_str()).unwrap_or("?");
+                    let e = type_stats.entry(tn.to_string()).or_insert((0, 0));
+                    e.1 += 1;
+                }
+            }
+            for bi in &nif.blocks {
+                let e = type_stats.entry(bi.type_name.clone()).or_insert((0, 0));
+                e.0 += 1;
+            }
+            // also exercise material / parse_mesh on shapes
+            for (i, bi) in nif.blocks.iter().enumerate() {
+                let bad = if bi.type_name == "NiTriShapeData" || bi.type_name == "NiTriStripsData" {
+                    parse_mesh(&nif, &bytes, i).is_err()
+                } else {
+                    nif::scene::property_layout_ok(&nif, &bytes, i) == Some(false)
+                };
+                if bad {
+                    type_stats.entry(bi.type_name.clone()).or_insert((0, 0)).1 += 1;
+                }
+            }
+            let _ = world_shapes(&nif, &bytes, &scene);
+        }
+    }
+    println!("files: {files}");
+    println!("type,count,size_mismatch");
+    for (k, (c, m)) in &type_stats {
+        println!("{k},{c},{m}");
+    }
+    Ok(())
+}
+
+// BakedVert needs Clone
+impl Clone for BakedVert {
+    fn clone(&self) -> Self {
+        Self {
+            pos: self.pos,
+            nrm: self.nrm,
+            uv: self.uv,
+            color: self.color,
+        }
+    }
+}
+
+fn point_tri_dist(p: [f32; 3], t: &[[f32; 3]; 3]) -> f32 {
+    // closest point on triangle (Ericson, Real-Time Collision Detection 5.1.5)
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (a, b, c) = (t[0], t[1], t[2]);
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    let q = if d1 <= 0.0 && d2 <= 0.0 { a } else {
+        let bp = sub(p, b); let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+        if d3 >= 0.0 && d4 <= d3 { b } else {
+            let vc = d1 * d4 - d3 * d2;
+            if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { let v = d1 / (d1 - d3); [a[0] + ab[0] * v, a[1] + ab[1] * v, a[2] + ab[2] * v] } else {
+                let cp = sub(p, c); let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+                if d6 >= 0.0 && d5 <= d6 { c } else {
+                    let vb = d5 * d2 - d1 * d6;
+                    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { let w = d2 / (d2 - d6); [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w] } else {
+                        let va = d3 * d6 - d5 * d4;
+                        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 { let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); let bc = sub(c, b); [b[0] + bc[0] * w, b[1] + bc[1] * w, b[2] + bc[2] * w] } else {
+                            let den = 1.0 / (va + vb + vc); let (v, w) = (vb * den, vc * den);
+                            [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let d = sub(p, q); dot(d, d).sqrt()
+}
+
+/// Euler convention check: decals must lie flush on real surfaces. Returns (decal tris sampled, median, p90 distance).
+fn decal_fit(decals: &[[[f32; 3]; 3]], solid: &[[[f32; 3]; 3]]) -> (usize, f32, f32) {
+    let step = (decals.len() / 400).max(1);
+    let mut d: Vec<f32> = decals.iter().step_by(step).map(|t| {
+        let c = [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][1] + t[1][1] + t[2][1]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0];
+        solid.iter().map(|s| point_tri_dist(c, s)).fold(f32::MAX, f32::min)
+    }).collect();
+    if d.is_empty() { return (0, 0.0, 0.0); }
+    d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (d.len(), d[d.len() / 2], d[(d.len() * 9 / 10).min(d.len() - 1)])
+}
+
+/// c-027 debug: compare a NIF's render geometry (root space, our sub-node transforms) with its Havok collision
+/// vertices (hkPackedNiTriStripsData, ×7 = game units; stored in root space, independent of NiNode rotations).
+/// Prints mean nearest-render-vertex distance per collision vertex: small = our transform convention is right.
+fn colcheck(nif: &nif::Nif, nbytes: &[u8], scene: &nif::scene::Scene, shapes: &[(usize, Transform, Vec<i32>)], mpath: &str) {
+    let mut rv: Vec<[f32; 3]> = Vec::new();
+    for (si, xf, _) in shapes {
+        let nif::scene::SceneNode::Shape(sd) = &scene.nodes[*si] else { continue };
+        if sd.data < 0 { continue; }
+        if let Ok(m) = parse_mesh(nif, nbytes, sd.data as usize) { rv.extend(m.positions.iter().map(|p| xf.transform_point(*p))); }
+    }
+    for (bi, b) in nif.blocks.iter().enumerate() {
+        if b.type_name != "hkPackedNiTriStripsData" { continue; }
+        let d = nif::block_bytes(nif, nbytes, bi);
+        let u32a = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize;
+        let f32a = |o: usize| f32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+        if d.len() < 4 { continue; }
+        let nt = u32a(0); let o = 4 + nt * 8; if d.len() < o + 5 { continue; }
+        let nv = u32a(o); let comp = d[o + 4]; let mut o = o + 5;
+        if comp != 0 || d.len() < o + nv * 12 { eprintln!("COL {mpath}: compressed/short ({nv} verts)"); continue; }
+        let cv: Vec<[f32; 3]> = (0..nv).map(|i| { let p = [f32a(o), f32a(o + 4), f32a(o + 8)]; o += 12; let _ = i; [p[0] * 7.0, p[1] * 7.0, p[2] * 7.0] }).collect();
+        let step = (cv.len() / 300).max(1);
+        let (mut s, mut n) = (0.0f32, 0);
+        for c in cv.iter().step_by(step) {
+            let dmin = rv.iter().map(|r| ((r[0] - c[0]).powi(2) + (r[1] - c[1]).powi(2) + (r[2] - c[2]).powi(2)).sqrt()).fold(f32::MAX, f32::min);
+            s += dmin; n += 1;
+        }
+        let bb = |v: &[[f32; 3]]| { let mut lo = [f32::MAX; 3]; let mut hi = [f32::MIN; 3]; for p in v { for k in 0..3 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } } (lo.map(|x| x.round()), hi.map(|x| x.round())) };
+        eprintln!("COL {mpath}: {nv} col verts, mean dist to render {:.2} | col bb {:?} render bb {:?}", s / n.max(1) as f32, bb(&cv), bb(&rv));
+    }
+}
+
+/// c-040: decoded mip-0 alpha of a DDS → has 0 / has 255 / any value strictly between (decides the translucent pass).
+fn tex_alpha_stats(tex_bsa: &ArchiveSet, path: &str) -> crate::blend::TextureAlphaStats {
+    let mut st = crate::blend::TextureAlphaStats::default();
+    let Some((t, _)) = tex_bsa.read(path) else { return st };
+    if t.len() < 128 || &t[0..4] != b"DDS " { return st; }
+    let h = u32::from_le_bytes([t[12], t[13], t[14], t[15]]);
+    let w = u32::from_le_bytes([t[16], t[17], t[18], t[19]]);
+    let fourcc = std::str::from_utf8(&t[84..88]).unwrap_or("????").trim_end_matches('\0').to_string();
+    let Some(rgba) = crate::dxt::decode_mip0_rgba(&fourcc, w, h, &t[128..]) else { return st };
+    if std::env::var("FNV_ALPHA_HIST").is_ok() {
+        let (mut z, mut o, mut f) = (0usize, 0usize, 0usize);
+        for a in rgba.chunks_exact(4).map(|p| p[3]) { match a { 0..=7 => z += 1, 248..=255 => o += 1, _ => f += 1 } }
+        let n = (z + o + f).max(1) as f32;
+        eprintln!("ALPHA {path} {fourcc} {w}x{h}: clear {:.1}% opaque {:.1}% partial {:.1}%", 100.0 * z as f32 / n, 100.0 * o as f32 / n, 100.0 * f as f32 / n);
+    }
+    // c-041: "fractional" = at least 15 % of texels partly transparent. Measured (FNV_ALPHA_HIST): water tank 2.1 %,
+    // fan / camera / utensils 4–9 % (solid objects, stay in the depth-writing pass); glass, bottles, stains, screens 22–93 %.
+    let (mut part, mut n) = (0usize, 0usize);
+    for a in rgba.chunks_exact(4).map(|p| p[3]) {
+        n += 1;
+        match a { 0 => st.has_zero = true, 255 => st.has_opaque = true, _ => part += 1 }
+    }
+    st.fractional = n > 0 && part * 100 >= n * 15;
+    st
+}
+
+/// c-043 round 17 evaluation: run both helper simplifiers on real FNV meshes and measure geometric error.
+/// `fnv-bake simplify-test` (meshes listed below). Error = distance from every ORIGINAL vertex to the simplified surface.
+pub fn run_simplify_test(data: &Path) -> Result<(), String> {
+    let arch = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
+    let meshes = ["vehicles\\motorcycle01.nif", "architecture\\goodsprings\\nv_prospectorsaloon.nif", "clutter\\creosotebush\\creosotebushsm.nif",
+        "vehicles\\nv_woodcart.nif", "furniture\\workbench.nif", "architecture\\goodsprings\\nv_watertank.nif", "architecture\\goodsprings\\nv_generalstore.nif"];
+    for m in meshes {
+        let Some((bytes, _)) = arch.read(&norm_mesh(m)) else { println!("{m}: not found"); continue };
+        let Ok(nif) = nif::parse_header(&bytes) else { continue };
+        let scene = parse_scene(&nif, &bytes);
+        let shapes = world_shapes(&nif, &bytes, &scene);
+        for (name, which) in [("gpt", 0), ("deepseek", 1), ("meshopt", 2)] {
+            for ratio in [0.5f32, 0.25] {
+                let (mut t0, mut t1, mut flips, mut emax, mut esum, mut en) = (0usize, 0usize, 0usize, 0f32, 0f64, 0usize);
+                let start = std::time::Instant::now();
+                for (si, _, _) in &shapes {
+                    let nif::scene::SceneNode::Shape(sd) = &scene.nodes[*si] else { continue };
+                    if sd.data < 0 { continue; }
+                    let Ok(mesh) = parse_mesh(&nif, &bytes, sd.data as usize) else { continue };
+                    let n = mesh.positions.len();
+                    if n == 0 || mesh.triangles.is_empty() { continue; }
+                    let uvs: Vec<[f32; 2]> = if mesh.uvs.len() == n { mesh.uvs.clone() } else { vec![[0.0; 2]; n] };
+                    let nrm: Vec<[f32; 3]> = if mesh.normals.len() == n { mesh.normals.clone() } else { vec![[0.0, 0.0, 1.0]; n] };
+                    let tris: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+                    let out = if which == 2 {
+                        meshopt_lod(&mesh.positions, &uvs, &nrm, &tris, ratio, std::env::var("FNV_MO_ERR").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0))
+                    } else if which == 0 {
+                        crate::simplify_gpt::simplify(&mesh.positions, &uvs, &nrm, &tris, ratio, 4.0, crate::simplify_gpt::SimplifyOpts::default())
+                    } else {
+                        crate::simplify_ds::simplify(&mesh.positions, &uvs, &nrm, &tris, ratio, 4.0, crate::simplify_ds::SimplifyOpts::default())
+                    };
+                    t0 += tris.len(); t1 += out.len();
+                    let st: Vec<[[f32; 3]; 3]> = out.iter().map(|t| [mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]]).collect();
+                    for t in &out {
+                        let (a, b, c) = (mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]);
+                        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                        let fnrm = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                        let vn = [0, 1, 2].iter().fold([0f32; 3], |s, &k| { let q = nrm[t[k] as usize]; [s[0] + q[0], s[1] + q[1], s[2] + q[2]] });
+                        if fnrm[0] * vn[0] + fnrm[1] * vn[1] + fnrm[2] * vn[2] < 0.0 { flips += 1; }
+                    }
+                    if st.is_empty() { continue; }
+                    for p in mesh.positions.iter().step_by((n / 400).max(1)) {
+                        let d = st.iter().map(|t| point_tri_dist(*p, t)).fold(f32::MAX, f32::min);
+                        emax = emax.max(d); esum += d as f64; en += 1;
+                    }
+                }
+                println!("{:<52} {:<8} ratio {:.2}: tris {:>6} → {:>6} ({:>3.0} %), err mean {:>5.2} max {:>6.2}, flipped {:>4}, {:>5} ms",
+                    m, name, ratio, t0, t1, 100.0 * t1 as f32 / t0.max(1) as f32, esum / en.max(1) as f64, emax, flips, start.elapsed().as_millis());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// c-043: triangle count of a mesh (all non-skinned shapes), for comparing originals with the game's `_lod.nif`.
+pub fn run_tri_count(data: &Path, list: &str) -> Result<(), String> {
+    let arch = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
+    for m in list.split(',') {
+        let Some((bytes, _)) = arch.read(&norm_mesh(m)) else { println!("{m}: not found"); continue };
+        let Ok(nif) = nif::parse_header(&bytes) else { println!("{m}: bad nif"); continue };
+        let scene = parse_scene(&nif, &bytes);
+        let mut n = 0usize;
+        for (si, _, _) in world_shapes(&nif, &bytes, &scene) {
+            if let nif::scene::SceneNode::Shape(sd) = &scene.nodes[si] { if sd.data >= 0 { if let Ok(me) = parse_mesh(&nif, &bytes, sd.data as usize) { n += me.triangles.len(); } } }
+        }
+        println!("{m}: {n} tris");
+    }
+    Ok(())
+}
+
+/// c-043: meshoptimizer seam-aware simplification (PC baker only). Index-only LOD over the original vertex buffer.
+/// Attributes: normal ×0.5, uv ×1.0; ErrorAbsolute = `max_error_world` in model units; borders of open meshes locked.
+pub fn meshopt_lod(pos: &[[f32; 3]], uv: &[[f32; 2]], nrm: &[[f32; 3]], tris: &[[u32; 3]], ratio: f32, max_error_world: f32) -> Vec<[u32; 3]> {
+    let n = pos.len();
+    let mut vbytes = Vec::with_capacity(n * 12);
+    for p in pos { for c in p { vbytes.extend_from_slice(&c.to_le_bytes()); } }
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(&vbytes, 12, 0) else { return tris.to_vec() };
+    let attrs: Vec<f32> = (0..n).flat_map(|i| [nrm[i][0], nrm[i][1], nrm[i][2], uv[i][0], uv[i][1]]).collect();
+    let weights = [0.5f32, 0.5, 0.5, 1.0, 1.0];
+    let locks = vec![false; n];
+    let idx: Vec<u32> = tris.iter().flatten().copied().collect();
+    let target = ((idx.len() as f32 * ratio) as usize / 3 * 3).max(3);
+    let out = meshopt::simplify_with_attributes_and_locks(&idx, &adapter, &attrs, &weights, 5 * 4, &locks, target, max_error_world,
+        if std::env::var("FNV_MO_NOLOCK").is_ok() { meshopt::SimplifyOptions::ErrorAbsolute } else { meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute }, None);
+    out.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect()
+}
+
+/// c-046: `model -> replacement|drop` lines (paths relative to meshes\, any slash / case); `#` comments.
+fn load_swaps() -> BTreeMap<String, String> {
+    let path = std::env::var("FNV_SWAPS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/swaps.txt").into());
+    let mut m = BTreeMap::new();
+    if path == "off" { return m; }
+    let Ok(text) = std::fs::read_to_string(&path) else { return m };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((a, b)) = line.split_once("->") else { continue };
+        let (a, b) = (a.trim(), b.trim());
+        if a.is_empty() || b.is_empty() { continue; }
+        m.insert(norm_mesh(a), if b.eq_ignore_ascii_case("drop") { "drop".to_string() } else { b.to_string() });
+    }
+    eprintln!("swap list {path}: {} entries", m.len());
+    m
+}
+
+/// c-047: find meshes whose file name starts with any of the comma-separated prefixes and print their triangle count.
+pub fn run_prop_scan(data: &Path, prefixes: &str) -> Result<(), String> {
+    let arch = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
+    let pre: Vec<String> = prefixes.split(',').map(|s| s.trim().to_lowercase()).collect();
+    let mut rows = Vec::new();
+    for (_, a) in &arch.archives {
+        for f in a.files() {
+            if !f.path.ends_with(".nif") || !pre.iter().any(|p| f.name.starts_with(p.as_str())) { continue; }
+            let Ok(bytes) = a.read(f) else { continue };
+            let Ok(nif) = nif::parse_header(&bytes) else { continue };
+            let scene = parse_scene(&nif, &bytes);
+            let mut n = 0usize;
+            for (si, _, _) in world_shapes(&nif, &bytes, &scene) {
+                if let nif::scene::SceneNode::Shape(sd) = &scene.nodes[si] { if sd.data >= 0 { if let Ok(me) = parse_mesh(&nif, &bytes, sd.data as usize) { n += me.triangles.len(); } } }
+            }
+            rows.push((n, f.path.clone()));
+        }
+    }
+    rows.sort();
+    for (n, p) in rows { println!("{n:6} {p}"); }
+    Ok(())
+}
+
+/// c-048: aggressive topology-ignoring reduction (meshopt simplify_sloppy) to `ratio` of the triangles; tiny shapes may vanish.
+#[allow(dead_code)]
+fn crush_tris(pos: &[[f32; 3]], tris: &[[u16; 3]], ratio: f32) -> Vec<[u16; 3]> {
+    if tris.is_empty() { return Vec::new(); }
+    let mut vb = Vec::with_capacity(pos.len() * 12);
+    for p in pos { for c in p { vb.extend_from_slice(&c.to_le_bytes()); } }
+    let Ok(ad) = meshopt::VertexDataAdapter::new(&vb, 12, 0) else { return tris.to_vec() };
+    let idx: Vec<u32> = tris.iter().flatten().map(|&i| i as u32).collect();
+    let target = ((tris.len() as f32 * ratio).round() as usize) * 3;
+    let out = meshopt::simplify_sloppy(&idx, &ad, target, 1.0, None);
+    out.chunks_exact(3).map(|t| [t[0] as u16, t[1] as u16, t[2] as u16]).collect()
+}
+
+/// c-053: world bounding radius of a model (all non-skinned shapes, root transform dropped) × ref scale; 0 if unreadable.
+fn ref_radius(arch: &ArchiveSet, mpath: &str, scale: f32) -> f32 {
+    let Some((bytes, _)) = arch.read(mpath) else { return 0.0 };
+    let Ok(nif) = nif::parse_header(&bytes) else { return 0.0 };
+    let scene = parse_scene(&nif, &bytes);
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (si, xf, _) in world_shapes(&nif, &bytes, &scene) {
+        let nif::scene::SceneNode::Shape(sd) = &scene.nodes[si] else { continue };
+        if sd.data < 0 { continue; }
+        let Ok(m) = parse_mesh(&nif, &bytes, sd.data as usize) else { continue };
+        for p in &m.positions { let w = xf.transform_point(*p); for k in 0..3 { lo[k] = lo[k].min(w[k]); hi[k] = hi[k].max(w[k]); } }
+    }
+    if lo[0] > hi[0] { return 0.0; }
+    let d = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    0.5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * scale.max(0.01)
+}
+
+/// c-053: meshopt_lod with an explicit border-lock choice (class policy), independent of the test-harness env switches.
+fn meshopt_lod_with(pos: &[[f32; 3]], uv: &[[f32; 2]], nrm: &[[f32; 3]], tris: &[[u32; 3]], ratio: f32, err: f32, lock: bool) -> Vec<[u32; 3]> {
+    let n = pos.len();
+    let mut vb = Vec::with_capacity(n * 12);
+    for p in pos { for c in p { vb.extend_from_slice(&c.to_le_bytes()); } }
+    let Ok(ad) = meshopt::VertexDataAdapter::new(&vb, 12, 0) else { return tris.to_vec() };
+    let attrs: Vec<f32> = (0..n).flat_map(|i| [nrm[i][0], nrm[i][1], nrm[i][2], uv[i][0], uv[i][1]]).collect();
+    let locks = vec![false; n];
+    let idx: Vec<u32> = tris.iter().flatten().copied().collect();
+    let target = ((idx.len() as f32 * ratio) as usize / 3 * 3).max(3);
+    let opts = if lock { meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute } else { meshopt::SimplifyOptions::ErrorAbsolute };
+    let out = meshopt::simplify_with_attributes_and_locks(&idx, &ad, &attrs, &[0.5, 0.5, 0.5, 1.0, 1.0], 5 * 4, &locks, target, err, opts, None);
+    out.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect()
+}
+
+/// c-054: walk a mod folder and map its Data-relative paths (lower case, backslashes) to files on disk.
+fn index_loose(root: &Path, dir: &Path, out: &mut BTreeMap<String, std::path::PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() { index_loose(root, &p, out); continue; }
+        if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("bsa") || x.eq_ignore_ascii_case("esp") || x.eq_ignore_ascii_case("esm")) { continue; }
+        if let Ok(rel) = p.strip_prefix(root) {
+            out.insert(rel.to_string_lossy().replace('/', "\\").to_lowercase(), p.clone());
+        }
+    }
+}
+
+/// c-058: try foliage card thinning (round 21) on real plant meshes: `fnv-bake card-test`.
+pub fn run_card_test(data: &Path) -> Result<(), String> {
+    let arch = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
+    for m in ["clutter\\creosotebush\\creosotebushsm.nif", "clutter\\creosotebush\\creosotebushlg.nif", "landscape\\trees\\treejoshbnv.nif", "landscape\\trees\\yuccabnv.nif", "landscape\\plants\\maize_healthy01.nif"] {
+        let Some((bytes, _)) = arch.read(&norm_mesh(m)) else { continue };
+        let Ok(nif) = nif::parse_header(&bytes) else { continue };
+        let scene = parse_scene(&nif, &bytes);
+        let (mut a, mut b) = (0, 0);
+        for (si, _, _) in world_shapes(&nif, &bytes, &scene) {
+            let nif::scene::SceneNode::Shape(sd) = &scene.nodes[si] else { continue };
+            if sd.data < 0 { continue; }
+            let Ok(me) = parse_mesh(&nif, &bytes, sd.data as usize) else { continue };
+            let uv: Vec<[f32; 2]> = if me.uvs.len() == me.positions.len() { me.uvs.clone() } else { vec![[0.0; 2]; me.positions.len()] };
+            let t: Vec<[u32; 3]> = me.triangles.iter().map(|x| [x[0] as u32, x[1] as u32, x[2] as u32]).collect();
+            a += t.len(); b += crate::foliage::thin_alpha_cards(&me.positions, &uv, &t, 0.35).len();
+        }
+        println!("{m}: {a} → {b} tris at card ratio 0.35");
+    }
+    Ok(())
+}

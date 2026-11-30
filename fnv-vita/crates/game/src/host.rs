@@ -1,0 +1,2390 @@
+#![allow(dead_code)] // c-086: helper-delivered API, used by later rounds
+//! Fallout: New Vegas script host backed by fixed-capacity game state.
+//!
+//! The host is deliberately data-driven at the command boundary: it looks up
+//! each opcode and its parameter schema in the owner's CT1 command table, then
+//! delegates parameter decoding to `crate::params`. The opcode match below is
+//! the engine implementation layer (not game content); unimplemented opcodes
+//! are logged once and rejected.
+//!
+//! Integration:
+//! - add `pub mod host;` to `crates/game/src/lib.rs`;
+//! - parse the baked `cmdtable.ct1` with `params::CommandTable::parse`;
+//! - provide the game's full `ParamOperandEvaluator` (the immediate-only
+//!   evaluator is suitable for tests, not for general gameplay);
+//! - call `register_script_commands` on an empty `CommandRegistry`;
+//! - register baked quest stage/objective definitions and form metadata;
+//! - optionally install a `StageScriptRunner` and `SoundSink`.
+//!
+//! This module allocates nothing during script execution. All queues and stores
+//! have fixed capacities. Capacity exhaustion returns `VmError::HostRejected`
+//! rather than silently dropping gameplay state, except for message/log queues,
+//! which intentionally discard their oldest entry when full.
+
+use crate::inventory::Inventory;
+use crate::factions::FactionTable;
+// c-110 (GPT 37-B): faction commands
+pub const OP_GET_IN_FACTION: u16 = 0x1047;
+pub const OP_GET_FACTION_RANK: u16 = 0x1049;
+pub const OP_SET_ALLY: u16 = 0x1079;
+pub const OP_SET_FACTION_RANK: u16 = 0x1089;
+pub const OP_MOD_FACTION_RANK: u16 = 0x108A;
+pub const OP_SET_FACTION_REACTION: u16 = 0x10A8;
+pub const OP_MOD_FACTION_REACTION: u16 = 0x10A9;
+pub const OP_GET_FACTION_RELATION: u16 = 0x11C2;
+use crate::params::{
+    decode_parameters, CommandInfo, CommandTable, DecodedParams, FormReferenceValidator,
+    Param, ParamError, ParamEvalContext, ParamOperandEvaluator,
+};
+use crate::quests::{
+    QuestLog, QuestState, MAX_OBJECTIVES_PER_QUEST, MAX_QUESTS, MAX_QUEST_VARS,
+};
+use crate::vm::{
+    CommandCall, CommandRegistry, ExpressionCommandCall, RegistryError, ScriptHost,
+    ScriptReference, VmError,
+};
+use crate::world::{WorldRefView, WorldState};
+
+pub const MAX_GAME_REFERENCES: usize = 128;
+pub const MAX_FORMS: usize = 512;
+pub const MAX_GLOBALS: usize = 256;
+pub const MAX_SCRIPT_VARIABLES: usize = 512;
+pub const MAX_QUEST_DEFINITIONS: usize = MAX_QUESTS;
+pub const MAX_STAGE_IDS_PER_QUEST: usize = 64;
+pub const MAX_QUEST_VARIABLE_NAMES: usize = 256;
+pub const MAX_QUEST_VARIABLE_NAME_BYTES: usize = 32;
+pub const MAX_ACTOR_VALUES: usize = 128;
+pub const MAX_MESSAGE_QUEUE: usize = 64;
+pub const MAX_HOST_LOG_ENTRIES: usize = 128;
+pub const MAX_LOGGED_OPCODES: usize = 640;
+pub const MAX_PLACE_REQUESTS: usize = 64;
+
+/// Heap table capacities. Every table is allocated once by `GameState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameCapacity {
+    pub forms: usize,
+    pub references: usize,
+    pub globals: usize,
+    pub script_variables: usize,
+    pub quests: usize,
+    pub quest_definitions: usize,
+    pub quest_variable_names: usize,
+    pub stopped_quests: usize,
+    pub reference_runtime: usize,
+}
+
+impl GameCapacity {
+    pub const fn single_quest() -> Self {
+        Self {
+            forms: MAX_FORMS,
+            references: MAX_GAME_REFERENCES,
+            globals: MAX_GLOBALS,
+            script_variables: MAX_SCRIPT_VARIABLES,
+            quests: MAX_QUESTS,
+            quest_definitions: MAX_QUEST_DEFINITIONS,
+            quest_variable_names: MAX_QUEST_VARIABLE_NAMES,
+            stopped_quests: MAX_QUEST_DEFINITIONS,
+            reference_runtime: MAX_GAME_REFERENCES,
+        }
+    }
+
+    /// FalloutNV.esm counts plus approximately 25–40% headroom.
+    /// Script-variable/name tables are deliberately larger because their
+    /// aggregate live-game counts are not yet measured from the complete ESM.
+    pub const fn whole_game() -> Self {
+        Self {
+            forms: 18_000,
+            references: 2_500,
+            globals: 300,
+            script_variables: 8_192,
+            quests: 600,
+            quest_definitions: 600,
+            quest_variable_names: 4_096,
+            stopped_quests: 600,
+            reference_runtime: 2_500,
+        }
+    }
+}
+
+// FalloutNV.exe 1.4.0.525 script-command opcodes verified against the CT1
+// table and the published FNV function list.
+pub const OP_GET_DISTANCE: u16 = 0x1001;
+pub const OP_ADD_ITEM: u16 = 0x1002;
+pub const OP_GET_ACTOR_VALUE: u16 = 0x100e;
+pub const OP_MOD_ACTOR_VALUE: u16 = 0x1010;
+pub const OP_START_COMBAT: u16 = 0x1016;
+pub const OP_ENABLE: u16 = 0x1021;
+pub const OP_DISABLE: u16 = 0x1022;
+pub const OP_GET_DISABLED: u16 = 0x1023;
+pub const OP_PLACE_AT_ME: u16 = 0x1025;
+pub const OP_PLAY_SOUND: u16 = 0x1026;
+pub const OP_GET_DEAD: u16 = 0x102e;
+pub const OP_GET_ITEM_COUNT: u16 = 0x102f;
+pub const OP_SET_STAGE: u16 = 0x1039;
+pub const OP_GET_STAGE: u16 = 0x103a;
+pub const OP_GET_QUEST_RUNNING: u16 = 0x1038;
+pub const OP_GET_IN_CELL: u16 = 0x1043;
+pub const OP_GET_IN_WORLDSPACE: u16 = 0x1136;
+pub const OP_GET_QUEST_COMPLETED: u16 = 0x1222;
+pub const OP_GET_IS_ID: u16 = 0x1048;
+pub const OP_GET_GLOBAL_VALUE: u16 = 0x104a;
+pub const OP_GET_SCRIPT_VARIABLE: u16 = 0x104d;
+pub const OP_GET_QUEST_VARIABLE: u16 = 0x104f;
+pub const OP_REMOVE_ITEM: u16 = 0x1052;
+pub const OP_START_CONVERSATION: u16 = 0x1056;
+pub const OP_SHOW_MESSAGE: u16 = 0x1059;
+pub const OP_EVALUATE_PACKAGE: u16 = 0x105e;
+pub const OP_SET_ENEMY: u16 = 0x1078;
+pub const OP_KILL_ACTOR: u16 = 0x108b;
+pub const OP_RESURRECT_ACTOR: u16 = 0x108c;
+pub const OP_MOVE_TO: u16 = 0x109e;
+pub const OP_MOD_PC_SKILL: u16 = 0x110f;
+pub const OP_REWARD_XP: u16 = 0x1177;
+pub const OP_SET_OBJECTIVE_COMPLETED: u16 = 0x11a2;
+pub const OP_SET_OBJECTIVE_DISPLAYED: u16 = 0x11a3;
+pub const OP_GET_OBJECTIVE_COMPLETED: u16 = 0x11a4;
+pub const OP_GET_OBJECTIVE_DISPLAYED: u16 = 0x11a5;
+
+const CT1_REGISTRY_NAME: &str = "CT1 command";
+const FORM_TYPE_QUEST: u8 = 0x19;
+const PLAYER_FORM_ID: u32 = 0x0000_0014;
+
+/// Registers every command in the CT1 table with the VM. The registry stores a
+/// static placeholder name; the actual long/short names are always obtained
+/// from CT1 by `GameState` when dispatching. Only entries whose executable
+/// command record has a non-null eval function are registered for expressions.
+pub fn register_script_commands(
+    table: &CommandTable<'_>,
+    registry: &mut CommandRegistry,
+) -> Result<(), RegistryError> {
+    for i in 0..table.len() {
+        let command = table.command_at(i).ok_or(RegistryError::InvalidOpcode)?;
+        if command.is_condition {
+            registry.register_host_expression_command(
+                command.opcode,
+                CT1_REGISTRY_NAME,
+                command.needs_reference,
+            )?;
+        } else {
+            registry.register_host_command(
+                command.opcode,
+                CT1_REGISTRY_NAME,
+                command.needs_reference,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub const fn new(x: f32, y: f32, z: f32) -> Self { Self { x, y, z } }
+
+    pub fn distance(self, other: Self) -> f64 {
+        let dx = f64::from(self.x - other.x);
+        let dy = f64::from(self.y - other.y);
+        let dz = f64::from(self.z - other.z);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+}
+
+/// Minimal baked/runtime form facts needed by script parameter casts and the
+/// first set of gameplay commands. `form_type` is the executable's TESForm
+/// type byte, not an ESM FourCC.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FormMetadata {
+    pub form_id: u32,
+    pub form_type: u8,
+    pub has_script: bool,
+    pub container_can_hold: bool,
+    pub has_inventory: bool,
+    pub virtual_e8_accepts: bool,
+    pub rtti_target_11: bool,
+    pub rtti_target_31: bool,
+    pub unit_weight: f32,
+    pub unit_value: i32,
+}
+
+impl FormMetadata {
+    pub const fn new(form_id: u32, form_type: u8) -> Self {
+        Self {
+            form_id,
+            form_type,
+            has_script: false,
+            container_can_hold: false,
+            has_inventory: false,
+            virtual_e8_accepts: false,
+            rtti_target_11: false,
+            rtti_target_31: false,
+            unit_weight: 0.0,
+            unit_value: 0,
+        }
+    }
+}
+
+struct GameFormValidator<'a> {
+    forms: &'a [FormMetadata],
+}
+
+impl GameFormValidator<'_> {
+    fn form(&self, reference: ScriptReference) -> Option<&FormMetadata> {
+        let id = reference.form_id?;
+        self.forms.iter().find(|f| f.form_id == id)
+    }
+}
+
+fn exact_reference_form_type(parameter_type: u32) -> Option<(u8, u8)> {
+    let t = match parameter_type {
+        0x09 => 0x39,
+        0x0c => 0x0d,
+        0x0d => 0x45,
+        0x0e => 0x47,
+        0x0f => 0x0c,
+        0x10 => 0x07,
+        0x11 => 0x08,
+        0x13 => 0x06,
+        0x1b => 0x41,
+        0x1d => 0x49,
+        0x1e => 0x4a,
+        0x21 => 0x35,
+        0x22 => 0x2a,
+        0x24 => 0x4f,
+        0x25 => 0x55,
+        0x26 => 0x05,
+        0x27 => 0x56,
+        0x28 => 0x31,
+        0x2a => 0x54,
+        0x2b => 0x53,
+        0x2f => 0x61,
+        0x31 => 0x62,
+        0x36 => 0x66,
+        0x3a => 0x2d,
+        0x3b => 0x2c,
+        0x3c => 0x34,
+        0x3e => 0x68,
+        0x3f => 0x6d,
+        0x40 => 0x6c,
+        0x41 => 0x71,
+        0x42 => 0x74,
+        0x43 => 0x73,
+        0x44 => 0x75,
+        0x45 => 0x37,
+        _ => return None,
+    };
+    Some((t, t))
+}
+
+impl FormReferenceValidator for GameFormValidator<'_> {
+    fn accepts(
+        &mut self,
+        parameter_type: u32,
+        reference: ScriptReference,
+        _context: &ParamEvalContext<'_>,
+    ) -> bool {
+        let Some(form) = self.form(reference) else { return false; };
+        if form.form_id == 0 { return false; }
+        if let Some((low, high)) = exact_reference_form_type(parameter_type) {
+            return (low..=high).contains(&form.form_type);
+        }
+        match parameter_type {
+            0x06 => (0x3b..=0x3c).contains(&form.form_type),
+            // c-103: nv-rs tesscript.rs param 3 = ContainerCanHoldType(form type)
+            // && vcall 0xE8 (not modelled yet: accepted).
+            0x03 => form.container_can_hold,
+            // Scriptable-reference operands are accepted only for form types
+            // for which the executable keeps script variables.
+            0x04 | 0x18 | 0x1a => {
+                form.has_script
+                    && ((0x3a..=0x40).contains(&form.form_type) || form.form_type == 0x69)
+            }
+            // Quest parameters have an additional script/quest-object check in
+            // the vanilla cast path. The QUST form type itself is mandatory.
+            0x07 => form.form_type == FORM_TYPE_QUEST && form.has_script,
+            0x0b => form.rtti_target_11,
+            0x1f => form.rtti_target_31,
+            0x14 => form.form_type == 0x27 || form.form_type == 0x55,
+            0x15 => form.virtual_e8_accepts,
+            0x19 => (0x2a..=0x2b).contains(&form.form_type),
+            0x23 => form.form_type == 0x08 || form.form_type == 0x2a,
+            0x38 => form.form_type == 0x2a || form.form_type == 0x2d,
+            0x39 => form.form_type == 0x2b || form.form_type == 0x2c,
+            0x32 => form.container_can_hold || form.form_type == 0x55,
+            0x35 => form.virtual_e8_accepts || form.form_type == 0x55,
+            0x3d => true,
+            _ => false,
+        }
+    }
+}
+
+pub struct GameReferenceState {
+    pub form_id: u32,
+    pub base_form_id: u32,
+    pub disabled: bool,
+    pub dead: bool,
+    pub position: Vec3,
+    pub cell_id: u32,
+    pub inventory: Inventory,
+    pub actor_values: [f32; MAX_ACTOR_VALUES],
+}
+
+impl GameReferenceState {
+    pub const fn empty() -> Self {
+        Self {
+            form_id: 0,
+            base_form_id: 0,
+            disabled: false,
+            dead: false,
+            position: Vec3::new(0.0, 0.0, 0.0),
+            cell_id: 0,
+            inventory: Inventory::new(),
+            actor_values: [0.0; MAX_ACTOR_VALUES],
+        }
+    }
+
+    fn new(form_id: u32) -> Self {
+        let mut state = Self::empty();
+        state.form_id = form_id;
+        state.base_form_id = form_id;
+        state
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GlobalValue {
+    pub form_id: u32,
+    pub value: f64,
+    pub used: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScriptVariable {
+    pub form_id: u32,
+    pub variable_id: u32,
+    pub value: f64,
+    pub used: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct QuestVariableName {
+    quest_id: u32,
+    variable_id: u32,
+    name: [u8; MAX_QUEST_VARIABLE_NAME_BYTES],
+    name_len: u8,
+    used: bool,
+}
+
+impl QuestVariableName {
+    const EMPTY: Self = Self {
+        quest_id: 0,
+        variable_id: 0,
+        name: [0; MAX_QUEST_VARIABLE_NAME_BYTES],
+        name_len: 0,
+        used: false,
+    };
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QuestDefinition {
+    pub quest_id: u32,
+    stage_ids: [u16; MAX_STAGE_IDS_PER_QUEST],
+    stage_count: usize,
+    objective_ids: [u32; MAX_OBJECTIVES_PER_QUEST],
+    objective_count: usize,
+}
+
+impl QuestDefinition {
+    pub const fn new(quest_id: u32) -> Self {
+        Self {
+            quest_id,
+            stage_ids: [0; MAX_STAGE_IDS_PER_QUEST],
+            stage_count: 0,
+            objective_ids: [0; MAX_OBJECTIVES_PER_QUEST],
+            objective_count: 0,
+        }
+    }
+
+    pub fn add_stage(&mut self, stage: u16) -> bool {
+        if self.stage_ids[..self.stage_count].contains(&stage) { return true; }
+        if self.stage_count >= MAX_STAGE_IDS_PER_QUEST { return false; }
+        self.stage_ids[self.stage_count] = stage;
+        self.stage_count += 1;
+        true
+    }
+
+    pub fn add_objective(&mut self, objective: u32) -> bool {
+        if self.objective_ids[..self.objective_count].contains(&objective) { return true; }
+        if self.objective_count >= MAX_OBJECTIVES_PER_QUEST { return false; }
+        self.objective_ids[self.objective_count] = objective;
+        self.objective_count += 1;
+        true
+    }
+
+    pub fn has_stage(&self, stage: u16) -> bool {
+        self.stage_ids[..self.stage_count].contains(&stage)
+    }
+
+    pub fn has_objective(&self, objective: u32) -> bool {
+        self.objective_ids[..self.objective_count].contains(&objective)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageKind {
+    ShowMessage,
+    ObjectiveDisplayed,
+    ObjectiveCompleted,
+    ItemAdded,
+    ItemRemoved,
+    StartConversation,
+    ForceGreet,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MessageEvent {
+    pub kind: MessageKind,
+    pub form_id: u32,
+    pub quest_id: u32,
+    pub objective_id: u32,
+    pub source_ref: u32,
+    pub target_ref: u32,
+    /// Optional StartConversation pathing references.
+    pub speaker_location_ref: u32,
+    pub target_location_ref: u32,
+    pub head_track: bool,
+    pub allow_movement: bool,
+    pub value: i32,
+    /// Numeric values supplied to ShowMessage, in compiled argument order.
+    /// The UI can use the Message form's formatting string to decide how many
+    /// values are consumed; all values are retained so the UI can apply the
+    /// message record's native format/duration rules.
+    pub variables: [f64; 9],
+    pub variable_count: u8,
+}
+
+impl MessageEvent {
+    const EMPTY: Self = Self {
+        kind: MessageKind::ShowMessage,
+        form_id: 0,
+        quest_id: 0,
+        objective_id: 0,
+        source_ref: 0,
+        target_ref: 0,
+        speaker_location_ref: 0,
+        target_location_ref: 0,
+        head_track: false,
+        allow_movement: false,
+        value: 0,
+        variables: [0.0; 9],
+        variable_count: 0,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostLogKind {
+    UnknownCommand,
+    EvaluatePackageNoop,
+    CombatCommandStub,
+    ModPcSkillUnused,
+    PlaceAtMeStub,
+    SoundSinkMissing,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HostLogEvent {
+    pub opcode: u16,
+    pub kind: HostLogKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PlaceAtMeRequest {
+    pub source_ref: u32,
+    pub base_form_id: u32,
+    pub count: i32,
+    pub distance: f32,
+    pub direction: f32,
+}
+
+impl PlaceAtMeRequest {
+    const EMPTY: Self = Self {
+        source_ref: 0,
+        base_form_id: 0,
+        count: 0,
+        distance: 0.0,
+        direction: 0.0,
+    };
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ActiveEvent {
+    pub event_id: u16,
+    pub target_form_id: Option<u32>,
+}
+
+/// A player MoveTo request awaiting the world/scene update. The original
+/// command queues player relocation rather than changing the player's live
+/// transform in the middle of script execution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingPlayerMove {
+    pub marker_id: u32,
+    pub cell_id: u32,
+    pub position: Vec3,
+}
+
+/// The sound backend is deliberately outside `crates/game`; the Vita app can
+/// route these calls to its audio port without pulling audio dependencies in.
+pub trait SoundSink {
+    fn play_sound(&mut self, sound_form_id: u32, source_ref: Option<u32>, system_sound: bool);
+}
+
+/// Called synchronously by SetStage after the quest's in-memory stage has been
+/// updated. The runner receives the same ScriptHost so nested result scripts can
+/// immediately affect this GameState and can recursively SetStage.
+pub trait StageScriptRunner {
+    fn run_stage_result(
+        &self,
+        quest_form_id: u32,
+        stage: u16,
+        host: &mut dyn ScriptHost,
+    ) -> Result<(), VmError>;
+}
+
+/// Fixed-capacity script-visible game state. `CommandTable` borrows the CT1
+/// file; the evaluator and optional effect sinks are borrowed service objects.
+const MAX_SAY_REQUESTS: usize = 8;
+const MAX_ANIMATION_REQUESTS: usize = 8;
+const MAX_IDLE_NAME_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SayRequest {
+    pub speaker_id: u32,
+    pub target_actor_id: u32,
+    pub topic_id: u32,
+    pub force_subtitles: bool,
+    pub no_target_look: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimationRequest {
+    pub actor_id: u32,
+    pub idle_name: [u8; MAX_IDLE_NAME_BYTES],
+    pub idle_name_len: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferenceRuntimeState {
+    pub form_id: u32,
+    pub script_package_id: Option<u32>,
+    pub destroyed: bool,
+    pub look_target_id: Option<u32>,
+    pub look_rotate_body: bool,
+}
+
+impl ReferenceRuntimeState {
+    const EMPTY: Self = Self {
+        form_id: 0,
+        script_package_id: None,
+        destroyed: false,
+        look_target_id: None,
+        look_rotate_body: false,
+    };
+}
+/// c-097: UI menus a script asked for (character creation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuRequest { TagSkills { total: i32, show_initial: bool }, Traits, Special { points: i32 }, Race, PlayerName }
+const MAX_MENU_REQUESTS: usize = 8;
+
+pub struct GameState<'ct1, 'hooks> {
+    command_table: CommandTable<'ct1>,
+    operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
+    stage_runner: Option<&'hooks dyn StageScriptRunner>,
+    sound_sink: Option<&'hooks mut dyn SoundSink>,
+
+    pub quests: QuestLog,
+    pub factions: FactionTable,
+    pub world: WorldState,
+    pub references: Vec<GameReferenceState>,
+    pub reference_count: usize,
+    pub forms: Vec<FormMetadata>,
+    pub form_count: usize,
+    pub globals: Vec<GlobalValue>,
+    pub script_variables: Vec<ScriptVariable>,
+    quest_variable_names: Vec<QuestVariableName>,
+    quest_variable_name_count: usize,
+    quest_definitions: Vec<QuestDefinition>,
+    quest_definition_count: usize,
+
+    pub player_reference_id: u32,
+    pub player_position: Vec3,
+    pub player_cell_id: u32,
+    pub player_xp: i64,
+    menu_requests: [Option<MenuRequest>; MAX_MENU_REQUESTS],
+    menu_request_head: usize,
+    menu_request_count: usize,
+    pub auto_display_objectives: bool,
+reference_runtime: Vec<ReferenceRuntimeState>,
+reference_runtime_count: usize,
+stopped_quests: Vec<u32>,
+stopped_quest_count: usize,
+pub player_controls_disabled: u8,
+
+say_requests: [Option<SayRequest>; MAX_SAY_REQUESTS],
+say_request_head: usize,
+say_request_count: usize,
+
+animation_requests: [Option<AnimationRequest>; MAX_ANIMATION_REQUESTS],
+animation_request_head: usize,
+animation_request_count: usize,
+    pub pending_player_move: Option<PendingPlayerMove>,
+
+    messages: [MessageEvent; MAX_MESSAGE_QUEUE],
+    message_head: usize,
+    message_count: usize,
+    logs: [HostLogEvent; MAX_HOST_LOG_ENTRIES],
+    log_head: usize,
+    log_count: usize,
+    logged_opcodes: [u16; MAX_LOGGED_OPCODES],
+    logged_opcode_count: usize,
+    place_requests: [PlaceAtMeRequest; MAX_PLACE_REQUESTS],
+    place_request_count: usize,
+    pub place_at_me_count: u32,
+    active_event: Option<ActiveEvent>,
+}
+
+impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
+    pub fn new(
+        command_table: CommandTable<'ct1>,
+        player_reference_id: u32,
+        operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
+    ) -> Self {
+        Self::with_capacity(command_table, player_reference_id, operand_evaluator, GameCapacity::single_quest())
+    }
+
+    pub fn with_capacity(
+        command_table: CommandTable<'ct1>,
+        player_reference_id: u32,
+        operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
+        cap: GameCapacity,
+    ) -> Self {
+        let mut state = Self {
+            command_table,
+            operand_evaluator,
+            stage_runner: None,
+            sound_sink: None,
+            quests: QuestLog::with_capacity(cap.quests),
+            factions: FactionTable::new(),
+            world: WorldState::default(),
+            references: (0..cap.references).map(|_| GameReferenceState::empty()).collect(),
+            reference_count: 0,
+            forms: vec![FormMetadata::default(); cap.forms],
+            form_count: 0,
+            globals: vec![GlobalValue::default(); cap.globals],
+            script_variables: vec![ScriptVariable::default(); cap.script_variables],
+            quest_variable_names: vec![QuestVariableName::EMPTY; cap.quest_variable_names],
+            quest_variable_name_count: 0,
+            quest_definitions: vec![QuestDefinition::new(0); cap.quest_definitions],
+            quest_definition_count: 0,
+            player_reference_id,
+            player_position: Vec3::new(0.0, 0.0, 0.0),
+            player_cell_id: 0,
+            player_xp: 0,
+            menu_requests: [None; MAX_MENU_REQUESTS],
+            menu_request_head: 0,
+            menu_request_count: 0,
+            auto_display_objectives: false,
+            reference_runtime: vec![ReferenceRuntimeState::EMPTY; cap.reference_runtime],
+            reference_runtime_count: 0,
+            stopped_quests: vec![0; cap.stopped_quests],
+            stopped_quest_count: 0,
+            player_controls_disabled: 0,
+            say_requests: [None; MAX_SAY_REQUESTS],
+            say_request_head: 0,
+            say_request_count: 0,
+            animation_requests: [None; MAX_ANIMATION_REQUESTS],
+            animation_request_head: 0,
+            animation_request_count: 0,
+            pending_player_move: None,
+            messages: [MessageEvent::EMPTY; MAX_MESSAGE_QUEUE],
+            message_head: 0,
+            message_count: 0,
+            logs: [HostLogEvent { opcode: 0, kind: HostLogKind::UnknownCommand }; MAX_HOST_LOG_ENTRIES],
+            log_head: 0,
+            log_count: 0,
+            logged_opcodes: [0; MAX_LOGGED_OPCODES],
+            logged_opcode_count: 0,
+            place_requests: [PlaceAtMeRequest::EMPTY; MAX_PLACE_REQUESTS],
+            place_request_count: 0,
+            place_at_me_count: 0,
+            active_event: None,
+        };
+        if player_reference_id != 0 {
+            let _ = state.ensure_reference(player_reference_id);
+        }
+        state
+    }
+
+    pub fn set_stage_runner(&mut self, runner: &'hooks dyn StageScriptRunner) {
+        self.stage_runner = Some(runner);
+    }
+
+    pub fn set_sound_sink(&mut self, sink: &'hooks mut dyn SoundSink) {
+        self.sound_sink = Some(sink);
+    }
+
+    pub fn command_table(&self) -> &CommandTable<'ct1> { &self.command_table }
+
+    pub fn set_active_event(&mut self, event_id: u16, target_form_id: Option<u32>) {
+        self.active_event = Some(ActiveEvent { event_id, target_form_id });
+    }
+
+    pub fn clear_active_event(&mut self) { self.active_event = None; }
+
+    pub fn register_form(&mut self, metadata: FormMetadata) -> bool {
+        if metadata.form_id == 0 { return false; }
+        let index = match self.forms[..self.form_count].binary_search_by_key(&metadata.form_id, |f| f.form_id) {
+            Ok(index) => { self.forms[index] = metadata; return true; }
+            Err(index) => index,
+        };
+        if self.form_count >= self.forms.len() { return false; }
+        self.forms[index..=self.form_count].rotate_right(1);
+        self.forms[index] = metadata;
+        self.form_count += 1;
+        true
+    }
+
+    pub fn register_reference(
+        &mut self,
+        form_id: u32,
+        base_form_id: u32,
+        cell_id: u32,
+        position: Vec3,
+    ) -> bool {
+        let Some(reference) = self.ensure_reference(form_id) else { return false; };
+        reference.base_form_id = if base_form_id == 0 { form_id } else { base_form_id };
+        reference.cell_id = cell_id;
+        reference.position = position;
+        if form_id == self.player_reference_id {
+            self.player_position = position;
+            self.player_cell_id = cell_id;
+        }
+        true
+    }
+
+    fn actor_base_form_id(&self, actor_ref_id: u32) -> u32 {
+        self.reference(actor_ref_id)
+            .map(|r| r.base_form_id)
+            .or_else(|| self.world_reference(actor_ref_id).map(|r| r.base_form_id()))
+            .filter(|id| *id != 0)
+            .unwrap_or(actor_ref_id)
+    }
+
+    pub fn reference(&self, form_id: u32) -> Option<&GameReferenceState> {
+        self.references[..self.reference_count]
+            .binary_search_by_key(&form_id, |r| r.form_id)
+            .ok()
+            .map(|index| &self.references[index])
+    }
+
+    pub fn reference_mut(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
+        let index = self.references[..self.reference_count]
+            .binary_search_by_key(&form_id, |r| r.form_id).ok()?;
+        Some(&mut self.references[index])
+    }
+
+    /// Compact fallback for placed references outside this quest's local
+    /// GameReferenceState array, including references in unloaded cells.
+    pub fn world_reference(&self, form_id: u32) -> Option<WorldRefView<'_>> {
+        self.world.refs.get(form_id)
+    }
+
+    pub fn player_inventory(&self) -> Option<&Inventory> {
+        self.reference(self.player_reference_id).map(|r| &r.inventory)
+    }
+
+    pub fn player_inventory_mut(&mut self) -> Option<&mut Inventory> {
+        self.reference_mut(self.player_reference_id).map(|r| &mut r.inventory)
+    }
+
+    pub fn set_player_location(&mut self, cell_id: u32, position: Vec3) {
+        self.pending_player_move = None;
+        self.player_cell_id = cell_id;
+        self.player_position = position;
+        if self.player_reference_id != 0 {
+            if let Some(player) = self.reference_mut(self.player_reference_id) {
+                player.cell_id = cell_id;
+                player.position = position;
+            }
+        }
+    }
+
+    /// Consume the queued player relocation at the world's movement/update
+    /// boundary. The caller should also move the scene's player node to the
+    /// returned location; this method updates the script-visible state.
+    pub fn take_pending_player_move(&mut self) -> Option<PendingPlayerMove> {
+        let pending = self.pending_player_move.take()?;
+        self.player_cell_id = pending.cell_id;
+        self.player_position = pending.position;
+        if self.player_reference_id != 0 {
+            if let Some(player) = self.reference_mut(self.player_reference_id) {
+                player.cell_id = pending.cell_id;
+                player.position = pending.position;
+            }
+        }
+        Some(pending)
+    }
+
+    /// Mark a quest completed from the quest-stage/result-script layer.
+    pub fn set_quest_completed(&mut self, quest_id: u32, completed: bool) -> Result<(), VmError> {
+        if self.quests.set_completed(quest_id, completed) {
+            Ok(())
+        } else {
+            Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:758\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
+        }
+    }
+
+    pub fn register_quest_definition(
+        &mut self,
+        quest_id: u32,
+        stages: &[u16],
+        objectives: &[u32],
+    ) -> bool {
+        if quest_id == 0 || stages.len() > MAX_STAGE_IDS_PER_QUEST || objectives.len() > MAX_OBJECTIVES_PER_QUEST {
+            return false;
+        }
+        let (index, is_new) = match self.quest_definitions[..self.quest_definition_count]
+            .binary_search_by_key(&quest_id, |q| q.quest_id) {
+            Ok(index) => (index, false),
+            Err(index) => (index, true),
+        };
+        if is_new && self.quest_definition_count >= self.quest_definitions.len() { return false; }
+        let mut definition = QuestDefinition::new(quest_id);
+        for stage in stages { if !definition.add_stage(*stage) { return false; } }
+        for objective in objectives { if !definition.add_objective(*objective) { return false; } }
+        if is_new {
+            self.quest_definitions[index..=self.quest_definition_count].rotate_right(1);
+            self.quest_definition_count += 1;
+        }
+        self.quest_definitions[index] = definition;
+        true
+    }
+
+    pub fn register_quest_variable_name(
+        &mut self,
+        quest_id: u32,
+        variable_id: u32,
+        name: &[u8],
+    ) -> bool {
+        if quest_id == 0 || name.is_empty() || name.len() > MAX_QUEST_VARIABLE_NAME_BYTES {
+            return false;
+        }
+        if let Some(index) = self.quest_variable_names[..self.quest_variable_name_count]
+            .iter()
+            .position(|v| v.quest_id == quest_id && v.variable_id == variable_id)
+        {
+            let mut entry = QuestVariableName::EMPTY;
+            entry.quest_id = quest_id;
+            entry.variable_id = variable_id;
+            entry.name[..name.len()].copy_from_slice(name);
+            entry.name_len = name.len() as u8;
+            entry.used = true;
+            self.quest_variable_names[index] = entry;
+            return true;
+        }
+        if self.quest_variable_name_count >= self.quest_variable_names.len() { return false; }
+        let mut entry = QuestVariableName::EMPTY;
+        entry.quest_id = quest_id;
+        entry.variable_id = variable_id;
+        entry.name[..name.len()].copy_from_slice(name);
+        entry.name_len = name.len() as u8;
+        entry.used = true;
+        self.quest_variable_names[self.quest_variable_name_count] = entry;
+        self.quest_variable_name_count += 1;
+        true
+    }
+
+    pub fn quest(&self, quest_id: u32) -> Option<&QuestState> { self.quests.get(quest_id) }
+
+    pub fn pop_message(&mut self) -> Option<MessageEvent> {
+        if self.message_count == 0 { return None; }
+        let event = self.messages[self.message_head];
+        self.message_head = (self.message_head + 1) % MAX_MESSAGE_QUEUE;
+        self.message_count -= 1;
+        Some(event)
+    }
+
+    pub fn message_count(&self) -> usize { self.message_count }
+
+    pub fn pop_log(&mut self) -> Option<HostLogEvent> {
+        if self.log_count == 0 { return None; }
+        let event = self.logs[self.log_head];
+        self.log_head = (self.log_head + 1) % MAX_HOST_LOG_ENTRIES;
+        self.log_count -= 1;
+        Some(event)
+    }
+
+    pub fn log_count(&self) -> usize { self.log_count }
+
+    pub fn place_request(&self, index: usize) -> Option<PlaceAtMeRequest> {
+        self.place_requests.get(index).copied().filter(|_| index < self.place_request_count)
+    }
+
+    fn find_form(&self, form_id: u32) -> Option<FormMetadata> {
+        self.forms[..self.form_count]
+            .binary_search_by_key(&form_id, |f| f.form_id)
+            .ok()
+            .map(|index| self.forms[index])
+    }
+
+    fn find_definition(&self, quest_id: u32) -> Option<&QuestDefinition> {
+        self.quest_definitions[..self.quest_definition_count]
+            .binary_search_by_key(&quest_id, |q| q.quest_id)
+            .ok()
+            .map(|index| &self.quest_definitions[index])
+    }
+
+    fn ensure_reference(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
+        if form_id == 0 { return None; }
+        let index = match self.references[..self.reference_count].binary_search_by_key(&form_id, |r| r.form_id) {
+            Ok(index) => return Some(&mut self.references[index]),
+            Err(index) => index,
+        };
+        if self.reference_count >= self.references.len() { return None; }
+        self.references[index..=self.reference_count].rotate_right(1);
+        self.references[index] = GameReferenceState::new(form_id);
+        self.reference_count += 1;
+        Some(&mut self.references[index])
+    }
+
+fn reference_runtime_mut(
+    &mut self,
+    form_id: u32,
+) -> Result<&mut ReferenceRuntimeState, VmError> {
+    if form_id == 0 {
+        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:879\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+    }
+
+    let index = match self.reference_runtime[..self.reference_runtime_count]
+        .binary_search_by_key(&form_id, |state| state.form_id) {
+        Ok(index) => return Ok(&mut self.reference_runtime[index]),
+        Err(index) => index,
+    };
+    if self.reference_runtime_count >= self.reference_runtime.len() {
+        return Err(VmError::HostRejected);
+    }
+    self.reference_runtime[index..=self.reference_runtime_count].rotate_right(1);
+    self.reference_runtime[index] = ReferenceRuntimeState { form_id, ..ReferenceRuntimeState::EMPTY };
+    self.reference_runtime_count += 1;
+    Ok(&mut self.reference_runtime[index])
+}
+
+pub fn reference_runtime_state(&self, form_id: u32) -> Option<&ReferenceRuntimeState> {
+    self.reference_runtime[..self.reference_runtime_count]
+        .binary_search_by_key(&form_id, |state| state.form_id)
+        .ok()
+        .map(|index| &self.reference_runtime[index])
+}
+
+fn mark_quest_stopped(&mut self, quest_id: u32) -> Result<(), VmError> {
+    if self.stopped_quests[..self.stopped_quest_count].contains(&quest_id) {
+        return Ok(());
+    }
+    if self.stopped_quest_count >= self.stopped_quests.len() {
+        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:900\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+    }
+
+    self.stopped_quests[self.stopped_quest_count] = quest_id;
+    self.stopped_quest_count += 1;
+    Ok(())
+}
+
+pub fn quest_is_stopped(&self, quest_id: u32) -> bool {
+    self.stopped_quests[..self.stopped_quest_count].contains(&quest_id)
+}
+
+fn queue_say_request(&mut self, request: SayRequest) -> Result<(), VmError> {
+    if self.say_request_count >= MAX_SAY_REQUESTS {
+        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:914\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+    }
+
+    let index = (self.say_request_head + self.say_request_count) % MAX_SAY_REQUESTS;
+    self.say_requests[index] = Some(request);
+    self.say_request_count += 1;
+    Ok(())
+}
+
+pub fn pop_say_request(&mut self) -> Option<SayRequest> {
+    if self.say_request_count == 0 {
+        return None;
+    }
+
+    let request = self.say_requests[self.say_request_head].take();
+    self.say_request_head = (self.say_request_head + 1) % MAX_SAY_REQUESTS;
+    self.say_request_count -= 1;
+    request
+}
+
+fn queue_animation_request(&mut self, request: AnimationRequest) -> Result<(), VmError> {
+    if self.animation_request_count >= MAX_ANIMATION_REQUESTS {
+        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:936\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+    }
+
+    let index = (self.animation_request_head + self.animation_request_count)
+        % MAX_ANIMATION_REQUESTS;
+    self.animation_requests[index] = Some(request);
+    self.animation_request_count += 1;
+    Ok(())
+}
+
+pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+    if self.animation_request_count == 0 {
+        return None;
+    }
+
+    let request = self.animation_requests[self.animation_request_head].take();
+    self.animation_request_head =
+        (self.animation_request_head + 1) % MAX_ANIMATION_REQUESTS;
+    self.animation_request_count -= 1;
+    request
+}
+    /// c-097: menu requests raised by scripts (SetTagSkills, ShowTraitMenu, SetSPECIALPoints); the UI pops them.
+    fn queue_menu_request(&mut self, r: MenuRequest) {
+        if self.menu_request_count == MAX_MENU_REQUESTS { return; }
+        let i = (self.menu_request_head + self.menu_request_count) % MAX_MENU_REQUESTS;
+        self.menu_requests[i] = Some(r);
+        self.menu_request_count += 1;
+    }
+    pub fn pop_menu_request(&mut self) -> Option<MenuRequest> {
+        if self.menu_request_count == 0 { return None; }
+        let r = self.menu_requests[self.menu_request_head].take();
+        self.menu_request_head = (self.menu_request_head + 1) % MAX_MENU_REQUESTS;
+        self.menu_request_count -= 1;
+        r
+    }
+    fn queue_message(&mut self, event: MessageEvent) {
+        let index = if self.message_count < MAX_MESSAGE_QUEUE {
+            let i = (self.message_head + self.message_count) % MAX_MESSAGE_QUEUE;
+            self.message_count += 1;
+            i
+        } else {
+            let i = self.message_head;
+            self.message_head = (self.message_head + 1) % MAX_MESSAGE_QUEUE;
+            i
+        };
+        self.messages[index] = event;
+    }
+
+    fn log_once(&mut self, opcode: u16, kind: HostLogKind) {
+        if kind == HostLogKind::UnknownCommand && std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] unknown opcode 0x{opcode:04X}\n{}", std::backtrace::Backtrace::force_capture()); } // c-099
+        if self.logged_opcodes[..self.logged_opcode_count].contains(&opcode) { return; }
+        if self.logged_opcode_count < MAX_LOGGED_OPCODES {
+            self.logged_opcodes[self.logged_opcode_count] = opcode;
+            self.logged_opcode_count += 1;
+        }
+        let index = if self.log_count < MAX_HOST_LOG_ENTRIES {
+            let i = (self.log_head + self.log_count) % MAX_HOST_LOG_ENTRIES;
+            self.log_count += 1;
+            i
+        } else {
+            let i = self.log_head;
+            self.log_head = (self.log_head + 1) % MAX_HOST_LOG_ENTRIES;
+            i
+        };
+        self.logs[index] = HostLogEvent { opcode, kind };
+    }
+
+    fn decode_parameters<'p>(
+        &mut self,
+        opcode: u16,
+        payload: &'p [u8],
+        script_form_id: u32,
+        line_reference: Option<ScriptReference>,
+        references: &[ScriptReference],
+        locals: &crate::vm::ScriptLocals,
+    ) -> Result<DecodedParams<'p>, VmError> {
+        let command: CommandInfo<'_> = self.command_table.lookup(opcode).ok_or(VmError::UnknownCommand)?;
+        let context = ParamEvalContext {
+            script_form_id,
+            line_reference,
+            references,
+            locals,
+        };
+        let mut validator = GameFormValidator { forms: &self.forms[..self.form_count] };
+        decode_parameters(
+            command.params,
+            payload,
+            &context,
+            &mut *self.operand_evaluator,
+            &mut validator,
+        )
+        .map_err(|error: ParamError| { if std::env::var_os("FNV_PARAM_DEBUG").is_some() { eprintln!("param decode error: {error:?}"); } VmError::InvalidCommandParameter })
+    }
+
+    fn log_unknown_and_reject(&mut self, opcode: u16) -> VmError {
+        self.log_once(opcode, HostLogKind::UnknownCommand);
+        VmError::UnknownCommand
+    }
+
+    fn definition_allows_stage(&self, quest_id: u32, stage: u16) -> bool {
+        self.find_definition(quest_id).map(|q| q.has_stage(stage)).unwrap_or(false)
+    }
+
+    fn definition_allows_objective(&self, quest_id: u32, objective: u32) -> bool {
+        self.find_definition(quest_id).map(|q| q.has_objective(objective)).unwrap_or(false)
+    }
+
+    fn set_stage_and_run_result(&mut self, quest_id: u32, stage: u16) -> Result<(), VmError> {
+        // Vanilla SetStage has no effect for an index the QUST record does not
+        // define. Requiring the baked definition avoids inventing stages.
+        if !self.definition_allows_stage(quest_id, stage) { return Ok(()); }
+        if !self.quests.set_stage(quest_id, stage) { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1047\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        // The callback is shared (`&self`) rather than taken out of the host,
+        // so a result script that calls SetStage can synchronously re-enter the
+        // same runner, matching the engine's nested result-script behavior.
+        if let Some(runner) = self.stage_runner {
+            runner.run_stage_result(quest_id, stage, self)?;
+        }
+        Ok(())
+    }
+
+    fn set_objective_displayed(&mut self, quest_id: u32, objective_id: u32, displayed: bool) -> Result<(), VmError> {
+        if !self.definition_allows_objective(quest_id, objective_id) { return Ok(()); }
+        let previous = self.quests.get(quest_id).and_then(|q| {
+            q.objectives[..q.objective_count]
+                .iter()
+                .find(|o| o.objective_id == objective_id)
+                .map(|o| o.displayed)
+        }).unwrap_or(false);
+        let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1065\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        quest.set_objective_displayed(objective_id, displayed);
+        if displayed { quest.active = true; }
+        if previous != displayed {
+            self.queue_message(MessageEvent {
+                kind: MessageKind::ObjectiveDisplayed,
+                form_id: 0,
+                quest_id,
+                objective_id,
+                source_ref: 0,
+                target_ref: 0,
+                speaker_location_ref: 0,
+                target_location_ref: 0,
+                head_track: false,
+                allow_movement: false,
+                value: displayed as i32,
+                variables: [0.0; 9],
+                variable_count: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_objective_completed(&mut self, quest_id: u32, objective_id: u32, completed: bool) -> Result<(), VmError> {
+        if !self.definition_allows_objective(quest_id, objective_id) { return Ok(()); }
+        let previous = self.quests.get(quest_id).and_then(|q| {
+            q.objectives[..q.objective_count]
+                .iter()
+                .find(|o| o.objective_id == objective_id)
+                .map(|o| o.completed)
+        }).unwrap_or(false);
+        let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1096\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        quest.set_objective_completed(objective_id, completed);
+        if completed { quest.active = true; }
+        if previous != completed {
+            self.queue_message(MessageEvent {
+                kind: MessageKind::ObjectiveCompleted,
+                form_id: 0,
+                quest_id,
+                objective_id,
+                source_ref: 0,
+                target_ref: 0,
+                speaker_location_ref: 0,
+                target_location_ref: 0,
+                head_track: false,
+                allow_movement: false,
+                value: completed as i32,
+                variables: [0.0; 9],
+                variable_count: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_script_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> Result<(), VmError> {
+        if form_id == 0 { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1120\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        let index = self.script_variables
+            .iter()
+            .position(|v| v.used && v.form_id == form_id && v.variable_id == variable_id)
+            .or_else(|| self.script_variables.iter().position(|v| !v.used))
+            .ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1125\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        self.script_variables[index] = ScriptVariable { form_id, variable_id, value, used: true };
+        if variable_id < MAX_QUEST_VARS as u32
+            && self.find_form(form_id).map(|f| f.form_type == FORM_TYPE_QUEST).unwrap_or(false)
+        {
+            if let Some(quest) = self.quests.get_or_create(form_id) {
+                let _ = quest.set_var(variable_id as usize, value as f32);
+            }
+        }
+        Ok(())
+    }
+
+    fn get_script_variable_value(&self, form_id: u32, variable_id: u32) -> f64 {
+        if let Some(entry) = self.script_variables.iter().find(|v| v.used && v.form_id == form_id && v.variable_id == variable_id) {
+            return entry.value;
+        }
+        if variable_id < MAX_QUEST_VARS as u32 {
+            if let Some(quest) = self.quests.get(form_id) {
+                return f64::from(quest.get_var(variable_id as usize));
+            }
+        }
+        0.0
+    }
+
+    fn find_variable_id(&self, quest_id: u32, name: &[u8]) -> Option<u32> {
+        self.quest_variable_names[..self.quest_variable_name_count]
+            .iter()
+            .find(|v| v.used && v.quest_id == quest_id && &v.name[..v.name_len as usize] == name)
+            .map(|v| v.variable_id)
+    }
+
+    fn target_form_id(target: Option<ScriptReference>) -> Result<u32, VmError> {
+        target.and_then(|r| r.form_id).filter(|id| *id != 0).ok_or(VmError::MissingCommandReference)
+    }
+
+    fn set_enabled(&mut self, target: u32, enabled: bool) -> Result<(), VmError> {
+        if let Some(reference) = self.reference_mut(target) { reference.disabled = !enabled; return Ok(()); }
+        if self.world.refs.get(target).is_some() { // c-118 world ledger (GPT 39-A)
+            return if self.world.refs.set_disabled(target, !enabled) { Ok(()) } else { Err(VmError::HostRejected) };
+        }
+        let Some(reference) = self.ensure_reference(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1161\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        reference.disabled = !enabled;
+        Ok(())
+    }
+
+    fn get_disabled(&self, target: u32) -> Result<bool, VmError> {
+        self.reference(target).map(|r| r.disabled)
+            .or_else(|| self.world.refs.is_disabled(target)) // c-118 world fallback (GPT 39-A)
+            .ok_or(VmError::HostRejected)
+    }
+
+    fn get_dead(&self, target: u32) -> Result<bool, VmError> {
+        self.reference(target).map(|r| r.dead)
+            .or_else(|| self.world.refs.is_dead(target)) // c-118
+            .ok_or(VmError::HostRejected)
+    }
+
+    fn add_item(&mut self, target: u32, item_id: u32, count: i32, silent: bool) -> Result<(), VmError> {
+        let metadata = self.find_form(item_id).unwrap_or_default();
+        let Some(reference) = self.ensure_reference(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1176\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        if !reference.inventory.add_item(item_id, count, metadata.unit_weight, metadata.unit_value) {
+            return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1178\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+        }
+        if !silent {
+            self.queue_message(MessageEvent {
+                kind: MessageKind::ItemAdded,
+                form_id: item_id,
+                quest_id: 0,
+                objective_id: 0,
+                source_ref: target,
+                target_ref: 0,
+                speaker_location_ref: 0,
+                target_location_ref: 0,
+                head_track: false,
+                allow_movement: false,
+                value: count,
+                variables: [0.0; 9],
+                variable_count: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn remove_item(&mut self, target: u32, item_id: u32, count: i32, silent: bool) -> Result<(), VmError> {
+        let Some(reference) = self.reference_mut(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1201\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        // c-103: like the original, RemoveItem takes what is there (min(held, count));
+        // removing an item the ref doesn't hold is a silent no-op, not a script error.
+        let count = count.min(reference.inventory.count_of(item_id));
+        if count <= 0 { return Ok(()); }
+        reference.inventory.remove_item(item_id, count);
+        if !silent {
+            self.queue_message(MessageEvent {
+                kind: MessageKind::ItemRemoved,
+                form_id: item_id,
+                quest_id: 0,
+                objective_id: 0,
+                source_ref: target,
+                target_ref: 0,
+                speaker_location_ref: 0,
+                target_location_ref: 0,
+                head_track: false,
+                allow_movement: false,
+                value: count,
+                variables: [0.0; 9],
+                variable_count: 0,
+            });
+        }
+        Ok(())
+    }
+
+    fn move_reference_to(
+        &mut self,
+        target: u32,
+        marker_id: u32,
+        offsets: Vec3,
+    ) -> Result<(), VmError> {
+        let marker = self.reference(marker_id).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1229\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        let new_position = Vec3::new(
+            marker.position.x + offsets.x,
+            marker.position.y + offsets.y,
+            marker.position.z + offsets.z,
+        );
+        let new_cell = marker.cell_id;
+        if target == self.player_reference_id {
+            self.pending_player_move = Some(PendingPlayerMove {
+                marker_id,
+                cell_id: new_cell,
+                position: new_position,
+            });
+            return Ok(());
+        }
+        let Some(reference) = self.reference_mut(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1244\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        reference.position = new_position;
+        reference.cell_id = new_cell;
+        Ok(())
+    }
+
+    fn distance_between(&self, first: u32, second: u32) -> Result<f64, VmError> {
+        let a = self.reference(first).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1251\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        let b = self.reference(second).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1252\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        Ok(a.position.distance(b.position))
+    }
+
+    fn actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
+        if actor_value < 0 || actor_value as usize >= MAX_ACTOR_VALUES { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1257\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        let reference = self.reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1258\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        Ok(f64::from(reference.actor_values[actor_value as usize]))
+    }
+
+    fn modify_actor_value(&mut self, target: u32, actor_value: i32, delta: f32) -> Result<(), VmError> {
+        if actor_value < 0 || actor_value as usize >= MAX_ACTOR_VALUES { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1263\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        let reference = self.ensure_reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1264\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        let slot = &mut reference.actor_values[actor_value as usize];
+        *slot += delta;
+        Ok(())
+    }
+
+    fn set_dead(&mut self, target: u32, dead: bool) -> Result<(), VmError> {
+        if let Some(reference) = self.reference_mut(target) { reference.dead = dead; return Ok(()); }
+        if self.world.refs.get(target).is_some() { // c-118
+            return if self.world.refs.set_dead(target, dead) { Ok(()) } else { Err(VmError::HostRejected) };
+        }
+        let reference = self.ensure_reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1271\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        reference.dead = dead;
+        Ok(())
+    }
+
+    fn play_sound(&mut self, sound_id: u32, source_ref: Option<u32>, system_sound: bool, opcode: u16) -> Result<(), VmError> {
+        if let Some(sink) = self.sound_sink.as_deref_mut() {
+            sink.play_sound(sound_id, source_ref, system_sound);
+            Ok(())
+        } else {
+            self.log_once(opcode, HostLogKind::SoundSinkMissing);
+            Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1282\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
+        }
+    }
+
+    fn queue_conversation(
+        &mut self,
+        source: u32,
+        target: u32,
+        topic: u32,
+        speaker_location_ref: u32,
+        target_location_ref: u32,
+        head_track: bool,
+        allow_movement: bool,
+    ) -> Result<(), VmError> {
+        // Vanilla StartConversation does nothing when either actor is disabled.
+        let source_disabled = self.reference(source).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1297\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?.disabled;
+        let target_disabled = self.reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1298\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?.disabled;
+        if source_disabled || target_disabled { return Ok(()); }
+        let kind = if target == self.player_reference_id { MessageKind::ForceGreet } else { MessageKind::StartConversation };
+        self.queue_message(MessageEvent {
+            kind,
+            form_id: topic,
+            quest_id: 0,
+            objective_id: 0,
+            source_ref: source,
+            target_ref: target,
+            speaker_location_ref,
+            target_location_ref,
+            head_track,
+            allow_movement,
+            value: 0,
+            variables: [0.0; 9],
+            variable_count: 0,
+        });
+        Ok(())
+    }
+
+    fn params_for_statement<'p>(&mut self, call: &CommandCall<'p>) -> Result<DecodedParams<'p>, VmError> {
+        self.decode_parameters(
+            call.opcode,
+            call.payload,
+            call.script_form_id,
+            call.target,
+            call.references,
+            &*call.locals,
+        )
+    }
+
+    fn params_for_expression<'p>(&mut self, call: &ExpressionCommandCall<'p>) -> Result<DecodedParams<'p>, VmError> {
+        self.decode_parameters(
+            call.opcode,
+            call.payload,
+            call.script_form_id,
+            call.target,
+            call.references,
+            call.locals,
+        )
+    }
+
+    fn expression_value(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        let command = self.command_table.lookup(call.opcode).ok_or(VmError::UnknownCommand)?;
+        if !command.is_condition { return Err(VmError::UnknownCommand); }
+        let params = self.params_for_expression(call)?;
+        let target = call.target.and_then(|r| r.form_id);
+        match call.opcode {
+            OP_GET_DISTANCE => {
+                let other = param_form(&params, 0)?;
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                self.distance_between(this, other)
+            }
+            OP_GET_ACTOR_VALUE => {
+                let actor_value = param_i32(&params, 0)?;
+                let this = target.unwrap_or(self.player_reference_id);
+                self.actor_value(this, actor_value)
+            }
+            OP_GET_DISABLED => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                Ok(if self.get_disabled(this)? { 1.0 } else { 0.0 })
+            }
+            OP_GET_DEAD => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                Ok(if self.get_dead(this)? { 1.0 } else { 0.0 })
+            }
+            OP_GET_ITEM_COUNT => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let item = param_form(&params, 0)?;
+                let count = self.reference(this)
+                    .and_then(|r| r.inventory.slots[..r.inventory.slot_count].iter().find(|s| s.item_id == item))
+                    .map(|s| s.count)
+                    .unwrap_or(0);
+                Ok(f64::from(count))
+            }
+0x11E1 => { // GetPlayerName
+    self.queue_menu_request(MenuRequest::PlayerName);
+    Ok(0.0)
+}
+            OP_GET_IN_FACTION => {
+                let faction = param_form(&params, 0)?;
+                let actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                let npc_base = self.actor_base_form_id(actor_ref);
+                Ok(if self.factions.get_in_faction(actor_ref, npc_base, faction) { 1.0 } else { 0.0 })
+            }
+            OP_GET_FACTION_RANK => {
+                let faction = param_form(&params, 0)?;
+                let actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                let npc_base = self.actor_base_form_id(actor_ref);
+                Ok(f64::from(self.factions.get_actor_faction_rank(actor_ref, npc_base, faction)))
+            }
+            OP_GET_FACTION_RELATION => {
+                let other_ref = param_form(&params, 0)?;
+                let actor1_ref = target.ok_or(VmError::MissingCommandReference)?;
+                let actor1_base = self.actor_base_form_id(actor1_ref);
+                let actor2_base = self.actor_base_form_id(other_ref);
+                Ok(self.factions.get_actor_faction_relation(actor1_ref, actor1_base, other_ref, actor2_base) as f64)
+            }
+            // c-118 (GPT 39-A): world registry queries (local quest log first, like GetStage)
+            OP_GET_IN_CELL => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let cell_id = param_form(&params, 0)?;
+                Ok(if self.world.refs.get_in_cell(this, cell_id) { 1.0 } else { 0.0 })
+            }
+            OP_GET_IN_WORLDSPACE => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let worldspace_id = param_form(&params, 0)?;
+                Ok(if self.world.refs.get_in_worldspace(this, worldspace_id) { 1.0 } else { 0.0 })
+            }
+            OP_GET_QUEST_RUNNING => {
+                let quest_id = param_form(&params, 0)?;
+                let stopped = self.stopped_quests[..self.stopped_quest_count].contains(&quest_id);
+                let running = match self.quests.get(quest_id) { Some(q) => q.active && !stopped, None => self.world.quests.is_running(quest_id) };
+                Ok(if running { 1.0 } else { 0.0 })
+            }
+            OP_GET_QUEST_COMPLETED => {
+                let quest_id = param_form(&params, 0)?;
+                let done = match self.quests.get(quest_id) { Some(q) => q.completed, None => self.world.quests.is_completed(quest_id) };
+                Ok(if done { 1.0 } else { 0.0 })
+            }
+            OP_GET_STAGE => {
+                let quest_id = param_form(&params, 0)?;
+                // c-118: local quest log first (SetStage writes it), then the world registry
+                Ok(f64::from(match self.quests.get(quest_id) { Some(q) => q.current_stage, None => self.world.quests.stage(quest_id) }))
+            }
+            0x103B => { // GetStageDone quest stage (c-103)
+                let quest_id = param_form(&params, 0)?;
+                let stage = param_i32(&params, 1)?;
+                let done = u16::try_from(stage).ok()
+                    .map(|s| match self.quests.get(quest_id) { Some(q) => q.stage_reached(s), None => self.world.quests.stage_done(quest_id, s) })
+                    .unwrap_or(false);
+                Ok(if done { 1.0 } else { 0.0 })
+            }
+            OP_GET_IS_ID => {
+                let wanted = param_form(&params, 0)?;
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let is_id = self.reference(this)
+                    .map(|r| r.base_form_id == wanted || r.form_id == wanted)
+                    .unwrap_or(false);
+                Ok(if is_id { 1.0 } else { 0.0 })
+            }
+            OP_GET_GLOBAL_VALUE => {
+                let global_id = param_form(&params, 0)?;
+                self.get_global_value(global_id)
+            }
+            OP_GET_SCRIPT_VARIABLE | OP_GET_QUEST_VARIABLE => {
+                let owner_id = param_form(&params, 0)?;
+                let name = param_string(&params, 1)?;
+                let variable_id = self.find_variable_id(owner_id, name).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1397\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+                Ok(self.get_script_variable_value(owner_id, variable_id))
+            }
+            OP_GET_OBJECTIVE_COMPLETED | OP_GET_OBJECTIVE_DISPLAYED => {
+                let quest_id = param_form(&params, 0)?;
+                let objective_id = param_i32(&params, 1)? as u32;
+                let value = self.quests.get(quest_id).and_then(|q| {
+                    q.objectives[..q.objective_count].iter().find(|o| o.objective_id == objective_id).map(|o| {
+                        if call.opcode == OP_GET_OBJECTIVE_COMPLETED { o.completed } else { o.displayed }
+                    })
+                }).unwrap_or(false);
+                Ok(if value { 1.0 } else { 0.0 })
+            }
+            _ => {
+                self.log_once(call.opcode, HostLogKind::UnknownCommand);
+                Err(VmError::UnknownCommand)
+            }
+        }
+    }
+}
+
+fn param<'a>(params: &DecodedParams<'a>, index: usize) -> Result<Param<'a>, VmError> {
+    params.get(index).ok_or(VmError::InvalidCommandParameter)
+}
+
+fn param_form(params: &DecodedParams<'_>, index: usize) -> Result<u32, VmError> {
+    match param(params, index)? {
+        Param::FormReference { reference, .. } => reference.form_id.ok_or(VmError::InvalidCommandParameter),
+        _ => Err(VmError::InvalidCommandParameter),
+    }
+}
+
+fn optional_form(params: &DecodedParams<'_>, index: usize, default: u32) -> Result<u32, VmError> {
+    match params.get(index) {
+        None | Some(Param::Empty) => Ok(default),
+        Some(Param::FormReference { reference, .. }) => {
+            reference.form_id.ok_or(VmError::InvalidCommandParameter)
+        }
+        Some(_) => Err(VmError::InvalidCommandParameter),
+    }
+}
+
+fn param_i32(params: &DecodedParams<'_>, index: usize) -> Result<i32, VmError> {
+    match param(params, index)? {
+        Param::Integer(v) | Param::ActorValue(v) | Param::AnimationGroup(v) | Param::Sex(v) | Param::CrimeType(v) => Ok(v),
+        Param::Code16 { value, .. } => Ok(value),
+        Param::Axis(v) | Param::FormType(v) => Ok(i32::from(v)),
+        Param::Float(v) => Ok(v as i32),
+        _ => Err(VmError::InvalidCommandParameter),
+    }
+}
+
+fn param_f32(params: &DecodedParams<'_>, index: usize) -> Result<f32, VmError> {
+    match param(params, index)? {
+        Param::Float(v) => Ok(v),
+        Param::Integer(v) | Param::ActorValue(v) | Param::Code16 { value: v, .. } => Ok(v as f32),
+        _ => Err(VmError::InvalidCommandParameter),
+    }
+}
+
+fn optional_i32(params: &DecodedParams<'_>, index: usize, default: i32) -> Result<i32, VmError> {
+    match params.get(index) {
+        None | Some(Param::Empty) => Ok(default),
+        Some(_) => param_i32(params, index),
+    }
+}
+
+fn optional_f32(params: &DecodedParams<'_>, index: usize, default: f32) -> Result<f32, VmError> {
+    match params.get(index) {
+        None | Some(Param::Empty) => Ok(default),
+        Some(_) => param_f32(params, index),
+    }
+}
+
+fn param_string<'a>(params: &DecodedParams<'a>, index: usize) -> Result<&'a [u8], VmError> {
+    match param(params, index)? {
+        Param::String(bytes) => Ok(bytes),
+        _ => Err(VmError::InvalidCommandParameter),
+    }
+}
+
+impl ScriptHost for GameState<'_, '_> {
+    fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
+        let Some(active) = self.active_event else { return false; };
+        if active.event_id != event_id { return false; }
+        if let Some(expected) = active.target_form_id {
+            return target.and_then(|r| r.form_id) == Some(expected);
+        }
+        true
+    }
+
+    fn set_global(&mut self, global_form_id: u32, value: f64) -> Result<(), VmError> {
+        if let Some(entry) = self.globals.iter_mut().find(|v| v.used && v.form_id == global_form_id) {
+            entry.value = value;
+            return Ok(());
+        }
+        if let Some(entry) = self.globals.iter_mut().find(|v| !v.used) {
+            *entry = GlobalValue { form_id: global_form_id, value, used: true };
+            return Ok(());
+        }
+        Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1497\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
+    }
+
+    fn set_reference_variable(
+        &mut self,
+        target: ScriptReference,
+        variable_id: u32,
+        value: f64,
+    ) -> Result<(), VmError> {
+        let form_id = target.form_id.ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1506\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        self.set_script_variable(form_id, variable_id, value)
+    }
+
+    fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError> {
+        // Do not decode parameter blocks for unimplemented functions: their
+        // schemas may contain a vanilla parameter type this host has not yet
+        // implemented. Unknown functions are still reported exactly once.
+        if !is_statement_command_implemented(call.opcode) {
+            return Err(self.log_unknown_and_reject(call.opcode));
+        }
+        // These vanilla commands are intentionally effect stubs. Do not parse
+        // their parameters: several are opaque to this runtime, and the stub
+        // behavior must not fail merely because their schema is not consumed.
+        match call.opcode {
+            OP_EVALUATE_PACKAGE => {
+                self.log_once(call.opcode, HostLogKind::EvaluatePackageNoop);
+                return Ok(());
+            }
+            OP_START_COMBAT => {
+                self.log_once(call.opcode, HostLogKind::CombatCommandStub);
+                return Ok(());
+            }
+            OP_SET_ENEMY | OP_SET_ALLY => {
+                let params = self.params_for_statement(call)?;
+                let faction1 = param_form(&params, 0)?;
+                let faction2 = param_form(&params, 1)?;
+                let first_flag = optional_i32(&params, 2, 0)? != 0;
+                let second_flag = optional_i32(&params, 3, 0)? != 0;
+                let updated = if call.opcode == OP_SET_ALLY {
+                    self.factions.set_ally(faction1, faction2, first_flag, second_flag)
+                } else {
+                    self.factions.set_enemy(faction1, faction2, first_flag, second_flag)
+                };
+                return if updated { Ok(()) } else { Err(VmError::HostRejected) };
+            }
+            OP_SET_FACTION_RANK | OP_MOD_FACTION_RANK => {
+                let params = self.params_for_statement(call)?;
+                let actor_ref = Self::target_form_id(call.target)?;
+                let npc_base = self.actor_base_form_id(actor_ref);
+                let faction = param_form(&params, 0)?;
+                let value = param_i32(&params, 1)?;
+                let updated = if call.opcode == OP_SET_FACTION_RANK {
+                    self.factions.set_actor_faction_rank(npc_base, actor_ref, faction, value)
+                } else {
+                    self.factions.mod_actor_faction_rank(npc_base, actor_ref, faction, value)
+                };
+                return if updated { Ok(()) } else { Err(VmError::HostRejected) };
+            }
+            OP_SET_FACTION_REACTION | OP_MOD_FACTION_REACTION => {
+                let params = self.params_for_statement(call)?;
+                let faction = param_form(&params, 0)?;
+                let other = param_form(&params, 1)?;
+                let value = param_i32(&params, 2)?;
+                let updated = if call.opcode == OP_SET_FACTION_REACTION {
+                    self.factions.set_faction_reaction(faction, other, value)
+                } else {
+                    self.factions.mod_faction_reaction(faction, other, value)
+                };
+                return if updated { Ok(()) } else { Err(VmError::HostRejected) };
+            }
+            OP_MOD_PC_SKILL => {
+                self.log_once(call.opcode, HostLogKind::ModPcSkillUnused);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let params = self.params_for_statement(call)?;
+        match call.opcode {
+            OP_SET_OBJECTIVE_DISPLAYED => {
+                let quest = param_form(&params, 0)?;
+                let objective = param_i32(&params, 1)? as u32;
+                let displayed = optional_i32(&params, 2, 1)? != 0;
+                self.set_objective_displayed(quest, objective, displayed)
+            }
+            OP_SET_OBJECTIVE_COMPLETED => {
+                let quest = param_form(&params, 0)?;
+                let objective = param_i32(&params, 1)? as u32;
+                let completed = optional_i32(&params, 2, 1)? != 0;
+                self.set_objective_completed(quest, objective, completed)
+            }
+            OP_ENABLE | OP_DISABLE => {
+                let target = Self::target_form_id(call.target)?;
+                self.set_enabled(target, call.opcode == OP_ENABLE)
+            }
+0x1034 => { // SayTo: Actor.SayTo targetActor, topic, forceSubtitle?, noTargetLook?
+    let speaker_id = Self::target_form_id(call.target)?;
+    let target_actor_id = param_form(&params, 0)?;
+    let topic_id = param_form(&params, 1)?;
+    let force_subtitles = optional_i32(&params, 2, 0)? != 0;
+    let no_target_look = optional_i32(&params, 3, 0)? != 0;
+
+    self.queue_say_request(SayRequest {
+        speaker_id,
+        target_actor_id,
+        topic_id,
+        force_subtitles,
+        no_target_look,
+    })
+}
+
+0x11E1 => {
+    self.queue_menu_request(MenuRequest::PlayerName);
+    Ok(())
+}
+0x1036 => { // StartQuest (c-101): clear the stopped mark
+    let quest_id = param_form(&params, 0)?;
+    if let Some(index) = self.stopped_quests[..self.stopped_quest_count].iter().position(|q| *q == quest_id) {
+        self.stopped_quests[index..self.stopped_quest_count].rotate_left(1);
+        self.stopped_quest_count -= 1;
+        self.stopped_quests[self.stopped_quest_count] = 0;
+    }
+    Ok(())
+}
+0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA => Ok(()), // c-102: RemoveScriptPackage, AddAchievement, Autosave, Apply/RemoveImageSpaceModifier — accepted, no runtime effect yet (shortcut)
+0x11DD => { // ForceActiveQuest (c-103)
+    self.quests.active_quest = param_form(&params, 0)?;
+    Ok(())
+}
+0x1037 => { // StopQuest
+    let quest_id = param_form(&params, 0)?;
+    self.mark_quest_stopped(quest_id)
+}
+
+0x105C => { // Look
+    let actor_id = Self::target_form_id(call.target)?;
+    let look_target_id = param_form(&params, 0)?;
+    let rotate_body = optional_i32(&params, 1, 0)? != 0;
+
+    let state = self.reference_runtime_mut(actor_id)?;
+    state.look_target_id = Some(look_target_id);
+    state.look_rotate_body = rotate_body;
+    Ok(())
+}
+
+0x105D => { // StopLook
+    let actor_id = Self::target_form_id(call.target)?;
+    let state = self.reference_runtime_mut(actor_id)?;
+    state.look_target_id = None;
+    state.look_rotate_body = false;
+    Ok(())
+}
+
+0x1061 => { // DisablePlayerControls
+    let defaults = [1, 1, 1, 1, 0, 0, 0];
+    let mut mask = 0u8;
+
+    for (index, default) in defaults.into_iter().enumerate() {
+        if optional_i32(&params, index, default)? != 0 {
+            mask |= 1u8 << index;
+        }
+    }
+
+    self.player_controls_disabled |= mask;
+    Ok(())
+}
+
+0x1060 => { // EnablePlayerControls (c-101: 0x1060 per the owner's exe; GPT had 0x1062)
+    let mut mask = 0u8;
+
+    for index in 0..7 {
+        if optional_i32(&params, index, 1)? != 0 {
+            mask |= 1u8 << index;
+        }
+    }
+
+    self.player_controls_disabled &= !mask;
+    Ok(())
+}
+
+0x1097 => { // AddScriptPackage
+    let actor_id = Self::target_form_id(call.target)?;
+    let package_id = param_form(&params, 0)?;
+
+    self.reference_runtime_mut(actor_id)?.script_package_id = Some(package_id);
+    Ok(())
+}
+
+0x10CC => { // SetDestroyed
+    let reference_id = Self::target_form_id(call.target)?;
+    let destroyed = param_i32(&params, 0)? != 0;
+
+    self.reference_runtime_mut(reference_id)?.destroyed = destroyed;
+    Ok(())
+}
+
+0x10DA => { // ShowRaceMenu
+    self.queue_menu_request(MenuRequest::Race);
+    Ok(())
+}
+
+0x1190 => { // PlayIdle: idle name is an EditorID string
+    let actor_id = Self::target_form_id(call.target)?;
+    let idle_name = match params.get(0) {
+        Some(Param::String(bytes)) => bytes,
+        _ => return Err(VmError::InvalidCommandParameter),
+    };
+
+    if idle_name.len() > MAX_IDLE_NAME_BYTES {
+        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1659\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+    }
+
+    let mut name = [0u8; MAX_IDLE_NAME_BYTES];
+    name[..idle_name.len()].copy_from_slice(idle_name);
+
+    self.queue_animation_request(AnimationRequest {
+        actor_id,
+        idle_name: name,
+        idle_name_len: idle_name.len() as u8,
+    })
+}
+            // c-097 (GPT 36-B contracts, GECK): character creation in Doc's house → menu requests for the Vita UI
+            0x121A => { // SetTagSkills total [showInitialTaggedSkills = 1]
+                let total = param_i32(&params, 0)?;
+                let show_initial = param_i32(&params, 1).map(|v| v != 0).unwrap_or(true);
+                self.queue_menu_request(MenuRequest::TagSkills { total, show_initial });
+                Ok(())
+            }
+            0x1225 => { self.auto_display_objectives = param_i32(&params, 0)? != 0; Ok(()) } // AutoDisplayObjectives
+            0x1268 => { self.queue_menu_request(MenuRequest::Traits); Ok(()) } // ShowTraitMenu
+            0x1218 => { let points = param_i32(&params, 0)?; self.queue_menu_request(MenuRequest::Special { points }); Ok(()) } // SetSPECIALPoints
+            OP_SET_STAGE => {
+                let quest = param_form(&params, 0)?;
+                // TESQuest::SetStageDone takes an unsigned byte. Preserve the
+                // executable's narrowing conversion rather than range-checking
+                // the wider parser output.
+                let stage = param_i32(&params, 1)? as u8;
+                self.set_stage_and_run_result(quest, u16::from(stage))
+            }
+            OP_ADD_ITEM => {
+                let target = Self::target_form_id(call.target)?;
+                let item = param_form(&params, 0)?;
+                let count = param_i32(&params, 1)?;
+                let silent = optional_i32(&params, 2, 0)? == 1;
+                self.add_item(target, item, count, silent)
+            }
+            OP_REMOVE_ITEM => {
+                let target = Self::target_form_id(call.target)?;
+                let item = param_form(&params, 0)?;
+                let count = param_i32(&params, 1)?;
+                let silent = optional_i32(&params, 2, 0)? == 1;
+                self.remove_item(target, item, count, silent)
+            }
+            OP_MOVE_TO => {
+                let target = Self::target_form_id(call.target)?;
+                let marker = param_form(&params, 0)?;
+                let offsets = Vec3::new(
+                    optional_f32(&params, 1, 0.0)?,
+                    optional_f32(&params, 2, 0.0)?,
+                    optional_f32(&params, 3, 0.0)?,
+                );
+                self.move_reference_to(target, marker, offsets)
+            }
+            OP_START_CONVERSATION => {
+                let source = Self::target_form_id(call.target)?;
+                let target = param_form(&params, 0)?;
+                let topic = param_form(&params, 1)?;
+                let speaker_location = optional_form(&params, 2, 0)?;
+                let target_location = optional_form(&params, 3, 0)?;
+                let head_track = optional_i32(&params, 4, 0)? != 0;
+                let allow_movement = optional_i32(&params, 5, 0)? != 0;
+                self.queue_conversation(
+                    source,
+                    target,
+                    topic,
+                    speaker_location,
+                    target_location,
+                    head_track,
+                    allow_movement,
+                )
+            }
+            OP_SHOW_MESSAGE => {
+                let message = param_form(&params, 0)?;
+                let mut variables = [0.0f64; 9];
+                let mut variable_count = 0usize;
+                for index in 1..params.len().min(10) {
+                    variables[variable_count] = f64::from(param_f32(&params, index)?);
+                    variable_count += 1;
+                }
+                self.queue_message(MessageEvent {
+                    kind: MessageKind::ShowMessage,
+                    form_id: message,
+                    quest_id: 0,
+                    objective_id: 0,
+                    source_ref: call.target.and_then(|r| r.form_id).unwrap_or(0),
+                    target_ref: 0,
+                    speaker_location_ref: 0,
+                    target_location_ref: 0,
+                    head_track: false,
+                    allow_movement: false,
+                    value: 0,
+                    variables,
+                    variable_count: variable_count as u8,
+                });
+                Ok(())
+            }
+            OP_PLAY_SOUND => {
+                let sound = param_form(&params, 0)?;
+                let system = optional_i32(&params, 1, 0)? != 0;
+                self.play_sound(sound, call.target.and_then(|r| r.form_id), system, call.opcode)
+            }
+            OP_MOD_ACTOR_VALUE => {
+                let target = Self::target_form_id(call.target).unwrap_or(self.player_reference_id);
+                let actor_value = param_i32(&params, 0)?;
+                let amount = param_f32(&params, 1)?;
+                self.modify_actor_value(target, actor_value, amount)
+            }
+            OP_REWARD_XP => {
+                let amount = param_i32(&params, 0)?;
+                self.player_xp = self.player_xp.saturating_add(i64::from(amount));
+                Ok(())
+            }
+            OP_KILL_ACTOR => {
+                let target = Self::target_form_id(call.target)?;
+                self.set_dead(target, true)
+            }
+            OP_RESURRECT_ACTOR => {
+                let target = Self::target_form_id(call.target)?;
+                self.set_dead(target, false)
+            }
+            OP_PLACE_AT_ME => {
+                let source = Self::target_form_id(call.target)?;
+                let form = param_form(&params, 0)?;
+                let count = optional_i32(&params, 1, 1)?;
+                let distance = optional_f32(&params, 2, 0.0)?;
+                let direction = optional_f32(&params, 3, 0.0)?;
+                if count <= 0 { return Err(VmError::InvalidCommandParameter); }
+                self.place_at_me_count = self.place_at_me_count.saturating_add(count as u32);
+                if self.place_request_count < MAX_PLACE_REQUESTS {
+                    self.place_requests[self.place_request_count] = PlaceAtMeRequest {
+                        source_ref: source,
+                        base_form_id: form,
+                        count,
+                        distance,
+                        direction,
+                    };
+                    self.place_request_count += 1;
+                }
+                self.log_once(call.opcode, HostLogKind::PlaceAtMeStub);
+                Ok(())
+            }
+            _ => Err(self.log_unknown_and_reject(call.opcode)),
+        }
+    }
+
+    fn log_unknown_command_once(&mut self, opcode: u16) {
+        self.log_once(opcode, HostLogKind::UnknownCommand);
+    }
+
+    fn get_global_value(&mut self, global_form_id: u32) -> Result<f64, VmError> {
+        Ok(self.globals.iter().find(|v| v.used && v.form_id == global_form_id).map(|v| v.value).unwrap_or(0.0))
+    }
+
+    fn get_reference_variable(&mut self, target: ScriptReference, variable_id: u16) -> Result<f64, VmError> {
+        let form_id = target.form_id.ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1814\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        Ok(self.get_script_variable_value(form_id, u32::from(variable_id)))
+    }
+
+    fn execute_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        match self.expression_value(call) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if error == VmError::UnknownCommand {
+                    self.log_once(call.opcode, HostLogKind::UnknownCommand);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+fn is_statement_command_implemented(opcode: u16) -> bool {
+    matches!(
+        opcode,
+        OP_SET_OBJECTIVE_DISPLAYED
+            | OP_SET_OBJECTIVE_COMPLETED
+            | OP_SET_ALLY
+            | OP_SET_FACTION_RANK
+            | OP_MOD_FACTION_RANK
+            | OP_SET_FACTION_REACTION
+            | OP_MOD_FACTION_REACTION
+            | OP_ENABLE
+            | OP_DISABLE
+            | OP_EVALUATE_PACKAGE
+            | OP_SET_STAGE
+            | 0x121A | 0x1225 | 0x1268 | 0x1218 // c-097
+| 0x1034 // SayTo
+| 0x1037 // StopQuest
+| 0x105C // Look
+| 0x105D // StopLook
+| 0x1061 // DisablePlayerControls
+| 0x1060 // EnablePlayerControls
+| 0x1036 // StartQuest
+| 0x11DD // ForceActiveQuest
+| 0x11E1 // GetPlayerName
+| 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA // c-102 (+ ResetAI)
+| 0x1097 // AddScriptPackage
+| 0x10CC // SetDestroyed
+| 0x10DA // ShowRaceMenu
+| 0x1190 // PlayIdle
+            | OP_ADD_ITEM
+            | OP_REMOVE_ITEM
+            | OP_MOVE_TO
+            | OP_START_CONVERSATION
+            | OP_SHOW_MESSAGE
+            | OP_PLAY_SOUND
+            | OP_MOD_ACTOR_VALUE
+            | OP_MOD_PC_SKILL
+            | OP_REWARD_XP
+            | OP_SET_ENEMY
+            | OP_START_COMBAT
+            | OP_KILL_ACTOR
+            | OP_RESURRECT_ACTOR
+            | OP_PLACE_AT_ME
+    )
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::ImmediateOperandEvaluator;
+    use crate::vm::{ScriptLocals, ScriptProgram, ScriptVm, OP_ENDIF, OP_IF, OP_REF_PREFIX};
+
+    fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
+    fn put_i16(out: &mut Vec<u8>, value: i16) { out.extend_from_slice(&value.to_le_bytes()); }
+    fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+
+    fn add_command(
+        out: &mut Vec<u8>,
+        strings: &mut Vec<u8>,
+        opcode: u32,
+        name: &str,
+        needs_ref: bool,
+        condition: bool,
+        params: &[(u32, u32)],
+        all_params: &mut Vec<(u32, u32)>,
+    ) {
+        let long_name = strings.len() as u32;
+        strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+        let short_name = strings.len() as u32;
+        strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+        let first = all_params.len() as u32;
+        for (index, (type_id, optional)) in params.iter().enumerate() {
+            let type_name = strings.len() as u32;
+            let label = format!("P{index}");
+            strings.extend_from_slice(label.as_bytes());
+            strings.push(0);
+            all_params.push((type_name, *type_id));
+            // optional is stored separately alongside the type in test_params.
+            let _ = optional;
+        }
+        put_u32(out, opcode);
+        put_u32(out, long_name);
+        put_u32(out, short_name);
+        put_u16(out, needs_ref as u16);
+        put_u16(out, params.len() as u16);
+        put_u32(out, first);
+        out.push(condition as u8);
+        out.extend_from_slice(&[0, 0, 0]);
+        put_u32(out, 0);
+    }
+
+    fn synthetic_ct1() -> Vec<u8> {
+        // Commands are ordered by opcode. Type 0x3d is the generic non-null
+        // form-reference case; type 0x07 is the vanilla Quest parameter.
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 3 ] = [
+            (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
+            (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
+            (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
+        ];
+        let mut strings = Vec::new();
+        let mut command_records = Vec::new();
+        let mut param_records: Vec<(u32, u32, u32)> = Vec::new();
+        for (opcode, name, needs_ref, condition, params) in specs {
+            let mut temp = Vec::new();
+            let mut all = Vec::new();
+            add_command(&mut temp, &mut strings, opcode, name, needs_ref, condition, params, &mut all);
+            let first = (param_records.len()) as u32;
+            for (i, ((type_name_offset, type_id), (_, optional))) in all.iter().zip(params.iter()).enumerate() {
+                let _ = i;
+                param_records.push((*type_name_offset, *type_id, *optional));
+            }
+            // Patch first_param in this record.
+            temp[16..20].copy_from_slice(&first.to_le_bytes());
+            command_records.extend_from_slice(&temp);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"CT1\0");
+        put_u16(&mut out, 1);
+        put_u16(&mut out, specs.len() as u16);
+        put_u32(&mut out, param_records.len() as u32);
+        put_u32(&mut out, strings.len() as u32);
+        out.extend_from_slice(&command_records);
+        for (name_offset, type_id, optional) in param_records {
+            put_u32(&mut out, name_offset);
+            put_u32(&mut out, type_id);
+            put_u32(&mut out, optional);
+        }
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    fn line(out: &mut Vec<u8>, opcode: u16, payload: &[u8]) {
+        put_u16(out, opcode);
+        put_i16(out, payload.len() as i16);
+        out.extend_from_slice(payload);
+    }
+
+    fn numeric(out: &mut Vec<u8>, value: i32) {
+        out.push(b'n');
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn ref_param(out: &mut Vec<u8>, index: u16) {
+        out.push(b'r');
+        put_u16(out, index);
+    }
+
+    #[test]
+    fn compiled_quest_script_sets_stage_adds_item_and_branches_on_get_stage() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+
+        let quest_id = 0x0100_2000;
+        let player_id = PLAYER_FORM_ID;
+        let item_id = 0x0001_5163;
+        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
+        quest_form.has_script = true;
+        assert!(game.register_form(quest_form));
+        assert!(game.register_form(FormMetadata::new(item_id, 0x2a)));
+        assert!(game.register_reference(player_id, player_id, 0x0000_1000, Vec3::new(1.0, 2.0, 3.0)));
+        assert!(game.register_quest_definition(quest_id, &[10], &[]));
+
+        let mut registry = CommandRegistry::new();
+        register_script_commands(&game.command_table, &mut registry).unwrap();
+
+        let references = [
+            ScriptReference::from_scro(quest_id), // 1-based SCRO index 1
+            ScriptReference::from_scro(player_id), // 1-based SCRO index 2
+            ScriptReference::from_scro(item_id), // 1-based SCRO index 3
+        ];
+        let mut code = Vec::new();
+
+        // SetStage quest 10: actual count, Quest ref, integer operand.
+        let mut set_stage = Vec::new();
+        put_u16(&mut set_stage, 2);
+        ref_param(&mut set_stage, 1);
+        numeric(&mut set_stage, 10);
+        line(&mut code, OP_SET_STAGE, &set_stage);
+
+        // player.AddItem item 2 1 (the final 1 is the silent flag).
+        let mut add_item = Vec::new();
+        put_u16(&mut add_item, 3);
+        ref_param(&mut add_item, 3);
+        numeric(&mut add_item, 2);
+        numeric(&mut add_item, 1);
+        put_u16(&mut code, OP_REF_PREFIX);
+        put_i16(&mut code, 2);
+        put_u16(&mut code, OP_ADD_ITEM);
+        put_i16(&mut code, add_item.len() as i16);
+        code.extend_from_slice(&add_item);
+
+        // if GetStage quest: CExpression function call X + opcode + byte length + params.
+        let mut get_stage_params = Vec::new();
+        put_u16(&mut get_stage_params, 1);
+        ref_param(&mut get_stage_params, 1);
+        let mut expression = vec![b'X'];
+        put_u16(&mut expression, OP_GET_STAGE);
+        put_i16(&mut expression, get_stage_params.len() as i16);
+        expression.extend_from_slice(&get_stage_params);
+        let mut condition = Vec::new();
+        put_i16(&mut condition, 1); // skip the next logical line if false
+        put_i16(&mut condition, expression.len() as i16);
+        condition.extend_from_slice(&expression);
+        line(&mut code, OP_IF, &condition);
+
+        // True branch: add one more item. False branch is skipped by IF's line count.
+        let mut branch_add = Vec::new();
+        put_u16(&mut branch_add, 3);
+        ref_param(&mut branch_add, 3);
+        numeric(&mut branch_add, 1);
+        numeric(&mut branch_add, 1);
+        put_u16(&mut code, OP_REF_PREFIX);
+        put_i16(&mut code, 2);
+        put_u16(&mut code, OP_ADD_ITEM);
+        put_i16(&mut code, branch_add.len() as i16);
+        code.extend_from_slice(&branch_add);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let program = ScriptProgram { form_id: 0x0100_9000, code: &code, references: &references };
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        vm.run(&program, &mut locals, &mut game, &mut registry).unwrap();
+
+        assert_eq!(game.quests.get_stage(quest_id), 10);
+        let player = game.reference(player_id).unwrap();
+        assert_eq!(player.inventory.slots[..player.inventory.slot_count].iter().find(|s| s.item_id == item_id).unwrap().count, 3);
+    }
+
+    #[derive(Default)]
+    struct TestStageRunner { calls: core::cell::Cell<usize> }
+    impl StageScriptRunner for TestStageRunner {
+        fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
+            self.calls.set(self.calls.get() + 1);
+            host.set_global(0x0100_7777, f64::from(stage) + f64::from(quest_form_id & 0xff))
+        }
+    }
+
+    #[test]
+    fn set_stage_invokes_the_result_script_callback_after_state_change() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let runner = TestStageRunner::default();
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        game.set_stage_runner(&runner);
+        let quest_id = 0x0100_2000;
+        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
+        quest_form.has_script = true;
+        assert!(game.register_form(quest_form));
+        assert!(game.register_quest_definition(quest_id, &[20], &[]));
+        game.set_stage_and_run_result(quest_id, 20).unwrap();
+        assert_eq!(runner.calls.get(), 1);
+        assert_eq!(game.quests.get_stage(quest_id), 20);
+        assert_eq!(game.globals.iter().find(|g| g.used && g.form_id == 0x0100_7777).unwrap().value, 20.0);
+    }
+
+    #[test]
+    fn objective_changes_queue_notifications_and_bad_indices_are_ignored() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let quest_id = 0x0100_2000;
+        assert!(game.register_quest_definition(quest_id, &[10], &[20]));
+        game.set_objective_displayed(quest_id, 20, true).unwrap();
+        game.set_objective_completed(quest_id, 20, true).unwrap();
+        game.set_objective_displayed(quest_id, 999, true).unwrap();
+        assert_eq!(game.message_count(), 2);
+        let quest = game.quests.get(quest_id).unwrap();
+        assert!(quest.active);
+        assert!(quest.objectives[0].displayed);
+        assert!(quest.objectives[0].completed);
+    }
+
+    #[test]
+    fn player_move_to_is_queued_until_world_update_consumes_it() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        assert!(game.register_reference(
+            PLAYER_FORM_ID,
+            PLAYER_FORM_ID,
+            1,
+            Vec3::new(1.0, 2.0, 3.0),
+        ));
+        let marker_id = 0x0100_3333;
+        assert!(game.register_reference(
+            marker_id,
+            marker_id,
+            2,
+            Vec3::new(10.0, 20.0, 30.0),
+        ));
+
+        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(1.0, -2.0, 3.0)).unwrap();
+        assert_eq!(game.player_position, Vec3::new(1.0, 2.0, 3.0));
+        let pending = game.pending_player_move.unwrap();
+        assert_eq!(pending.marker_id, marker_id);
+        assert_eq!(pending.cell_id, 2);
+        assert_eq!(pending.position, Vec3::new(11.0, 18.0, 33.0));
+
+        assert_eq!(game.take_pending_player_move(), Some(pending));
+        assert_eq!(game.player_position, pending.position);
+        assert_eq!(game.player_cell_id, 2);
+        assert!(game.pending_player_move.is_none());
+    }
+
+    #[test]
+    fn unsupported_commands_are_logged_once_and_rejected() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        assert_eq!(game.log_unknown_and_reject(0x1234), VmError::UnknownCommand);
+        assert_eq!(game.log_unknown_and_reject(0x1234), VmError::UnknownCommand);
+        assert_eq!(game.log_count(), 1);
+    }
+
+    #[test]
+    fn whole_game_capacity_registers_all_quests_and_forms() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::with_capacity(
+            table,
+            PLAYER_FORM_ID,
+            &mut evaluator,
+            GameCapacity::whole_game(),
+        );
+
+        for index in 0..436u32 {
+            let quest_id = 0x0100_0000 + index;
+            assert!(game.register_quest_definition(quest_id, &[10, 20], &[100, 200]));
+        }
+        for index in 0..14_000u32 {
+            let form_id = 0x0200_0000 + index;
+            assert!(game.register_form(FormMetadata::new(form_id, 0x2a)));
+        }
+
+        assert_eq!(game.find_definition(0x0100_0000 + 435).unwrap().quest_id, 0x0100_0000 + 435);
+        assert_eq!(game.find_form(0x0200_0000 + 13_999).unwrap().form_id, 0x0200_0000 + 13_999);
+        assert_eq!(game.form_count, 14_000);
+        assert_eq!(game.quest_definition_count, 436);
+    }
+}

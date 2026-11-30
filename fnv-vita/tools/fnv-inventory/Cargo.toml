@@ -1,0 +1,11 @@
+[package]
+name = "fnv-inventory"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# esm/bsa are nv-rs crates (GPL-3.0-or-later). Used only by this PC tool, never linked into the Vita binary (docu §13).
+[dependencies]
+esm = { path = "../../../ref/nv-rs/crates/esm" }
+bsa = { path = "../../../ref/nv-rs/crates/bsa" }
+nif = { path = "../../crates/nif" }

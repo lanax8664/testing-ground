@@ -1,0 +1,1790 @@
+//! vita-house — load GSDocMitchellHouse.vpak and draw it on the Vita.
+//! std + vpak + vitagl-sys + hand-declared SceCtrl / SceSysmem stubs.
+
+#![allow(non_camel_case_types, non_snake_case, dead_code)]
+
+use vitagl_sys as _; // links libvitaGL + deps via its build script
+mod audio;
+mod translucent;
+mod hud; // c-164 (50-C): game fonts + HUD textures
+mod ui;
+use std::ffi::CString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::raw::{c_char, c_float, c_int, c_uint, c_void};
+use std::path::Path;
+use std::ptr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use game::conditions::World as GameWorld;
+use game::dialogue::{DialogueHooks, DialogueSession, DialogueTable};
+use game::inventory::Inventory;
+use game::quests::QuestLog;
+use cells::{Cell, Gl};
+
+// ---------------------------------------------------------------------------
+// newlib heap — keep modest so vitaGL can claim CDRAM
+// ---------------------------------------------------------------------------
+#[used]
+#[export_name = "_newlib_heap_size_user"]
+static HEAP_SIZE: u32 = 96 << 20; // 96 MiB: vpak (27 MiB) + decoded vertices (~10 MiB) live here; vitaGL gets the rest
+
+// ---------------------------------------------------------------------------
+// FFI — vitaGL / GXM / Ctrl / Sysmem
+// ---------------------------------------------------------------------------
+#[link(name = "vitaGL", kind = "static")]
+#[link(name = "SceGxm_stub", kind = "static")]
+#[link(name = "SceDisplay_stub", kind = "static")]
+#[link(name = "SceCtrl_stub", kind = "static")]
+#[link(name = "ScePower_stub", kind = "static")]
+#[link(name = "SceSysmem_stub", kind = "static")]
+#[link(name = "SceCommonDialog_stub", kind = "static")]
+#[link(name = "SceSysmodule_stub", kind = "static")]
+#[link(name = "SceLibKernel_stub", kind = "static")]
+extern "C" {
+    // vitaGL
+    fn vglInit(legacy_pool_size: c_int) -> u8;
+    fn vglInitExtended(
+        legacy_pool_size: c_int,
+        width: c_int,
+        height: c_int,
+        ram_threshold: c_int,
+        msaa: c_int,
+    ) -> u8;
+    fn vglSwapBuffers(has_commondialog: u8);
+    fn vglMemFree(kind: c_int) -> usize;
+
+    // GL 1.x / 2.0 subset
+    fn glGetError() -> c_uint;
+    fn glEnable(cap: c_uint);
+    fn glDisable(cap: c_uint);
+    fn glClearColor(r: c_float, g: c_float, b: c_float, a: c_float);
+    fn glClear(mask: c_uint);
+    fn glFinish();
+    fn glViewport(x: c_int, y: c_int, w: c_int, h: c_int);
+    fn glGenTextures(n: c_int, textures: *mut c_uint);
+    fn glBindTexture(target: c_uint, texture: c_uint);
+    fn glTexParameteri(target: c_uint, pname: c_uint, param: c_int);
+    fn glCompressedTexImage2D(
+        target: c_uint,
+        level: c_int,
+        internalformat: c_uint,
+        width: c_int,
+        height: c_int,
+        border: c_int,
+        imageSize: c_int,
+        data: *const c_void,
+    );
+    fn glTexImage2D(
+        target: c_uint,
+        level: c_int,
+        internalformat: c_int,
+        width: c_int,
+        height: c_int,
+        border: c_int,
+        format: c_uint,
+        type_: c_uint,
+        data: *const c_void,
+    );
+    fn glCreateShader(type_: c_uint) -> c_uint;
+    fn glShaderSource(shader: c_uint, count: c_int, string: *const *const c_char, length: *const c_int);
+    fn glCompileShader(shader: c_uint);
+    fn glGetShaderiv(shader: c_uint, pname: c_uint, params: *mut c_int);
+    fn glCreateProgram() -> c_uint;
+    fn glAttachShader(program: c_uint, shader: c_uint);
+    fn glLinkProgram(program: c_uint);
+    fn glProgramBinary(program: c_uint, format: c_uint, binary: *const c_void, length: c_int);
+    fn glGetProgramBinary(program: c_uint, buf_size: c_int, length: *mut c_int, format: *mut c_uint, binary: *mut c_void);
+    fn glGetProgramiv(program: c_uint, pname: c_uint, params: *mut c_int);
+    fn glUseProgram(program: c_uint);
+    fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int;
+    fn glUniformMatrix4fv(location: c_int, count: c_int, transpose: u8, value: *const c_float);
+    fn glUniform1i(location: c_int, v0: c_int);
+    fn glUniform1f(location: c_int, v0: c_float);
+    fn glUniform3f(location: c_int, v0: c_float, v1: c_float, v2: c_float);
+    fn glUniform4f(location: c_int, v0: c_float, v1: c_float, v2: c_float, v3: c_float);
+    fn glGetAttribLocation(program: c_uint, name: *const c_char) -> c_int;
+    fn glEnableVertexAttribArray(index: c_uint);
+    fn glVertexAttribPointer(
+        index: c_uint,
+        size: c_int,
+        type_: c_uint,
+        normalized: u8,
+        stride: c_int,
+        pointer: *const c_void,
+    );
+    fn glDrawElements(mode: c_uint, count: c_int, type_: c_uint, indices: *const c_void);
+    fn glReadPixels(x: c_int, y: c_int, w: c_int, h: c_int, format: c_uint, type_: c_uint, data: *mut c_void);
+    fn glDepthFunc(func: c_uint);
+    fn glDepthMask(flag: u8);
+    fn glBlendFunc(sfactor: c_uint, dfactor: c_uint);
+    fn glCullFace(mode: c_uint);
+    fn glFrontFace(mode: c_uint);
+    fn glGenBuffers(n: c_int, buffers: *mut c_uint);
+    fn glBindBuffer(target: c_uint, buffer: c_uint);
+    fn glBufferData(target: c_uint, size: isize, data: *const c_void, usage: c_uint);
+    fn glDeleteTextures(n: c_int, textures: *const c_uint);
+    fn glDeleteBuffers(n: c_int, buffers: *const c_uint);
+
+    // SceCtrl
+    fn sceCtrlPeekBufferPositive(port: c_int, pad_data: *mut SceCtrlData, count: c_int) -> c_int;
+    fn scePowerGetArmClockFrequency() -> c_int;
+    fn scePowerGetBusClockFrequency() -> c_int;
+    fn scePowerGetGpuClockFrequency() -> c_int;
+    fn scePowerGetGpuXbarClockFrequency() -> c_int;
+    fn sceCtrlSetSamplingMode(mode: c_uint) -> c_int;
+
+    // SceSysmem — free memory probe
+    fn sceKernelGetFreeMemorySize(info: *mut SceKernelFreeMemorySizeInfo) -> c_int;
+}
+
+// GL constants
+const GL_DEPTH_TEST: c_uint = 0x0B71;
+const GL_BLEND: c_uint = 0x0BE2;
+const GL_CULL_FACE: c_uint = 0x0B44;
+const GL_TEXTURE_2D: c_uint = 0x0DE1;
+const GL_RGBA: c_uint = 0x1908;
+const GL_UNSIGNED_BYTE: c_uint = 0x1401;
+const GL_UNSIGNED_SHORT: c_uint = 0x1403;
+const GL_FLOAT: c_uint = 0x1406;
+const GL_ARRAY_BUFFER: c_uint = 0x8892;
+const GL_ELEMENT_ARRAY_BUFFER: c_uint = 0x8893;
+const GL_STATIC_DRAW: c_uint = 0x88E4;
+const GL_CW: c_uint = 0x0900;
+const GL_TRIANGLES: c_uint = 0x0004;
+const GL_SRC_ALPHA: c_uint = 0x0302;
+const GL_ONE_MINUS_SRC_ALPHA: c_uint = 0x0303;
+/// c-040: NiAlphaProperty factor enum 0..10 → GL (ONE, ZERO, SRC_COLOR, 1-SRC_COLOR, DST_COLOR, 1-DST_COLOR, SRC_ALPHA,
+/// 1-SRC_ALPHA, DST_ALPHA, 1-DST_ALPHA, SRC_ALPHA_SATURATE)
+const NIF_TO_GL_BLEND: [c_uint; 11] = [1, 0, 0x0300, 0x0301, 0x0306, 0x0307, 0x0302, 0x0303, 0x0304, 0x0305, 0x0308];
+const GL_LESS: c_uint = 0x0201;
+const GL_CCW: c_uint = 0x0901;
+const GL_BACK: c_uint = 0x0405;
+const GL_COLOR_BUFFER_BIT: c_uint = 0x4000;
+const GL_DEPTH_BUFFER_BIT: c_uint = 0x0100;
+const GL_FRAGMENT_SHADER: c_uint = 0x8B30;
+const GL_VERTEX_SHADER: c_uint = 0x8B31;
+const GL_COMPILE_STATUS: c_uint = 0x8B81;
+const GL_LINK_STATUS: c_uint = 0x8B82;
+const GL_TEXTURE_MIN_FILTER: c_uint = 0x2801;
+const GL_TEXTURE_MAG_FILTER: c_uint = 0x2800;
+const GL_LINEAR: c_int = 0x2601;
+const GL_TEXTURE_WRAP_S: c_uint = 0x2802;
+const GL_TEXTURE_WRAP_T: c_uint = 0x2803;
+const GL_LINEAR_MIPMAP_NEAREST: c_int = 0x2701;
+const GL_REPEAT: c_int = 0x2901;
+const GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: c_uint = 0x83F1;
+const GL_COMPRESSED_RGBA_S3TC_DXT3_EXT: c_uint = 0x83F2;
+const GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: c_uint = 0x83F3;
+const SCE_GXM_MULTISAMPLE_NONE: c_int = 0;
+
+#[repr(C)]
+struct SceCtrlData {
+    timeStamp: u64,
+    buttons: u32,
+    lx: u8,
+    ly: u8,
+    rx: u8,
+    ry: u8,
+    reserved: [u8; 16],
+}
+
+#[repr(C)]
+struct SceKernelFreeMemorySizeInfo {
+    size: c_int,         // = 16
+    size_user: c_int,    // free USER_RW
+    size_cdram: c_int,   // free CDRAM
+    size_phycont: c_int, // free PHYCONT
+}
+
+// button masks
+const SCE_CTRL_SELECT: u32 = 0x00000001;
+const SCE_CTRL_TRIANGLE: u32 = 0x00001000;
+const SCE_CTRL_START: u32 = 0x00000008;
+const SCE_CTRL_LTRIGGER: u32 = 0x00000100;
+const SCE_CTRL_RTRIGGER: u32 = 0x00000200;
+const SCE_CTRL_CIRCLE: u32 = 0x00002000;
+const SCE_CTRL_CROSS: u32 = 0x00004000;
+const SCE_CTRL_SQUARE: u32 = 0x00008000;
+const SCE_CTRL_UP: u32 = 0x00000010;
+const SCE_CTRL_RIGHT: u32 = 0x00000020;
+const SCE_CTRL_DOWN: u32 = 0x00000040;
+const SCE_CTRL_LEFT: u32 = 0x00000080;
+// M-16 walk mode (FNV values: walk 77, run x4 = 308 u/s, jump 64 → v0 = sqrt(2*687*64) ≈ 297; round 10 S-1)
+const EYE_HEIGHT: f32 = 112.0;
+const RUN_SPEED: f32 = 308.0;
+const WALK_SPEED: f32 = 150.0;
+const GRAVITY: f32 = 687.0;
+const JUMP_V0: f32 = 297.0;
+
+// ---------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------
+static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// c-114 (GPT 38-B): the same quest runner as `fnv-bake questrun all`, on the device.
+/// Runs once at startup when ux0:data/fnvhouse/quests.qpk + cmdtable.ct1 exist; logs the totals line.
+fn run_quest_engine_selftest() {
+    let dir = Path::new("ux0:data/fnvhouse");
+    if !dir.join("selftest_on").exists() { return; } // c-116: opt-in (owner), costs ~25 s at startup
+    let (qpk_path, ct1_path) = (dir.join("quests.qpk"), dir.join("cmdtable.ct1"));
+    if !qpk_path.exists() || !ct1_path.exists() {
+        log_line("quest-selftest: skipped (quests.qpk / cmdtable.ct1 missing)");
+        return;
+    }
+    let started = Instant::now();
+    let (qpk_bytes, ct1_bytes) = match (fs::read(&qpk_path), fs::read(&ct1_path)) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => { log_line("quest-selftest: read failed"); return; }
+    };
+    let pack = match game::qpack::Qpack::parse(&qpk_bytes) {
+        Ok(p) => p,
+        Err(e) => { log_line(&format!("quest-selftest: QPK1 parse failed: {e}")); return; }
+    };
+    let table = match game::params::CommandTable::parse(&ct1_bytes) {
+        Ok(t) => t,
+        Err(e) => { log_line(&format!("quest-selftest: CT1 parse failed: {e}")); return; }
+    };
+    let report = game::qpack::run_all(&pack, table, 5); // = PC default FNV_QR_STEPS
+    log_line(&format!("quest-selftest {}", report.totals_line));
+    for f in report.top_failures.iter().take(10) {
+        log_line(&format!("quest-selftest top: {} steps={} quests={}", f.label, f.steps, f.quests));
+    }
+    log_line(&format!("quest-selftest elapsed_ms={}", started.elapsed().as_millis()));
+}
+
+fn log_init() {
+    let dir = Path::new("ux0:data/fnvhouse");
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join("log.txt");
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(f) => {
+            *LOG.lock().unwrap() = Some(f);
+            log_line("=== vita-house start (v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+        }
+        Err(e) => {
+            // last resort — nowhere to write
+            let _ = e;
+        }
+    }
+}
+
+fn log_line(msg: &str) {
+    if let Ok(mut g) = LOG.lock() {
+        if let Some(ref mut f) = *g {
+            let _ = writeln!(f, "{msg}");
+            let _ = f.flush();
+        }
+    }
+}
+
+fn log_free_mem(tag: &str) {
+    let mut info = SceKernelFreeMemorySizeInfo { size: std::mem::size_of::<SceKernelFreeMemorySizeInfo>() as c_int, size_user: 0, size_cdram: 0, size_phycont: 0 };
+    let rc = unsafe { sceKernelGetFreeMemorySize(&mut info) };
+    // v11: vitaGL takes all CDRAM at init, so the kernel numbers stay flat; vglMemFree shows its own pools (0 VRAM, 1 RAM)
+    let (vram, ram) = unsafe { (vglMemFree(0), vglMemFree(1)) };
+    log_line(&format!("{tag}: free_mem rc={rc:#x} user={} KiB cdram={} KiB phycont={} KiB | vgl vram={} KiB ram={} KiB", info.size_user / 1024, info.size_cdram / 1024, info.size_phycont / 1024, vram / 1024, ram / 1024));
+}
+
+// ---------------------------------------------------------------------------
+// Math helpers (column-major matrices for GL)
+// ---------------------------------------------------------------------------
+type Mat4 = [f32; 16];
+
+fn mat4_identity() -> Mat4 {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn mat4_perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (fovy_deg.to_radians() / 2.0).tan();
+    let mut m = [0.0f32; 16];
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = (far + near) / (near - far);
+    m[11] = -1.0;
+    m[14] = (2.0 * far * near) / (near - far);
+    m
+}
+
+fn mat4_look_at(eye: [f32; 3], center: [f32; 3], up: [f32; 3]) -> Mat4 {
+    let mut f = [
+        center[0] - eye[0],
+        center[1] - eye[1],
+        center[2] - eye[2],
+    ];
+    let len = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    f[0] /= len;
+    f[1] /= len;
+    f[2] /= len;
+    // s = f × up
+    let mut s = [
+        f[1] * up[2] - f[2] * up[1],
+        f[2] * up[0] - f[0] * up[2],
+        f[0] * up[1] - f[1] * up[0],
+    ];
+    let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt().max(1e-8);
+    s[0] /= sl;
+    s[1] /= sl;
+    s[2] /= sl;
+    // u = s × f
+    let u = [
+        s[1] * f[2] - s[2] * f[1],
+        s[2] * f[0] - s[0] * f[2],
+        s[0] * f[1] - s[1] * f[0],
+    ];
+    let mut m = mat4_identity();
+    m[0] = s[0];
+    m[4] = s[1];
+    m[8] = s[2];
+    m[1] = u[0];
+    m[5] = u[1];
+    m[9] = u[2];
+    m[2] = -f[0];
+    m[6] = -f[1];
+    m[10] = -f[2];
+    m[12] = -(s[0] * eye[0] + s[1] * eye[1] + s[2] * eye[2]);
+    m[13] = -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]);
+    m[14] = f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2];
+    m
+}
+
+fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
+    let mut r = [0.0f32; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            r[col * 4 + row] = a[row] * b[col * 4]
+                + a[4 + row] * b[col * 4 + 1]
+                + a[8 + row] * b[col * 4 + 2]
+                + a[12 + row] * b[col * 4 + 3];
+        }
+    }
+    r
+}
+
+// ---------------------------------------------------------------------------
+// v10: per-cell GPU resources live in the `cells` crate (round 11); this is its real vitaGL backend
+// ---------------------------------------------------------------------------
+/// Interleaved vertex in the VBO: pos f32x3 @0, uv f32x2 @12, color u8x4 @20 → 24 bytes (built by cells).
+const VSTRIDE: c_int = 24;
+const DATA_DIR: &str = "ux0:data/fnvhouse";
+/// SQUARE cycles through these (all present on the card); doors travel only to packs that exist.
+const CELL_CYCLE: [&str; 4] = ["GSDocMitchellHouse", "GSGeneralStore", "GSProspectorSaloonInterior", "WastelandNV_-18_0"];
+/// v12: exteriors (pack name "WastelandNV_<gx>_<gy>") get a sky clear colour; interiors a dark one
+fn set_clear_for(name: &str) {
+    let c = if name.starts_with("WastelandNV") { [0.55, 0.68, 0.85] } else { [0.15, 0.15, 0.2] };
+    unsafe { glClearColor(c[0], c[1], c[2], 1.0) }
+}
+
+struct VitaGl;
+impl VitaGl {
+    fn tex_params() {
+        unsafe {
+            // level 0 only (v5: per-level compressed uploads corrupted vitaGL's heap) → no mip filter
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        }
+    }
+    fn err(what: &str) -> Result<(), String> {
+        let e = unsafe { glGetError() };
+        if e != 0 { Err(format!("{what}: glGetError={e:#x}")) } else { Ok(()) }
+    }
+}
+impl Gl for VitaGl {
+    fn gen_texture(&mut self) -> u32 { let mut id = 0; unsafe { glGenTextures(1, &mut id) }; id }
+    fn delete_texture(&mut self, id: u32) { unsafe { glDeleteTextures(1, &id) } }
+    fn upload_dxt_level0(&mut self, id: u32, fourcc: [u8; 4], w: u32, h: u32, data: &[u8]) -> Result<(), String> {
+        let fmt = match &fourcc {
+            b"DXT1" => GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+            b"DXT3" => GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+            b"DXT5" => GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+            _ => return Err(format!("texture {id}: unsupported fourcc {fourcc:?}")),
+        };
+        unsafe {
+            glBindTexture(GL_TEXTURE_2D, id);
+            Self::tex_params();
+            glCompressedTexImage2D(GL_TEXTURE_2D, 0, fmt, w as c_int, h as c_int, 0, data.len() as c_int, data.as_ptr() as *const c_void);
+        }
+        Self::err("dxt upload")
+    }
+    fn upload_rgba(&mut self, id: u32, w: u32, h: u32, data: &[u8]) -> Result<(), String> {
+        if data.len() < (w * h * 4) as usize { return Err(format!("texture {id}: short RGBA data")); }
+        unsafe {
+            glBindTexture(GL_TEXTURE_2D, id);
+            Self::tex_params();
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as c_int, w as c_int, h as c_int, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.as_ptr() as *const c_void);
+        }
+        Self::err("rgba upload")
+    }
+    fn gen_buffer(&mut self) -> u32 { let mut id = 0; unsafe { glGenBuffers(1, &mut id) }; id }
+    fn delete_buffer(&mut self, id: u32) { unsafe { glDeleteBuffers(1, &id) } }
+    fn buffer_data(&mut self, target_is_index: bool, id: u32, bytes: &[u8]) {
+        let t = if target_is_index { GL_ELEMENT_ARRAY_BUFFER } else { GL_ARRAY_BUFFER };
+        unsafe {
+            glBindBuffer(t, id);
+            glBufferData(t, bytes.len() as isize, bytes.as_ptr() as *const c_void, GL_STATIC_DRAW);
+            glBindBuffer(t, 0);
+        }
+    }
+    fn present_blank_frame(&mut self) {
+        unsafe {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            vglSwapBuffers(0);
+        }
+    }
+}
+
+/// Load a cell, logging timing and free memory around it. None = failed (already rolled back by cells).
+fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
+    log_free_mem(&format!("before load {name}"));
+    let t = Instant::now();
+    let r = cells::load_cell(gl, DATA_DIR, name, &mut |s: &str| log_line(s));
+    match &r {
+        Ok(c) => log_line(&format!("loaded {name}: {} tex, {} chunks in {} ms", c.textures.len(), c.chunks.len(), t.elapsed().as_millis())),
+        Err(e) => log_line(&format!("FAIL load {name}: {e}")),
+    }
+    log_free_mem(&format!("after load {name}"));
+    r.ok()
+}
+
+/// Unload the current cell (deletes GL objects, presents cells::GC_FRAMES blank frames), then load `name`.
+fn switch(gl: &mut VitaGl, cell: Cell, name: &str) -> Option<Cell> {
+    let t = Instant::now();
+    let old = cell.name.clone();
+    cells::unload_cell(gl, cell);
+    log_line(&format!("unloaded {old} in {} ms", t.elapsed().as_millis()));
+    log_free_mem(&format!("after unload {old}"));
+    load(gl, name)
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+struct Camera {
+    pos: [f32; 3],
+    yaw: f32,   // radians, around Z
+    pitch: f32, // radians
+}
+
+impl Camera {
+    fn forward(&self) -> [f32; 3] {
+        let cp = self.pitch.cos();
+        [
+            self.yaw.cos() * cp,
+            self.yaw.sin() * cp,
+            self.pitch.sin(),
+        ]
+    }
+    fn right(&self) -> [f32; 3] {
+        let f = self.forward();
+        // Z-up cross
+        let len = (f[0] * f[0] + f[1] * f[1]).sqrt().max(1e-8);
+        [f[1] / len, -f[0] / len, 0.0]
+    }
+    fn view_matrix(&self) -> Mat4 {
+        let f = self.forward();
+        let center = [
+            self.pos[0] + f[0],
+            self.pos[1] + f[1],
+            self.pos[2] + f[2],
+        ];
+        mat4_look_at(self.pos, center, [0.0, 0.0, 1.0])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Opening sidecars (.items, .dialogue, quests.qst) + look-at + world adapter
+// ---------------------------------------------------------------------------
+const CHUNK_ITEM: u8 = 4;
+const LOOK_MAX_DIST: f32 = 160.0;
+const LOOK_COS_20_DEG: f32 = 0.9396926; // cos(20 deg)
+
+#[derive(Clone, Debug)]
+struct PlacedItem {
+    form_id: u32,
+    base_fid: u32,
+    kind_code: u8,
+    pos: [f32; 3],
+    value: i32,
+    weight: f32,
+    name: String,
+    picked: bool,
+}
+
+#[derive(Clone, Debug)]
+struct NpcTarget {
+    form_id: u32,
+    pos: [f32; 3],
+    name: String,
+}
+
+/// c-076: `<cell>.npcs` ("BASE_EDID x y z" per line) → current-cell talk targets.
+/// DLG1 is checked for existence here, but parsed only when the player starts talking.
+fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
+    let mut out = Vec::new();
+    let Ok(txt) = fs::read_to_string(Path::new(DATA_DIR).join(format!("{cell_name}.npcs"))) else { return out };
+    for line in txt.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 4 { continue; }
+        let (Ok(x), Ok(y), Ok(z)) = (f[1].parse::<f32>(), f[2].parse::<f32>(), f[3].parse::<f32>()) else { continue };
+        if !Path::new(DATA_DIR).join(format!("{}.dialogue", f[0])).exists() {
+            log_line(&format!("npc {}: no dialogue", f[0]));
+            continue;
+        }
+        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], name: f[0].to_string() });
+    }
+    out
+}
+
+const DIALOGUE_CACHE_CAPACITY: usize = 8;
+
+struct DialogueCacheEntry {
+    edid: String,
+    table: DialogueTable,
+    last_used: u64,
+}
+
+/// Fixed-capacity LRU. It is accessed only when a conversation starts, never per frame.
+struct DialogueCache {
+    entries: Vec<DialogueCacheEntry>,
+    clock: u64,
+}
+
+impl DialogueCache {
+    fn new() -> Self {
+        Self { entries: Vec::with_capacity(DIALOGUE_CACHE_CAPACITY), clock: 0 }
+    }
+
+    fn load(&mut self, edid: &str) -> Option<usize> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        if let Some(i) = self.entries.iter().position(|e| e.edid == edid) {
+            self.entries[i].last_used = stamp;
+            return Some(i);
+        }
+
+        let path = Path::new(DATA_DIR).join(format!("{edid}.dialogue"));
+        let db = match fs::read(&path) {
+            Ok(db) => db,
+            Err(e) => { log_line(&format!("npc {edid}: dialogue read failed ({e})")); return None; }
+        };
+        let mut table = DialogueTable::new();
+        if let Err(e) = table.parse_dlg1(&db) {
+            log_line(&format!("npc {edid}: bad dialogue ({e})"));
+            return None;
+        }
+        if self.entries.len() == DIALOGUE_CACHE_CAPACITY {
+            let oldest = self.entries.iter().enumerate()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(i, _)| i)?;
+            self.entries.remove(oldest);
+        }
+        self.entries.push(DialogueCacheEntry { edid: edid.to_string(), table, last_used: stamp });
+        Some(self.entries.len() - 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookTarget {
+    Item(usize),
+    Npc(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiMode {
+    None,
+    Dialogue,
+    Inventory,
+}
+
+struct VitaGameWorld<'a> {
+    quests: &'a QuestLog,
+    inv: &'a Inventory,
+    cell_id: u32,
+}
+
+impl<'a> GameWorld for VitaGameWorld<'a> {
+    fn quest_stage(&self, quest_id: u32) -> u8 {
+        self.quests.get_stage(quest_id).min(255) as u8
+    }
+    fn quest_var(&self, quest_id: u32, var_index: u32) -> f32 {
+        self.quests
+            .get(quest_id)
+            .map(|q| q.get_var(var_index as usize))
+            .unwrap_or(0.0)
+    }
+    fn actor_value(&self, _who: u32, _av_code: u32) -> f32 {
+        5.0
+    }
+    fn item_count(&self, _who: u32, item_id: u32) -> i32 {
+        self.inv
+            .slots[..self.inv.slot_count]
+            .iter()
+            .find(|s| s.item_id == item_id)
+            .map(|s| s.count)
+            .unwrap_or(0)
+    }
+    fn is_sex(&self, _who: u32) -> u8 {
+        0
+    }
+    fn in_cell(&self, _who: u32, cell_id: u32) -> bool {
+        self.cell_id == cell_id
+    }
+    fn is_dead(&self, _who: u32) -> bool {
+        false
+    }
+    fn is_in_faction(&self, _who: u32, _faction_id: u32) -> bool {
+        false
+    }
+    fn random_percent(&self) -> f32 {
+        50.0
+    }
+}
+
+struct VitaHooks;
+impl DialogueHooks for VitaHooks {
+    fn on_info_said(&mut self, info_id: u32) {
+        log_line(&format!("hook: on_info_said(0x{:08X})", info_id));
+    }
+    fn on_topic_added(&mut self, topic_id: u32) {
+        log_line(&format!("hook: on_topic_added(0x{:08X})", topic_id));
+    }
+}
+
+fn parse_items_sidecar(path: &Path) -> Vec<PlacedItem> {
+    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+    if bytes.len() < 16 || &bytes[0..4] != b"ITM1" {
+        return Vec::new();
+    }
+    let body_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if 12 + body_len > bytes.len() {
+        return Vec::new();
+    }
+    let body = &bytes[12..12 + body_len];
+    let n = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+    let entries_start = 4usize;
+    let entries_bytes = n.saturating_mul(48);
+    if entries_start + entries_bytes + 8 > body.len() {
+        return Vec::new();
+    }
+    let cont_count = u32::from_le_bytes([
+        body[entries_start + entries_bytes],
+        body[entries_start + entries_bytes + 1],
+        body[entries_start + entries_bytes + 2],
+        body[entries_start + entries_bytes + 3],
+    ]) as usize;
+    let str_len_off = entries_start + entries_bytes + 4 + cont_count.saturating_mul(12);
+    if str_len_off + 4 > body.len() {
+        return Vec::new();
+    }
+    let str_len = u32::from_le_bytes([
+        body[str_len_off],
+        body[str_len_off + 1],
+        body[str_len_off + 2],
+        body[str_len_off + 3],
+    ]) as usize;
+    let str_off = str_len_off + 4;
+    if str_off + str_len > body.len() {
+        return Vec::new();
+    }
+    let strings = &body[str_off..str_off + str_len];
+    let mut out = Vec::with_capacity(n.min(256));
+    for i in 0..n.min(256) {
+        let o = entries_start + i * 48;
+        let form_id = u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
+        let base_fid = u32::from_le_bytes([body[o + 4], body[o + 5], body[o + 6], body[o + 7]]);
+        let kind_code = body[o + 8];
+        let px = f32::from_le_bytes([body[o + 12], body[o + 13], body[o + 14], body[o + 15]]);
+        let py = f32::from_le_bytes([body[o + 16], body[o + 17], body[o + 18], body[o + 19]]);
+        let pz = f32::from_le_bytes([body[o + 20], body[o + 21], body[o + 22], body[o + 23]]);
+        let value = i32::from_le_bytes([body[o + 24], body[o + 25], body[o + 26], body[o + 27]]);
+        let weight = f32::from_le_bytes([body[o + 28], body[o + 29], body[o + 30], body[o + 31]]);
+        let noff = u32::from_le_bytes([body[o + 32], body[o + 33], body[o + 34], body[o + 35]]) as usize;
+        let nlen = u32::from_le_bytes([body[o + 36], body[o + 37], body[o + 38], body[o + 39]]) as usize;
+        let name = strings.get(noff..noff.saturating_add(nlen)).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or("ITEM").to_string();
+        out.push(PlacedItem { form_id, base_fid, kind_code, pos: [px, py, pz], value, weight, name, picked: false });
+    }
+    out
+}
+
+fn find_look_target(cam: &Camera, items: &[PlacedItem], npcs: &[NpcTarget]) -> Option<LookTarget> {
+    let fwd = cam.forward();
+    let mut best: Option<(f32, LookTarget)> = None;
+    for (i, it) in items.iter().enumerate() {
+        if it.picked || it.kind_code == 9 { continue; }
+        let dx = it.pos[0] - cam.pos[0];
+        let dy = it.pos[1] - cam.pos[1];
+        let dz = it.pos[2] - cam.pos[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if dist > 1.0 && dist <= LOOK_MAX_DIST {
+            let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
+            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
+                best = Some((dist, LookTarget::Item(i)));
+            }
+        }
+    }
+    for (i, npc) in npcs.iter().enumerate() {
+        let dx = npc.pos[0] - cam.pos[0];
+        let dy = npc.pos[1] - cam.pos[1];
+        let dz = (npc.pos[2] + 15.0) - cam.pos[2]; // c-134: feet + 90 + 15 = shoulder (~105 u; was +64 = above the head)
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if dist > 1.0 && dist <= LOOK_MAX_DIST {
+            let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
+            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
+                best = Some((dist, LookTarget::Npc(i)));
+            }
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+// ---------------------------------------------------------------------------
+// Main (runs on a large-stack thread)
+// ---------------------------------------------------------------------------
+fn real_main() {
+    log_init();
+    run_quest_engine_selftest(); // c-114
+    std::panic::set_hook(Box::new(|info| {
+        log_line(&format!("PANIC: {info}"));
+    }));
+
+
+    // 2. vitaGL init
+    // vglInit* returns GL_FALSE on SUCCESS ("resolution fell back"; hardware-verified by open-thunder):
+    // call once, log the value, never treat it as failure.
+    let ok = unsafe { vglInitExtended(0, 960, 544, 0x1000000, SCE_GXM_MULTISAMPLE_NONE) };
+    log_line(&format!("vglInitExtended -> {ok} (0 is normal)"));
+    log_free_mem("after vglInit");
+    // v3: present 2 frames NOW. vitaGL keeps a splash thread drawing until the first swap; uploading
+    // textures while it runs raced and crashed v2 (psp2core 2026-11-27 20:03). Draw, swap, then load.
+    for _ in 0..30 { // v4: 30 frames (~0.5 s) + glFinish: v3 still crashed once in 5 starts during upload
+        unsafe {
+            glClearColor(0.05, 0.05, 0.08, 1.0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            vglSwapBuffers(0);
+        }
+    }
+    unsafe { glFinish(); }
+    log_line("first frames presented + glFinish (splash done)");
+
+    unsafe {
+        glViewport(0, 0, 960, 544);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glClearColor(0.15, 0.15, 0.2, 1.0);
+    }
+    // 3. Load the first cell (v10: cells crate; textures level 0, VBO/IBO per chunk)
+    let mut gl = VitaGl;
+    let mut cell_idx = 0usize;
+    let Some(mut cell) = load(&mut gl, CELL_CYCLE[cell_idx]) else { return };
+    set_clear_for(&cell.name);
+    let (amin, amax) = cell.aabb;
+    let center = [(amin[0] + amax[0]) * 0.5, (amin[1] + amax[1]) * 0.5, (amin[2] + amax[2]) * 0.5];
+    log_line(&format!("AABB min={amin:?} max={amax:?} center={center:?}"));
+
+    // 5. Shader
+    let vs_src = CString::new(
+        r#"
+        attribute vec3 a_pos;
+        attribute vec2 a_uv;
+        attribute vec4 a_col;
+        uniform mat4 u_mvp;
+        uniform vec3 u_cam;      // v23 fog (round 16 S-6, GPT plan): camera position, world units, Z up
+        uniform vec4 u_fog;      // x near, y far, z enabled (0/1), w dark floor
+        uniform vec3 u_fog_col;
+        uniform float u_resist;  // per chunk: 1 small clutter, <1 big structures fade slower
+        varying vec2 v_uv;
+        varying vec4 v_col;
+        varying float v_trans;
+        varying vec3 v_tint;
+        void main() {
+            gl_Position = u_mvp * vec4(a_pos, 1.0);
+            v_uv = a_uv;
+            v_col = a_col;
+            float d = max(distance(a_pos, u_cam) - u_fog.x, 0.0);
+            float x = d * (1.978 / max(u_fog.y - u_fog.x, 1.0)) * u_resist; // exp(-x^2) = 0.02 at the far distance
+            v_trans = mix(1.0, exp(-x * x), u_fog.z);
+            float lum = dot(a_col.rgb, vec3(0.299, 0.587, 0.114));
+            v_tint = u_fog_col * mix(u_fog.w, 1.0, clamp(lum * 1.6, 0.0, 1.0)); // dark masses darken the fog
+        }
+        "#,
+    )
+    .unwrap();
+    let fs_src = CString::new(
+        r#"
+        precision mediump float;
+        varying vec2 v_uv;
+        varying vec4 v_col;
+        varying float v_trans;
+        varying vec3 v_tint;
+        uniform sampler2D u_tex;
+        uniform float u_alpha_ref;
+        uniform int u_alpha_test;
+        void main() {
+            vec4 c = texture2D(u_tex, v_uv) * v_col;
+            if (u_alpha_test != 0 && c.a < u_alpha_ref) discard;
+            gl_FragColor = vec4(mix(v_tint, c.rgb, v_trans), c.a);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let program = unsafe {
+        // v33: program-binary cache (v31's per-shader GXP dump crashed in vglGetShaderBinary on device).
+        // First launch compiles + links, then glGetProgramBinary → ux0:data/fnvhouse/shaders/prog_<hash>.bin;
+        // later launches glProgramBinary it (vitaGL restores attribs, both shaders, relinks) — no runtime compiler.
+        let key = [&vs_src, &fs_src].iter().flat_map(|s| s.as_bytes().iter()).fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        let path = format!("ux0:data/fnvhouse/shaders/prog_{key:016x}.bin");
+        let mut status = 0;
+        let prog = glCreateProgram();
+        let cached = match fs::read(&path) {
+            Ok(b) if b.len() > 64 => {
+                glProgramBinary(prog, 0, b.as_ptr() as *const c_void, b.len() as c_int);
+                glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
+                log_line(&format!("shaders: program binary loaded ({} bytes) link status={status}", b.len()));
+                status == 1
+            }
+            _ => false,
+        };
+        if !cached {
+            let vs = glCreateShader(GL_VERTEX_SHADER);
+            let fs = glCreateShader(GL_FRAGMENT_SHADER);
+            let vs_ptr = vs_src.as_ptr();
+            let fs_ptr = fs_src.as_ptr();
+            glShaderSource(vs, 1, &vs_ptr, ptr::null());
+            glCompileShader(vs);
+            glGetShaderiv(vs, GL_COMPILE_STATUS, &mut status);
+            log_line(&format!("VS compile status={status}"));
+            glShaderSource(fs, 1, &fs_ptr, ptr::null());
+            glCompileShader(fs);
+            glGetShaderiv(fs, GL_COMPILE_STATUS, &mut status);
+            log_line(&format!("FS compile status={status}"));
+            glAttachShader(prog, vs);
+            glAttachShader(prog, fs);
+            glLinkProgram(prog);
+            glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
+            log_line(&format!("link status={status}"));
+            if status == 1 {
+                let mut buf = vec![0u8; 512 * 1024];
+                let (mut len, mut fmt): (c_int, c_uint) = (0, 0);
+                glGetProgramBinary(prog, buf.len() as c_int, &mut len, &mut fmt, buf.as_mut_ptr() as *mut c_void);
+                let _ = fs::create_dir_all("ux0:data/fnvhouse/shaders");
+                let ok = len > 64 && (len as usize) <= buf.len() && fs::write(&path, &buf[..len as usize]).is_ok();
+                log_line(&format!("shaders: program binary saved {path} len={len} ok={ok}"));
+            }
+        }
+        prog
+    };
+    let u_mvp = unsafe {
+        glGetUniformLocation(program, CString::new("u_mvp").unwrap().as_ptr())
+    };
+    let u_tex = unsafe {
+        glGetUniformLocation(program, CString::new("u_tex").unwrap().as_ptr())
+    };
+    let u_alpha_ref = unsafe {
+        glGetUniformLocation(program, CString::new("u_alpha_ref").unwrap().as_ptr())
+    };
+    let u_alpha_test = unsafe {
+        glGetUniformLocation(program, CString::new("u_alpha_test").unwrap().as_ptr())
+    };
+    let uloc = |n: &str| unsafe { glGetUniformLocation(program, CString::new(n).unwrap().as_ptr()) };
+    let (u_cam, u_fog, u_fog_col, u_resist) = (uloc("u_cam"), uloc("u_fog"), uloc("u_fog_col"), uloc("u_resist"));
+    let mut fog = load_fog(&format!("{DATA_DIR}/WastelandNV.fog"));
+    log_line(&format!("fog: near {} far {} colour {:?} big_r {} resist {} dark {} enabled {}", fog.near, fog.far, fog.color, fog.big_radius, fog.big_resist, fog.dark_floor, fog.enabled));
+    let a_pos = unsafe {
+        glGetAttribLocation(program, CString::new("a_pos").unwrap().as_ptr())
+    };
+    let a_uv = unsafe {
+        glGetAttribLocation(program, CString::new("a_uv").unwrap().as_ptr())
+    };
+    let a_col = unsafe {
+        glGetAttribLocation(program, CString::new("a_col").unwrap().as_ptr())
+    };
+    log_line(&format!(
+        "attribs pos={a_pos} uv={a_uv} col={a_col} uniforms mvp={u_mvp}"
+    ));
+
+    // 6. Camera start: centre, z = amin.z + 120, looking +X
+    let mut cam = Camera {
+        pos: [center[0], center[1], amin[2] + 120.0],
+        yaw: 0.0, // +X
+        pitch: 0.0,
+    };
+    let proj = mat4_perspective(70.0, 960.0 / 544.0, 5.0, 6000.0);
+    let mut frustum_cull = true; // v2: on by default (SELECT toggles)
+    let mut opaque_q: Vec<(f32, u8, u16, i32, i32)> = Vec::with_capacity(1024); // c-070
+    let budget_on = std::fs::read_to_string("ux0:data/fnvhouse/budget_off").is_err(); // c-070: file present = budget off
+    let mut cull_mode: u32 = 0; // v2: 0 off, 1 CW, 2 CCW (TRIANGLE cycles)
+    let mut prev_buttons: u32 = 0;
+    let mut start_held: u32 = 0; // v16: quit = hold START 1 s (PS+START is the system screenshot combo)
+    let mut shot_n: u32 = 0;
+
+    // M-16: collision world + spawn come with the cell; walk mode on by default when both loaded
+    log_line(&format!("collision: {} tris, spawn={:?}", cell.world.as_ref().map_or(0, |w| w.tri_count()), cell.spawn));
+    let capsule = collide::Capsule { radius: 18.0, height: 128.0 };
+    let move_params = collide::MoveParams { step_height: 20.0, max_slope_cos: 0.7, skin: 0.5 };
+    let mut walk = cell.world.is_some() && cell.spawn.is_some();
+    let mut feet = cell.spawn.unwrap_or([cam.pos[0], cam.pos[1], cam.pos[2] - EYE_HEIGHT]);
+    let (mut vz, mut on_ground) = (0.0f32, false);
+    if walk {
+        cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
+    }
+    let mut in_door = false; // v10: log / travel once per door entry
+    let mut last_frame = Instant::now();
+    let mut move_us_acc = 0.0f32;
+    // v20 (c-036): neighbour exterior cells stream in around the player; one long-lived collision scratch (0 allocs per move)
+    let mut stream: Option<cells::stream::ExteriorStreamer> = None;
+    let mut scratch = collide::Scratch::new();
+    let mut translucent = translucent::TranslucentList::with_capacity_at_cell_load(1024); // v22: grows only at cell loads
+    let mut translucent_drawn_acc = 0u32;
+    let mut fog_culled_acc = 0u32;
+    let mut lod_hidden_acc = 0u32;
+    let mut budget_lod1_acc = 0u32;
+    let mut class_tris_acc = [0u32; 6];
+    sync_stream(&mut gl, &mut stream, &cell.name);
+
+    let mut quests = QuestLog::new();
+    if let Ok(qb) = fs::read(Path::new(DATA_DIR).join("quests.qst")) {
+        let _ = quests.load_qst1(&qb);
+    }
+    let mut inventory = Inventory::new();
+    let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+    let mut cell_npcs: Vec<NpcTarget> = Vec::new();
+    let mut dialogue_cache = DialogueCache::new();
+    let mut active_dialogue_idx: Option<usize> = None;
+    let mut dlg_session = DialogueSession::new();
+    let mut ui_mode = UiMode::None;
+    let mut menu_cursor: usize = 0;
+    let mut start_was_held_long = false;
+    let mut ui_batch = ui::UiBatch::new();
+    // c-164 (50-C): original game fonts (VFN1) + HUD textures (VUI1) from ux0:data/fnvhouse/ui; fallback = procedural font
+    let mut hud = match hud::Hud::load(&format!("{DATA_DIR}/ui")) { Ok(h) => { log_line("hud: game fonts loaded"); Some(h) } Err(e) => { log_line(&format!("hud: {e} (procedural font fallback)")); None } };
+    let (voice, voice_msg) = audio::Audio::start(); log_line(&voice_msg); // c-083
+    let mut voice_key: (Option<usize>, usize) = (None, 0);
+    let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
+    cell_npcs = load_cell_npcs(&cell.name); // c-076
+    let mut npc_key: Option<(i32, i32)> = None; // c-162
+
+    // v7: analog sticks report nothing until analog sampling is enabled (v1–v6 never did this)
+    let rc = unsafe { sceCtrlSetSamplingMode(1 /* SCE_CTRL_MODE_ANALOG */) };
+    log_line(&format!("sceCtrlSetSamplingMode(ANALOG) -> {rc}"));
+    log_line("entering main loop");
+    // c-063 autopilot (unattended tests): ux0:data/fnvhouse/autopilot.txt, timed from here; deleted-file = normal play
+    let mut auto = load_autopilot();
+    let auto_t0 = Instant::now();
+    let start = Instant::now();
+    let mut frame: u64 = 0;
+    let mut fps_frames = 0u32;
+    let mut fps_timer = Instant::now();
+    let mut last_fps = 0.0f32;
+    let mut submit_ms_acc = 0.0f32; // v2: CPU time until vglSwapBuffers, averaged per 60 frames
+
+    loop {
+        let frame_start = Instant::now();
+
+        // input
+        let mut pad = SceCtrlData {
+            timeStamp: 0,
+            buttons: 0,
+            lx: 128,
+            ly: 128,
+            rx: 128,
+            ry: 128,
+            reserved: [0; 16],
+        };
+        unsafe {
+            sceCtrlPeekBufferPositive(0, &mut pad, 1);
+        }
+        let auto_t = auto_t0.elapsed().as_secs_f32();
+        let mut auto_goto: Option<String> = None;
+        let mut auto_quit = false;
+        for a in auto.iter_mut() {
+            if auto_t < a.start || (a.done && a.end <= a.start) { continue; }
+            match &a.act {
+                AutoAct::Stick(l) if auto_t < a.end => { pad.lx = l[0]; pad.ly = l[1]; pad.rx = l[2]; pad.ry = l[3]; }
+                AutoAct::Goto(c) if !a.done => { auto_goto = Some(c.clone()); a.done = true; }
+                AutoAct::Quit if !a.done => { auto_quit = true; a.done = true; }
+                _ => {}
+            }
+        }
+        if auto_quit { log_line("autopilot: quit"); break; }
+        let buttons = pad.buttons;
+        let pressed = |mask: u32| buttons & mask != 0 && prev_buttons & mask == 0;
+
+        if buttons & SCE_CTRL_START != 0 {
+            start_held += 1;
+            if start_held >= 60 { start_was_held_long = true; }
+        } else if start_held > 0 {
+            if !start_was_held_long && ui_mode != UiMode::Dialogue {
+                ui_mode = if ui_mode == UiMode::Inventory { UiMode::None } else { UiMode::Inventory };
+                menu_cursor = 0;
+            }
+            start_held = 0;
+            start_was_held_long = false;
+        }
+        if start_held >= 60 {
+            log_line("START held 1 s — clean exit");
+            break;
+        }
+        // v16: R (walk mode) = screenshot to ux0:data/fnvhouse/shots/ + camera line in the log (PC can re-render the view)
+        let shot_req = walk && pressed(SCE_CTRL_RTRIGGER);
+        if pressed(SCE_CTRL_TRIANGLE) {
+            cull_mode = (cull_mode + 1) % 3;
+            log_line(&format!("cull_mode={cull_mode} (0 off, 1 front=CW, 2 front=CCW)"));
+        }
+        if pressed(SCE_CTRL_SELECT) {
+            frustum_cull = !frustum_cull;
+            log_line(&format!("frustum_cull={frustum_cull}"));
+        }
+        // v23 fog tuning: D-pad DOWN on/off, LEFT/RIGHT far −/+ 500 (near = 35 % of far), UP = log the current values
+        if pressed(SCE_CTRL_DOWN) { fog.enabled = !fog.enabled; log_line(&format!("fog enabled={}", fog.enabled)); }
+        if pressed(SCE_CTRL_LEFT) || pressed(SCE_CTRL_RIGHT) {
+            fog.far = (fog.far + if pressed(SCE_CTRL_RIGHT) { 500.0 } else { -500.0 }).clamp(4000.0, 20000.0); // owner: < 4000 unusable
+            fog.near = fog.far * 0.35;
+            log_line(&format!("fog far={} near={}", fog.far, fog.near));
+        }
+        if false { log_line(&format!("fog values: near {} far {} enabled {}", fog.near, fog.far, fog.enabled)); }
+        // v10: SQUARE = next cell (stress test for unload → GC frames → load); doors travel when the dest pack exists
+        let mut travel: Option<(String, Option<([f32; 3], f32)>)> = None;
+        if let Some(c) = auto_goto.take() { log_line(&format!("autopilot: goto {c}")); travel = Some((c, None)); }
+        if pressed(SCE_CTRL_SQUARE) {
+            cell_idx = (cell_idx + 1) % CELL_CYCLE.len();
+            travel = Some((CELL_CYCLE[cell_idx].to_string(), None));
+        }
+        let hit = cells::door_hit(&cell, feet).or_else(|| stream.as_ref().and_then(|s| s.cells().find_map(|c| cells::door_hit(c, feet)))).map(|d| (d.dest_cell.clone(), d.dest_pos, d.dest_yaw));
+        match (hit, in_door) {
+            (Some((dest, pos, yaw)), false) if walk => {
+                in_door = true;
+                if Path::new(DATA_DIR).join(format!("{dest}.vpak")).exists() {
+                    log_line(&format!("door → {dest} at {pos:?} yaw {yaw:.2}"));
+                    travel = Some((dest, Some((pos, yaw))));
+                } else {
+                    log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
+                }
+            }
+            (None, true) => in_door = false,
+            _ => {}
+        }
+        if let Some((dest, place)) = travel {
+            let old_name = cell.name.clone();
+            let loaded = switch(&mut gl, cell, &dest).or_else(|| {
+                log_line(&format!("falling back to {old_name}"));
+                load(&mut gl, &old_name)
+            });
+            let Some(c) = loaded else { log_line("FATAL: cannot reload any cell"); break };
+            cell = c;
+            set_clear_for(&cell.name);
+            sync_stream(&mut gl, &mut stream, &cell.name);
+            cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+            cell_npcs.clear();
+            active_dialogue_idx = None;
+            ui_mode = UiMode::None;
+            cell_npcs = load_cell_npcs(&cell.name); // c-076
+            npc_key = None; // c-162: re-evaluate the outdoor ring after a door
+            if let Some(i) = CELL_CYCLE.iter().position(|n| *n == cell.name) { cell_idx = i; }
+            feet = match place {
+                Some((p, yaw)) => { cam.yaw = yaw; p }
+                None => cell.spawn.unwrap_or(feet),
+            };
+            vz = 0.0;
+            on_ground = false;
+            walk = cell.world.is_some();
+            in_door = cells::door_hit(&cell, feet).is_some(); // don't bounce straight back through the arrival door
+            // v21 (owner): hold a loading screen until the streamed neighbours are on the GPU, then hand control back
+            if let Some(s) = stream.as_mut() { loading_hold(&mut gl, s, feet, &cell.name); }
+            cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
+            last_frame = Instant::now(); // the load hitch must not become one giant dt step
+        }
+
+        // sticks
+        let dead = 20i16;
+        let lx = pad.lx as i16 - 128;
+        let ly = pad.ly as i16 - 128;
+        let rx = pad.rx as i16 - 128;
+        let ry = pad.ry as i16 - 128;
+        // v6: real frame time (v1–v5 used a fixed 1/30 s at 60 fps = double speed), clamped for hitches
+        let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
+        last_frame = Instant::now();
+        let move_speed = 400.0 * dt;
+        let look_speed = 2.0 * dt;
+        // c-083: speak the shown dialogue response (baked voice/<INFO>_<page+1>.pcm); stop when leaving dialogue
+        if ui_mode == UiMode::Dialogue {
+            if let Some(dlg_idx) = active_dialogue_idx {
+                if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                    let key = (dlg_session.active_info_idx, dlg_session.response_page);
+                    if key != voice_key {
+                        voice_key = key;
+                        if let Some(i) = key.0 {
+                            let p = format!("ux0:data/fnvhouse/voice/{:08X}_{}.pcm", dlg_table.infos[i].form_id, key.1 + 1);
+                            let secs = match voice.play_voice(&p) {
+                                Some(s) => { log_line(&format!("voice {p} {s:.1}s")); s + 0.3 }
+                                None => {
+                                    log_line(&format!("voice missing {p}"));
+                                    // no voice: text-length timer (estimate, not yet the original GMST)
+                                    let n = dlg_session.active_response(dlg_table).map_or(0, |r| dlg_table.response_text(r).len());
+                                    2.0 + n as f32 * 0.06
+                                }
+                            };
+                            line_end = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+                        } else { line_end = None; }
+                    }
+                    // c-106: line finished → next response of the same INFO (only if there is one; menus stay)
+                    if line_end.is_some_and(|t| Instant::now() >= t) {
+                        line_end = None;
+                        let _ = dlg_session.next_page(dlg_table);
+                    }
+                } else {
+                    ui_mode = UiMode::None;
+                    active_dialogue_idx = None;
+                }
+            } else {
+                ui_mode = UiMode::None;
+            }
+        } else if voice_key.0.is_some() { voice.stop_voice(); voice_key = (None, 0); line_end = None; }
+        // c-162: outdoors the talk list follows the player: NPCs of the grid cell under the feet + its 8 neighbours
+        // (was: only the door-entry cell, so walking from Doc's house to the saloon street never loaded Easy Pete).
+        if ext_key(&cell.name).is_some() && ui_mode == UiMode::None {
+            let here = ((feet[0] / 4096.0).floor() as i32, (feet[1] / 4096.0).floor() as i32);
+            if npc_key != Some(here) {
+                npc_key = Some(here);
+                cell_npcs.clear();
+                for dy in -1..=1 { for dx in -1..=1 {
+                    cell_npcs.extend(load_cell_npcs(&format!("WastelandNV_{}_{}", here.0 + dx, here.1 + dy)));
+                } }
+                log_line(&format!("npcs: {} talk targets around cell {},{}", cell_npcs.len(), here.0, here.1));
+            }
+        } else if ext_key(&cell.name).is_none() {
+            npc_key = None;
+        }
+        let look_target = if ui_mode == UiMode::None { find_look_target(&cam, &cell_items, &cell_npcs) } else { None };
+
+        if ui_mode == UiMode::Dialogue {
+            if let Some(dlg_idx) = active_dialogue_idx {
+                if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                    if pressed(SCE_CTRL_UP) && menu_cursor > 0 { menu_cursor -= 1; }
+                    if pressed(SCE_CTRL_DOWN) && menu_cursor + 1 < dlg_session.available_topic_count { menu_cursor += 1; }
+                    if pressed(SCE_CTRL_CROSS) {
+                        if line_end.is_some() {
+                            // c-166: X while the NPC speaks skips to its next line (or ends the line so the options show)
+                            voice.stop_voice();
+                            if !dlg_session.next_page(dlg_table) { line_end = None; }
+                        } else if dlg_session.next_page(dlg_table) {
+                            // advanced response page
+                        } else if dlg_session.available_topic_count > 0 {
+                            let gw = VitaGameWorld { quests: &quests, inv: &inventory, cell_id: 0 };
+                            let mut hooks = VitaHooks;
+                            let _ = dlg_session.choose_menu_slot(dlg_table, menu_cursor, &gw, &mut hooks, 0x14, dlg_table.npc_form_id);
+                            menu_cursor = 0;
+                            if dlg_session.ended || !dlg_session.active {
+                                ui_mode = UiMode::None;
+                                active_dialogue_idx = None;
+                            }
+                        } else {
+                            ui_mode = UiMode::None;
+                            active_dialogue_idx = None;
+                        }
+                    }
+                    if pressed(SCE_CTRL_CIRCLE) {
+                        dlg_session.active = false;
+                        ui_mode = UiMode::None;
+                        active_dialogue_idx = None;
+                    }
+                } else {
+                    ui_mode = UiMode::None;
+                    active_dialogue_idx = None;
+                }
+            } else {
+                ui_mode = UiMode::None;
+            }
+        } else if ui_mode == UiMode::Inventory {
+            if pressed(SCE_CTRL_UP) && menu_cursor > 0 { menu_cursor -= 1; }
+            if pressed(SCE_CTRL_DOWN) && menu_cursor + 1 < inventory.slot_count { menu_cursor += 1; }
+            if pressed(SCE_CTRL_CIRCLE) { ui_mode = UiMode::None; }
+        } else if pressed(SCE_CTRL_CROSS) {
+            match look_target {
+                Some(LookTarget::Item(idx)) => {
+                    let mut it = cell_items[idx].clone();
+                    if !it.picked && inventory.add_item(it.base_fid, 1, it.weight, it.value) {
+                        inventory.mark_ref_picked_up(it.form_id);
+                        cell_items[idx].picked = true;
+                    }
+                }
+                Some(LookTarget::Npc(idx)) => {
+                    active_dialogue_idx = None;
+                    if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].name) {
+                        if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                            let npc_form_id = dlg_table.npc_form_id;
+                            cell_npcs[idx].form_id = npc_form_id;
+                            let gw = VitaGameWorld { quests: &quests, inv: &inventory, cell_id: 0 };
+                            let mut hooks = VitaHooks;
+                            if dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id) {
+                                active_dialogue_idx = Some(dlg_idx);
+                                menu_cursor = 0;
+                                ui_mode = UiMode::Dialogue;
+                            }
+                        }
+                    }
+                }
+                None => if walk && on_ground { vz = JUMP_V0; on_ground = false; },
+            }
+        } else if pressed(SCE_CTRL_CIRCLE) && cell.world.is_some() {
+            walk = !walk;
+            feet = [cam.pos[0], cam.pos[1], cam.pos[2] - EYE_HEIGHT];
+            vz = 0.0;
+            on_ground = false;
+            log_line(&format!("walk={walk}"));
+        }
+
+        if walk && ui_mode == UiMode::None {
+            // v20: collide against the cell under the feet: the door-entry cell, or a streamed neighbour once it is ready
+            // (not ready yet → hold still this frame instead of falling through missing ground)
+            let here = ((feet[0] / 4096.0).floor() as i32, (feet[1] / 4096.0).floor() as i32);
+            let w_here = if ext_key(&cell.name).map_or(true, |k| k == here) { cell.world.as_ref() } else {
+                stream.as_ref().and_then(|s| s.cells().find(|c| ext_key(&c.name) == Some(here))).and_then(|c| c.world.as_ref())
+            };
+            if let Some(w) = w_here {
+                // flat forward/right from yaw; L held = walk, otherwise run (FNV default)
+                let (fx, fy) = (cam.yaw.cos(), cam.yaw.sin());
+                let (rxv, ryv) = (fy, -fx);
+                let speed = if buttons & SCE_CTRL_LTRIGGER != 0 { WALK_SPEED } else { RUN_SPEED };
+                let sx = if lx.abs() > dead { lx as f32 / 128.0 } else { 0.0 };
+                let sy = if ly.abs() > dead { -(ly as f32) / 128.0 } else { 0.0 };
+                let (dx, dy) = ((fx * sy + rxv * sx) * speed * dt, (fy * sy + ryv * sx) * speed * dt);
+                if on_ground {
+                    vz = 0.0;
+                } else {
+                    vz -= GRAVITY * dt;
+                }
+                let t_move = Instant::now();
+                let r = w.move_capsule_scratch(&capsule, feet, [dx, dy, vz * dt], on_ground, &move_params, &mut scratch);
+                move_us_acc += t_move.elapsed().as_secs_f32() * 1.0e6;
+                if r.pos.iter().all(|c| c.is_finite()) {
+                    feet = r.pos;
+                    on_ground = r.on_ground;
+                }
+                cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
+            }
+        } else if ui_mode == UiMode::None && (lx.abs() > dead || ly.abs() > dead) {
+            let f = cam.forward();
+            let r = cam.right();
+            let mx = (lx as f32 / 128.0) * move_speed;
+            let my = (-(ly as f32) / 128.0) * move_speed; // forward
+            cam.pos[0] += f[0] * my + r[0] * mx;
+            cam.pos[1] += f[1] * my + r[1] * mx;
+            cam.pos[2] += f[2] * my + r[2] * mx;
+        }
+        if ui_mode == UiMode::None && rx.abs() > dead {
+            cam.yaw -= (rx as f32 / 128.0) * look_speed;
+        }
+        if ui_mode == UiMode::None && ry.abs() > dead {
+            cam.pitch -= (ry as f32 / 128.0) * look_speed;
+            cam.pitch = cam.pitch.clamp(-1.48, 1.48); // ±85°
+        }
+        if !walk && buttons & SCE_CTRL_LTRIGGER != 0 {
+            cam.pos[2] -= move_speed;
+        }
+        if !walk && buttons & SCE_CTRL_RTRIGGER != 0 {
+            cam.pos[2] += move_speed;
+        }
+        prev_buttons = buttons;
+        if let Some(s) = stream.as_mut() {
+            s.update(&mut gl, feet, cells::stream::StreamBudget { max_chunks: 8, max_textures: 4 }, &mut |m: &str| log_line(m));
+        }
+
+        // draw
+        unsafe {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            glUseProgram(program);
+            glUniform1i(u_tex, 0);
+        }
+        let view = cam.view_matrix();
+        let mvp = mat4_mul(&proj, &view);
+        unsafe {
+            glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr());
+            // v23: fog only outdoors; the clear colour becomes the fog colour so the horizon matches the faded geometry
+            let fog_on = fog.enabled && ext_key(&cell.name).is_some();
+            glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]);
+            glUniform4f(u_fog, fog.near, fog.far, if fog_on { 1.0 } else { 0.0 }, fog.dark_floor);
+            glUniform3f(u_fog_col, fog.color[0], fog.color[1], fog.color[2]);
+            if fog_on { glClearColor(fog.color[0], fog.color[1], fog.color[2], 1.0); } else { set_clear_for(&cell.name); }
+        }
+
+        let mut chunks_drawn = 0u32;
+        let mut tris_drawn = 0u32;
+
+        // v22 (c-040, round 16): pass A = solid, cut-out and blend-on-opaque chunks (depth write on, as v18);
+        // pass B = translucent chunks (pack flag bit 5) sorted far → near, depth test on, depth write off, NIF blend factors.
+        let mut dcells: [Option<&Cell>; 8] = [None; 8];
+        let mut resident_chunks = 0usize;
+        for (i, c) in std::iter::once(&cell).chain(stream.as_ref().into_iter().flat_map(|s| s.cells())).take(8).enumerate() {
+            dcells[i] = Some(c);
+            resident_chunks += c.chunks.len();
+        }
+        translucent.reserve_for_resident_chunks(resident_chunks); // allocates only when residency grows (cell load)
+        translucent.clear();
+        let mut draw = |dc: &Cell, ch: &cells::GpuChunk, mat: &vpak::MaterialEntry, pass_b: bool, range: (i32, i32)| unsafe {
+            let tex_id = if mat.diffuse_tex != u32::MAX { dc.textures.get(mat.diffuse_tex as usize).copied().unwrap_or(0) } else { 0 };
+            let alpha_test = (mat.flags & 1) != 0;
+            let alpha_blend = (mat.flags & 2) != 0;
+            let two_sided = (mat.flags & 4) != 0;
+            glUniform1f(u_resist, chunk_resist(ch, &fog));
+            glBindTexture(GL_TEXTURE_2D, tex_id);
+            // v18: blended materials discard nearly transparent texels (ref 8/255) so they do not hide what is behind them
+            let (at, aref) = if alpha_blend && !alpha_test { (true, 8.0 / 255.0) } else { (alpha_test, mat.alpha_ref as f32 / 255.0) };
+            glUniform1i(u_alpha_test, if at { 1 } else { 0 });
+            glUniform1f(u_alpha_ref, aref);
+            if pass_b {
+                glEnable(GL_BLEND);
+                let src = NIF_TO_GL_BLEND.get(((mat.flags >> 8) & 15) as usize).copied().unwrap_or(GL_SRC_ALPHA);
+                let dst = NIF_TO_GL_BLEND.get(((mat.flags >> 12) & 15) as usize).copied().unwrap_or(GL_ONE_MINUS_SRC_ALPHA);
+                glBlendFunc(src, dst);
+                glDepthMask(0);
+            } else if alpha_blend {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(1);
+            } else {
+                glDisable(GL_BLEND);
+                glDepthMask(1);
+            }
+            // v2: cull_mode 0 = off (default), 1 = front CW (D3D convention), 2 = front CCW; TRIANGLE cycles
+            if two_sided || cull_mode == 0 {
+                glDisable(GL_CULL_FACE);
+            } else {
+                glEnable(GL_CULL_FACE);
+                glCullFace(GL_BACK);
+                glFrontFace(if cull_mode == 1 { GL_CW } else { GL_CCW });
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, ch.vbo);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ch.ibo);
+            if a_pos >= 0 {
+                glEnableVertexAttribArray(a_pos as c_uint);
+                glVertexAttribPointer(a_pos as c_uint, 3, GL_FLOAT, 0, VSTRIDE, 0 as *const c_void);
+            }
+            if a_uv >= 0 {
+                glEnableVertexAttribArray(a_uv as c_uint);
+                glVertexAttribPointer(a_uv as c_uint, 2, GL_FLOAT, 0, VSTRIDE, 12 as *const c_void);
+            }
+            if a_col >= 0 {
+                glEnableVertexAttribArray(a_col as c_uint);
+                glVertexAttribPointer(a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, VSTRIDE, 20 as *const c_void);
+            }
+            // c-053: draw the chosen LOD range (offset in indices → bytes)
+            glDrawElements(GL_TRIANGLES, range.1, GL_UNSIGNED_SHORT, (range.0 as usize * 2) as *const c_void);
+            chunks_drawn += 1;
+            tris_drawn += range.1 as u32 / 3;
+        };
+        let mut fog_culled = 0u32;
+        let mut lod_hidden = 0u32;
+        let mut class_tris = [0u32; 6]; // S M L XL far unclassed
+        let fwd = cam.forward();
+        for (slot, dc) in dcells.iter().enumerate() {
+            let Some(dc) = *dc else { continue };
+            for (ci, ch) in dc.chunks.iter().enumerate() {
+                if (ch.flags & CHUNK_ITEM) != 0 {
+                    if let Some(it) = cell_items.get(ch.far_group as usize) {
+                        if it.picked { continue; }
+                    }
+                }
+                let c = [(ch.aabb_min[0] + ch.aabb_max[0]) * 0.5, (ch.aabb_min[1] + ch.aabb_max[1]) * 0.5, (ch.aabb_min[2] + ch.aabb_max[2]) * 0.5];
+                if frustum_cull {
+                    // v21: behind-the-camera test with the chunk's bounding radius (centre-only made big chunks vanish at the edges)
+                    let (ex, ey, ez) = (ch.aabb_max[0] - ch.aabb_min[0], ch.aabb_max[1] - ch.aabb_min[1], ch.aabb_max[2] - ch.aabb_min[2]);
+                    let radius = 0.5 * (ex * ex + ey * ey + ez * ez).sqrt();
+                    let (dx, dy, dz) = (c[0] - cam.pos[0], c[1] - cam.pos[1], c[2] - cam.pos[2]);
+                    if dx * fwd[0] + dy * fwd[1] + dz * fwd[2] < -(radius + 64.0) { continue; }
+                }
+                if fog.enabled && ext_key(&cell.name).is_some() && fog_hidden(ch, cam.pos, &fog) { fog_culled += 1; continue; }
+                let Some(range) = lod_pick(ch, cam.pos) else { lod_hidden += 1; continue }; // c-053
+                class_tris[class_slot(ch)] += range.1 as u32 / 3;
+                let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
+                if mat.flags & 32 != 0 {
+                    let _ = translucent.push_bounded(translucent::DrawItem { cell_slot: slot as u8, chunk_index: ci as u16, center: c, flags: mat.flags, alpha_ref: mat.alpha_ref, sort_distance2: 0.0 });
+                    continue;
+                }
+                let dd = (c[0] - cam.pos[0]).powi(2) + (c[1] - cam.pos[1]).powi(2) + (c[2] - cam.pos[2]).powi(2);
+                opaque_q.push((dd, slot as u8, ci as u16, range.0, range.1)); // c-070: drawn after the triangle budget pass
+            }
+        }
+        // c-070 (round 25, DeepSeek): triangle budget — nearest chunks first; once the frame passes TRI_BUDGET,
+        // farther chunks switch to their LOD1 range (if they have a lighter one). Caps the worst views (crate case).
+        opaque_q.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut budget_acc = 0u32;
+        let mut budget_lod1 = 0u32;
+        for &(_, slot, ci, off, cnt) in opaque_q.iter() {
+            let Some(dc) = dcells[slot as usize] else { continue };
+            let Some(ch) = dc.chunks.get(ci as usize) else { continue };
+            let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
+            let mut range = (off, cnt);
+            if budget_on && budget_acc + cnt as u32 / 3 > TRI_BUDGET && ch.lod1_count > 0 && ch.lod1_count < cnt && off != ch.lod1_offset {
+                range = (ch.lod1_offset, ch.lod1_count);
+                budget_lod1 += 1;
+            }
+            budget_acc += range.1 as u32 / 3;
+            draw(dc, ch, mat, false, range);
+        }
+        opaque_q.clear();
+        translucent.sort_back_to_front(cam.pos);
+        for it in translucent.as_slice() {
+            let Some(dc) = dcells[it.cell_slot as usize] else { continue };
+            let Some(ch) = dc.chunks.get(it.chunk_index as usize) else { continue };
+            let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
+            let Some(range) = lod_pick(ch, cam.pos) else { continue };
+            draw(dc, ch, mat, true, range);
+        }
+        unsafe { glDepthMask(1); glDisable(GL_BLEND); }
+        translucent_drawn_acc += translucent.len() as u32;
+        fog_culled_acc += fog_culled;
+        lod_hidden_acc += lod_hidden;
+        budget_lod1_acc += budget_lod1;
+        for k in 0..6 { class_tris_acc[k] += class_tris[k]; }
+        ui_batch.begin();
+        if let Some(h) = hud.as_mut() { h.begin(); }
+        match ui_mode {
+            UiMode::None => {
+                match look_target {
+                    Some(LookTarget::Item(i)) => {
+                        ui_batch.push_rect(320.0, 466.0, 440.0, 48.0, [20, 20, 28, 210]);
+                        say(&mut ui_batch, &mut hud, 1, 332.0, 470.0, &format!("[X] TAKE {}", cell_items[i].name), [240, 230, 180, 255]);
+                    }
+                    Some(LookTarget::Npc(i)) => {
+                        ui_batch.push_rect(320.0, 466.0, 440.0, 48.0, [20, 20, 28, 210]);
+                        say(&mut ui_batch, &mut hud, 1, 332.0, 470.0, &format!("[X] TALK {}", cell_npcs[i].name), [240, 230, 180, 255]);
+                    }
+                    None => {}
+                }
+            }
+            UiMode::Dialogue => {
+                ui_batch.push_rect(40.0, 250.0, 880.0, 286.0, [16, 18, 24, 230]);
+                if let Some(dlg_table) = active_dialogue_idx.and_then(|i| dialogue_cache.entries.get(i)).map(|e| &e.table) {
+                    let mut opt_y: f32 = 316.0;
+                    if let Some(resp) = dlg_session.active_response(dlg_table) {
+                        let end = say_wrapped(&mut ui_batch, &mut hud, 1, 56.0, 258.0, 848.0, dlg_table.response_text(resp), [255, 255, 255, 255]);
+                        opt_y = opt_y.max(end + 6.0);
+                    }
+                    // c-166: your options appear only once the NPC has finished speaking (the original hides them meanwhile)
+                    // c-167: also "speaking" while more response pages follow (no options flash between lines)
+                    let speaking = line_end.is_some() || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                    for slot in 0..if speaking { 0 } else { dlg_session.available_topic_count.min(6) } {
+                        let prefix = if slot == menu_cursor { "> " } else { "  " };
+                        let col = if slot == menu_cursor { [255, 220, 110, 255] } else { [210, 215, 225, 255] };
+                        say(&mut ui_batch, &mut hud, 3, 56.0, opt_y + slot as f32 * 34.0, &format!("{prefix}{}", dlg_session.menu_label(dlg_table, slot)), col); // c-085 prompt (RNAM)
+                    }
+                }
+            }
+            UiMode::Inventory => {
+                ui_batch.push_rect(120.0, 60.0, 720.0, 420.0, [16, 18, 24, 230]);
+                ui_batch.push_text(136.0, 76.0, 1.0, &format!("INVENTORY ({} ITEMS)", inventory.slot_count), [255, 220, 110, 255]);
+                for i in 0..inventory.slot_count.min(14) {
+                    let s = inventory.slots[i];
+                    let prefix = if i == menu_cursor { "> " } else { "  " };
+                    ui_batch.push_text(136.0, 104.0 + i as f32 * 22.0, 1.0, &format!("{prefix}ITEM {:08X} x{}", s.item_id, s.count), [230, 235, 240, 255]);
+                }
+            }
+        }
+        ui_batch.flush(960.0, 544.0);
+        if let Some(h) = hud.as_mut() { h.flush(960.0, 544.0); }
+
+
+        unsafe {
+            submit_ms_acc += frame_start.elapsed().as_secs_f32() * 1000.0;
+        }
+        if shot_req {
+            shot_n += 1;
+            let path = format!("ux0:data/fnvhouse/shots/shot_{:03}_{}.bmp", shot_n, cell.name);
+            let ok = save_bmp(&path);
+            log_line(&format!("SHOT {path} ok={ok} cell={} eye=[{:.1},{:.1},{:.1}] yaw={:.4} pitch={:.4} cull={cull_mode} frustum={frustum_cull} fps={last_fps:.1} mhz={}", cell.name, cam.pos[0], cam.pos[1], cam.pos[2], cam.yaw, cam.pitch, clocks()));
+        }
+        unsafe {
+            vglSwapBuffers(0);
+        }
+
+        frame += 1;
+        fps_frames += 1;
+        let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        if fps_timer.elapsed() >= Duration::from_secs(1) {
+            last_fps = fps_frames as f32 / fps_timer.elapsed().as_secs_f32();
+            fps_frames = 0;
+            fps_timer = Instant::now();
+        }
+        if frame % 60 == 0 {
+            log_line(&format!(
+                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
+            ));
+        }
+        if frame % 60 == 0 { submit_ms_acc = 0.0; move_us_acc = 0.0; translucent_drawn_acc = 0; fog_culled_acc = 0; lod_hidden_acc = 0; budget_lod1_acc = 0; class_tris_acc = [0; 6]; }
+        if start.elapsed() >= Duration::from_secs(600) {
+            log_line("SOAK OK 600 s");
+            // keep running; just log once
+            break;
+        }
+    }
+
+    log_line("=== vita-house exit ===");
+}
+
+fn main() {
+    // Main-thread stack is tiny — run everything on a large-stack thread.
+    let handle = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .name("vita-house".into())
+        .spawn(real_main)
+        .expect("spawn");
+    let _ = handle.join();
+}
+
+/// v16: read the back buffer (before swap) and write a 24-bit BMP. Allocates 2 MB once per shot (debug only; owner-triggered).
+fn save_bmp(path: &str) -> bool {
+    const W: usize = 960;
+    const H: usize = 544;
+    let mut rgba = vec![0u8; W * H * 4];
+    unsafe { glReadPixels(0, 0, W as c_int, H as c_int, GL_RGBA, GL_UNSIGNED_BYTE, rgba.as_mut_ptr() as *mut c_void) };
+    let img = W * H * 3; // 960*3 is a multiple of 4: no row padding
+    let mut out = Vec::with_capacity(54 + img);
+    out.extend_from_slice(b"BM");
+    for v in [(54 + img) as u32, 0, 54, 40, W as u32, H as u32] { out.extend_from_slice(&v.to_le_bytes()); }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, img as u32, 2835, 2835, 0, 0] { out.extend_from_slice(&v.to_le_bytes()); }
+    // GL rows start at the bottom, as BMP rows do
+    for p in rgba.chunks_exact(4) { out.extend_from_slice(&[p[2], p[1], p[0]]); }
+    let _ = std::fs::create_dir_all("ux0:data/fnvhouse/shots");
+    std::fs::write(path, &out).is_ok()
+}
+
+/// v19: current clocks in MHz as "cpu/gpu/bus/xbar" (owner's clock plugin changes them; thunder: log clocks next to fps).
+fn clocks() -> String {
+    let (a, g, b, x) = unsafe { (scePowerGetArmClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBusClockFrequency(), scePowerGetGpuXbarClockFrequency()) };
+    format!("{a}/{g}/{b}/{x}")
+}
+
+/// v20: "WastelandNV_<gx>_<gy>" → (gx, gy); no allocation (called per frame).
+fn ext_key(name: &str) -> Option<(i32, i32)> {
+    let (a, b) = name.strip_prefix("WastelandNV_")?.split_once('_')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+/// v20: outdoors → keep a streamer for the neighbours (excluding the door-entry cell we already hold); indoors → drop it.
+fn sync_stream(gl: &mut VitaGl, stream: &mut Option<cells::stream::ExteriorStreamer>, name: &str) {
+    match ext_key(name) {
+        Some(k) => {
+            let s = stream.get_or_insert_with(|| {
+                log_line("stream: start (predictive neighbour ring, worker thread)");
+                cells::stream::ExteriorStreamer::new(DATA_DIR, "WastelandNV", 4, Box::new(cells::VpakDecoder))
+            });
+            s.set_exclude(Some(k));
+        }
+        None => {
+            if let Some(mut s) = stream.take() {
+                s.unload_all(gl);
+                log_line("stream: stopped (indoors), all streamed cells unloaded");
+            }
+        }
+    }
+}
+
+/// v21: loading screen after a door into an exterior: feed the streamer a big upload budget and present plain frames
+/// until every wanted neighbour is GPU-ready (or known missing), at most 20 s. Later: the game's own loading art (round 16).
+fn loading_hold(gl: &mut VitaGl, s: &mut cells::stream::ExteriorStreamer, feet: [f32; 3], name: &str) {
+    let t0 = Instant::now();
+    let mut frames = 0u32;
+    unsafe { glClearColor(0.05, 0.05, 0.05, 1.0); }
+    while !s.settled() && t0.elapsed().as_secs() < 20 {
+        s.update(gl, feet, cells::stream::StreamBudget { max_chunks: 64, max_textures: 32 }, &mut |m: &str| log_line(m));
+        unsafe {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            vglSwapBuffers(0);
+        }
+        frames += 1;
+    }
+    set_clear_for(name);
+    log_line(&format!("loading hold: {} ms, {frames} frames, settled={}, streamed={}", t0.elapsed().as_millis(), s.settled(), s.cells().count()));
+}
+
+/// v23 fog settings, read from `<DATA_DIR>/WastelandNV.fog` (baked by `fnv-bake fog`, editable on the card).
+/// The game's clear weather has far = 200 000 (no real fog on PC), so the Vita distances are our own: `vita_far`.
+struct FogCfg { near: f32, far: f32, color: [f32; 3], big_radius: f32, big_resist: f32, dark_floor: f32, enabled: bool }
+
+fn load_fog(path: &str) -> FogCfg {
+    let mut f = FogCfg { near: 2450.0, far: 7000.0, color: [0.59, 0.66, 0.75], big_radius: 1200.0, big_resist: 0.6, dark_floor: 0.45, enabled: true };
+    let Ok(text) = fs::read_to_string(path) else { log_line(&format!("fog: no {path}, defaults")); return f };
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+        let x: f32 = v.parse().unwrap_or(f32::NAN);
+        if !x.is_finite() { continue; }
+        match k {
+            "vita_far" => { f.far = x.clamp(1500.0, 20000.0); f.near = f.far * 0.35; }
+            "vita_near" => f.near = x.max(0.0),
+            "color" => {
+                let g: Vec<f32> = line.split_whitespace().skip(1).filter_map(|s| s.parse().ok()).collect();
+                if g.len() == 3 { f.color = [g[0], g[1], g[2]]; }
+            }
+            "big_chunk_radius" => f.big_radius = x,
+            "big_chunk_resist" => f.big_resist = x.clamp(0.1, 1.0),
+            "dark_floor" => f.dark_floor = x.clamp(0.0, 1.0),
+            "enabled" => f.enabled = x != 0.0,
+            _ => {}
+        }
+    }
+    f
+}
+
+/// Big chunks (radius ≥ big_radius) fade slower, so building silhouettes stay faintly visible (owner wish (a)).
+fn chunk_resist(ch: &cells::GpuChunk, fog: &FogCfg) -> f32 {
+    let (ex, ey, ez) = (ch.aabb_max[0] - ch.aabb_min[0], ch.aabb_max[1] - ch.aabb_min[1], ch.aabb_max[2] - ch.aabb_min[2]);
+    let r = 0.5 * (ex * ex + ey * ey + ez * ez).sqrt();
+    if r >= fog.big_radius { fog.big_resist } else { 1.0 - (1.0 - fog.big_resist) * (r / fog.big_radius) * (r / fog.big_radius) }
+}
+
+/// A chunk whose nearest point is beyond the distance where the fog is ≥ 98 % opaque for it is not drawn (performance).
+fn fog_hidden(ch: &cells::GpuChunk, cam: [f32; 3], fog: &FogCfg) -> bool {
+    let c = [(ch.aabb_min[0] + ch.aabb_max[0]) * 0.5, (ch.aabb_min[1] + ch.aabb_max[1]) * 0.5, (ch.aabb_min[2] + ch.aabb_max[2]) * 0.5];
+    let (ex, ey, ez) = (ch.aabb_max[0] - ch.aabb_min[0], ch.aabb_max[1] - ch.aabb_min[1], ch.aabb_max[2] - ch.aabb_min[2]);
+    let r = 0.5 * (ex * ex + ey * ey + ez * ez).sqrt();
+    let d = ((c[0] - cam[0]).powi(2) + (c[1] - cam[1]).powi(2) + (c[2] - cam[2]).powi(2)).sqrt() - r;
+    let reach = fog.near + (fog.far - fog.near) / chunk_resist(ch, fog);
+    d > reach * 1.05
+}
+
+/// c-053 (round 18 design): distance thresholds per size class (units): (LOD0 → LOD1, LOD1 → hidden / far tier).
+const LOD_T: [(f32, f32); 4] = [(700.0, 1600.0), (1200.0, 2800.0), (2000.0, 4500.0), (2500.0, 4000.0)];
+
+/// Tier with ±5 % hysteresis: 0 LOD0, 1 LOD1, 2 hidden. Can move several steps in one call (teleports, doors).
+fn lod_tier(state: u8, d: f32, t1: f32, t2: f32) -> u8 {
+    let mut s = state;
+    if s == 0 && d > t1 * 1.05 { s = 1; }
+    if s == 1 && d > t2 * 1.05 { s = 2; }
+    if s == 2 && d < t2 * 0.95 { s = 1; }
+    if s == 1 && d < t1 * 0.95 { s = 0; }
+    s
+}
+
+/// Index range (offset, count) to draw for a chunk this frame, or None when it is hidden. Updates the chunk's state.
+/// Buildings (XL with a far group) decide on the group centre, so all their chunks switch together.
+fn lod_pick(ch: &cells::GpuChunk, cam: [f32; 3]) -> Option<(i32, i32)> {
+    if ch.size_class == vpak::CLASS_NONE { return Some((0, ch.index_count)); }
+    let dist_to = |p: [f32; 3]| ((p[0] - cam[0]).powi(2) + (p[1] - cam[1]).powi(2) + (p[2] - cam[2]).powi(2)).sqrt();
+    let box_dist = {
+        let q = [cam[0].clamp(ch.aabb_min[0], ch.aabb_max[0]), cam[1].clamp(ch.aabb_min[1], ch.aabb_max[1]), cam[2].clamp(ch.aabb_min[2], ch.aabb_max[2])];
+        dist_to(q)
+    };
+    let (t1, t2) = LOD_T[(ch.size_class as usize).min(3)];
+    let lod1 = if ch.lod1_count > 0 { (ch.lod1_offset, ch.lod1_count) } else { (0, ch.index_count) };
+    if ch.flags & vpak::CHUNK_FAR != 0 {
+        // far tier (the game's _lod.nif): visible only where the near building is hidden
+        let s = lod_tier(ch.lod_state.get(), dist_to(ch.group_center), t2, f32::INFINITY);
+        ch.lod_state.set(s);
+        return if s >= 1 { Some((0, ch.index_count)) } else { None };
+    }
+    let (d, t2) = if ch.flags & vpak::CHUNK_XL_NEAR != 0 { (dist_to(ch.group_center), t2) }
+                  else if ch.size_class == 3 { (box_dist, f32::INFINITY) } // XL without far model: never hidden
+                  else { (box_dist, t2) };
+    let s = lod_tier(ch.lod_state.get(), d, t1, t2);
+    ch.lod_state.set(s);
+    match s { 0 => Some((0, ch.index_count)), 1 => Some(lod1), _ => None }
+}
+
+/// Slot in the per-class triangle counters: 0 S, 1 M, 2 L, 3 XL near, 4 far tier, 5 unclassed.
+fn class_slot(ch: &cells::GpuChunk) -> usize {
+    if ch.flags & vpak::CHUNK_FAR != 0 { 4 } else if ch.size_class <= 3 { ch.size_class as usize } else { 5 }
+}
+
+
+/// c-070: triangles per frame before farther chunks drop to LOD1
+const TRI_BUDGET: u32 = 65_000;
+
+/// c-066: read `<cell>.occ` ("OCC1", u32 n, n × 9 f32); missing or bad file → no occluders (never fatal).
+mod lod_tests {
+    #[test]
+    fn hysteresis_stable_back_and_forth() {
+        // walking back and forth ±3 % around a threshold must not flip the tier every step
+        let mut s = 0u8;
+        let mut flips = 0;
+        for i in 0..1000 {
+            let d = 700.0 * (1.0 + 0.03 * if i % 2 == 0 { 1.0 } else { -1.0 });
+            let n = super::lod_tier(s, d, 700.0, 1600.0);
+            if n != s { flips += 1; }
+            s = n;
+        }
+        assert_eq!(flips, 0);
+        assert_eq!(super::lod_tier(0, 5000.0, 700.0, 1600.0), 2); // teleport far: straight to hidden
+        assert_eq!(super::lod_tier(2, 10.0, 700.0, 1600.0), 0); // and straight back
+    }
+}
+
+/// c-063 autopilot line format (seconds from main-loop start):
+///   `<start> goto <CellName>` · `<start> <end> stick <lx> <ly> <rx> <ry>` (0..255, 128 = centre) · `<start> quit`
+enum AutoAct { Goto(String), Stick([u8; 4]), Quit }
+struct AutoStep { start: f32, end: f32, act: AutoAct, done: bool }
+
+fn load_autopilot() -> Vec<AutoStep> {
+    let Ok(t) = fs::read_to_string(format!("{DATA_DIR}/autopilot.txt")) else { return Vec::new() };
+    let mut v = Vec::new();
+    for line in t.lines() {
+        let w: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        let f = |i: usize| w.get(i).and_then(|s| s.parse::<f32>().ok());
+        let step = match (w.get(1).copied(), w.get(2).copied()) {
+            (Some("goto"), _) => w.get(2).map(|c| AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Goto(c.to_string()), done: false }),
+            (Some("quit"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Quit, done: false }),
+            (_, Some("stick")) => {
+                let b = |i: usize| w.get(i).and_then(|s| s.parse::<u8>().ok()).unwrap_or(128);
+                Some(AutoStep { start: f(0).unwrap_or(0.0), end: f(1).unwrap_or(0.0), act: AutoAct::Stick([b(3), b(4), b(5), b(6)]), done: false })
+            }
+            _ => None,
+        };
+        if let Some(s) = step { v.push(s); }
+    }
+    log_line(&format!("autopilot: {} steps", v.len()));
+    v
+}
+
+/// c-164: draw text with the original game font when the baked fonts are on the card, else with the procedural font.
+fn say(ui_batch: &mut ui::UiBatch, hud: &mut Option<hud::Hud>, font: u8, x: f32, y: f32, text: &str, rgba: [u8; 4]) {
+    match hud.as_mut() {
+        Some(h) => h.text(&hud::HudText { font, x, y, text, alpha: rgba[3] as f32, rgb: [rgba[0], rgba[1], rgba[2]], justify: 1 }),
+        None => ui_batch.push_text(x, y + 10.0, 1.0, text, rgba),
+    }
+}
+
+/// c-166: word-wrap `text` into lines no wider than `max_w` (game font metrics, or 8 px per character for the
+/// procedural font), draw them from `y` down, and return the y below the last line.
+fn say_wrapped(ui_batch: &mut ui::UiBatch, hud: &mut Option<hud::Hud>, font: u8, x: f32, y: f32, max_w: f32, text: &str, rgba: [u8; 4]) -> f32 {
+    let mut lines: [(usize, usize); 12] = [(0, 0); 12];
+    let mut n = 0usize;
+    let line_h;
+    {
+    let (lh, width) = match hud.as_ref() {
+        Some(h) if h.line_height(font) > 0.0 => (h.line_height(font), Some(h)),
+        _ => (20.0, None),
+    };
+    line_h = lh;
+    let measure = |s: &str| -> f32 { match width { Some(h) => h.text_width(font, s), None => s.len() as f32 * 8.0 } };
+    let mut start = 0usize;
+    let mut last_fit = 0usize;
+    let mut i = 0usize;
+    let b = text.as_bytes();
+    while i <= b.len() && n < lines.len() {
+        let at_end = i == b.len();
+        if at_end || b[i] == b' ' || b[i] == b'\n' {
+            if measure(&text[start..i]) > max_w && last_fit > start {
+                lines[n] = (start, last_fit); n += 1;
+                start = last_fit + 1; last_fit = start;
+                continue; // re-check the same break point against the new line
+            }
+            last_fit = i;
+            if at_end || b[i] == b'\n' { lines[n] = (start, i); n += 1; start = i + 1; last_fit = start; }
+        }
+        i += 1;
+    }
+    let _ = width;
+    }
+    for (k, &(s, e)) in lines[..n].iter().enumerate() {
+        say(ui_batch, hud, font, x, y + k as f32 * line_h, &text[s..e.min(text.len())], rgba);
+    }
+    y + n as f32 * line_h
+}
