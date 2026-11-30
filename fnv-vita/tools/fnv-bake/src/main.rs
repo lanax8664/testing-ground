@@ -11,10 +11,9 @@ mod opcode_scan;
 mod sound;
 mod fonts;
 mod cmdtable;
-mod menus;
-mod menus_fix;
-mod menu_eval;
-mod hud_driver; // c-176 (50-B): HUDMainMenu::Create + HP/AP meters
+use ui::menus; // c-188: moved to crates/ui
+use ui::menu_eval; // c-188
+use ui::hud_driver; // c-188 (50-B)
 mod gmst;
 mod uibake; // c-152 (47-A)
 mod questrun;

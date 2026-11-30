@@ -1,0 +1,9 @@
+[package]
+name = "ui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# c-188: original-menu runtime shared by the baker (PC) and the Vita app: XML reader, trait evaluator
+# (MenuInstance), HUDMainMenu driver. std only, no other dependencies.
+[dependencies]

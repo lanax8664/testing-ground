@@ -19,7 +19,7 @@
 
 use crate::bake::ArchiveSet;
 use crate::dxt::decode_mip0_rgba;
-use crate::menu_eval::{self, MenuEvaluation, MenuValue};
+use ui::menu_eval::{self, MenuEvaluation, MenuValue};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -170,7 +170,7 @@ fn append_string(pool: &mut Vec<u8>, base: usize, value: &str) -> Result<(u32, u
     Ok((offset, len))
 }
 
-fn attr_ci<'a>(node: &'a crate::menus::XmlNode, name: &str) -> Option<&'a str> {
+fn attr_ci<'a>(node: &'a ui::menus::XmlNode, name: &str) -> Option<&'a str> {
     node.attributes.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
 }
 
@@ -234,7 +234,7 @@ fn load_menu_xml_for_traits<F>(
     stack: &mut Vec<String>,
     warnings: &mut Vec<String>,
     depth: usize,
-) -> Option<crate::menus::XmlNode>
+) -> Option<ui::menus::XmlNode>
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
 {
@@ -252,7 +252,7 @@ where
         Err(error) => { warnings.push(format!("trait scan: {path} is not UTF-8: {error}")); return None; }
     };
     let repaired = repair_unclosed_start_tags(text);
-    let mut root = match crate::menus::parse_document(&repaired) {
+    let mut root = match ui::menus::parse_document(&repaired) {
         Ok(document) => document.root,
         Err(error) => { warnings.push(format!("trait scan: could not parse {path}: {error}")); return None; }
     };
@@ -263,7 +263,7 @@ where
 }
 
 fn expand_menu_includes_for_traits<F>(
-    node: &mut crate::menus::XmlNode,
+    node: &mut ui::menus::XmlNode,
     current_path: &str,
     read_file: &mut F,
     stack: &mut Vec<String>,
@@ -297,7 +297,7 @@ where
     node.children = expanded;
 }
 
-fn literal_number(node: &crate::menus::XmlNode) -> Option<f64> {
+fn literal_number(node: &ui::menus::XmlNode) -> Option<f64> {
     let source = if node.children.is_empty() {
         node.text.trim()
     } else if node.children.len() == 1 {
@@ -317,7 +317,7 @@ fn literal_number(node: &crate::menus::XmlNode) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn integer_font(node: &crate::menus::XmlNode) -> Option<u16> {
+fn integer_font(node: &ui::menus::XmlNode) -> Option<u16> {
     let value = literal_number(node)?;
     if value.fract() == 0.0 && value >= 0.0 && value < u16::MAX as f64 {
         Some(value as u16)
@@ -326,7 +326,7 @@ fn integer_font(node: &crate::menus::XmlNode) -> Option<u16> {
     }
 }
 
-fn color_channel(node: &crate::menus::XmlNode) -> Option<u8> {
+fn color_channel(node: &ui::menus::XmlNode) -> Option<u8> {
     let value = literal_number(node)?;
     if value.fract() == 0.0 && (0.0..=255.0).contains(&value) {
         Some(value as u8)
@@ -336,7 +336,7 @@ fn color_channel(node: &crate::menus::XmlNode) -> Option<u8> {
 }
 
 fn collect_extra_tiles(
-    node: &crate::menus::XmlNode,
+    node: &ui::menus::XmlNode,
     parent_path: Option<&str>,
     index: &mut usize,
     output: &mut BTreeMap<String, ExtraTileTraits>,

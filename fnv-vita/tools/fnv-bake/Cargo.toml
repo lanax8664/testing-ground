@@ -6,6 +6,7 @@ publish.workspace = true
 
 # esm/bsa = nv-rs (GPL-3.0-or-later), PC-only; never linked into the Vita binary (docu §13).
 [dependencies]
+ui = { path = "../../crates/ui" } # c-188
 esm = { path = "../../../ref/nv-rs/crates/esm" }
 bsa = { path = "../../../ref/nv-rs/crates/bsa" }
 nif = { path = "../../crates/nif" }

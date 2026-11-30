@@ -41,7 +41,7 @@
 //! <https://tes5edit.github.io/fopdoc/FalloutNV/Records/GMST.html>
 //! `esm` API used here: nv-rs `crates/esm/src/{types,record,plugin}.rs`.
 
-use crate::menu_eval::MenuEnvironment;
+use ui::menu_eval::MenuEnvironment;
 use std::cmp::Ordering;
 
 const GMS1_MAGIC: &[u8; 4] = b"GMS1";
