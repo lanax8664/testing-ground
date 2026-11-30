@@ -43,6 +43,7 @@ pub struct PackageRef {
 }
 
 /// Validated, borrowed PKG1 view. No table or per-frame heap allocation.
+#[allow(dead_code)] // c-184: fields used by the runtime selection follow-up (52-A2)
 pub struct PackageTable<'a> {
     bytes: &'a [u8],
     package_count: usize,
