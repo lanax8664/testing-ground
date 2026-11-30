@@ -41,7 +41,9 @@ cd "$M"
 if [ "${1:-}" = push ]; then
   git add -A
   git commit -qm "${2:-sync}" || echo "nothing to commit"
-  git push -u origin main
+  # c-185: GitHub is the main remote (helpers reach raw.githubusercontent.com; many cannot resolve gitlab.com)
+  git push -u github main
+  git push origin main 2>/dev/null || echo "note: GitLab push failed (optional mirror)"
 else
   git add -A -n | sed "s/^add '//; s/'\$//" | sort
 fi
