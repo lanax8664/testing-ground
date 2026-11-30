@@ -996,7 +996,17 @@ pub fn bind_pose_mesh(
         Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
         _ => return Err(skin_error("shape index is not skinned")),
     };
-    let mesh = parse_mesh(nif, bytes, shape.data as usize)?;
+    let mut mesh = parse_mesh(nif, bytes, shape.data as usize)?;
+    // Morph target 0 is the base vertex stream. Apply it before the
+    // NiSkinInstance matrices below, which transform the source vertices from
+    // skin space through each bone and back into the skinned object's space.
+    if let Some(morph_data) = geom_morph_data_for_shape(nif, bytes, shape_index) {
+        if let Ok(positions) = parse_morph_base_positions(
+            nif, bytes, morph_data, mesh.positions.len(),
+        ) {
+            mesh.positions = positions;
+        }
+    }
     let instance = parse_skin_instance(nif, bytes, shape.skin as usize)?;
     if instance.data_ref < 0 {
         return Err(skin_error("NiSkinInstance has no NiSkinData"));
@@ -1186,7 +1196,85 @@ fn parse_morph_base_positions(
     }
     Ok(base)
 }
+fn morph_bounds_text(positions: &[[f32; 3]]) -> String {
+    if positions.is_empty() {
+        return "empty".to_owned();
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for position in positions {
+        for axis in 0..3 {
+            if position[axis].is_finite() {
+                lo[axis] = lo[axis].min(position[axis]);
+                hi[axis] = hi[axis].max(position[axis]);
+            }
+        }
+    }
+    if (0..3).any(|axis| !lo[axis].is_finite() || !hi[axis].is_finite()) {
+        return "non-finite".to_owned();
+    }
+    format!(
+        "[{:.3},{:.3},{:.3}]-[{:.3},{:.3},{:.3}]",
+        lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+    )
+}
 
+/// Generic FNV_MORPH_DEBUG detail for any shape targeted by a
+/// NiGeomMorpherController. Bounds are measured in the shape's source space,
+/// immediately before and after replacing its vertices with Morph[0].
+pub fn geom_morph_debug_info(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+) -> Option<String> {
+    let shape = match scene.nodes.get(shape_index)? {
+        SceneNode::Shape(shape) => shape,
+        _ => return None,
+    };
+    let morph_data = geom_morph_data_for_shape(nif, bytes, shape_index)?;
+
+    // Include inherited node properties so the diagnostic reports the same
+    // effective texture/alpha state used by world_meshes and the baker.
+    let properties = world_shapes_inner(nif, bytes, scene, true)
+        .into_iter()
+        .find(|(index, _, _)| *index == shape_index)
+        .map(|(_, _, properties)| properties)
+        .unwrap_or_else(|| shape.properties.clone());
+    let mat = material(nif, bytes, &properties);
+    let (vertices, color_count, black_rgb, zero_alpha, before, after) =
+        match parse_mesh(nif, bytes, shape.data as usize) {
+            Ok(mesh) => {
+                let before = morph_bounds_text(&mesh.positions);
+                let color_count = mesh.colors.len();
+                let black_rgb = mesh.colors.iter().filter(|color| {
+                    color[0].abs() <= 1.0e-6
+                        && color[1].abs() <= 1.0e-6
+                        && color[2].abs() <= 1.0e-6
+                }).count();
+                let zero_alpha = mesh.colors.iter().filter(|color| color[3] <= 1.0e-6).count();
+                let after = match parse_morph_base_positions(
+                    nif, bytes, morph_data, mesh.positions.len(),
+                ) {
+                    Ok(positions) => morph_bounds_text(&positions),
+                    Err(error) => format!("ERROR({error})"),
+                };
+                (mesh.positions.len(), color_count, black_rgb, zero_alpha, before, after)
+            }
+            Err(error) => (
+                0,
+                0,
+                0,
+                0,
+                format!("ERROR({error})"),
+                "unavailable".to_owned(),
+            ),
+        };
+    let texture = mat.textures.first().map(String::as_str).unwrap_or("<none>");
+    Some(format!(
+        "data={morph_data} vertices={vertices} before={before} after={after} colors={color_count} black_rgb={black_rgb} zero_alpha={zero_alpha} shader_vertex_colors={} texture={:?} alpha={:?}",
+        mat.vertex_colors, texture, mat.alpha
+    ))
+}
 /// Geometry-facing walk: emit all visible shapes with accumulated transforms,
 /// and skin the skinned ones using their own NIF skeleton by default.
 /// Use this instead of pairing world_shapes() with raw parse_mesh() when

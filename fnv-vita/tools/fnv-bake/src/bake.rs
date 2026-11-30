@@ -428,6 +428,17 @@ pub fn run_bake(
 
         let scene = parse_scene(&nif, &nbytes);
         nif_errors += scene.errors.len() as u32;
+        if std::env::var("FNV_MORPH_DEBUG").as_deref() == Ok("1") {
+            for (shape_index, node) in scene.nodes.iter().enumerate() {
+                if matches!(node, nif::scene::SceneNode::Shape(_)) {
+                    if let Some(details) = nif::scene::geom_morph_debug_info(
+                        &nif, &nbytes, &scene, shape_index,
+                    ) {
+                        eprintln!("MORPH {mpath} shape {shape_index} {details}");
+                    }
+                }
+            }
+        }
         if std::env::var("FNV_NODES").is_ok() { eprintln!("MESH {mpath}"); }
         // Bake NIF node/shape transforms and skin deformation into model-space geometry.
         // FNV_SKIP_SKINNED=1 makes world_meshes omit skinned shapes like the legacy walker.
