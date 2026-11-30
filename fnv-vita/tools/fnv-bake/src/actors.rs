@@ -163,6 +163,18 @@ pub fn bake_actors_where(
         let skel_scene = nif::scene::parse_scene(&skel_nif, &skel_bytes);
         let bone_transforms = build_bone_map(&skel_scene);
         let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
+        // c-183: FNV_POSE_DEBUG=1 prints key bones: bind world vs posed world (translation, scale, rotation rows) + raw KF sample
+        if std::env::var_os("FNV_POSE_DEBUG").is_some() {
+            if let (Some(posed), Some(anim)) = (posed_bone_transforms.as_ref(), idle_animation.as_ref()) {
+                let f = |t: &nif::scene::Transform| format!("t=[{:.1},{:.1},{:.1}] s={:.3} r=[{:.2},{:.2},{:.2}|{:.2},{:.2},{:.2}|{:.2},{:.2},{:.2}]",
+                    t.translation[0], t.translation[1], t.translation[2], t.scale,
+                    t.rotation[0][0], t.rotation[0][1], t.rotation[0][2], t.rotation[1][0], t.rotation[1][1], t.rotation[1][2], t.rotation[2][0], t.rotation[2][1], t.rotation[2][2]);
+                for bone in ["Bip01", "Bip01 NonAccum", "Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine2", "Bip01 Neck1", "Bip01 Head", "Bip01 L UpperArm", "Bip01 L Hand", "Bip01 L Foot"] {
+                    let kf = anim.tracks.iter().position(|t| t.bone_name == bone).map(|i| { let (t, q, s) = anim.sample(i, 0.0); format!("kf t=[{:.1},{:.1},{:.1}] q(wxyz)=[{:.3},{:.3},{:.3},{:.3}] s={:.3}", t[0], t[1], t[2], q[0], q[1], q[2], q[3], s) }).unwrap_or_else(|| "kf -".into());
+                    eprintln!("POSE {bone}\n  bind  {}\n  posed {}\n  {kf}", bone_transforms.get(bone).map(f).unwrap_or_default(), posed.get(bone).map(f).unwrap_or_default());
+                }
+            }
+        }
 
         let (race_heads, race_body) = match get_race_parts(plugin, &npc) {
             Ok(v) => v,
@@ -503,16 +515,39 @@ fn build_posed_bone_map(
     animation: &nif::kf::KfAnimation,
 ) -> HashMap<String, nif::scene::Transform> {
     let mut sampled_tracks = HashMap::<String, nif::scene::Transform>::with_capacity(animation.tracks.len());
+    let bad = |v: f32| !v.is_finite() || v.abs() > 1.0e30;
     for (track_index, track) in animation.tracks.iter().enumerate() {
         let (translation, rotation, scale) = animation.sample(track_index, 0.0);
+        // KfAnimation::sample normalizes an unset FLT_MAX default quaternion
+        // to identity before returning it. Detect that missing channel from
+        // the raw track metadata, before the marker is lost.
+        let has_xyz_rotation_keys = track.xyz_rotation.as_ref()
+            .is_some_and(|axes| axes.iter().any(|axis| !axis.is_empty()));
+        let rotation_is_unset = track.rotation.is_empty()
+            && !has_xyz_rotation_keys
+            && track.default_rotation.iter().any(|v| bad(*v));
         sampled_tracks.insert(track.bone_name.clone(), nif::scene::Transform {
             translation,
-            // keep the FLT_MAX marker visible to visit() (quat_to_rotation would normalise it away)
-            rotation: if rotation.iter().any(|v| !v.is_finite() || v.abs() > 1.0e30) { [[f32::MAX; 3]; 3] } else { quat_to_rotation(rotation) },
+            // Preserve a marker for visit(): an absent rotation channel must
+            // keep this bone's NIF bind-local rotation, not become identity.
+            rotation: if rotation_is_unset || rotation.iter().any(|v| bad(*v)) {
+                [[f32::MAX; 3]; 3]
+            } else {
+                quat_to_rotation(rotation)
+            },
             scale,
         });
     }
+    build_bone_world_map_from_local_tracks(scene, &sampled_tracks)
+}
 
+/// Compose the hierarchy after replacing each animated node's local
+/// transform. KF transform channels are local-to-parent values; they are not
+/// world transforms and must not be composed with the node's bind transform.
+fn build_bone_world_map_from_local_tracks(
+    scene: &nif::scene::Scene,
+    sampled_tracks: &HashMap<String, nif::scene::Transform>,
+) -> HashMap<String, nif::scene::Transform> {
     fn visit(
         scene: &nif::scene::Scene,
         index: usize,
@@ -534,6 +569,13 @@ fn build_posed_bone_map(
             },
             None => node.transform,
         };
+        // c-183: Gamebryo accumulation root: when the clip drives "<X> NonAccum", X itself (the accum root, e.g. Bip01)
+        // contributes no transform to the pose; its height/turn belong to the clip (else height 67.8 + 66.3 = 134 and a
+        // double 90° turn, measured with FNV_POSE_DEBUG).
+        let local = match node.name.as_ref() {
+            Some(name) if sampled_tracks.contains_key(&format!("{name} NonAccum")) => nif::scene::Transform::default(),
+            _ => local,
+        };
         let world = parent.mul(&local);
         if let Some(name) = node.name.as_ref() {
             output.insert(name.clone(), world);
@@ -551,7 +593,7 @@ fn build_posed_bone_map(
     let mut path = Vec::new();
     let identity = nif::scene::Transform::default();
     for &root in &scene.roots {
-        visit(scene, root, &identity, &sampled_tracks, &mut path, &mut output);
+        visit(scene, root, &identity, sampled_tracks, &mut path, &mut output);
     }
     output
 }
@@ -776,5 +818,71 @@ mod tests {
 
         assert_eq!(blend_skin_position(vertex, &bones, &[(1, 1.0)]), Some([0.0, 1.0, 0.0]));
         assert_eq!(blend_skin_position(vertex, &bones, &[(0, 0.5), (1, 0.5)]), Some([0.5, 0.5, 0.0]));
+    }
+
+    #[test]
+    fn posed_child_local_rotation_replaces_bind_rotation_before_skinning() {
+        use nif::scene::{NodeData, Scene, SceneNode, Transform};
+
+        let bind_child = Transform {
+            translation: [0.0, 0.0, 2.0],
+            // Non-identity bind-local rotation: +90 degrees about X.
+            rotation: [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0],
+            ],
+            scale: 1.0,
+        };
+        let posed_child = Transform {
+            translation: [0.0, 0.0, 2.0],
+            // KF local rotation: +90 degrees about Y. It replaces bind_child.rotation.
+            rotation: [
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+            ],
+            scale: 1.0,
+        };
+        let scene = Scene {
+            roots: vec![0],
+            nodes: vec![
+                SceneNode::Node(NodeData {
+                    name: Some("Root".to_owned()),
+                    flags: 0,
+                    transform: Transform::default(),
+                    children: vec![1],
+                    properties: Vec::new(),
+                    extra_data: Vec::new(),
+                }),
+                SceneNode::Node(NodeData {
+                    name: Some("Child".to_owned()),
+                    flags: 0,
+                    transform: bind_child,
+                    children: Vec::new(),
+                    properties: Vec::new(),
+                    extra_data: Vec::new(),
+                }),
+            ],
+            errors: Vec::new(),
+        };
+        let local_tracks = HashMap::from([("Child".to_owned(), posed_child)]);
+        let posed_world = build_bone_world_map_from_local_tracks(&scene, &local_tracks);
+
+        // SkinToBone = inverse(bind_child); root-parent and skin transforms are identity.
+        let skin_to_bone = Transform {
+            translation: [0.0, -2.0, 0.0],
+            rotation: [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, -1.0, 0.0],
+            ],
+            scale: 1.0,
+        };
+        let child_skin_matrix = posed_world["Child"].mul(&skin_to_bone);
+        let result = child_skin_matrix.transform_point([0.0, 1.0, 0.0]);
+        assert!((result[0] - -1.0).abs() < 1.0e-5, "x = {:?}", result);
+        assert!((result[1] - -2.0).abs() < 1.0e-5, "y = {:?}", result);
+        assert!((result[2] - 2.0).abs() < 1.0e-5, "z = {:?}", result);
     }
 }

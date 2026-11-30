@@ -1064,6 +1064,128 @@ pub fn bind_pose_mesh(
     for normal in &mut posed.normals { *normal = shape_world.transform_normal(*normal); }
     Ok(posed)
 }
+/// Return the NiMorphData block attached to a shape by a NiGeomMorpherController.
+///
+/// FNV's 20.2.0.7 NiGeomMorpherController extends NiMorpherController, which extends NiTimeController:
+/// Next Controller, Flags, Frequency, Phase, Start Time, Stop Time, Target,
+/// NiMorpherController::Data, Always Update. The Target pointer is a block index.
+/// We scan the controller blocks rather than relying on the ObjectNET controller
+/// link, which parse_av_object intentionally does not currently retain.
+fn geom_morph_data_for_shape(nif: &Nif, bytes: &[u8], shape_index: usize) -> Option<usize> {
+    let target_shape = i32::try_from(shape_index).ok()?;
+    for (bi, info) in nif.blocks.iter().enumerate() {
+        if info.type_name != "NiGeomMorpherController" {
+            continue;
+        }
+        let mut c = Cur::new(block_bytes(nif, bytes, bi));
+        let parsed = (|| -> Result<(i32, i32), NifError> {
+            let _next_controller = c.i32()?;
+            let _flags = c.u16()?;
+            for _ in 0..4 {
+                let _ = c.f32()?;
+            }
+            let target = c.i32()?;
+            let data = c.i32()?;
+            let _always_update = c.u8()?;
+            Ok((target, data))
+        })();
+        if let Ok((target, data)) = parsed {
+            if target == target_shape && data >= 0 {
+                let data_index = data as usize;
+                if nif.blocks.get(data_index).map(|b| b.type_name.as_str()) == Some("NiMorphData") {
+                    return Some(data_index);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Read the first Morph target from NiMorphData. NifXML defines each Morph as
+/// Num Keys, Interpolation, scalar keys, then Num Vertices Vector3 values.
+/// Morph[0] is the original/base shape; later targets are the animated morphs.
+/// The returned positions are deliberately applied before the shape transform.
+fn parse_morph_base_positions(
+    nif: &Nif,
+    bytes: &[u8],
+    data_block: usize,
+    expected_vertices: usize,
+) -> Result<Vec<[f32; 3]>, NifError> {
+    let info = nif
+        .blocks
+        .get(data_block)
+        .ok_or_else(|| NifError::Other("NiMorphData block OOB".into()))?;
+    if info.type_name != "NiMorphData" {
+        return Err(NifError::Other("morph reference is not NiMorphData".into()));
+    }
+    let blk = block_bytes(nif, bytes, data_block);
+    let mut c = Cur::new(blk);
+    let num_morphs = c.u32()? as usize;
+    let num_vertices = c.u32()? as usize;
+    let relative_targets = c.u8()?;
+    if relative_targets > 1 {
+        return Err(NifError::Other(format!("invalid NiMorphData Relative Targets {relative_targets}")));
+    }
+    if num_morphs == 0 {
+        return Err(NifError::Other("NiMorphData has no morph targets".into()));
+    }
+    if num_vertices != expected_vertices {
+        return Err(NifError::Other(format!(
+            "NiMorphData has {num_vertices} vertices, geometry has {expected_vertices}"
+        )));
+    }
+    let vector_bytes = num_vertices
+        .checked_mul(12)
+        .ok_or_else(|| NifError::Other("NiMorphData vector byte count overflow".into()))?;
+    // Every Morph has an 8-byte key header (even when Num Keys is zero) and
+    // exactly Num Vertices vectors. Reject impossible counts before looping.
+    let min_morph_bytes = 8usize
+        .checked_add(vector_bytes)
+        .ok_or_else(|| NifError::Other("NiMorphData morph size overflow".into()))?;
+    let min_total = num_morphs
+        .checked_mul(min_morph_bytes)
+        .ok_or_else(|| NifError::Other("NiMorphData total size overflow".into()))?;
+    if min_total > c.d.len().saturating_sub(c.p) {
+        return Err(NifError::Other("NiMorphData counts exceed block length".into()));
+    }
+
+    let mut base = Vec::with_capacity(num_vertices);
+    for morph_index in 0..num_morphs {
+        let num_keys = c.u32()? as usize;
+        // Unlike KeyGroup, Morph serializes Interpolation unconditionally.
+        let interpolation = c.u32()?;
+        let key_stride = match interpolation {
+            0 | 1 | 4 => 8, // no-interp/linear/euler: time + value
+            2 => 16,        // time + value + forward + backward
+            3 => 20,        // time + value + TBC
+            other => {
+                return Err(NifError::Other(format!(
+                    "unsupported NiMorphData interpolation {other}"
+                )))
+            }
+        };
+        let key_bytes = num_keys
+            .checked_mul(key_stride)
+            .ok_or_else(|| NifError::Other("NiMorphData key byte count overflow".into()))?;
+        c.skip(key_bytes)?;
+        if morph_index == 0 {
+            base.reserve(num_vertices);
+            for _ in 0..num_vertices {
+                base.push(c.vec3()?);
+            }
+        } else {
+            c.skip(vector_bytes)?;
+        }
+    }
+    if c.p != blk.len() {
+        return Err(NifError::Size {
+            block: data_block,
+            expected: blk.len() as u32,
+            consumed: c.p,
+        });
+    }
+    Ok(base)
+}
 
 /// Geometry-facing walk: emit all visible shapes with accumulated transforms,
 /// and skin the skinned ones using their own NIF skeleton by default.
@@ -1082,6 +1204,24 @@ pub fn world_meshes(
             bind_pose_mesh(nif, bytes, scene, shape_index, None)
         } else {
             parse_mesh(nif, bytes, shape.data as usize).map(|mut mesh| {
+                if let Some(morph_data) = geom_morph_data_for_shape(nif, bytes, shape_index) {
+                    match parse_morph_base_positions(nif, bytes, morph_data, mesh.positions.len()) {
+                        Ok(positions) => {
+                            if std::env::var_os("FNV_MORPH_DEBUG").is_some() {
+                                eprintln!(
+                                    "MORPH-BASE shape={shape_index} data={morph_data} vertices={}",
+                                    positions.len()
+                                );
+                            }
+                            mesh.positions = positions;
+                        }
+                        Err(e) => {
+                            if std::env::var_os("FNV_MORPH_DEBUG").is_some() {
+                                eprintln!("MORPH-BASE-ERROR shape={shape_index} data={morph_data}: {e}");
+                            }
+                        }
+                    }
+                }
                 for position in &mut mesh.positions { *position = world.transform_point(*position); }
                 for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }
                 mesh
@@ -1092,6 +1232,37 @@ pub fn world_meshes(
         }
     }
     output
+}
+
+/// Resolve the base map of an older NiTexturingProperty. FNV's Bethesda shader
+/// path remains preferred; this is only used when no BSShaderTextureSet supplied
+/// a texture. NiTexturingProperty::Base Texture is a TexDesc whose first field is
+/// a NiSourceTexture reference.
+fn texturing_property_base_path(nif: &Nif, bytes: &[u8], property_block: usize) -> Option<String> {
+    let mut c = Cur::new(block_bytes(nif, bytes, property_block));
+    let _ = parse_object_net(&mut c, nif).ok()?;
+    let _flags = c.u16().ok()?;
+    let _apply_mode = c.u32().ok()?;
+    let texture_count = c.u32().ok()?;
+    if texture_count == 0 || c.u8().ok()? == 0 {
+        return None;
+    }
+    let source_ref = c.i32().ok()?;
+    if source_ref < 0 {
+        return None;
+    }
+    let source_index = source_ref as usize;
+    let source_info = nif.blocks.get(source_index)?;
+    if source_info.type_name != "NiSourceTexture" {
+        return None;
+    }
+    let mut source = Cur::new(block_bytes(nif, bytes, source_index));
+    let _ = parse_object_net(&mut source, nif).ok()?;
+    if source.u8().ok()? == 0 {
+        return None;
+    }
+    let path = source.sized_string().ok()?;
+    if path.is_empty() { None } else { Some(path) }
 }
 
 pub fn material(nif: &Nif, bytes: &[u8], properties: &[i32]) -> Material {
@@ -1147,6 +1318,10 @@ pub fn material(nif: &Nif, bytes: &[u8], properties: &[i32]) -> Material {
             let _ = c.u32();
             if let Ok(fname) = c.sized_string() {
                 mat.textures = vec![fname];
+            }
+        } else if tn == "NiTexturingProperty" && mat.textures.is_empty() {
+            if let Some(path) = texturing_property_base_path(nif, bytes, pi) {
+                mat.textures.push(path);
             }
         } else if tn == "NiAlphaProperty" {
             let _ = parse_object_net(&mut c, nif);
@@ -1355,5 +1530,81 @@ mod skin_bind_tests {
     fn singular_transform_has_no_inverse() {
         let value = Transform { scale: 0.0, ..Transform::default() };
         assert!(inverse_transform(&value).is_none());
+    }
+
+    #[test]
+    fn geom_morpher_uses_morph_zero_as_frame_zero_base() {
+        fn put_u32(out: &mut Vec<u8>, value: u32) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        fn put_f32(out: &mut Vec<u8>, value: f32) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        fn put_vec3(out: &mut Vec<u8>, value: [f32; 3]) {
+            for component in value {
+                put_f32(out, component);
+            }
+        }
+
+        // NiGeomMorpherController: Next, Flags, four time floats, Target, Data, Always Update.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        put_f32(&mut bytes, 1.0); // Frequency
+        put_f32(&mut bytes, 0.0); // Phase
+        put_f32(&mut bytes, 0.0); // Start Time
+        put_f32(&mut bytes, 1.0); // Stop Time
+        bytes.extend_from_slice(&2i32.to_le_bytes()); // Target shape block
+        bytes.extend_from_slice(&1i32.to_le_bytes()); // NiMorphData block
+        bytes.push(1); // Always Update
+        let controller_len = bytes.len();
+
+        // NiMorphData with an animated base target and a second target with no keys.
+        put_u32(&mut bytes, 2); // Num Morphs
+        put_u32(&mut bytes, 2); // Num Vertices
+        bytes.push(1); // Relative Targets
+        put_u32(&mut bytes, 1); // Morph 0 Num Keys
+        put_u32(&mut bytes, 1); // Morph 0 Interpolation: linear
+        put_f32(&mut bytes, 0.0); // Morph 0 key time
+        put_f32(&mut bytes, 1.0); // Morph 0 key value
+        let base_positions = [[1.0, 2.0, 3.0], [-4.0, 5.0, 6.0]];
+        for position in base_positions {
+            put_vec3(&mut bytes, position);
+        }
+        put_u32(&mut bytes, 0); // Morph 1 Num Keys
+        put_u32(&mut bytes, 4); // Morph 1 Interpolation is still serialized (Euler: time + value)
+        put_vec3(&mut bytes, [0.0, 0.0, 1.0]); // Morph 1 relative target vertex 0
+        put_vec3(&mut bytes, [0.0, 0.0, 2.0]); // Morph 1 relative target vertex 1
+        let morph_len = bytes.len() - controller_len;
+
+        let nif = Nif {
+            version: 0x1402_0007,
+            user_version: 11,
+            bs_version: 34,
+            block_types: vec!["NiGeomMorpherController".to_owned(), "NiMorphData".to_owned(), "NiTriShape".to_owned()],
+            blocks: vec![
+                crate::BlockInfo {
+                    type_name: "NiGeomMorpherController".to_owned(),
+                    offset: 0,
+                    size: controller_len as u32,
+                },
+                crate::BlockInfo {
+                    type_name: "NiMorphData".to_owned(),
+                    offset: controller_len,
+                    size: morph_len as u32,
+                },
+                crate::BlockInfo {
+                    type_name: "NiTriShape".to_owned(),
+                    offset: bytes.len(),
+                    size: 0,
+                },
+            ],
+            strings: Vec::new(),
+            roots: vec![2],
+            file_len: bytes.len(),
+        };
+        assert_eq!(geom_morph_data_for_shape(&nif, &bytes, 2), Some(1));
+        let actual = parse_morph_base_positions(&nif, &bytes, 1, 2).unwrap();
+        assert_eq!(actual, base_positions);
     }
 }
