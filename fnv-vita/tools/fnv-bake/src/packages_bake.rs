@@ -131,22 +131,40 @@ fn parse_pack_record(form_id: u32, subs: &[Subrecord]) -> Result<Package, String
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("PACK {form_id:08X} has no EDID"))?;
     let pkdt = find(subs, *b"PKDT").ok_or_else(|| format!("PACK {editor_id} has no PKDT"))?;
-    if pkdt.data.len() < 12 { return Err(format!("PACK {editor_id} PKDT is shorter than 12 bytes")); }
+    let (general_flags, package_type, fallout_flags, type_flags) = match pkdt.data.len() {
+        // Legacy PKDT: general flags, package type, then three unused bytes.
+        8 => (
+            u32_at(&pkdt.data, 0).ok_or_else(|| format!("PACK {editor_id} truncated PKDT flags"))?,
+            pkdt.data[4],
+            0,
+            0,
+        ),
+        // Current FalloutNV PKDT additionally carries Fallout behaviour and
+        // type-specific flags; keep accepting longer records as before.
+        12.. => (
+            u32_at(&pkdt.data, 0).ok_or_else(|| format!("PACK {editor_id} truncated PKDT flags"))?,
+            pkdt.data[4],
+            u16_at(&pkdt.data, 6).ok_or_else(|| format!("PACK {editor_id} truncated PKDT behavior flags"))?,
+            u16_at(&pkdt.data, 8).ok_or_else(|| format!("PACK {editor_id} truncated PKDT type flags"))?,
+        ),
+        size => return Err(format!("PACK {editor_id} PKDT has {size} bytes, expected 8 or at least 12")),
+    };
     let psdt = find(subs, *b"PSDT").ok_or_else(|| format!("PACK {editor_id} has no PSDT"))?;
     if psdt.data.len() < 8 { return Err(format!("PACK {editor_id} PSDT is shorter than 8 bytes")); }
-
     let mut conditions = Vec::new();
     let mut extra_subrecords = Vec::new();
     for sub in subs {
         if has_kind(sub, *b"CTDA") {
-            if sub.data.len() != CTDA_SIZE {
-                return Err(format!("PACK {editor_id} CTDA has {} bytes, expected {CTDA_SIZE}", sub.data.len()));
+            if !matches!(sub.data.len(), 20 | 24 | CTDA_SIZE) {
+                return Err(format!("PACK {editor_id} CTDA has {} bytes, expected 20, 24 or {CTDA_SIZE}", sub.data.len()));
             }
             if conditions.len() >= MAX_PACKAGE_CONDITIONS {
                 return Err(format!("PACK {editor_id} exceeds the runtime limit of {MAX_PACKAGE_CONDITIONS} CTDA rows"));
             }
             let mut row = [0u8; CTDA_SIZE];
-            row.copy_from_slice(&sub.data);
+            // PKG1 and the runtime use the full CTDA shape. Older rows end
+            // before Run On (20 bytes) or before Reference (24 bytes).
+            row[..sub.data.len()].copy_from_slice(&sub.data);
             conditions.push(row);
         } else if ![
             *b"EDID", *b"PKDT", *b"PSDT", *b"PLDT", *b"PLD2", *b"PTDT", *b"PTD2",
@@ -160,10 +178,10 @@ fn parse_pack_record(form_id: u32, subs: &[Subrecord]) -> Result<Package, String
     Ok(Package {
         form_id,
         editor_id,
-        general_flags: u32_at(&pkdt.data, 0).ok_or_else(|| format!("PACK {form_id:08X} truncated PKDT flags"))?,
-        package_type: pkdt.data[4],
-        fallout_flags: u16_at(&pkdt.data, 6).ok_or_else(|| format!("PACK {form_id:08X} truncated PKDT behavior flags"))?,
-        type_flags: u16_at(&pkdt.data, 8).ok_or_else(|| format!("PACK {form_id:08X} truncated PKDT type flags"))?,
+        general_flags,
+        package_type,
+        fallout_flags,
+        type_flags,
         schedule: Schedule {
             month: psdt.data[0] as i8,
             day_of_week: psdt.data[1] as i8,
@@ -227,7 +245,18 @@ fn resolve_npc_packages(npc_id: u32, npcs: &[Npc], visiting: &mut Vec<u32>) -> R
     }
     Ok(npc.package_ids.clone())
 }
-
+fn keep_available_package_ids(npc: &Npc, package_ids: Vec<u32>, packages: &[Package]) -> Vec<u32> {
+    let mut available = Vec::with_capacity(package_ids.len());
+    for package_id in package_ids {
+        if packages.binary_search_by_key(&package_id, |package| package.form_id).is_ok() {
+            available.push(package_id);
+        } else {
+            // The engine ignores unresolved package FormIDs in an NPC list.
+            eprintln!("warning: NPC_ {} references missing PACK {package_id:08X}; ignoring reference", npc.editor_id);
+        }
+    }
+    available
+}
 fn type_name(package_type: u8) -> &'static str {
     match package_type {
         0 => "Find", 1 => "Follow", 2 => "Escort", 3 => "Eat", 4 => "Sleep",
@@ -355,7 +384,8 @@ pub fn run(plugin: &Plugin, out_dir: &Path, npc_selector: &str) -> Result<(), St
     for (index, entry) in plugin.records_of_type(tag(*b"PACK")).enumerate() {
         let record = plugin.record(&entry).map_err(|error| format!("reading PACK record #{index}: {error}"))?;
         if record.header.flags & 0x20 != 0 { continue; }
-        // c-184: older/short PACK variants exist in the real ESM: skip with a warning instead of aborting the game
+        // c-184: malformed PACK records are still skipped with a warning;
+        // recognized legacy PKDT and CTDA sizes are normalized by the parser.
         let package = match parse_pack_record(record.header.form_id.0, &record.subrecords) {
             Ok(p) => p,
             Err(error) => { skipped_packs += 1; if skipped_packs <= 10 { eprintln!("warning: PACK record #{index} skipped: {error}"); } continue; }
@@ -379,18 +409,12 @@ pub fn run(plugin: &Plugin, out_dir: &Path, npc_selector: &str) -> Result<(), St
     if npcs.windows(2).any(|pair| pair[0].form_id == pair[1].form_id) {
         return Err("duplicate NPC_ FormID".to_owned());
     }
-
     let mut resolved_npcs = Vec::<ResolvedNpc>::with_capacity(npcs.len());
     for npc in &npcs {
         let package_ids = resolve_npc_packages(npc.form_id, &npcs, &mut Vec::new())?;
-        for package_id in &package_ids {
-            if packages.binary_search_by_key(package_id, |package| package.form_id).is_err() {
-                return Err(format!("NPC_ {} references missing PACK {package_id:08X}", npc.editor_id));
-            }
-        }
+        let package_ids = keep_available_package_ids(npc, package_ids, &packages);
         resolved_npcs.push(ResolvedNpc { npc: npc.clone(), package_ids });
     }
-
     let bytes = encode_pkg1(&packages, &resolved_npcs)?;
     fs::create_dir_all(out_dir).map_err(|error| format!("creating {}: {error}", out_dir.display()))?;
     let path = out_dir.join("packages.pk1");
@@ -398,7 +422,7 @@ pub fn run(plugin: &Plugin, out_dir: &Path, npc_selector: &str) -> Result<(), St
 
     let mut type_counts = BTreeMap::<u8, usize>::new();
     for package in &packages { *type_counts.entry(package.package_type).or_insert(0) += 1; }
-    println!("PACK: {} records; NPC_: {}; PKG1: {} bytes", packages.len(), npcs.len(), bytes.len());
+    println!("PACK: {} records; skipped PACK records: {}; NPC_: {}; PKG1: {} bytes", packages.len(), skipped_packs, npcs.len(), bytes.len());
     for package_type in 0..=16 {
         println!("  {:>2} {:<15} {}", package_type, type_name(package_type), type_counts.get(&package_type).copied().unwrap_or(0));
     }

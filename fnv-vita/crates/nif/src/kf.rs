@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::{block_bytes, parse_header, Nif, NifError};
+use crate::{block_bytes, parse_header, BlockInfo, Nif, NifError};
 
 const NO_REF: i32 = -1;
 const NO_HANDLE: u32 = 0x0000_FFFF;
@@ -339,6 +339,10 @@ impl<'a> Cur<'a> {
     fn left(&self) -> usize {
         self.b.len().saturating_sub(self.p)
     }
+    fn sized_string(&mut self) -> Result<String, String> {
+        let n = self.u32()? as usize;
+        Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
+    }
     fn finish(&self, block: &str) -> Result<(), String> {
         if self.p == self.b.len() {
             Ok(())
@@ -346,6 +350,148 @@ impl<'a> Cur<'a> {
             Err(format!("{} has {} trailing bytes", block, self.b.len() - self.p))
         }
     }
+}
+
+fn consume_legacy_transform_data(c: &mut Cur<'_>) -> Result<(), String> {
+    let rotation_count = c.count(20)?;
+    if rotation_count != 0 {
+        let interpolation = KeyInterpolation::from_raw(c.u32()?);
+        if interpolation == KeyInterpolation::XyzRotation {
+            if rotation_count != 1 {
+                return Err(format!(
+                    "XYZ rotation requires one rotation key, got {}",
+                    rotation_count
+                ));
+            }
+            let _ = parse_float_group(c)?;
+            let _ = parse_float_group(c)?;
+            let _ = parse_float_group(c)?;
+        } else {
+            let _ = parse_quat_keys(c, rotation_count, interpolation)?;
+        }
+    }
+    let _ = parse_vec3_group(c)?;
+    let _ = parse_float_group(c)?;
+    Ok(())
+}
+
+fn consume_legacy_block(block_type: &str, c: &mut Cur<'_>) -> Result<(), String> {
+    match block_type {
+        "NiControllerSequence" => {
+            let _name = c.sized_string()?;
+            let count = c.count(33)?;
+            let _array_grow_by = c.u32()?;
+            for _ in 0..count {
+                let _interpolator = c.i32()?;
+                let _controller = c.i32()?;
+                let _priority = c.u8()?;
+                let _palette = c.i32()?;
+                for _ in 0..5 {
+                    let _offset = c.u32()?;
+                }
+            }
+            let _weight = c.f32()?;
+            let _text_keys = c.i32()?;
+            let _cycle_type = c.u32()?;
+            let _frequency = c.f32()?;
+            let _start_time = c.f32()?;
+            let _stop_time = c.f32()?;
+            let _manager = c.i32()?;
+            let _accum_root_name = c.sized_string()?;
+            let _string_palette = c.i32()?;
+        }
+        "NiTransformInterpolator" => {
+            let _transform = parse_transform(c)?;
+            let _data = c.i32()?;
+        }
+        "NiTransformData" => consume_legacy_transform_data(c)?,
+        "NiStringPalette" => {
+            let len = c.u32()? as usize;
+            let _palette = c.take(len)?;
+            let repeated_len = c.u32()? as usize;
+            if repeated_len != len {
+                return Err(format!(
+                    "NiStringPalette length mismatch {} != {}",
+                    len, repeated_len
+                ));
+            }
+        }
+        "NiTextKeyExtraData" => {
+            let _name = c.sized_string()?;
+            let count = c.count(8)?;
+            for _ in 0..count {
+                let _time = c.f32()?;
+                let _text = c.sized_string()?;
+            }
+        }
+        "NiBSplineCompTransformInterpolator" => {
+            let _start = c.f32()?;
+            let _stop = c.f32()?;
+            let _data = c.i32()?;
+            let _basis = c.i32()?;
+            let _transform = parse_transform(c)?;
+            for _ in 0..3 {
+                let _handle = c.u32()?;
+            }
+            for _ in 0..6 {
+                let _range = c.f32()?;
+            }
+        }
+        "NiBSplineData" => {
+            let float_count = c.count(4)?;
+            c.take(float_count.checked_mul(4).ok_or_else(|| "float count overflow".to_string())?)?;
+            let compact_count = c.count(2)?;
+            c.take(compact_count.checked_mul(2).ok_or_else(|| "compact count overflow".to_string())?)?;
+        }
+        "NiBSplineBasisData" => {
+            let _control_points = c.u32()?;
+        }
+        other => return Err(format!("unsupported 20.0.0.4 KF block type {}", other)),
+    }
+    Ok(())
+}
+
+/// Recover block boundaries for the 20.0.0.4 KF stream. That header has type
+/// indices but no block-size table, so its known KF block layouts are walked
+/// sequentially. The five vanilla files using this version contain only these
+/// eight block types.
+pub(crate) fn scan_legacy_blocks(
+    bytes: &[u8],
+    start: usize,
+    block_types: &[String],
+    type_indices: &[usize],
+) -> Result<Vec<BlockInfo>, NifError> {
+    let mut offset = start;
+    let mut blocks = Vec::with_capacity(type_indices.len());
+    for (block_index, &type_index) in type_indices.iter().enumerate() {
+        let type_name = block_types.get(type_index).cloned().ok_or_else(|| {
+            NifError::Other(format!(
+                "legacy KF block {} has bad type index {}",
+                block_index, type_index
+            ))
+        })?;
+        let tail = bytes.get(offset..).ok_or(NifError::Eof { at: offset, need: 1 })?;
+        let mut c = Cur::new(tail);
+        consume_legacy_block(&type_name, &mut c).map_err(|e| {
+            NifError::Other(format!(
+                "legacy KF block {} ({}) at {}: {}",
+                block_index, type_name, offset, e
+            ))
+        })?;
+        if c.p == 0 {
+            return Err(NifError::Other(format!(
+                "legacy KF block {} ({}) consumed no bytes",
+                block_index, type_name
+            )));
+        }
+        let size = u32::try_from(c.p)
+            .map_err(|_| NifError::Other(format!("legacy KF block {} is too large", block_index)))?;
+        blocks.push(BlockInfo { type_name, offset, size });
+        offset = offset
+            .checked_add(c.p)
+            .ok_or_else(|| NifError::Other("legacy KF block offset overflow".to_string()))?;
+    }
+    Ok(blocks)
 }
 
 fn block_cur<'a>(nif: &Nif, bytes: &'a [u8], index: usize, expected: &str) -> Result<Cur<'a>, KfError> {
@@ -396,14 +542,22 @@ fn parse_text_keys(nif: &Nif, bytes: &[u8], reference: i32) -> Result<Vec<TextKe
         None => return Ok(Vec::new()),
     };
     let mut c = block_cur(nif, bytes, index, "NiTextKeyExtraData")?;
-    let _name_index = c.u32().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
+    if nif.version < 0x1401_0001 {
+        let _name = c.sized_string().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
+    } else {
+        let _name_index = c.u32().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
+    }
     let count = c.count(8).map_err(|e| error("NiTextKeyExtraData", "Count", e))?;
     let mut result = Vec::with_capacity(count);
     for _ in 0..count {
         let time = c.f32().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
-        let text_index = c.u32().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
-        let text = string_at(nif, text_index, "text key")
-            .map_err(|e| error("NiTextKeyExtraData", "StringIndex", e))?;
+        let text = if nif.version < 0x1401_0001 {
+            c.sized_string().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?
+        } else {
+            let text_index = c.u32().map_err(|e| error("NiTextKeyExtraData", "Bounds", e))?;
+            string_at(nif, text_index, "text key")
+                .map_err(|e| error("NiTextKeyExtraData", "StringIndex", e))?
+        };
         result.push(TextKey { time, text });
     }
     c.finish("NiTextKeyExtraData")
@@ -897,9 +1051,13 @@ pub fn parse(bytes: &[u8]) -> Result<KfAnimation, KfError> {
     let seq_index = nif.blocks.iter().position(|b| b.type_name == "NiControllerSequence")
         .ok_or_else(|| error("NiControllerSequence", "Missing", "no NiControllerSequence block"))?;
     let mut c = block_cur(&nif, bytes, seq_index, "NiControllerSequence")?;
-    let name_index = c.u32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
-    let name = string_at(&nif, name_index, "sequence name")
-        .map_err(|e| error("NiControllerSequence", "StringIndex", e))?;
+    let name = if nif.version < 0x1401_0001 {
+        c.sized_string().map_err(|e| error("NiControllerSequence", "Bounds", e))?
+    } else {
+        let name_index = c.u32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
+        string_at(&nif, name_index, "sequence name")
+            .map_err(|e| error("NiControllerSequence", "StringIndex", e))?
+    };
     let controlled = parse_controlled_blocks(&nif, bytes, &mut c)?;
 
     // NiControllerSequence fields after NiSequence::Controlled Blocks.
@@ -916,8 +1074,14 @@ pub fn parse(bytes: &[u8]) -> Result<KfAnimation, KfError> {
     let start = c.f32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
     let stop = c.f32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
     let _manager = c.i32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
-    let _accum_root_name = c.u32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
-
+    if nif.version < 0x1401_0001 {
+        let _accum_root_name = c.sized_string().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
+    } else {
+        let _accum_root_name = c.u32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
+    }
+    if nif.version <= 0x1401_0000 {
+        let _string_palette = c.i32().map_err(|e| error("NiControllerSequence", "Bounds", e))?;
+    }
     // BS version 34+ stores an array of BSAnimNotes references.
     let mut note_refs = Vec::new();
     if nif.bs_version > 28 {
@@ -1347,7 +1511,126 @@ mod tests {
             0,
         )
     }
+    fn make_legacy_nif(types: &[&str], blocks: &[Vec<u8>], root: usize) -> Vec<u8> {
+        let mut b = b"Gamebryo File Format, Version 20.0.0.4\n".to_vec();
+        push_u32(&mut b, 0x1400_0004);
+        push_u8(&mut b, 1);
+        push_u32(&mut b, 11);
+        push_u32(&mut b, blocks.len() as u32);
+        push_u32(&mut b, 11); // BS header version
+        for _ in 0..3 {
+            push_u8(&mut b, 0); // empty export strings
+        }
+        push_u16(&mut b, types.len() as u16);
+        for t in types {
+            push_sized(&mut b, t);
+        }
+        for i in 0..blocks.len() {
+            push_u16(&mut b, i as u16);
+        }
+        // 20.0.0.4 has neither a block-size table nor a header string table.
+        push_u32(&mut b, 0); // number of groups
+        for block in blocks {
+            b.extend_from_slice(block);
+        }
+        push_u32(&mut b, 1); // number of roots
+        push_i32(&mut b, root as i32);
+        b
+    }
+    fn synthetic_legacy_kf() -> Vec<u8> {
+        let mut sequence = Vec::new();
+        push_sized(&mut sequence, "walk");
+        push_u32(&mut sequence, 1); // controlled block count
+        push_u32(&mut sequence, 1); // array grow by
+        push_i32(&mut sequence, 1); // interpolator
+        push_i32(&mut sequence, -1); // controller
+        push_u8(&mut sequence, 0); // priority
+        push_i32(&mut sequence, 4); // controlled-block string palette
+        for _ in 0..5 {
+            push_u32(&mut sequence, 0); // five string-palette offsets
+        }
+        push_f32(&mut sequence, 1.0); // weight
+        push_i32(&mut sequence, 3); // text keys
+        push_u32(&mut sequence, 0); // loop
+        push_f32(&mut sequence, 1.0); // frequency
+        push_f32(&mut sequence, 0.0); // start
+        push_f32(&mut sequence, 1.0); // stop
+        push_i32(&mut sequence, -1); // manager
+        push_sized(&mut sequence, ""); // accumulation root name
+        push_i32(&mut sequence, 4); // sequence string palette
 
+        let mut interpolator = Vec::new();
+        push_transform(&mut interpolator, [0.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0);
+        push_i32(&mut interpolator, 2); // transform data
+
+        let mut data = Vec::new();
+        push_u32(&mut data, 2); // rotation keys
+        push_u32(&mut data, 1); // linear
+        push_f32(&mut data, 0.0);
+        push_transform_rotation(&mut data, [1.0, 0.0, 0.0, 0.0]);
+        push_f32(&mut data, 1.0);
+        push_transform_rotation(&mut data, [0.0, 0.0, 0.0, 1.0]);
+        push_u32(&mut data, 2); // translation keys
+        push_u32(&mut data, 1); // linear
+        push_f32(&mut data, 0.0);
+        for x in [0.0, 0.0, 0.0] { push_f32(&mut data, x); }
+        push_f32(&mut data, 1.0);
+        for x in [10.0, 0.0, 0.0] { push_f32(&mut data, x); }
+        push_u32(&mut data, 2); // scale keys
+        push_u32(&mut data, 1); // linear
+        push_f32(&mut data, 0.0);
+        push_f32(&mut data, 1.0);
+        push_f32(&mut data, 1.0);
+        push_f32(&mut data, 3.0);
+
+        let mut text_keys = Vec::new();
+        push_sized(&mut text_keys, "Text Keys"); // NiExtraData name
+        push_u32(&mut text_keys, 2);
+        push_f32(&mut text_keys, 0.0);
+        push_sized(&mut text_keys, "start");
+        push_f32(&mut text_keys, 1.0);
+        push_sized(&mut text_keys, "end");
+
+        let mut palette = Vec::new();
+        push_sized(&mut palette, "Bip01\0");
+        push_u32(&mut palette, 6); // repeated palette byte length
+
+        let mut spline_interp = Vec::new();
+        push_f32(&mut spline_interp, 0.0);
+        push_f32(&mut spline_interp, 1.0);
+        push_i32(&mut spline_interp, 6); // spline data
+        push_i32(&mut spline_interp, 7); // spline basis
+        push_transform(&mut spline_interp, [0.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0);
+        for _ in 0..3 { push_u32(&mut spline_interp, 0xFFFF); }
+        for value in [0.0, 1.0, 0.0, 1.0, 0.0, 1.0] { push_f32(&mut spline_interp, value); }
+
+        let mut spline_data = Vec::new();
+        push_u32(&mut spline_data, 2);
+        push_f32(&mut spline_data, 0.25);
+        push_f32(&mut spline_data, 0.75);
+        push_u32(&mut spline_data, 3);
+        push_i16(&mut spline_data, -1);
+        push_i16(&mut spline_data, 0);
+        push_i16(&mut spline_data, 1);
+
+        let mut spline_basis = Vec::new();
+        push_u32(&mut spline_basis, 4);
+
+        make_legacy_nif(
+            &[
+                "NiControllerSequence",
+                "NiTransformInterpolator",
+                "NiTransformData",
+                "NiTextKeyExtraData",
+                "NiStringPalette",
+                "NiBSplineCompTransformInterpolator",
+                "NiBSplineData",
+                "NiBSplineBasisData",
+            ],
+            &[sequence, interpolator, data, text_keys, palette, spline_interp, spline_data, spline_basis],
+            0,
+        )
+    }
     fn push_transform_rotation(v: &mut Vec<u8>, q: [f32;4]) { for x in q { push_f32(v,x); } }
 
     fn synthetic_spline_kf() -> Vec<u8> {
@@ -1419,5 +1702,27 @@ mod tests {
     fn malformed_truncated_header_is_reported() {
         let result = parse(b"Gamebryo File Format, Version 20.2.0.7\n");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn parses_legacy_200004_inline_strings_and_samples_two_keys() {
+        let bytes = synthetic_legacy_kf();
+        let nif = crate::parse_header(&bytes).expect("20.0.0.4 header should parse");
+        assert_eq!(nif.version, 0x1400_0004);
+        assert!(nif.strings.is_empty());
+        assert_eq!(nif.blocks.len(), 8);
+        assert_eq!(nif.blocks[0].type_name, "NiControllerSequence");
+
+        let clip = parse(&bytes).expect("20.0.0.4 KF should parse");
+        assert_eq!(clip.name, "walk");
+        assert_eq!(clip.tracks.len(), 1);
+        assert_eq!(clip.tracks[0].bone_name, "Bip01");
+        assert_eq!(clip.text_keys[0].text, "start");
+        assert_eq!(clip.text_keys[1].text, "end");
+        let (translation, rotation, scale) = clip.sample(0, 0.5);
+        assert!((translation[0] - 5.0).abs() < 0.001);
+        assert!((scale - 2.0).abs() < 0.001);
+        assert!((rotation[0] - 0.7071067).abs() < 0.001);
+        assert!((rotation[3] - 0.7071067).abs() < 0.001);
     }
 }

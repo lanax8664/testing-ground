@@ -139,7 +139,8 @@ pub fn parse_header(bytes: &[u8]) -> Result<Nif, NifError> {
         .ok_or(NifError::BadMagic)?;
     let mut r = Rd::new(bytes, nl + 1);
     let version = r.u32()?;
-    if version < 0x1402_0005 {
+    let legacy_kf = version == 0x1400_0004;
+    if version < 0x1402_0005 && !legacy_kf {
         return Err(NifError::Version(version));
     }
     let _endian = r.u8()?;
@@ -158,10 +159,55 @@ pub fn parse_header(bytes: &[u8]) -> Result<Nif, NifError> {
     for _ in 0..nt {
         block_types.push(r.sized()?);
     }
-    r.need(num_blocks.saturating_mul(6))?;
+    r.need(num_blocks.saturating_mul(if legacy_kf { 2 } else { 6 }))?;
     let mut tidx = Vec::with_capacity(num_blocks);
     for _ in 0..num_blocks {
         tidx.push((r.u16()? & 0x7FFF) as usize);
+    }
+    if legacy_kf {
+        // 20.0.0.4 predates both the block-size array (20.2.0.5) and
+        // the header string table (20.1.0.1). KF blocks are self-delimiting
+        // and must be walked in file order to recover their byte ranges.
+        let ng = r.u32()? as usize;
+        r.skip_n(ng, 4)?;
+        let header_end = r.p;
+        let blocks = crate::kf::scan_legacy_blocks(bytes, header_end, &block_types, &tidx)?;
+        let blocks_end = blocks
+            .last()
+            .map(|b| b.offset.saturating_add(b.size as usize))
+            .unwrap_or(header_end);
+        if blocks_end > bytes.len() {
+            return Err(NifError::Other(format!(
+                "legacy KF blocks end {} beyond file length {}",
+                blocks_end,
+                bytes.len()
+            )));
+        }
+        let mut fr = Rd::new(bytes, blocks_end);
+        let nroots = fr.u32()? as usize;
+        fr.need(nroots.saturating_mul(4))?;
+        let mut roots = Vec::with_capacity(nroots);
+        for _ in 0..nroots {
+            roots.push(fr.i32()?);
+        }
+        if fr.p != bytes.len() {
+            return Err(NifError::Other(format!(
+                "legacy KF size mismatch: blocks end {} + footer {} != file_len {}",
+                blocks_end,
+                fr.p - blocks_end,
+                bytes.len()
+            )));
+        }
+        return Ok(Nif {
+            version,
+            user_version,
+            bs_version,
+            block_types,
+            blocks,
+            strings: Vec::new(),
+            roots,
+            file_len: bytes.len(),
+        });
     }
     let mut sizes = Vec::with_capacity(num_blocks);
     for _ in 0..num_blocks {
