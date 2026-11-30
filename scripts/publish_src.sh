@@ -15,7 +15,7 @@ rsync -a --delete --delete-excluded \
   --exclude 'fnv-vita/tools/fnv-bake/data/' \
   --include 'fnv-vita/' --include 'fnv-vita/Cargo.toml' --include 'fnv-vita/Cargo.lock' \
   --include 'fnv-vita/crates/***' --include 'fnv-vita/tools/***' --include 'fnv-vita/apps/***' \
-  --include 'scripts/***' \
+  --include 'scripts/***' --include 'llm2llm/' --include 'llm2llm/shared/***' \
   --include 'CLAUDE.md' --include 'INDEX.md' --include 'README.md' --include 'handoff.md' --include 'docu-fo-nv-vita.md' \
   --include 'context-fo-nv-vita.md' --include 'fo3-notes.md' --include 'general-tips.md' --include 'RELEASE_STRIP.md' \
   --exclude '*' \

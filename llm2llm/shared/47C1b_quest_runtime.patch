@@ -1,0 +1,1539 @@
+diff --git a/crates/game/src/host.rs b/crates/game/src/host.rs
+index 277c61e..f3f90d2 100644
+--- a/crates/game/src/host.rs
++++ b/crates/game/src/host.rs
+@@ -22,6 +22,7 @@
+ //! which intentionally discard their oldest entry when full.
+ 
+ use crate::inventory::Inventory;
++use std::rc::Rc;
+ use crate::factions::FactionTable;
+ // c-110 (GPT 37-B): faction commands
+ pub const OP_GET_IN_FACTION: u16 = 0x1047;
+@@ -59,9 +60,60 @@ pub const MAX_HOST_LOG_ENTRIES: usize = 128;
+ pub const MAX_LOGGED_OPCODES: usize = 640;
+ pub const MAX_PLACE_REQUESTS: usize = 64;
+ 
++/// Heap table capacities. Every table is allocated once by `GameState`.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct GameCapacity {
++    pub forms: usize,
++    pub references: usize,
++    pub globals: usize,
++    pub script_variables: usize,
++    pub quests: usize,
++    pub quest_definitions: usize,
++    pub quest_variable_names: usize,
++    pub stopped_quests: usize,
++    pub reference_runtime: usize,
++    pub quest_runtimes: usize,
++}
++
++impl GameCapacity {
++    pub const fn single_quest() -> Self {
++        Self {
++            forms: MAX_FORMS,
++            references: MAX_GAME_REFERENCES,
++            globals: MAX_GLOBALS,
++            script_variables: MAX_SCRIPT_VARIABLES,
++            quests: MAX_QUESTS,
++            quest_definitions: MAX_QUEST_DEFINITIONS,
++            quest_variable_names: MAX_QUEST_VARIABLE_NAMES,
++            stopped_quests: MAX_QUEST_DEFINITIONS,
++            reference_runtime: MAX_GAME_REFERENCES,
++            quest_runtimes: MAX_QUEST_DEFINITIONS,
++        }
++    }
++
++    /// FalloutNV.esm counts plus approximately 25–40% headroom.
++    /// Script-variable/name tables are deliberately larger because their
++    /// aggregate live-game counts are not yet measured from the complete ESM.
++    pub const fn whole_game() -> Self {
++        Self {
++            forms: 18_000,
++            references: 2_500,
++            globals: 300,
++            script_variables: 8_192,
++            quests: 600,
++            quest_definitions: 600,
++            quest_variable_names: 4_096,
++            stopped_quests: 600,
++            reference_runtime: 2_500,
++            quest_runtimes: 600,
++        }
++    }
++}
++
+ // FalloutNV.exe 1.4.0.525 script-command opcodes verified against the CT1
+ // table and the published FNV function list.
+ pub const OP_GET_DISTANCE: u16 = 0x1001;
++pub const OP_GET_SECONDS_PASSED: u16 = 0x100c;
+ pub const OP_ADD_ITEM: u16 = 0x1002;
+ pub const OP_GET_ACTOR_VALUE: u16 = 0x100e;
+ pub const OP_MOD_ACTOR_VALUE: u16 = 0x1010;
+@@ -188,7 +240,7 @@ struct GameFormValidator<'a> {
+ impl GameFormValidator<'_> {
+     fn form(&self, reference: ScriptReference) -> Option<&FormMetadata> {
+         let id = reference.form_id?;
+-        self.forms.iter().find(|f| f.form_id == id)
++        self.forms.binary_search_by_key(&id, |form| form.form_id).ok().map(|index| &self.forms[index])
+     }
+ }
+ 
+@@ -505,10 +557,65 @@ pub trait StageScriptRunner {
+         stage: u16,
+         host: &mut dyn ScriptHost,
+     ) -> Result<(), VmError>;
++
++    /// Whether this quest owns a periodic QUST script. The default keeps
++    /// existing stage-only runners source-compatible.
++    fn has_quest_script(&self, _quest_form_id: u32) -> bool { false }
++
++    /// Execute the quest's periodic script. Called by `GameState::tick` only
++    /// after the QUST processing-delay timer expires.
++    fn run_quest_script(&self, _quest_form_id: u32, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        Ok(())
++    }
++
++    /// Whether a stage has result scripts for this quest. This prevents a
++    /// stage-only no-op callback from resetting GetSecondsPassed state.
++    fn has_stage_script(&self, _quest_form_id: u32, _stage: u16) -> bool { false }
+ }
+ 
+-/// Fixed-capacity script-visible game state. `CommandTable` borrows the CT1
+-/// file; the evaluator and optional effect sinks are borrowed service objects.
++struct BorrowedParamOperandEvaluator<'a>(&'a mut dyn ParamOperandEvaluator);
++impl ParamOperandEvaluator for BorrowedParamOperandEvaluator<'_> {
++    fn evaluate_operand(
++        &mut self,
++        remaining: &[u8],
++        context: &ParamEvalContext<'_>,
++    ) -> Result<(f64, usize), ParamError> {
++        self.0.evaluate_operand(remaining, context)
++    }
++}
++
++struct BorrowedStageScriptRunner<'a>(&'a dyn StageScriptRunner);
++impl StageScriptRunner for BorrowedStageScriptRunner<'_> {
++    fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        self.0.run_stage_result(quest_form_id, stage, host)
++    }
++    fn has_quest_script(&self, quest_form_id: u32) -> bool {
++        self.0.has_quest_script(quest_form_id)
++    }
++    fn run_quest_script(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        self.0.run_quest_script(quest_form_id, host)
++    }
++    fn has_stage_script(&self, quest_form_id: u32, stage: u16) -> bool {
++        self.0.has_stage_script(quest_form_id, stage)
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++struct QuestRuntimeState {
++    quest_id: u32,
++    processing_delay: f32,
++    elapsed: f32,
++    last_script_run_time: f64,
++}
++
++impl QuestRuntimeState {
++    const fn new(quest_id: u32) -> Self {
++        Self { quest_id, processing_delay: 5.0, elapsed: 0.0, last_script_run_time: 0.0 }
++    }
++}
++
++/// Heap-backed script-visible game state. `CommandTable` borrows the CT1 file;
++/// the evaluator and quest runner are owned service objects.
+ const MAX_SAY_REQUESTS: usize = 8;
+ const MAX_ANIMATION_REQUESTS: usize = 8;
+ const MAX_IDLE_NAME_BYTES: usize = 64;
+@@ -554,23 +661,29 @@ const MAX_MENU_REQUESTS: usize = 8;
+ 
+ pub struct GameState<'ct1, 'hooks> {
+     command_table: CommandTable<'ct1>,
+-    operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
+-    stage_runner: Option<&'hooks dyn StageScriptRunner>,
++    operand_evaluator: Box<dyn ParamOperandEvaluator + 'hooks>,
++    stage_runner: Option<Rc<dyn StageScriptRunner + 'hooks>>,
+     sound_sink: Option<&'hooks mut dyn SoundSink>,
+ 
+     pub quests: QuestLog,
+     pub factions: FactionTable,
+     pub world: WorldState,
+-    pub references: [GameReferenceState; MAX_GAME_REFERENCES],
++    pub references: Vec<GameReferenceState>,
+     pub reference_count: usize,
+-    pub forms: [FormMetadata; MAX_FORMS],
++    pub forms: Vec<FormMetadata>,
+     pub form_count: usize,
+-    pub globals: [GlobalValue; MAX_GLOBALS],
+-    pub script_variables: [ScriptVariable; MAX_SCRIPT_VARIABLES],
+-    quest_variable_names: [QuestVariableName; MAX_QUEST_VARIABLE_NAMES],
++    pub globals: Vec<GlobalValue>,
++    pub global_count: usize,
++    pub script_variables: Vec<ScriptVariable>,
++    script_variable_count: usize,
++    quest_variable_names: Vec<QuestVariableName>,
+     quest_variable_name_count: usize,
+-    quest_definitions: [QuestDefinition; MAX_QUEST_DEFINITIONS],
++    quest_definitions: Vec<QuestDefinition>,
+     quest_definition_count: usize,
++    quest_runtimes: Vec<QuestRuntimeState>,
++    quest_runtime_count: usize,
++    game_time_seconds: f64,
++    active_script_elapsed_seconds: f64,
+ 
+     pub player_reference_id: u32,
+     pub player_position: Vec3,
+@@ -580,8 +693,9 @@ pub struct GameState<'ct1, 'hooks> {
+     menu_request_head: usize,
+     menu_request_count: usize,
+     pub auto_display_objectives: bool,
+-reference_runtime: [ReferenceRuntimeState; MAX_GAME_REFERENCES],
+-stopped_quests: [u32; MAX_QUEST_DEFINITIONS],
++reference_runtime: Vec<ReferenceRuntimeState>,
++reference_runtime_count: usize,
++stopped_quests: Vec<u32>,
+ stopped_quest_count: usize,
+ pub player_controls_disabled: u8,
+ 
+@@ -613,25 +727,56 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
+         command_table: CommandTable<'ct1>,
+         player_reference_id: u32,
+         operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
++    ) -> Self {
++        Self::with_capacity(command_table, player_reference_id, operand_evaluator, GameCapacity::single_quest())
++    }
++
++    pub fn with_capacity(
++        command_table: CommandTable<'ct1>,
++        player_reference_id: u32,
++        operand_evaluator: &'hooks mut dyn ParamOperandEvaluator,
++        cap: GameCapacity,
++    ) -> Self {
++        Self::with_capacity_and_evaluator(
++            command_table,
++            player_reference_id,
++            Box::new(BorrowedParamOperandEvaluator(operand_evaluator)),
++            cap,
++        )
++    }
++
++    /// Construct a state that owns its operand evaluator. This is the preferred
++    /// entry point for the persistent Vita game state.
++    pub fn with_capacity_and_evaluator(
++        command_table: CommandTable<'ct1>,
++        player_reference_id: u32,
++        operand_evaluator: Box<dyn ParamOperandEvaluator + 'hooks>,
++        cap: GameCapacity,
+     ) -> Self {
+         let mut state = Self {
+             command_table,
+             operand_evaluator,
+             stage_runner: None,
+             sound_sink: None,
+-            quests: QuestLog::new(),
++            quests: QuestLog::with_capacity(cap.quests),
+             factions: FactionTable::new(),
+             world: WorldState::default(),
+-            references: [const { GameReferenceState::empty() }; MAX_GAME_REFERENCES],
++            references: (0..cap.references).map(|_| GameReferenceState::empty()).collect(),
+             reference_count: 0,
+-            forms: [FormMetadata { form_id: 0, form_type: 0, has_script: false, container_can_hold: false, has_inventory: false, virtual_e8_accepts: false, rtti_target_11: false, rtti_target_31: false, unit_weight: 0.0, unit_value: 0 }; MAX_FORMS],
++            forms: vec![FormMetadata::default(); cap.forms],
+             form_count: 0,
+-            globals: [GlobalValue { form_id: 0, value: 0.0, used: false }; MAX_GLOBALS],
+-            script_variables: [ScriptVariable { form_id: 0, variable_id: 0, value: 0.0, used: false }; MAX_SCRIPT_VARIABLES],
+-            quest_variable_names: [QuestVariableName::EMPTY; MAX_QUEST_VARIABLE_NAMES],
++            globals: vec![GlobalValue::default(); cap.globals],
++            global_count: 0,
++            script_variables: vec![ScriptVariable::default(); cap.script_variables],
++            script_variable_count: 0,
++            quest_variable_names: vec![QuestVariableName::EMPTY; cap.quest_variable_names],
+             quest_variable_name_count: 0,
+-            quest_definitions: [const { QuestDefinition::new(0) }; MAX_QUEST_DEFINITIONS],
++            quest_definitions: vec![QuestDefinition::new(0); cap.quest_definitions],
+             quest_definition_count: 0,
++            quest_runtimes: vec![QuestRuntimeState::new(0); cap.quest_runtimes],
++            quest_runtime_count: 0,
++            game_time_seconds: 0.0,
++            active_script_elapsed_seconds: 0.0,
+             player_reference_id,
+             player_position: Vec3::new(0.0, 0.0, 0.0),
+             player_cell_id: 0,
+@@ -640,18 +785,17 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
+             menu_request_head: 0,
+             menu_request_count: 0,
+             auto_display_objectives: false,
+-reference_runtime: [ReferenceRuntimeState::EMPTY; MAX_GAME_REFERENCES],
+-stopped_quests: [0; MAX_QUEST_DEFINITIONS],
+-stopped_quest_count: 0,
+-player_controls_disabled: 0,
+-
+-say_requests: [None; MAX_SAY_REQUESTS],
+-say_request_head: 0,
+-say_request_count: 0,
+-
+-animation_requests: [None; MAX_ANIMATION_REQUESTS],
+-animation_request_head: 0,
+-animation_request_count: 0,
++            reference_runtime: vec![ReferenceRuntimeState::EMPTY; cap.reference_runtime],
++            reference_runtime_count: 0,
++            stopped_quests: vec![0; cap.stopped_quests],
++            stopped_quest_count: 0,
++            player_controls_disabled: 0,
++            say_requests: [None; MAX_SAY_REQUESTS],
++            say_request_head: 0,
++            say_request_count: 0,
++            animation_requests: [None; MAX_ANIMATION_REQUESTS],
++            animation_request_head: 0,
++            animation_request_count: 0,
+             pending_player_move: None,
+             messages: [MessageEvent::EMPTY; MAX_MESSAGE_QUEUE],
+             message_head: 0,
+@@ -672,8 +816,83 @@ animation_request_count: 0,
+         state
+     }
+ 
++    /// Compatibility setter for borrowed runners used by small tools/tests.
++    /// The host owns the adapter; persistent gameplay should use the owned form.
+     pub fn set_stage_runner(&mut self, runner: &'hooks dyn StageScriptRunner) {
+-        self.stage_runner = Some(runner);
++        self.stage_runner = Some(Rc::new(BorrowedStageScriptRunner(runner)));
++    }
++
++    pub fn set_stage_runner_owned(&mut self, runner: Box<dyn StageScriptRunner + 'hooks>) {
++        self.stage_runner = Some(Rc::from(runner));
++    }
++
++    pub fn set_quest_processing_delay(&mut self, quest_id: u32, seconds: f32) -> bool {
++        let delay = if seconds.is_finite() && seconds > 0.0 { seconds } else { 5.0 };
++        let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
++            .binary_search_by_key(&quest_id, |entry| entry.quest_id) else { return false; };
++        self.quest_runtimes[index].processing_delay = delay;
++        if self.quest_runtimes[index].elapsed >= delay {
++            self.quest_runtimes[index].elapsed %= delay;
++        }
++        true
++    }
++
++    /// Advance the game clock once per frame. Only active, non-stopped quests
++    /// with a periodic script are dispatched; no wall-clock access is used.
++    pub fn tick(&mut self, seconds_passed: f32) -> Result<(), VmError> {
++        if !seconds_passed.is_finite() || seconds_passed < 0.0 {
++            return Err(VmError::HostRejected);
++        }
++        self.game_time_seconds += f64::from(seconds_passed);
++        for index in 0..self.quest_runtime_count {
++            let quest_id = self.quest_runtimes[index].quest_id;
++            if self.quest_is_stopped(quest_id)
++                || !self.quests.get(quest_id).map(|quest| quest.active).unwrap_or(false)
++            {
++                self.quest_runtimes[index].elapsed = 0.0;
++                self.quest_runtimes[index].last_script_run_time = self.game_time_seconds;
++                continue;
++            }
++            let due = {
++                let runtime = &mut self.quest_runtimes[index];
++                runtime.elapsed += seconds_passed;
++                if runtime.elapsed >= runtime.processing_delay {
++                    runtime.elapsed %= runtime.processing_delay;
++                    true
++                } else {
++                    false
++                }
++            };
++            if !due { continue; }
++            let Some(runner) = self.stage_runner.clone() else { continue; };
++            if !runner.has_quest_script(quest_id) { continue; }
++            let elapsed = self.begin_script_run(quest_id);
++            let previous_elapsed = self.active_script_elapsed_seconds;
++            self.active_script_elapsed_seconds = elapsed;
++            let result = runner.run_quest_script(quest_id, self);
++            self.active_script_elapsed_seconds = previous_elapsed;
++            result?;
++        }
++        Ok(())
++    }
++
++    fn reset_quest_runtime_clock(&mut self, quest_id: u32) {
++        if let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
++            .binary_search_by_key(&quest_id, |entry| entry.quest_id)
++        {
++            self.quest_runtimes[index].elapsed = 0.0;
++            self.quest_runtimes[index].last_script_run_time = self.game_time_seconds;
++        }
++    }
++
++    fn begin_script_run(&mut self, quest_id: u32) -> f64 {
++        let now = self.game_time_seconds;
++        let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
++            .binary_search_by_key(&quest_id, |entry| entry.quest_id) else { return now; };
++        let runtime = &mut self.quest_runtimes[index];
++        let elapsed = (now - runtime.last_script_run_time).max(0.0);
++        runtime.last_script_run_time = now;
++        elapsed
+     }
+ 
+     pub fn set_sound_sink(&mut self, sink: &'hooks mut dyn SoundSink) {
+@@ -690,15 +909,13 @@ animation_request_count: 0,
+ 
+     pub fn register_form(&mut self, metadata: FormMetadata) -> bool {
+         if metadata.form_id == 0 { return false; }
+-        if let Some(index) = self.forms[..self.form_count]
+-            .iter()
+-            .position(|f| f.form_id == metadata.form_id)
+-        {
+-            self.forms[index] = metadata;
+-            return true;
+-        }
+-        if self.form_count >= MAX_FORMS { return false; }
+-        self.forms[self.form_count] = metadata;
++        let index = match self.forms[..self.form_count].binary_search_by_key(&metadata.form_id, |f| f.form_id) {
++            Ok(index) => { self.forms[index] = metadata; return true; }
++            Err(index) => index,
++        };
++        if self.form_count >= self.forms.len() { return false; }
++        self.forms[index..=self.form_count].rotate_right(1);
++        self.forms[index] = metadata;
+         self.form_count += 1;
+         true
+     }
+@@ -731,14 +948,15 @@ animation_request_count: 0,
+ 
+     pub fn reference(&self, form_id: u32) -> Option<&GameReferenceState> {
+         self.references[..self.reference_count]
+-            .iter()
+-            .find(|r| r.form_id == form_id)
++            .binary_search_by_key(&form_id, |r| r.form_id)
++            .ok()
++            .map(|index| &self.references[index])
+     }
+ 
+     pub fn reference_mut(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
+-        self.references[..self.reference_count]
+-            .iter_mut()
+-            .find(|r| r.form_id == form_id)
++        let index = self.references[..self.reference_count]
++            .binary_search_by_key(&form_id, |r| r.form_id).ok()?;
++        Some(&mut self.references[index])
+     }
+ 
+     /// Compact fallback for placed references outside this quest's local
+@@ -801,21 +1019,37 @@ animation_request_count: 0,
+         if quest_id == 0 || stages.len() > MAX_STAGE_IDS_PER_QUEST || objectives.len() > MAX_OBJECTIVES_PER_QUEST {
+             return false;
+         }
+-        let index = if let Some(i) = self.quest_definitions[..self.quest_definition_count]
+-            .iter()
+-            .position(|q| q.quest_id == quest_id)
+-        {
+-            i
+-        } else {
+-            if self.quest_definition_count >= MAX_QUEST_DEFINITIONS { return false; }
+-            let i = self.quest_definition_count;
+-            self.quest_definition_count += 1;
+-            i
++        let (index, is_new) = match self.quest_definitions[..self.quest_definition_count]
++            .binary_search_by_key(&quest_id, |q| q.quest_id) {
++            Ok(index) => (index, false),
++            Err(index) => (index, true),
++        };
++        if is_new && self.quest_definition_count >= self.quest_definitions.len() { return false; }
++        let runtime_index = match self.quest_runtimes[..self.quest_runtime_count]
++            .binary_search_by_key(&quest_id, |entry| entry.quest_id) {
++            Ok(index) => Some(index),
++            Err(index) => {
++                if self.quest_runtime_count >= self.quest_runtimes.len() { return false; }
++                Some(index)
++            }
+         };
+         let mut definition = QuestDefinition::new(quest_id);
+         for stage in stages { if !definition.add_stage(*stage) { return false; } }
+         for objective in objectives { if !definition.add_objective(*objective) { return false; } }
++        if is_new {
++            self.quest_definitions[index..=self.quest_definition_count].rotate_right(1);
++            self.quest_definition_count += 1;
++        }
+         self.quest_definitions[index] = definition;
++        if let Some(runtime_index) = runtime_index {
++            if runtime_index == self.quest_runtime_count
++                || self.quest_runtimes[runtime_index].quest_id != quest_id
++            {
++                self.quest_runtimes[runtime_index..=self.quest_runtime_count].rotate_right(1);
++                self.quest_runtimes[runtime_index] = QuestRuntimeState::new(quest_id);
++                self.quest_runtime_count += 1;
++            }
++        }
+         true
+     }
+ 
+@@ -828,27 +1062,31 @@ animation_request_count: 0,
+         if quest_id == 0 || name.is_empty() || name.len() > MAX_QUEST_VARIABLE_NAME_BYTES {
+             return false;
+         }
+-        if let Some(index) = self.quest_variable_names[..self.quest_variable_name_count]
+-            .iter()
+-            .position(|v| v.quest_id == quest_id && v.variable_id == variable_id)
+-        {
+-            let mut entry = QuestVariableName::EMPTY;
+-            entry.quest_id = quest_id;
+-            entry.variable_id = variable_id;
+-            entry.name[..name.len()].copy_from_slice(name);
+-            entry.name_len = name.len() as u8;
+-            entry.used = true;
+-            self.quest_variable_names[index] = entry;
+-            return true;
+-        }
+-        if self.quest_variable_name_count >= MAX_QUEST_VARIABLE_NAMES { return false; }
++        let index = match self.quest_variable_names[..self.quest_variable_name_count]
++            .binary_search_by(|entry| (entry.quest_id, entry.variable_id).cmp(&(quest_id, variable_id))) {
++            Ok(index) => {
++                let mut entry = QuestVariableName::EMPTY;
++                entry.quest_id = quest_id;
++                entry.variable_id = variable_id;
++                entry.name[..name.len()].copy_from_slice(name);
++                entry.name_len = name.len() as u8;
++                entry.used = true;
++                self.quest_variable_names[index] = entry;
++                return true;
++            }
++            Err(index) => index,
++        };
++        if self.quest_variable_name_count >= self.quest_variable_names.len() { return false; }
+         let mut entry = QuestVariableName::EMPTY;
+         entry.quest_id = quest_id;
+         entry.variable_id = variable_id;
+         entry.name[..name.len()].copy_from_slice(name);
+         entry.name_len = name.len() as u8;
+         entry.used = true;
+-        self.quest_variable_names[self.quest_variable_name_count] = entry;
++        if index < self.quest_variable_name_count {
++            self.quest_variable_names[index..=self.quest_variable_name_count].rotate_right(1);
++        }
++        self.quest_variable_names[index] = entry;
+         self.quest_variable_name_count += 1;
+         true
+     }
+@@ -880,25 +1118,27 @@ animation_request_count: 0,
+     }
+ 
+     fn find_form(&self, form_id: u32) -> Option<FormMetadata> {
+-        self.forms[..self.form_count].iter().find(|f| f.form_id == form_id).copied()
++        self.forms[..self.form_count]
++            .binary_search_by_key(&form_id, |f| f.form_id)
++            .ok()
++            .map(|index| self.forms[index])
+     }
+ 
+     fn find_definition(&self, quest_id: u32) -> Option<&QuestDefinition> {
+         self.quest_definitions[..self.quest_definition_count]
+-            .iter()
+-            .find(|q| q.quest_id == quest_id)
++            .binary_search_by_key(&quest_id, |q| q.quest_id)
++            .ok()
++            .map(|index| &self.quest_definitions[index])
+     }
+ 
+     fn ensure_reference(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
+         if form_id == 0 { return None; }
+-        if let Some(i) = self.references[..self.reference_count]
+-            .iter()
+-            .position(|r| r.form_id == form_id)
+-        {
+-            return Some(&mut self.references[i]);
+-        }
+-        if self.reference_count >= MAX_GAME_REFERENCES { return None; }
+-        let index = self.reference_count;
++        let index = match self.references[..self.reference_count].binary_search_by_key(&form_id, |r| r.form_id) {
++            Ok(index) => return Some(&mut self.references[index]),
++            Err(index) => index,
++        };
++        if self.reference_count >= self.references.len() { return None; }
++        self.references[index..=self.reference_count].rotate_right(1);
+         self.references[index] = GameReferenceState::new(form_id);
+         self.reference_count += 1;
+         Some(&mut self.references[index])
+@@ -912,34 +1152,41 @@ fn reference_runtime_mut(
+         return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:879\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+     }
+ 
+-    let index = self.reference_runtime.iter()
+-        .position(|state| state.form_id == form_id)
+-        .or_else(|| self.reference_runtime.iter().position(|state| state.form_id == 0))
+-        .ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:885\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+-
+-    self.reference_runtime[index].form_id = form_id;
++    let index = match self.reference_runtime[..self.reference_runtime_count]
++        .binary_search_by_key(&form_id, |state| state.form_id) {
++        Ok(index) => return Ok(&mut self.reference_runtime[index]),
++        Err(index) => index,
++    };
++    if self.reference_runtime_count >= self.reference_runtime.len() {
++        return Err(VmError::HostRejected);
++    }
++    self.reference_runtime[index..=self.reference_runtime_count].rotate_right(1);
++    self.reference_runtime[index] = ReferenceRuntimeState { form_id, ..ReferenceRuntimeState::EMPTY };
++    self.reference_runtime_count += 1;
+     Ok(&mut self.reference_runtime[index])
+ }
+ 
+ pub fn reference_runtime_state(&self, form_id: u32) -> Option<&ReferenceRuntimeState> {
+-    self.reference_runtime.iter().find(|state| state.form_id == form_id)
++    self.reference_runtime[..self.reference_runtime_count]
++        .binary_search_by_key(&form_id, |state| state.form_id)
++        .ok()
++        .map(|index| &self.reference_runtime[index])
+ }
+ 
+ fn mark_quest_stopped(&mut self, quest_id: u32) -> Result<(), VmError> {
+-    if self.stopped_quests[..self.stopped_quest_count].contains(&quest_id) {
+-        return Ok(());
+-    }
+-    if self.stopped_quest_count >= self.stopped_quests.len() {
+-        return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:900\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+-    }
+-
+-    self.stopped_quests[self.stopped_quest_count] = quest_id;
++    let index = match self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
++        Ok(_) => return Ok(()),
++        Err(index) => index,
++    };
++    if self.stopped_quest_count >= self.stopped_quests.len() { return Err(VmError::HostRejected); }
++    self.stopped_quests[index..=self.stopped_quest_count].rotate_right(1);
++    self.stopped_quests[index] = quest_id;
+     self.stopped_quest_count += 1;
+     Ok(())
+ }
+ 
+ pub fn quest_is_stopped(&self, quest_id: u32) -> bool {
+-    self.stopped_quests[..self.stopped_quest_count].contains(&quest_id)
++    self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id).is_ok()
+ }
+ 
+ fn queue_say_request(&mut self, request: SayRequest) -> Result<(), VmError> {
+@@ -1077,18 +1324,27 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+         // Vanilla SetStage has no effect for an index the QUST record does not
+         // define. Requiring the baked definition avoids inventing stages.
+         if !self.definition_allows_stage(quest_id, stage) { return Ok(()); }
++        let was_active = self.quests.get(quest_id).map(|quest| quest.active).unwrap_or(false);
+         if !self.quests.set_stage(quest_id, stage) { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1047\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
++        if !was_active { self.reset_quest_runtime_clock(quest_id); }
+         // The callback is shared (`&self`) rather than taken out of the host,
+         // so a result script that calls SetStage can synchronously re-enter the
+         // same runner, matching the engine's nested result-script behavior.
+-        if let Some(runner) = self.stage_runner {
+-            runner.run_stage_result(quest_id, stage, self)?;
++        if let Some(runner) = self.stage_runner.clone() {
++            let previous_elapsed = self.active_script_elapsed_seconds;
++            if runner.has_stage_script(quest_id, stage) {
++                self.active_script_elapsed_seconds = self.begin_script_run(quest_id);
++            }
++            let result = runner.run_stage_result(quest_id, stage, self);
++            self.active_script_elapsed_seconds = previous_elapsed;
++            result?;
+         }
+         Ok(())
+     }
+ 
+     fn set_objective_displayed(&mut self, quest_id: u32, objective_id: u32, displayed: bool) -> Result<(), VmError> {
+         if !self.definition_allows_objective(quest_id, objective_id) { return Ok(()); }
++        let was_active = self.quests.get(quest_id).map(|quest| quest.active).unwrap_or(false);
+         let previous = self.quests.get(quest_id).and_then(|q| {
+             q.objectives[..q.objective_count]
+                 .iter()
+@@ -1098,6 +1354,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+         let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1065\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+         quest.set_objective_displayed(objective_id, displayed);
+         if displayed { quest.active = true; }
++        if displayed && !was_active { self.reset_quest_runtime_clock(quest_id); }
+         if previous != displayed {
+             self.queue_message(MessageEvent {
+                 kind: MessageKind::ObjectiveDisplayed,
+@@ -1120,6 +1377,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+ 
+     fn set_objective_completed(&mut self, quest_id: u32, objective_id: u32, completed: bool) -> Result<(), VmError> {
+         if !self.definition_allows_objective(quest_id, objective_id) { return Ok(()); }
++        let was_active = self.quests.get(quest_id).map(|quest| quest.active).unwrap_or(false);
+         let previous = self.quests.get(quest_id).and_then(|q| {
+             q.objectives[..q.objective_count]
+                 .iter()
+@@ -1129,6 +1387,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+         let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1096\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+         quest.set_objective_completed(objective_id, completed);
+         if completed { quest.active = true; }
++        if completed && !was_active { self.reset_quest_runtime_clock(quest_id); }
+         if previous != completed {
+             self.queue_message(MessageEvent {
+                 kind: MessageKind::ObjectiveCompleted,
+@@ -1151,11 +1410,16 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+ 
+     fn set_script_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> Result<(), VmError> {
+         if form_id == 0 { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1120\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+-        let index = self.script_variables
+-            .iter()
+-            .position(|v| v.used && v.form_id == form_id && v.variable_id == variable_id)
+-            .or_else(|| self.script_variables.iter().position(|v| !v.used))
+-            .ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1125\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
++        let index = match self.script_variables[..self.script_variable_count]
++            .binary_search_by(|entry| (entry.form_id, entry.variable_id).cmp(&(form_id, variable_id))) {
++            Ok(index) => index,
++            Err(index) => {
++                if self.script_variable_count >= self.script_variables.len() { return Err(VmError::HostRejected); }
++                self.script_variables[index..=self.script_variable_count].rotate_right(1);
++                self.script_variable_count += 1;
++                index
++            }
++        };
+         self.script_variables[index] = ScriptVariable { form_id, variable_id, value, used: true };
+         if variable_id < MAX_QUEST_VARS as u32
+             && self.find_form(form_id).map(|f| f.form_type == FORM_TYPE_QUEST).unwrap_or(false)
+@@ -1168,8 +1432,9 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+     }
+ 
+     fn get_script_variable_value(&self, form_id: u32, variable_id: u32) -> f64 {
+-        if let Some(entry) = self.script_variables.iter().find(|v| v.used && v.form_id == form_id && v.variable_id == variable_id) {
+-            return entry.value;
++        if let Ok(index) = self.script_variables[..self.script_variable_count]
++            .binary_search_by(|entry| (entry.form_id, entry.variable_id).cmp(&(form_id, variable_id))) {
++            return self.script_variables[index].value;
+         }
+         if variable_id < MAX_QUEST_VARS as u32 {
+             if let Some(quest) = self.quests.get(form_id) {
+@@ -1180,10 +1445,11 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+     }
+ 
+     fn find_variable_id(&self, quest_id: u32, name: &[u8]) -> Option<u32> {
+-        self.quest_variable_names[..self.quest_variable_name_count]
+-            .iter()
+-            .find(|v| v.used && v.quest_id == quest_id && &v.name[..v.name_len as usize] == name)
+-            .map(|v| v.variable_id)
++        let rows = &self.quest_variable_names[..self.quest_variable_name_count];
++        let first = rows.partition_point(|entry| entry.quest_id < quest_id);
++        rows[first..].iter().take_while(|entry| entry.quest_id == quest_id)
++            .find(|entry| entry.used && &entry.name[..entry.name_len as usize] == name)
++            .map(|entry| entry.variable_id)
+     }
+ 
+     fn target_form_id(target: Option<ScriptReference>) -> Result<u32, VmError> {
+@@ -1390,6 +1656,9 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+     fn expression_value(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+         let command = self.command_table.lookup(call.opcode).ok_or(VmError::UnknownCommand)?;
+         if !command.is_condition { return Err(VmError::UnknownCommand); }
++        if call.opcode == OP_GET_SECONDS_PASSED {
++            return Ok(self.active_script_elapsed_seconds);
++        }
+         let params = self.params_for_expression(call)?;
+         let target = call.target.and_then(|r| r.form_id);
+         match call.opcode {
+@@ -1456,7 +1725,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
+             }
+             OP_GET_QUEST_RUNNING => {
+                 let quest_id = param_form(&params, 0)?;
+-                let stopped = self.stopped_quests[..self.stopped_quest_count].contains(&quest_id);
++                let stopped = self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id).is_ok();
+                 let running = match self.quests.get(quest_id) { Some(q) => q.active && !stopped, None => self.world.quests.is_running(quest_id) };
+                 Ok(if running { 1.0 } else { 0.0 })
+             }
+@@ -1585,15 +1854,16 @@ impl ScriptHost for GameState<'_, '_> {
+     }
+ 
+     fn set_global(&mut self, global_form_id: u32, value: f64) -> Result<(), VmError> {
+-        if let Some(entry) = self.globals.iter_mut().find(|v| v.used && v.form_id == global_form_id) {
+-            entry.value = value;
+-            return Ok(());
+-        }
+-        if let Some(entry) = self.globals.iter_mut().find(|v| !v.used) {
+-            *entry = GlobalValue { form_id: global_form_id, value, used: true };
+-            return Ok(());
+-        }
+-        Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1497\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
++        if global_form_id == 0 { return Err(VmError::HostRejected); }
++        let index = match self.globals[..self.global_count].binary_search_by_key(&global_form_id, |entry| entry.form_id) {
++            Ok(index) => { self.globals[index].value = value; return Ok(()); }
++            Err(index) => index,
++        };
++        if self.global_count >= self.globals.len() { return Err(VmError::HostRejected); }
++        self.globals[index..=self.global_count].rotate_right(1);
++        self.globals[index] = GlobalValue { form_id: global_form_id, value, used: true };
++        self.global_count += 1;
++        Ok(())
+     }
+ 
+     fn set_reference_variable(
+@@ -1707,9 +1977,16 @@ impl ScriptHost for GameState<'_, '_> {
+     self.queue_menu_request(MenuRequest::PlayerName);
+     Ok(())
+ }
+-0x1036 => { // StartQuest (c-101): clear the stopped mark
++0x1036 => { // StartQuest: clear the stopped mark and activate the quest
+     let quest_id = param_form(&params, 0)?;
+-    for q in self.stopped_quests.iter_mut() { if *q == quest_id { *q = 0; } }
++    if let Ok(index) = self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
++        self.stopped_quests[index..self.stopped_quest_count].rotate_left(1);
++        self.stopped_quest_count -= 1;
++        self.stopped_quests[self.stopped_quest_count] = 0;
++    }
++    let state = self.quests.get_or_create(quest_id).ok_or(VmError::HostRejected)?;
++    state.active = true;
++    self.reset_quest_runtime_clock(quest_id);
+     Ok(())
+ }
+ 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA => Ok(()), // c-102: RemoveScriptPackage, AddAchievement, Autosave, Apply/RemoveImageSpaceModifier — accepted, no runtime effect yet (shortcut)
+@@ -1948,7 +2225,8 @@ impl ScriptHost for GameState<'_, '_> {
+     }
+ 
+     fn get_global_value(&mut self, global_form_id: u32) -> Result<f64, VmError> {
+-        Ok(self.globals.iter().find(|v| v.used && v.form_id == global_form_id).map(|v| v.value).unwrap_or(0.0))
++        Ok(self.globals[..self.global_count].binary_search_by_key(&global_form_id, |entry| entry.form_id)
++            .ok().map(|index| self.globals[index].value).unwrap_or(0.0))
+     }
+ 
+     fn get_reference_variable(&mut self, target: ScriptReference, variable_id: u16) -> Result<f64, VmError> {
+@@ -2015,3 +2293,365 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
+     )
+ }
+ 
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::params::ImmediateOperandEvaluator;
++    use crate::vm::{ScriptLocals, ScriptProgram, ScriptVm, OP_ENDIF, OP_IF, OP_REF_PREFIX};
++
++    fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
++    fn put_i16(out: &mut Vec<u8>, value: i16) { out.extend_from_slice(&value.to_le_bytes()); }
++    fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
++
++    fn add_command(
++        out: &mut Vec<u8>,
++        strings: &mut Vec<u8>,
++        opcode: u32,
++        name: &str,
++        needs_ref: bool,
++        condition: bool,
++        params: &[(u32, u32)],
++        all_params: &mut Vec<(u32, u32)>,
++    ) {
++        let long_name = strings.len() as u32;
++        strings.extend_from_slice(name.as_bytes());
++        strings.push(0);
++        let short_name = strings.len() as u32;
++        strings.extend_from_slice(name.as_bytes());
++        strings.push(0);
++        let first = all_params.len() as u32;
++        for (index, (type_id, optional)) in params.iter().enumerate() {
++            let type_name = strings.len() as u32;
++            let label = format!("P{index}");
++            strings.extend_from_slice(label.as_bytes());
++            strings.push(0);
++            all_params.push((type_name, *type_id));
++            // optional is stored separately alongside the type in test_params.
++            let _ = optional;
++        }
++        put_u32(out, opcode);
++        put_u32(out, long_name);
++        put_u32(out, short_name);
++        put_u16(out, needs_ref as u16);
++        put_u16(out, params.len() as u16);
++        put_u32(out, first);
++        out.push(condition as u8);
++        out.extend_from_slice(&[0, 0, 0]);
++        put_u32(out, 0);
++    }
++
++    fn synthetic_ct1() -> Vec<u8> {
++        // Commands are ordered by opcode. Type 0x3d is the generic non-null
++        // form-reference case; type 0x07 is the vanilla Quest parameter.
++        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 3 ] = [
++            (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
++            (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
++            (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
++        ];
++        let mut strings = Vec::new();
++        let mut command_records = Vec::new();
++        let mut param_records: Vec<(u32, u32, u32)> = Vec::new();
++        for (opcode, name, needs_ref, condition, params) in specs {
++            let mut temp = Vec::new();
++            let mut all = Vec::new();
++            add_command(&mut temp, &mut strings, opcode, name, needs_ref, condition, params, &mut all);
++            let first = (param_records.len()) as u32;
++            for (i, ((type_name_offset, type_id), (_, optional))) in all.iter().zip(params.iter()).enumerate() {
++                let _ = i;
++                param_records.push((*type_name_offset, *type_id, *optional));
++            }
++            // Patch first_param in this record.
++            temp[16..20].copy_from_slice(&first.to_le_bytes());
++            command_records.extend_from_slice(&temp);
++        }
++
++        let mut out = Vec::new();
++        out.extend_from_slice(b"CT1\0");
++        put_u16(&mut out, 1);
++        put_u16(&mut out, specs.len() as u16);
++        put_u32(&mut out, param_records.len() as u32);
++        put_u32(&mut out, strings.len() as u32);
++        out.extend_from_slice(&command_records);
++        for (name_offset, type_id, optional) in param_records {
++            put_u32(&mut out, name_offset);
++            put_u32(&mut out, type_id);
++            put_u32(&mut out, optional);
++        }
++        out.extend_from_slice(&strings);
++        out
++    }
++
++    fn line(out: &mut Vec<u8>, opcode: u16, payload: &[u8]) {
++        put_u16(out, opcode);
++        put_i16(out, payload.len() as i16);
++        out.extend_from_slice(payload);
++    }
++
++    fn numeric(out: &mut Vec<u8>, value: i32) {
++        out.push(b'n');
++        out.extend_from_slice(&value.to_le_bytes());
++    }
++
++    fn ref_param(out: &mut Vec<u8>, index: u16) {
++        out.push(b'r');
++        put_u16(out, index);
++    }
++
++    #[test]
++    fn compiled_quest_script_sets_stage_adds_item_and_branches_on_get_stage() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++
++        let quest_id = 0x0100_2000;
++        let player_id = PLAYER_FORM_ID;
++        let item_id = 0x0001_5163;
++        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
++        quest_form.has_script = true;
++        assert!(game.register_form(quest_form));
++        assert!(game.register_form(FormMetadata::new(item_id, 0x2a)));
++        assert!(game.register_reference(player_id, player_id, 0x0000_1000, Vec3::new(1.0, 2.0, 3.0)));
++        assert!(game.register_quest_definition(quest_id, &[10], &[]));
++
++        let mut registry = CommandRegistry::new();
++        register_script_commands(&game.command_table, &mut registry).unwrap();
++
++        let references = [
++            ScriptReference::from_scro(quest_id), // 1-based SCRO index 1
++            ScriptReference::from_scro(player_id), // 1-based SCRO index 2
++            ScriptReference::from_scro(item_id), // 1-based SCRO index 3
++        ];
++        let mut code = Vec::new();
++
++        // SetStage quest 10: actual count, Quest ref, integer operand.
++        let mut set_stage = Vec::new();
++        put_u16(&mut set_stage, 2);
++        ref_param(&mut set_stage, 1);
++        numeric(&mut set_stage, 10);
++        line(&mut code, OP_SET_STAGE, &set_stage);
++
++        // player.AddItem item 2 1 (the final 1 is the silent flag).
++        let mut add_item = Vec::new();
++        put_u16(&mut add_item, 3);
++        ref_param(&mut add_item, 3);
++        numeric(&mut add_item, 2);
++        numeric(&mut add_item, 1);
++        put_u16(&mut code, OP_REF_PREFIX);
++        put_i16(&mut code, 2);
++        put_u16(&mut code, OP_ADD_ITEM);
++        put_i16(&mut code, add_item.len() as i16);
++        code.extend_from_slice(&add_item);
++
++        // if GetStage quest: CExpression function call X + opcode + byte length + params.
++        let mut get_stage_params = Vec::new();
++        put_u16(&mut get_stage_params, 1);
++        ref_param(&mut get_stage_params, 1);
++        let mut expression = vec![b'X'];
++        put_u16(&mut expression, OP_GET_STAGE);
++        put_i16(&mut expression, get_stage_params.len() as i16);
++        expression.extend_from_slice(&get_stage_params);
++        let mut condition = Vec::new();
++        put_i16(&mut condition, 1); // skip the next logical line if false
++        put_i16(&mut condition, expression.len() as i16);
++        condition.extend_from_slice(&expression);
++        line(&mut code, OP_IF, &condition);
++
++        // True branch: add one more item. False branch is skipped by IF's line count.
++        let mut branch_add = Vec::new();
++        put_u16(&mut branch_add, 3);
++        ref_param(&mut branch_add, 3);
++        numeric(&mut branch_add, 1);
++        numeric(&mut branch_add, 1);
++        put_u16(&mut code, OP_REF_PREFIX);
++        put_i16(&mut code, 2);
++        put_u16(&mut code, OP_ADD_ITEM);
++        put_i16(&mut code, branch_add.len() as i16);
++        code.extend_from_slice(&branch_add);
++        line(&mut code, OP_ENDIF, &[]);
++
++        let program = ScriptProgram { form_id: 0x0100_9000, code: &code, references: &references };
++        let mut vm = ScriptVm::new();
++        let mut locals = ScriptLocals::new();
++        vm.run(&program, &mut locals, &mut game, &mut registry).unwrap();
++
++        assert_eq!(game.quests.get_stage(quest_id), 10);
++        let player = game.reference(player_id).unwrap();
++        assert_eq!(player.inventory.slots[..player.inventory.slot_count].iter().find(|s| s.item_id == item_id).unwrap().count, 3);
++    }
++
++    #[derive(Default)]
++    struct TestStageRunner { calls: core::cell::Cell<usize> }
++    impl StageScriptRunner for TestStageRunner {
++        fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++            self.calls.set(self.calls.get() + 1);
++            host.set_global(0x0100_7777, f64::from(stage) + f64::from(quest_form_id & 0xff))
++        }
++    }
++
++    #[test]
++    fn set_stage_invokes_the_result_script_callback_after_state_change() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let runner = TestStageRunner::default();
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        game.set_stage_runner(&runner);
++        let quest_id = 0x0100_2000;
++        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
++        quest_form.has_script = true;
++        assert!(game.register_form(quest_form));
++        assert!(game.register_quest_definition(quest_id, &[20], &[]));
++        game.set_stage_and_run_result(quest_id, 20).unwrap();
++        assert_eq!(runner.calls.get(), 1);
++        assert_eq!(game.quests.get_stage(quest_id), 20);
++        assert_eq!(game.globals.iter().find(|g| g.used && g.form_id == 0x0100_7777).unwrap().value, 20.0);
++    }
++
++    #[test]
++    fn objective_changes_queue_notifications_and_bad_indices_are_ignored() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        let quest_id = 0x0100_2000;
++        assert!(game.register_quest_definition(quest_id, &[10], &[20]));
++        game.set_objective_displayed(quest_id, 20, true).unwrap();
++        game.set_objective_completed(quest_id, 20, true).unwrap();
++        game.set_objective_displayed(quest_id, 999, true).unwrap();
++        assert_eq!(game.message_count(), 2);
++        let quest = game.quests.get(quest_id).unwrap();
++        assert!(quest.active);
++        assert!(quest.objectives[0].displayed);
++        assert!(quest.objectives[0].completed);
++    }
++
++    #[test]
++    fn player_move_to_is_queued_until_world_update_consumes_it() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        assert!(game.register_reference(
++            PLAYER_FORM_ID,
++            PLAYER_FORM_ID,
++            1,
++            Vec3::new(1.0, 2.0, 3.0),
++        ));
++        let marker_id = 0x0100_3333;
++        assert!(game.register_reference(
++            marker_id,
++            marker_id,
++            2,
++            Vec3::new(10.0, 20.0, 30.0),
++        ));
++
++        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(1.0, -2.0, 3.0)).unwrap();
++        assert_eq!(game.player_position, Vec3::new(1.0, 2.0, 3.0));
++        let pending = game.pending_player_move.unwrap();
++        assert_eq!(pending.marker_id, marker_id);
++        assert_eq!(pending.cell_id, 2);
++        assert_eq!(pending.position, Vec3::new(11.0, 18.0, 33.0));
++
++        assert_eq!(game.take_pending_player_move(), Some(pending));
++        assert_eq!(game.player_position, pending.position);
++        assert_eq!(game.player_cell_id, 2);
++        assert!(game.pending_player_move.is_none());
++    }
++
++    #[test]
++    fn unsupported_commands_are_logged_once_and_rejected() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        assert_eq!(game.log_unknown_and_reject(0x1234), VmError::UnknownCommand);
++        assert_eq!(game.log_unknown_and_reject(0x1234), VmError::UnknownCommand);
++        assert_eq!(game.log_count(), 1);
++    }
++
++    #[derive(Default)]
++    struct TestQuestTickRunner { calls: core::cell::Cell<usize> }
++    impl StageScriptRunner for TestQuestTickRunner {
++        fn run_stage_result(&self, _quest_form_id: u32, _stage: u16, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
++            Ok(())
++        }
++        fn has_quest_script(&self, _quest_form_id: u32) -> bool { true }
++        fn run_quest_script(&self, _quest_form_id: u32, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
++            self.calls.set(self.calls.get() + 1);
++            Ok(())
++        }
++    }
++
++    #[test]
++    fn tick_dispatches_active_quest_script_at_its_processing_delay() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let runner = TestQuestTickRunner::default();
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        let quest_id = 0x0100_4000;
++        assert!(game.register_quest_definition(quest_id, &[], &[]));
++        assert!(game.set_quest_processing_delay(quest_id, 5.0));
++        game.quests.get_or_create(quest_id).unwrap().active = true;
++        game.set_stage_runner(&runner);
++
++        game.tick(4.9).unwrap();
++        assert_eq!(runner.calls.get(), 0);
++        game.tick(0.1).unwrap();
++        assert_eq!(runner.calls.get(), 1);
++        game.tick(4.99).unwrap();
++        assert_eq!(runner.calls.get(), 1);
++        game.tick(0.01).unwrap();
++        assert_eq!(runner.calls.get(), 2);
++    }
++
++    #[test]
++    fn seconds_passed_is_tracked_independently_per_quest_owner() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
++        let first = 0x0100_4100;
++        let second = 0x0100_4200;
++        assert!(game.register_quest_definition(first, &[], &[]));
++        assert!(game.register_quest_definition(second, &[], &[]));
++        game.quests.get_or_create(first).unwrap().active = true;
++        game.quests.get_or_create(second).unwrap().active = true;
++
++        game.tick(1.25).unwrap();
++        assert_eq!(game.begin_script_run(first), 1.25);
++        assert_eq!(game.begin_script_run(first), 0.0);
++        game.tick(2.5).unwrap();
++        assert_eq!(game.begin_script_run(first), 2.5);
++        assert_eq!(game.begin_script_run(second), 3.75);
++    }
++
++    #[test]
++    fn whole_game_capacity_registers_all_quests_and_forms() {
++        let ct1 = synthetic_ct1();
++        let table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = ImmediateOperandEvaluator;
++        let mut game = GameState::with_capacity(
++            table,
++            PLAYER_FORM_ID,
++            &mut evaluator,
++            GameCapacity::whole_game(),
++        );
++
++        for index in 0..436u32 {
++            let quest_id = 0x0100_0000 + index;
++            assert!(game.register_quest_definition(quest_id, &[10, 20], &[100, 200]));
++        }
++        for index in 0..14_009u32 {
++            let form_id = 0x0200_0000 + index;
++            assert!(game.register_form(FormMetadata::new(form_id, 0x2a)));
++        }
++
++        assert_eq!(game.find_definition(0x0100_0000 + 435).unwrap().quest_id, 0x0100_0000 + 435);
++        assert_eq!(game.find_form(0x0200_0000 + 14_008).unwrap().form_id, 0x0200_0000 + 14_008);
++        assert_eq!(game.form_count, 14_009);
++        assert_eq!(game.quest_definition_count, 436);
++    }
++}
+diff --git a/crates/game/src/qpack.rs b/crates/game/src/qpack.rs
+--- a/crates/game/src/qpack.rs
++++ b/crates/game/src/qpack.rs
+@@ -24,9 +24,9 @@ use std::collections::BTreeMap;
+ use std::fmt::Write as FmtWrite;
+ 
+ use crate::factions::FactionTable;
+ use crate::host::{
+-    register_script_commands, FormMetadata, GameState, GlobalValue,
+-    StageScriptRunner, Vec3,
++    register_script_commands, FormMetadata, GameCapacity, GameState, GlobalValue,
++    StageScriptRunner, Vec3,
+ };
+ use crate::params::CommandTable;
+ use crate::vm::{
+@@ -189,4 +189,7 @@ pub struct QpackQuest {
+     pub quest_script: Option<QpackScript>,
+     pub result_scripts: Vec<QpackStageScript>,
+     pub load_error: Option<String>,
++    /// QUST DATA processing interval. Missing/zero values use the engine's
++    /// five-second default.
++    pub processing_delay: f32,
+ }
+@@ -205,6 +209,7 @@ impl QpackQuest {
+             quest_script: None,
+             result_scripts: Vec::new(),
+             load_error: None,
++            processing_delay: 5.0,
+         }
+     }
+ }
+@@ -481,4 +485,12 @@ fn encode_quest_blob(quest: &QpackQuest) -> Result<Vec<u8>, QpackError> {
+         out.extend_from_slice(&blob);
+     }
++    // Appended field leaves old QPK v2/v3 quest blobs readable. The reader
++    // interprets a missing field as the engine's five-second default.
++    let delay = if quest.processing_delay.is_finite() && quest.processing_delay > 0.0 {
++        quest.processing_delay
++    } else {
++        5.0
++    };
++    out.extend_from_slice(&delay.to_le_bytes());
+     Ok(out)
+ }
+@@ -830,5 +843,6 @@ pub struct QpackQuestView<'a> {
+     pub quest_id: u32,
+     pub editor_id: &'a str,
+     pub start_game_enabled: bool,
++    pub processing_delay: f32,
+     pub load_error: Option<&'a str>,
+     bytes: &'a [u8],
+@@ -845,10 +866,19 @@ impl<'a> QpackQuestView<'a> {
+             cursor = cursor.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+             let _ = stage;
+         }
+-        if cursor != bytes.len() { return Err(QpackError::InvalidQuestBlob); }
++        let remaining = bytes.len().checked_sub(cursor).ok_or(QpackError::InvalidQuestBlob)?;
++        let processing_delay = match remaining {
++            0 => 5.0, // legacy quest blob without the appended field
++            4 => {
++                let value = f32::from_bits(read_u32(bytes, cursor).ok_or(QpackError::InvalidQuestBlob)?);
++                if value.is_finite() && value > 0.0 { value } else { 5.0 }
++            }
++            _ => return Err(QpackError::InvalidQuestBlob),
++        };
+         Ok(Self {
+             quest_id,
+             editor_id,
+             start_game_enabled: flags & 1 != 0,
++            processing_delay,
+             load_error,
+             bytes,
+@@ -1158,6 +1179,6 @@ impl StageScriptRunner for QuestStageRunner<'_, '_> {
+             let mut locals = ScriptLocals::from_definitions(&script.locals)?;
+             let program = ScriptProgram {
+-                form_id: if script.form_id == 0 { quest_form_id } else { script.form_id },
++                form_id: quest_form_id,
+                 code: script.code,
+                 references: &script.references,
+             };
+@@ -1170,8 +1191,166 @@ impl StageScriptRunner for QuestStageRunner<'_, '_> {
+             vm.run(&program, &mut locals, &mut counted, &mut registry)?;
+         }
+         Ok(())
+     }
+ }
++
++/// One script's persistent VM, locals and command registry. Its `ScriptProgram`
++/// identity is always the owning QUST FormID, not the embedded script FormID.
++struct PersistentQuestScript<'a> {
++    code: &'a [u8],
++    references: Vec<ScriptReference>,
++    locals: RefCell<ScriptLocals>,
++    vm: RefCell<ScriptVm>,
++    commands: RefCell<CommandRegistry>,
++}
++
++impl<'a> PersistentQuestScript<'a> {
++    fn new(script: QpackScriptView<'a>, table: &CommandTable<'_>) -> Result<Self, VmError> {
++        let definitions = script.runtime_locals()?;
++        let locals = ScriptLocals::from_definitions(&definitions)?;
++        let references = script.runtime_references()?;
++        let mut commands = CommandRegistry::new();
++        register_script_commands(table, &mut commands).map_err(|_| VmError::HostRejected)?;
++        Ok(Self {
++            code: script.code(),
++            references,
++            locals: RefCell::new(locals),
++            vm: RefCell::new(ScriptVm::new()),
++            commands: RefCell::new(commands),
++        })
++    }
++
++    fn run(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        let program = ScriptProgram {
++            form_id: quest_form_id,
++            code: self.code,
++            references: &self.references,
++        };
++        let mut vm = self.vm.try_borrow_mut().map_err(|_| VmError::HostRejected)?;
++        let mut locals = self.locals.try_borrow_mut().map_err(|_| VmError::HostRejected)?;
++        let mut commands = self.commands.try_borrow_mut().map_err(|_| VmError::HostRejected)?;
++        vm.run(&program, &mut locals, host, &mut commands)?;
++        Ok(())
++    }
++}
++
++struct PersistentStageScript<'a> {
++    stage: u16,
++    conditioned: bool,
++    script: PersistentQuestScript<'a>,
++}
++
++struct PersistentQuestScripts<'a> {
++    quest_id: u32,
++    quest_script: Option<PersistentQuestScript<'a>>,
++    stage_scripts: Vec<PersistentStageScript<'a>>,
++}
++
++/// Game-wide QPK-backed runner. Construct once at load time and keep it owned
++/// by `GameState`; script locals and VM state then survive across frames.
++pub struct QpackQuestRuntime<'a> {
++    quests: Vec<PersistentQuestScripts<'a>>,
++}
++
++impl<'a> QpackQuestRuntime<'a> {
++    pub fn from_pack<'ct1>(pack: &Qpack<'a>, table: &CommandTable<'ct1>) -> Result<Self, VmError> {
++        let mut quests = Vec::with_capacity(pack.quest_count());
++        for index in 0..pack.quest_count() {
++            let quest = pack.quest(index).ok_or(VmError::HostRejected)?;
++            let (quest_script, stage_scripts) = if quest.load_error.is_some() {
++                (None, Vec::new())
++            } else {
++                let quest_script = match quest.quest_script() {
++                    Some(script) => Some(PersistentQuestScript::new(script, table)?),
++                    None => None,
++                };
++                let mut stage_scripts = Vec::with_capacity(quest.result_script_count());
++                for script_index in 0..quest.result_script_count() {
++                    let entry = quest.result_script_at(script_index).ok_or(VmError::HostRejected)?;
++                    stage_scripts.push(PersistentStageScript {
++                        stage: entry.stage,
++                        conditioned: entry.conditioned,
++                        script: PersistentQuestScript::new(entry.script, table)?,
++                    });
++                }
++                (quest_script, stage_scripts)
++            };
++            quests.push(PersistentQuestScripts { quest_id: quest.quest_id, quest_script, stage_scripts });
++        }
++        quests.sort_unstable_by_key(|entry| entry.quest_id);
++        if quests.windows(2).any(|pair| pair[0].quest_id == pair[1].quest_id) {
++            return Err(VmError::HostRejected);
++        }
++        Ok(Self { quests })
++    }
++
++    fn quest(&self, quest_form_id: u32) -> Option<&PersistentQuestScripts<'a>> {
++        self.quests.binary_search_by_key(&quest_form_id, |entry| entry.quest_id)
++            .ok().map(|index| &self.quests[index])
++    }
++}
++
++impl StageScriptRunner for QpackQuestRuntime<'_> {
++    fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        let Some(quest) = self.quest(quest_form_id) else { return Ok(()); };
++        for entry in quest.stage_scripts.iter().filter(|entry| entry.stage == stage) {
++            if !entry.conditioned {
++                entry.script.run(quest_form_id, host)?;
++            }
++        }
++        Ok(())
++    }
++
++    fn has_quest_script(&self, quest_form_id: u32) -> bool {
++        self.quest(quest_form_id).and_then(|quest| quest.quest_script.as_ref()).is_some()
++    }
++
++    fn run_quest_script(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
++        if let Some(script) = self.quest(quest_form_id).and_then(|quest| quest.quest_script.as_ref()) {
++            script.run(quest_form_id, host)?;
++        }
++        Ok(())
++    }
++
++    fn has_stage_script(&self, quest_form_id: u32, stage: u16) -> bool {
++        self.quest(quest_form_id).map(|quest| quest.stage_scripts.iter()
++            .any(|entry| entry.stage == stage && !entry.conditioned)).unwrap_or(false)
++    }
++}
++
++/// Install quest definitions, processing delays and persistent scripts into a
++/// caller-created heap-backed `GameState`. The caller seeds forms, globals,
++/// factions and world data separately.
++pub fn install_quest_runtime<'a, 'ct1, 'hooks>(
++    game: &mut GameState<'ct1, 'hooks>,
++    pack: &Qpack<'a>,
++    table: &CommandTable<'ct1>,
++) -> Result<(), VmError>
++where
++    'a: 'hooks,
++{
++    let runner = QpackQuestRuntime::from_pack(pack, table)?;
++    for index in 0..pack.quest_count() {
++        let quest = pack.quest(index).ok_or(VmError::HostRejected)?;
++        let stages: Vec<u16> = (0..quest.stage_count())
++            .map(|i| quest.stage_at(i).ok_or(VmError::HostRejected))
++            .collect::<Result<_, _>>()?;
++        let objectives: Vec<u32> = (0..quest.objective_count())
++            .map(|i| quest.objective_at(i).ok_or(VmError::HostRejected))
++            .collect::<Result<_, _>>()?;
++        if !game.register_quest_definition(quest.quest_id, &stages, &objectives)
++            || !game.set_quest_processing_delay(quest.quest_id, quest.processing_delay)
++        {
++            return Err(VmError::HostRejected);
++        }
++        if quest.start_game_enabled {
++            let state = game.quests.get_or_create(quest.quest_id).ok_or(VmError::HostRejected)?;
++            state.active = true;
++        }
++    }
++    game.set_stage_runner_owned(Box::new(runner));
++    Ok(())
++}
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct UnimplementedOpcode {
+@@ -1435,10 +1613,11 @@ fn run_quest_with_factions<'p, 'ct1>(
+     }
+ 
+     let setup = (|| -> Result<(), String> {
++        let capacity = GameCapacity::whole_game();
+         let form_ids = collect_quest_form_ids(pack, quest).map_err(|e| format!("collecting quest form references: {e:?}"))?;
+-        if form_ids.len() > MAX_FORMS {
+-            return Err(format!("quest form metadata needs {} slots; GameState capacity is {MAX_FORMS}", form_ids.len()));
++        if form_ids.len() > capacity.forms {
++            return Err(format!("quest form metadata needs {} slots; GameState capacity is {}", form_ids.len(), capacity.forms));
+         }
+-        if pack.global_count() > MAX_GLOBALS {
+-            return Err(format!("{} GLOB records exceed GameState global capacity {MAX_GLOBALS}", pack.global_count()));
++        if pack.global_count() > capacity.globals {
++            return Err(format!("{} GLOB records exceed GameState global capacity {}", pack.global_count(), capacity.globals));
+         }
+@@ -1450,6 +1630,6 @@ fn run_quest_with_factions<'p, 'ct1>(
+         };
+         let mut evaluator = crate::params::ImmediateOperandEvaluator;
+         // GameState is intentionally boxed: on Vita its fixed reference,
+-        // inventory, quest and faction arrays are too large for the main stack.
+-        let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
++        // inventory, quest and faction arrays are too large for the main stack.
++        let mut game = Box::new(GameState::with_capacity(table, PLAYER_REF_ID, &mut evaluator, capacity));
+         game.factions = (*base_factions).clone();
+@@ -1473,6 +1653,10 @@ fn run_quest_with_factions<'p, 'ct1>(
+             let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
+             game.globals[index] = GlobalValue { form_id, value, used: true };
+         }
++        game.global_count = pack.global_count();
++        if !game.set_quest_processing_delay(quest.quest_id, quest.processing_delay) {
++            return Err("quest runtime capacity exhausted while setting processing delay".to_owned());
++        }
+         if quest.start_game_enabled {
+             let Some(state) = game.quests.get_or_create(quest.quest_id) else {
+                 return Err("QuestLog capacity exhausted while activating start-enabled quest".to_owned());
+@@ -1624,4 +1808,4 @@ fn run_quest_with_factions<'p, 'ct1>(
+         let mut frame_vm = ScriptVm::new();
+         if let Some(script) = quest_script.as_ref() {
+             let mut locals = ScriptLocals::from_definitions(&script.locals).map_err(|e| format!("creating quest script locals: {e:?}"))?;
+-            let program = ScriptProgram { form_id: script.form_id, code: script.code, references: &script.references };
++            let program = ScriptProgram { form_id: quest.quest_id, code: script.code, references: &script.references };
+@@ -1840,8 +2024,60 @@ mod tests {
+     fn rejects_corrupt_section_offsets_and_script_references() {
+         let mut writer = QpackWriter::new();
+         writer.add_quest(QpackQuest::new(1, "Q")).unwrap();
+         let mut bytes = writer.finish().unwrap();
+         bytes[36..40].copy_from_slice(&0u32.to_le_bytes()); // v2: quest_index_at offset
+         assert!(matches!(Qpack::parse(&bytes), Err(QpackError::BadHeader)));
+     }
++
++    #[test]
++    fn quest_processing_delay_round_trips_and_legacy_blob_defaults_to_five_seconds() {
++        let mut writer = QpackWriter::new();
++        let mut quest = QpackQuest::new(0x0100_0001, "DelayedQuest");
++        quest.processing_delay = 7.25;
++        writer.add_quest(quest).unwrap();
++        let bytes = writer.finish().unwrap();
++        let pack = Qpack::parse(&bytes).unwrap();
++        assert_eq!(pack.quest(0).unwrap().processing_delay, 7.25);
++
++        // Remove the optional four-byte suffix to model a pre-change QPK v3
++        // quest blob. It must remain valid and receive the five-second default.
++        let mut legacy = bytes;
++        let index_at = read_u32(&legacy, 36).unwrap() as usize;
++        let row_at = index_at;
++        let blob_at = read_u32(&legacy, row_at + 4).unwrap() as usize;
++        let blob_len = read_u32(&legacy, row_at + 8).unwrap() as usize;
++        legacy.drain(blob_at + blob_len - 4..blob_at + blob_len);
++        legacy[row_at + 8..row_at + 12].copy_from_slice(&((blob_len - 4) as u32).to_le_bytes());
++        let total_len = read_u32(&legacy, 68).unwrap() as usize;
++        legacy[68..72].copy_from_slice(&((total_len - 4) as u32).to_le_bytes());
++        assert_eq!(Qpack::parse(&legacy).unwrap().quest(0).unwrap().processing_delay, 5.0);
++    }
++
++    #[test]
++    fn installed_qpack_runtime_runs_an_active_quest_on_its_tick_interval() {
++        let quest_id = 0x0100_0001;
++        let mut quest = QpackQuest::new(quest_id, "TickQuest");
++        quest.start_game_enabled = true;
++        quest.processing_delay = 0.25;
++        quest.quest_script = Some(QpackScript::new(0x0100_0002, Vec::new(), vec![0x11, 0, 0, 0]));
++        let mut writer = QpackWriter::new();
++        writer.add_quest(quest).unwrap();
++        let bytes = writer.finish().unwrap();
++        let pack = Qpack::parse(&bytes).unwrap();
++
++        let ct1 = tiny_ct1();
++        let game_table = CommandTable::parse(&ct1).unwrap();
++        let runner_table = CommandTable::parse(&ct1).unwrap();
++        let mut evaluator = crate::params::ImmediateOperandEvaluator;
++        let mut game = GameState::with_capacity(
++            game_table,
++            PLAYER_REF_ID,
++            &mut evaluator,
++            GameCapacity::whole_game(),
++        );
++        install_quest_runtime(&mut game, &pack, &runner_table).unwrap();
++        assert!(game.quests.get(quest_id).unwrap().active);
++        game.tick(0.24).unwrap();
++        game.tick(0.02).unwrap();
++    }
+ }
+
+diff --git a/tools/fnv-bake/src/questrun.rs b/tools/fnv-bake/src/questrun.rs
+--- a/tools/fnv-bake/src/questrun.rs
++++ b/tools/fnv-bake/src/questrun.rs
+@@ -257,4 +257,5 @@ fn parse_quest_subrecords(quest_id: u32, subs: &[Subrecord]) -> Result<QuestLayout, String> {
+     let mut out = QuestLayout::default();
++    out.processing_delay = 5.0;
+     let mut current_stage = None;
+     let mut current_log_conditioned = false;
+     let mut stage_conditioned = false;
+@@ -270,4 +272,6 @@ fn parse_quest_subrecords(quest_id: u32, subs: &[Subrecord]) -> Result<QuestLayout, String> {
+         } else if fourcc_eq(sub.kind, *b"DATA") {
+             let flags = *sub.data.first().ok_or_else(|| "QUST DATA is empty".to_owned())?;
+             out.start_game_enabled = flags & 0x01 != 0;
++            let delay = f32_at(&sub.data, 4).unwrap_or(0.0);
++            out.processing_delay = if delay.is_finite() && delay > 0.0 { delay } else { 5.0 };
+         } else if fourcc_eq(sub.kind, *b"INDX") {
+@@ -773,5 +776,6 @@ struct QuestLayout {
+     quest_script_id: Option<u32>,
+     start_game_enabled: bool,
++    processing_delay: f32,
+     stages: Vec<u16>,
+     objectives: Vec<u32>,
+     result_scripts: Vec<StageResultScript>,
+@@ -1154,4 +1158,5 @@ fn qpack_quest(asset: &PreparedQuest) -> QpackQuest {
+     if let Some(layout) = asset.layout.as_ref() {
+         quest.start_game_enabled = layout.start_game_enabled;
++        quest.processing_delay = layout.processing_delay;
+         quest.stages = layout.stages.clone();
+         quest.objectives = layout.objectives.clone();
