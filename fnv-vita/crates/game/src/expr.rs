@@ -17,8 +17,7 @@
 //! binary64 arithmetic. The rare x87 24-bit/extended-exponent edge behaviour is
 //! not silently guessed; callers needing that exact mode must add the FPU-state
 //! seam before treating those cases as verified.
-
-use crate::vm::{ExprContext, ExprError, ExprEval, ScriptReference};
+use crate::vm::{ExprContext, ExprError, ExprFailureReason, ExprEval, ScriptReference};
 
 pub const MAX_EXPRESSION_BYTES: usize = 0x200;
 pub const OPERAND_STACK_CAPACITY: usize = 32;
@@ -137,7 +136,9 @@ impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
     ) -> Result<ExpressionValue, ExprError> {
         if !self.functions.is_known_function(function_id) {
             self.functions.log_unknown_function_once(function_id);
-            return Err(ExprError::EvaluationFailed);
+            return Err(ExprError::EvaluationFailed(ExprFailureReason::UnknownFunction {
+                opcode: function_id,
+            }));
         }
         self.functions
             .call(function_id, params, target, context)
@@ -194,36 +195,51 @@ impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
                 let local = context
                     .locals
                     .get(u32::from(id))
-                    .ok_or(ExprError::EvaluationFailed)?;
+                    .ok_or(ExprError::EvaluationFailed(ExprFailureReason::LocalVariableNotFound {
+                        marker,
+                        variable_id: id,
+                    }))?;
                 if marker == b'f' {
                     Ok(ExpressionValue::Double(local.value))
                 } else {
-                    Ok(ExpressionValue::Integer(float_to_i32_trunc(local.value)?))
+                    Ok(ExpressionValue::Integer(float_to_i32_trunc(local.value, marker)?))
                 }
             }
             b'G' | b'Z' => {
                 let index = read_u16(bytes, *cursor)?;
                 *cursor = (*cursor).checked_add(2).ok_or(ExprError::Malformed)?;
-                let reference = reference_at(context, index)?;
-                let form_id = reference.form_id.ok_or(ExprError::EvaluationFailed)?;
+                let reference = reference_at(context, index, marker)?;
+                let form_id = reference.form_id.ok_or(ExprError::EvaluationFailed(
+                    ExprFailureReason::ReferenceHasNoForm { marker, index },
+                ))?;
                 if marker == b'G' {
                     self.functions
                         .global_value(form_id)
                         .map(ExpressionValue::Double)
+                        .map_err(|_| ExprError::EvaluationFailed(ExprFailureReason::GlobalReadFailed {
+                            reference_index: index,
+                        }))
                 } else {
                     self.functions
                         .form_id_as_numeric(form_id)
                         .map(ExpressionValue::Double)
+                        .map_err(|_| ExprError::EvaluationFailed(
+                            ExprFailureReason::FormIdNumericConversionFailed {
+                                reference_index: index,
+                            },
+                        ))
                 }
             }
             b'r' => {
                 let index = read_u16(bytes, *cursor)?;
                 *cursor = (*cursor).checked_add(2).ok_or(ExprError::Malformed)?;
-                let reference = reference_at(context, index)?;
+                let reference = reference_at(context, index, marker)?;
                 if reference.form_id.is_none() {
-                    return Err(ExprError::EvaluationFailed);
+                    return Err(ExprError::EvaluationFailed(ExprFailureReason::ReferenceHasNoForm {
+                        marker,
+                        index,
+                    }));
                 }
-    
                 let submarker = *bytes.get(*cursor).ok_or(ExprError::Malformed)?;
                 *cursor = (*cursor).checked_add(1).ok_or(ExprError::Malformed)?;
     
@@ -240,11 +256,17 @@ impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
                         *cursor = (*cursor).checked_add(2).ok_or(ExprError::Malformed)?;
                         let value = self
                             .functions
-                            .referenced_variable(reference, variable_id)?;
+                            .referenced_variable(reference, variable_id)
+                            .map_err(|_| ExprError::EvaluationFailed(
+                                ExprFailureReason::ReferencedVariableReadFailed {
+                                    reference_index: index,
+                                    variable_id,
+                                },
+                            ))?;
                         if submarker == b'f' {
                             Ok(ExpressionValue::Double(value))
                         } else {
-                            Ok(ExpressionValue::Integer(float_to_i32_trunc(value)?))
+                            Ok(ExpressionValue::Integer(float_to_i32_trunc(value, submarker)?))
                         }
                     }
                     _ => Err(ExprError::Malformed),
@@ -256,7 +278,7 @@ impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
                     return Err(ExprError::Malformed);
                 }
                 let target = context.line_reference
-                    .map(|reference| resolve_reference(context, reference)).transpose()?;
+                    .map(|reference| resolve_reference(context, reference, b'X', 0)).transpose()?;
                 self.read_function_call(bytes, cursor, target, context)
             }
             _ => Err(ExprError::Unsupported),
@@ -347,7 +369,7 @@ impl<'f, F: ExprFunctions + ?Sized> Evaluator<'f, F> {
                 // The original checks the typed right operand's truth value
                 // before either integer IDIV or floating division.
                 if !right.is_truthy() {
-                    return Err(ExprError::EvaluationFailed);
+                    return Err(ExprError::EvaluationFailed(ExprFailureReason::DivisionByZero));
                 }
                 if operator == Operator::Divide {
                     if both_integer {
@@ -548,7 +570,7 @@ fn parse_numeric_token(token: &[u8]) -> Result<ExpressionValue, ExprError> {
         return text
             .parse::<i32>()
             .map(ExpressionValue::Integer)
-            .map_err(|_| ExprError::EvaluationFailed);
+            .map_err(|_| ExprError::EvaluationFailed(ExprFailureReason::IntegerLiteralOutOfRange));
     }
     text.parse::<f64>()
         .map(ExpressionValue::Double)
@@ -606,13 +628,12 @@ fn integer_division(dividend: i32, divisor: i32) -> Result<(i32, i32), ExprError
         // The original raises a processor divide exception for zero and
         // INT_MIN / -1. This port converts that fatal condition to a closed
         // evaluator error rather than panicking/crashing the Vita process.
-        _ => Err(ExprError::EvaluationFailed),
+        _ => Err(ExprError::EvaluationFailed(ExprFailureReason::IntegerDivisionFault)),
     }
 }
-
-fn float_to_i32_trunc(value: f64) -> Result<i32, ExprError> {
+fn float_to_i32_trunc(value: f64, marker: u8) -> Result<i32, ExprError> {
     if !value.is_finite() || value < i32::MIN as f64 || value >= (i32::MAX as f64) + 1.0 {
-        return Err(ExprError::EvaluationFailed);
+        return Err(ExprError::EvaluationFailed(ExprFailureReason::FloatToIntegerFailed { marker }));
     }
     Ok(value.trunc() as i32)
 }
@@ -625,7 +646,7 @@ fn float_to_i32_trunc(value: f64) -> Result<i32, ExprError> {
 /// nearest-even (7.5 % 2 gave 0 instead of 1). Out of the i64 range the SSE conversion yields
 /// 0x8000_0000_0000_0000, whose low word is 0; NaN/inf fail closed here.
 fn float_to_i32_truncate(value: f64) -> Result<i32, ExprError> {
-    if !value.is_finite() { return Err(ExprError::EvaluationFailed); }
+    if !value.is_finite() { return Err(ExprError::EvaluationFailed(ExprFailureReason::FloatToIntegerFailed { marker: b'%' })); }
     let long: i64 = if value.abs() < 9.223_372_036_854_775e18 { value.trunc() as i64 } else { i64::MIN };
     Ok(long as i32)
 }
@@ -660,29 +681,45 @@ fn round_to_float24(value: f64) -> Result<f64, ExprError> {
 fn reference_at(
     context: &ExprContext<'_>,
     index: u16,
+    marker: u8,
 ) -> Result<ScriptReference, ExprError> {
     // Script::GetReferencedObject is 1-based.
     if index == 0 {
-        return Err(ExprError::EvaluationFailed);
+        return Err(ExprError::EvaluationFailed(ExprFailureReason::ReferenceIndexInvalid {
+            marker,
+            index,
+        }));
     }
     let reference = context
         .references
         .get(usize::from(index) - 1)
         .copied()
-        .ok_or(ExprError::EvaluationFailed)?;
-    resolve_reference(context, reference)
+        .ok_or(ExprError::EvaluationFailed(ExprFailureReason::ReferenceIndexInvalid {
+            marker,
+            index,
+        }))?;
+    resolve_reference(context, reference, marker, index)
 }
-
 // c-190 (53-B2): a SCRV reference (reference held in a local variable) resolves to the form id stored in that local
 fn resolve_reference(
     context: &ExprContext<'_>,
     reference: ScriptReference,
+    marker: u8,
+    index: u16,
 ) -> Result<ScriptReference, ExprError> {
     if let Some(form_id) = reference.form_id {
         return Ok(ScriptReference::from_scro(form_id));
     }
-    let variable_id = reference.variable_id.ok_or(ExprError::EvaluationFailed)?;
-    let local = context.locals.get(variable_id).ok_or(ExprError::EvaluationFailed)?;
+    let variable_id = reference.variable_id.ok_or(ExprError::EvaluationFailed(
+        ExprFailureReason::ReferenceHasNoForm { marker, index },
+    ))?;
+    let local = context.locals.get(variable_id).ok_or(ExprError::EvaluationFailed(
+        ExprFailureReason::ReferenceVariableNotFound {
+            marker,
+            reference_index: index,
+            variable_id,
+        },
+    ))?;
     Ok(ScriptReference::from_scro(local.value.to_bits() as u32))
 }
 
@@ -728,7 +765,7 @@ mod tests {
             self.global
                 .filter(|(id, _)| *id == form_id)
                 .map(|(_, value)| value)
-                .ok_or(ExprError::EvaluationFailed)
+                .ok_or(ExprError::EvaluationFailed(ExprFailureReason::Unspecified))
         }
 
         fn referenced_variable(
@@ -741,7 +778,7 @@ mod tests {
                     Some(*form_id) == reference.form_id && *id == variable_id
                 })
                 .map(|(_, _, value)| value)
-                .ok_or(ExprError::EvaluationFailed)
+                .ok_or(ExprError::EvaluationFailed(ExprFailureReason::Unspecified))
         }
 
         fn call(
@@ -756,7 +793,7 @@ mod tests {
                     if *id == func_id
                         && *target_id == target.and_then(|r| r.form_id)
                         && p.as_slice() == params => Ok(*value),
-                _ => Err(ExprError::EvaluationFailed),
+                _ => Err(ExprError::EvaluationFailed(ExprFailureReason::Unspecified)),
             }
         }
 
@@ -1023,12 +1060,49 @@ mod tests {
         let mut encoded = vec![b'X'];
         u16_bytes(0x1777, &mut encoded);
         i16_bytes(0, &mut encoded);
-        assert_eq!(evaluator.evaluate(&encoded, &ctx), Err(ExprError::EvaluationFailed));
-        assert_eq!(evaluator.evaluate(&encoded, &ctx), Err(ExprError::EvaluationFailed));
+        let expected = Err(ExprError::EvaluationFailed(ExprFailureReason::UnknownFunction {
+            opcode: 0x1777,
+        }));
+        assert_eq!(evaluator.evaluate(&encoded, &ctx), expected);
+        assert_eq!(evaluator.evaluate(&encoded, &ctx), expected);
         drop(evaluator);
         assert_eq!(functions.unknown, [0x1777]);
     }
+    #[test]
+    fn operand_failure_reasons_retain_marker_and_reference_identity() {
+        let locals = ScriptLocals::new();
+        let no_references = make_context(&locals, &[]);
+        let mut functions = FakeFunctions::default();
+        let mut evaluator = Evaluator::new(&mut functions);
 
+        let missing_local = [b'f', 0x34, 0x12];
+        assert_eq!(
+            evaluator.evaluate(&missing_local, &no_references),
+            Err(ExprError::EvaluationFailed(ExprFailureReason::LocalVariableNotFound {
+                marker: b'f',
+                variable_id: 0x1234,
+            }))
+        );
+        let bad_reference = [b'G', 0, 0];
+        assert_eq!(
+            evaluator.evaluate(&bad_reference, &no_references),
+            Err(ExprError::EvaluationFailed(ExprFailureReason::ReferenceIndexInvalid {
+                marker: b'G',
+                index: 0,
+            }))
+        );
+        let references = [ScriptReference::from_scrv(0x1234)];
+        let unresolved_scrv = make_context(&locals, &references);
+        let missing_scrv_local = [b'G', 1, 0];
+        assert_eq!(
+            evaluator.evaluate(&missing_scrv_local, &unresolved_scrv),
+            Err(ExprError::EvaluationFailed(ExprFailureReason::ReferenceVariableNotFound {
+                marker: b'G',
+                reference_index: 1,
+                variable_id: 0x1234,
+            }))
+        );
+    }
     #[test]
     fn malformed_truncated_and_stack_overflow_inputs_fail_closed() {
         let locals = ScriptLocals::new();
@@ -1084,7 +1158,7 @@ mod tests {
         op(b"/", &mut divide_zero);
         assert_eq!(
             evaluator_value(&divide_zero, &mut functions, &ctx),
-            Err(ExprError::EvaluationFailed)
+            Err(ExprError::EvaluationFailed(ExprFailureReason::DivisionByZero))
         );
 
         let mut overflow = Vec::new();
@@ -1094,7 +1168,7 @@ mod tests {
         op(b"/", &mut overflow);
         assert_eq!(
             evaluator_value(&overflow, &mut functions, &ctx),
-            Err(ExprError::EvaluationFailed)
+            Err(ExprError::EvaluationFailed(crate::vm::ExprFailureReason::IntegerDivisionFault))
         );
     }
 }

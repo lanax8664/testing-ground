@@ -882,8 +882,14 @@ struct RankedCount {
 struct AllStats {
     unimplemented: BTreeMap<(bool, u16), RankedCount>,
     vm_errors: BTreeMap<String, RankedCount>,
+    expression_failed_causes: BTreeMap<String, RankedCount>,
     param_errors: BTreeMap<String, RankedCount>,
     host_rejected: BTreeMap<String, RankedCount>,
+}
+
+fn expression_failure_cause(debug: &str) -> Option<String> {
+    let body = debug.strip_prefix("ExpressionFailed(")?;
+    Some(body.strip_suffix(')')?.to_owned())
 }
 
 fn error_variant_name(debug: &str) -> String {
@@ -905,6 +911,9 @@ impl AllStats {
         }
         if let Some(debug) = error {
             let kind = error_variant_name(debug);
+            if let Some(cause) = expression_failure_cause(debug) {
+                Self::add(&mut self.expression_failed_causes, cause, quest_id);
+            }
             Self::add(&mut self.vm_errors, kind.clone(), quest_id);
             // GameState currently maps every ParamError to VmError::InvalidCommandParameter.
             // The one-file constraint prevents observing the original ParamError variant.
@@ -1099,7 +1108,10 @@ fn write_all_rankings(out: &mut String, stats: &AllStats, names: &BTreeMap<u16, 
     let rows = sorted_ranked(&stats.vm_errors);
     if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
     for (kind, steps, quests) in rows { let _ = writeln!(out, "  {kind} steps={steps} quests={quests}"); }
-
+    let _ = writeln!(out, "\nranked_ExpressionFailed_causes (steps desc):");
+    let rows = sorted_ranked(&stats.expression_failed_causes);
+    if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
+    for (cause, steps, quests) in rows { let _ = writeln!(out, "  {cause} steps={steps} quests={quests}"); }
     let _ = writeln!(out, "\nranked_ParamError_kinds (steps desc):");
     let rows = sorted_ranked(&stats.param_errors);
     if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
@@ -1507,5 +1519,23 @@ mod tests {
         assert_eq!(u16_at(statement.payload, 3), Some(1));
         assert_eq!(statement.payload[5], b'n');
         assert_eq!(u32_at(statement.payload, 6), Some(42));
+    }
+}
+
+#[cfg(test)]
+mod expression_failure_report_tests {
+    use super::*;
+
+    #[test]
+    fn expression_failure_causes_are_ranked_by_reason() {
+        let mut stats = AllStats::default();
+        let none = BTreeSet::new();
+        stats.add_step(0x0100_0001, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"));
+        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"));
+        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(LocalVariableNotFound { marker: 102, variable_id: 7 })"));
+        let rows = sorted_ranked(&stats.expression_failed_causes);
+        assert_eq!(rows[0].0, "UnknownFunction { opcode: 6001 }");
+        assert_eq!(rows[0].1, 2);
+        assert_eq!(rows[0].2, 2);
     }
 }

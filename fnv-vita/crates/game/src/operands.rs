@@ -32,7 +32,7 @@ impl ParamOperandEvaluator for ScriptOperandEvaluator {
         )
         .map_err(|error| match error {
             ExprError::Unsupported => ParamError::OperandNeedsEngineEvaluator(marker),
-            ExprError::Malformed | ExprError::EvaluationFailed => ParamError::OperandEvaluationFailed,
+            ExprError::Malformed | ExprError::EvaluationFailed(_) => ParamError::OperandEvaluationFailed,
         })?;
         Ok((value.as_f64(), consumed))
     }
@@ -56,7 +56,7 @@ mod tests {
             match form_id {
                 0x0100_0001 => Ok(12.5),
                 0x0100_0002 => Ok(25.0),
-                _ => Err(ExprError::EvaluationFailed),
+                _ => Err(ExprError::EvaluationFailed(crate::vm::ExprFailureReason::Unspecified)),
             }
         }
         fn referenced_variable(
@@ -67,7 +67,7 @@ mod tests {
             if reference.form_id == Some(0x0100_0002) {
                 Ok(100.0 + f64::from(variable_id))
             } else {
-                Err(ExprError::EvaluationFailed)
+                Err(ExprError::EvaluationFailed(crate::vm::ExprFailureReason::Unspecified))
             }
         }
         fn call(
@@ -78,7 +78,7 @@ mod tests {
             _context: &ExprContext<'_>,
         ) -> Result<f64, ExprError> {
             if func_id != 0x1234 {
-                return Err(ExprError::EvaluationFailed);
+                return Err(ExprError::EvaluationFailed(crate::vm::ExprFailureReason::Unspecified));
             }
             self.calls += 1;
             self.last_target = target.and_then(|reference| reference.form_id);

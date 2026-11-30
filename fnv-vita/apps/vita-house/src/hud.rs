@@ -171,14 +171,16 @@ struct Font {
 struct UiTexturePixels {
     width: u32,
     height: u32,
+    source_path: String,
     rgba: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
 struct GpuTexture {
     texture: c_uint,
+    width: u32,
+    height: u32,
 }
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct HudVert {
@@ -207,6 +209,7 @@ pub struct Hud {
     vbo: c_uint,
     ibo: c_uint,
     textures: Vec<GpuTexture>,
+    texture_names: Vec<String>,
     fonts: [Option<Font>; 9],
     vertices: Vec<HudVert>,
     runs: Vec<DrawRun>,
@@ -469,15 +472,22 @@ fn parse_vui1_textures(bytes: &[u8]) -> Result<Vec<UiTexturePixels>, String> {
             return Err(format!("VUI1 texture {i}: pixel payload precedes pixel_data_offset"));
         }
         let pixel_range = checked_range(total_len, pixel_offset, pixel_len, &format!("VUI1 texture {i} pixels"))?;
-        if path_len != 0 {
+        let source_path = if path_len != 0 {
             if path_offset < strings_offset {
                 return Err(format!("VUI1 texture {i}: path precedes strings_offset"));
             }
-            let _path_range = checked_range(total_len, path_offset, path_len, &format!("VUI1 texture {i} path"))?;
-        }
+            let path_range = checked_range(total_len, path_offset, path_len, &format!("VUI1 texture {i} path"))?;
+            std::str::from_utf8(&bytes[path_range])
+                .map_err(|_| format!("VUI1 texture {i}: path is not UTF-8"))?
+                .trim_end_matches('\0')
+                .to_owned()
+        } else {
+            String::new()
+        };
         textures.push(UiTexturePixels {
             width,
             height,
+            source_path,
             rgba: bytes[pixel_range].to_vec(),
         });
     }
@@ -490,6 +500,22 @@ fn alpha_byte(alpha: f32) -> u8 {
     } else {
         0
     }
+}
+
+fn normalize_texture_path(path: &str) -> String {
+    let mut normalized = path.replace('/', "\\").to_ascii_lowercase();
+    loop {
+        if let Some(rest) = normalized.strip_prefix("data\\textures\\") {
+            normalized = rest.to_owned();
+        } else if let Some(rest) = normalized.strip_prefix("textures\\") {
+            normalized = rest.to_owned();
+        } else if let Some(rest) = normalized.strip_prefix("data\\") {
+            normalized = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+    normalized.trim_start_matches('\\').to_owned()
 }
 
 fn text_byte(ch: char) -> u8 {
@@ -745,11 +771,12 @@ impl Hud {
         // load on the same thread that will call begin/quad/text/flush.
         let (program, u_screen, u_tex, a_pos, a_uv, a_col) = unsafe { create_program()? };
         let mut textures = Vec::with_capacity(ui_pixels.len());
+        let mut texture_names = Vec::with_capacity(ui_pixels.len());
         for pixels in ui_pixels {
             let texture = unsafe { upload_rgba_texture(pixels.width, pixels.height, &pixels.rgba)? };
-            textures.push(GpuTexture { texture });
+            texture_names.push(normalize_texture_path(&pixels.source_path));
+            textures.push(GpuTexture { texture, width: pixels.width, height: pixels.height });
         }
-
         let mut fonts: [Option<Font>; 9] = std::array::from_fn(|_| None);
         for (index, asset) in assets.into_iter().enumerate() {
             let Some(asset) = asset else { continue };
@@ -785,6 +812,7 @@ impl Hud {
             vbo,
             ibo,
             textures,
+            texture_names,
             fonts,
             vertices,
             runs,
@@ -913,7 +941,19 @@ impl Hud {
             .map(|line| line_width(font, line))
             .fold(0.0f32, f32::max)
     }
-
+    /// Find a VUI1 texture by the original source path in its texture row.
+    /// The normalized name table is built once by `load`; this lookup allocates
+    /// only when the menu is re-evaluated, never in the steady-state draw pass.
+    pub fn texture_index(&self, source_path: &str) -> Option<u32> {
+        let wanted = normalize_texture_path(source_path);
+        self.texture_names.iter().position(|name| name == &wanted)
+            .and_then(|index| u32::try_from(index).ok())
+    }
+    /// Natural pixel dimensions for a VUI1 texture-table index.
+    pub fn texture_size(&self, index: u32) -> Option<(f32, f32)> {
+        let texture = self.textures.get(index as usize)?;
+        Some((texture.width as f32, texture.height as f32))
+    }
     /// Upload the queued vertices and issue one draw per contiguous texture
     /// run, preserving submission order. GL calls occur only here (and load).
     pub fn flush(&mut self, screen_w: f32, screen_h: f32) {
@@ -1108,9 +1148,17 @@ mod tests {
         let parsed = parse_vui1_textures(&bytes).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!((parsed[0].width, parsed[0].height), (2, 1));
+        assert_eq!(parsed[0].source_path, "hud\\meter.tex");
         assert_eq!(parsed[0].rgba.as_slice(), &[255, 0, 0, 255, 0, 255, 0, 255]);
     }
-
+    #[test]
+    fn texture_paths_match_case_separators_and_data_textures_prefixes() {
+        assert_eq!(
+            normalize_texture_path("Data/Textures/Interface/HUD/compass.dds"),
+            normalize_texture_path("interface\\hud\\COMPASS.dds"),
+        );
+        assert_eq!(normalize_texture_path("textures\\hud\\meter.dds"), "hud\\meter.dds");
+    }
     #[test]
     fn rejects_bad_vui1_pixel_length_and_out_of_bounds_pixels() {
         let mut bad_len = synthetic_vui1();
@@ -1155,6 +1203,7 @@ mod tests {
             vbo: 0,
             ibo: 0,
             textures: Vec::new(),
+            texture_names: Vec::new(),
             fonts,
             vertices: Vec::with_capacity(MAX_HUD_QUADS * 4),
             runs: Vec::with_capacity(MAX_HUD_QUADS),

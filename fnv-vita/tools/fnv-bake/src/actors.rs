@@ -68,7 +68,7 @@ pub fn bake_actors_where(
 
     // Parse the shared idle clip once for this bake. c-178: OPT-IN (FNV_POSE=1) until the posed sizes are right;
     // default = the previous bind-pose/interim extraction path.
-    let idle_animation = if std::env::var("FNV_POSE").ok().as_deref() != Some("1") {
+    let idle_animation = if std::env::var("FNV_POSE").ok().as_deref() == Some("0") { // c-195: posing ON by default (50-E6 fixed the spikes)
         None
     } else {
         match archives.read("meshes\\characters\\_male\\locomotion\\mtidle.kf") {
@@ -163,6 +163,9 @@ pub fn bake_actors_where(
         let skel_scene = nif::scene::parse_scene(&skel_nif, &skel_bytes);
         let bone_transforms = build_bone_map(&skel_scene);
         let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
+        let pose_spike_threshold = std::env::var("FNV_POSE_SPIKE").ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite());
         // c-183: FNV_POSE_DEBUG=1 prints key bones: bind world vs posed world (translation, scale, rotation rows) + raw KF sample
         if std::env::var_os("FNV_POSE_DEBUG").is_some() {
             if let (Some(posed), Some(anim)) = (posed_bone_transforms.as_ref(), idle_animation.as_ref()) {
@@ -207,6 +210,20 @@ pub fn bake_actors_where(
             let Some((bytes, _)) = archives.read(&format!("meshes\\{path}")) else { continue };
             let Ok(nif) = nif::parse_header(&bytes) else { continue };
             let scene = nif::scene::parse_scene(&nif, &bytes);
+            if let (Some(threshold), Some(posed_bones)) = (pose_spike_threshold, posed_bone_transforms.as_ref()) {
+                for (shape_index, node) in scene.nodes.iter().enumerate() {
+                    let nif::scene::SceneNode::Shape(shape) = node else { continue };
+                    if shape.skin < 0 { continue; }
+                    if let Err(error) = nif::scene::trace_skin_spikes(
+                        &nif, &bytes, &scene, shape_index, &bone_transforms, posed_bones, &path, threshold,
+                    ) {
+                        eprintln!(
+                            "POSE-SPIKE-ERROR mesh={path} shape={shape_index}:{} {error:?}",
+                            shape.name.as_deref().unwrap_or("<unnamed>"),
+                        );
+                    }
+                }
+            }
             if std::env::var_os("FNV_POSE_DEBUG").is_some() {
                 debug_skin_bone_pose(
                     &path, &nif, &bytes, &scene, &bone_transforms,

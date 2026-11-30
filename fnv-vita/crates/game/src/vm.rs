@@ -60,16 +60,39 @@ pub enum VmError {
     TooManyLocals,
     UnknownCommand,
     ExpressionUnsupported,
-    ExpressionFailed,
+    ExpressionFailed(ExprFailureReason),
     HostRejected,
     ScriptLineLimit,
 }
-
+/// A compact, allocation-free explanation for an expression evaluation failure.
+/// Values deliberately identify bytecode markers, table indices, variable IDs,
+/// or command opcodes rather than retaining source strings or host error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExprFailureReason {
+    UnknownFunction { opcode: u16 },
+    FunctionNotImplemented { opcode: u16 },
+    FunctionRequiresReference { opcode: u16 },
+    FunctionParameterFailure { opcode: u16 },
+    FunctionExecutionFailed { opcode: u16 },
+    LocalVariableNotFound { marker: u8, variable_id: u16 },
+    ReferenceIndexInvalid { marker: u8, index: u16 },
+    ReferenceVariableNotFound { marker: u8, reference_index: u16, variable_id: u32 },
+    ReferenceHasNoForm { marker: u8, index: u16 },
+    GlobalReadFailed { reference_index: u16 },
+    FormIdNumericConversionFailed { reference_index: u16 },
+    ReferencedVariableReadFailed { reference_index: u16, variable_id: u16 },
+    DivisionByZero,
+    IntegerDivisionFault,
+    FloatToIntegerFailed { marker: u8 },
+    IntegerLiteralOutOfRange,
+    MalformedExpression,
+    Unspecified,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExprError {
     Unsupported,
     Malformed,
-    EvaluationFailed,
+    EvaluationFailed(ExprFailureReason),
 }
 
 /// The bytecode value/type metadata stored in each SLSD/SCVR pair.
@@ -448,15 +471,30 @@ struct VmExpressionAdapter<'a> {
 }
 impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
     fn global_value(&mut self, form_id: u32) -> Result<f64, ExprError> {
-        self.host.get_global_value(form_id).map_err(|_| ExprError::EvaluationFailed)
+        self.host.get_global_value(form_id).map_err(|_| {
+            ExprError::EvaluationFailed(ExprFailureReason::GlobalReadFailed { reference_index: 0 })
+        })
     }
     fn referenced_variable(&mut self, reference: ScriptReference, variable_id: u16) -> Result<f64, ExprError> {
-        self.host.get_reference_variable(reference, variable_id).map_err(|_| ExprError::EvaluationFailed)
+        self.host.get_reference_variable(reference, variable_id).map_err(|_| {
+            ExprError::EvaluationFailed(ExprFailureReason::ReferencedVariableReadFailed {
+                reference_index: 0,
+                variable_id,
+            })
+        })
     }
     fn call(&mut self, func_id: u16, params: &[u8], target: Option<ScriptReference>, ctx: &ExprContext<'_>) -> Result<f64, ExprError> {
-        let entry = self.commands.get(func_id).ok_or(ExprError::EvaluationFailed)?;
-        let handler = entry.expression_handler.ok_or(ExprError::EvaluationFailed)?;
-        if entry.requires_reference && target.is_none() { return Err(ExprError::EvaluationFailed); }
+        let entry = self.commands.get(func_id).ok_or(ExprError::EvaluationFailed(
+            ExprFailureReason::FunctionNotImplemented { opcode: func_id },
+        ))?;
+        let handler = entry.expression_handler.ok_or(ExprError::EvaluationFailed(
+            ExprFailureReason::FunctionNotImplemented { opcode: func_id },
+        ))?;
+        if entry.requires_reference && target.is_none() {
+            return Err(ExprError::EvaluationFailed(
+                ExprFailureReason::FunctionRequiresReference { opcode: func_id },
+            ));
+        }
         let mut call = ExpressionCommandCall {
             opcode: func_id,
             name: entry.name,
@@ -468,7 +506,15 @@ impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
             references: ctx.references,
             locals: ctx.locals,
         };
-        handler(self.host, &mut call).map_err(|_| ExprError::EvaluationFailed)
+        handler(self.host, &mut call).map_err(|error| {
+            let reason = match error {
+                VmError::UnknownCommand => ExprFailureReason::FunctionNotImplemented { opcode: func_id },
+                VmError::MissingCommandReference => ExprFailureReason::FunctionRequiresReference { opcode: func_id },
+                VmError::InvalidCommandParameter => ExprFailureReason::FunctionParameterFailure { opcode: func_id },
+                _ => ExprFailureReason::FunctionExecutionFailed { opcode: func_id },
+            };
+            ExprError::EvaluationFailed(reason)
+        })
     }
     fn is_known_function(&self, func_id: u16) -> bool {
         self.commands.get(func_id).and_then(|entry| entry.expression_handler).is_some()
@@ -523,7 +569,11 @@ impl ScriptVm {
                 eprintln!("[FNV_EXPR_DEBUG] script={:08X} line={line_number} err={e:?} bytes={bytes:02X?}", program.form_id);
             }
             e
-        }).map_err(|e| match e { ExprError::Unsupported => VmError::ExpressionUnsupported, ExprError::Malformed | ExprError::EvaluationFailed => VmError::ExpressionFailed })
+        }).map_err(|e| match e {
+            ExprError::Unsupported => VmError::ExpressionUnsupported,
+            ExprError::Malformed => VmError::ExpressionFailed(ExprFailureReason::MalformedExpression),
+            ExprError::EvaluationFailed(reason) => VmError::ExpressionFailed(reason),
+        })
     }
 
     /// Execute a script using the integrated CExpression evaluator and the same
@@ -1122,8 +1172,8 @@ mod tests {
         let mut host = TestHost::default();
         let mut vm = ScriptVm::new();
         let mut locals = ScriptLocals::new();
-        assert_eq!(vm.run(&program, &mut locals, &mut host, &mut registry), Err(VmError::ExpressionFailed));
-        assert_eq!(vm.run(&program, &mut locals, &mut host, &mut registry), Err(VmError::ExpressionFailed));
+        assert!(matches!(vm.run(&program, &mut locals, &mut host, &mut registry), Err(VmError::ExpressionFailed(_))));
+        assert!(matches!(vm.run(&program, &mut locals, &mut host, &mut registry), Err(VmError::ExpressionFailed(_))));
         assert_eq!(host.unknown, [0x1777]);
     }
 

@@ -20,7 +20,7 @@
 use crate::bake::ArchiveSet;
 use crate::dxt::decode_mip0_rgba;
 use ui::menu_eval::{self, MenuEvaluation, MenuValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -185,6 +185,51 @@ fn normalize_menu_path(path: &str) -> String {
     }
     let joined = parts.join("\\");
     joined.strip_prefix("data\\").unwrap_or(&joined).to_owned()
+}
+#[derive(Debug, Default)]
+struct MenuXmlSources {
+    /// Every distinct XML path passed to either menu reader, including misses.
+    requested: BTreeSet<String>,
+    /// Bytes for paths that the archive/loose-file reader successfully opened.
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+fn record_menu_xml_read(sources: &mut MenuXmlSources, path: &str, bytes: Option<&[u8]>) {
+    let normalized = normalize_menu_path(path);
+    if !normalized.starts_with("menus\\") || !normalized.ends_with(".xml") {
+        return;
+    }
+    sources.requested.insert(normalized.clone());
+    if let Some(bytes) = bytes {
+        sources.files.entry(normalized).or_insert_with(|| bytes.to_vec());
+    }
+}
+
+fn menu_xml_relative_path(path: &str) -> Option<String> {
+    let normalized = normalize_menu_path(path);
+    let relative = normalized.strip_prefix("menus\\")?;
+    if relative.is_empty() || !relative.ends_with(".xml") {
+        return None;
+    }
+    Some(relative.to_owned())
+}
+
+fn write_menu_xml_sources(out_dir: &Path, sources: &MenuXmlSources) -> Result<usize, String> {
+    let root = out_dir.join("ui").join("menus");
+    let mut written = 0usize;
+    for (source_path, bytes) in &sources.files {
+        let Some(relative) = menu_xml_relative_path(source_path) else { continue };
+        let output = root.join(relative.replace('\\', "/"));
+        let parent = output.parent().ok_or_else(|| {
+            format!("menu XML output has no parent directory: {}", output.display())
+        })?;
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("creating {}: {error}", parent.display()))?;
+        fs::write(&output, bytes)
+            .map_err(|error| format!("writing {}: {error}", output.display()))?;
+        written += 1;
+    }
+    Ok(written)
 }
 
 fn include_paths(current: &str, include: &str) -> Vec<String> {
@@ -581,12 +626,30 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     let archives = ArchiveSet::open(data_dir, &[
         "Update.bsa", "Fallout - Misc.bsa", "Fallout - Textures.bsa", "Fallout - Textures2.bsa", // c-152: interface DDS live in Textures2
     ])?;
+    let mut menu_xml_sources = MenuXmlSources::default();
     let evaluation = menu_eval::evaluate_menu_960x544(
         menu_path,
-        |path| archives.read(path),
+        |path| {
+            let result = archives.read(path);
+            record_menu_xml_read(
+                &mut menu_xml_sources,
+                path,
+                result.as_ref().map(|(bytes, _)| bytes.as_slice()),
+            );
+            result
+        },
         &menu_eval::EmptyMenuEnvironment,
     )?;
-    let (extra_traits, extra_warnings) = collect_menu_extras(menu_path, |path| archives.read(path).map(|v| v.0));
+    let (extra_traits, extra_warnings) = collect_menu_extras(menu_path, |path| {
+        let result = archives.read(path);
+        record_menu_xml_read(
+            &mut menu_xml_sources,
+            path,
+            result.as_ref().map(|(bytes, _)| bytes.as_slice()),
+        );
+        result.map(|(bytes, _)| bytes)
+    });
+    let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
     let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui(&evaluation, &extra_traits, |path| archives.read(path).map(|v| v.0))?;
     warnings.extend(extra_warnings);
 
@@ -596,8 +659,8 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     let output_dir = out_dir.join("ui");
     fs::create_dir_all(&output_dir).map_err(|e| format!("creating {}: {e}", output_dir.display()))?;
     let output = output_dir.join(format!("{stem}.vui"));
+    eprintln!("  menu XML: requested={} available={} written={menu_xml_written}", menu_xml_sources.requested.len(), menu_xml_sources.files.len());
     fs::write(&output, &bytes).map_err(|e| format!("writing {}: {e}", output.display()))?;
-
     let tile_count = evaluation.tiles.len();
     let texture_count = read_u32(&bytes, 20).unwrap_or(0);
     eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len());
@@ -669,7 +732,26 @@ mod tests {
         assert_eq!(&bytes[text_off..text_off + text_len], b"&-sStatsXP;");
         assert!(bytes.len() > read_u32(&bytes, 36).unwrap() as usize);
     }
+    #[test]
+    fn menu_xml_reads_are_recorded_and_mirrored_beneath_ui_menus() {
+        let mut sources = MenuXmlSources::default();
+        record_menu_xml_read(&mut sources, "menus\\main\\hud.xml", Some(b"<menu/>"));
+        record_menu_xml_read(&mut sources, "menus\\globals.xml", Some(b"<globals/>"));
+        record_menu_xml_read(&mut sources, "menus\\prefabs\\missing.xml", None);
+        record_menu_xml_read(&mut sources, "textures\\ui.dds", Some(b"not XML"));
 
+        assert_eq!(sources.requested.len(), 3);
+        assert_eq!(sources.files.len(), 2);
+        assert_eq!(menu_xml_relative_path("menus\\main\\hud.xml").as_deref(), Some("main\\hud.xml"));
+        assert_eq!(menu_xml_relative_path("textures\\ui.dds"), None);
+
+        let out = std::env::temp_dir().join(format!("fnv-ui-menu-source-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        assert_eq!(write_menu_xml_sources(&out, &sources).unwrap(), 2);
+        assert_eq!(fs::read(out.join("ui/menus/main/hud.xml")).unwrap(), b"<menu/>");
+        assert_eq!(fs::read(out.join("ui/menus/globals.xml")).unwrap(), b"<globals/>");
+        fs::remove_dir_all(out).unwrap();
+    }
     #[test]
     fn literal_extra_traits_follow_includes_and_keep_dynamic_values_unresolved() {
         let mut files = BTreeMap::new();

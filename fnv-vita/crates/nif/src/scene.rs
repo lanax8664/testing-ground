@@ -692,7 +692,7 @@ fn parse_partition_data(
     bytes: &[u8],
     partition_block: usize,
     vertex_count: usize,
-) -> Result<(Vec<Vec<(usize, f32)>>, Vec<[u16; 3]>), NifError> {
+) -> Result<(Vec<Vec<(usize, f32)>>, Vec<[u16; 3]>, Vec<usize>), NifError> {
     let info = nif.blocks.get(partition_block)
         .ok_or_else(|| skin_error("NiSkinPartition block index out of range"))?;
     if info.type_name != "NiSkinPartition" {
@@ -703,7 +703,8 @@ fn parse_partition_data(
     let partition_count = bounded_count(c.u32()?, "NiSkinPartition partitions", 4096)?;
     let mut influences = vec![Vec::<(usize, f32)>::new(); vertex_count];
     let mut triangles = Vec::<[u16; 3]>::new();
-
+    let mut assigned_vertices = vec![false; vertex_count];
+    let mut partition_copies = vec![0usize; vertex_count];
     for partition_index in 0..partition_count {
         let local_vertices = c.u16()? as usize;
         let triangle_count = c.u16()? as usize;
@@ -778,13 +779,24 @@ fn parse_partition_data(
             for local_vertex in 0..local_vertices {
                 let Some(&mesh_vertex) = vertex_map.get(local_vertex) else { continue };
                 if mesh_vertex >= vertex_count { continue; }
+                partition_copies[mesh_vertex] = partition_copies[mesh_vertex].saturating_add(1);
+                // Vertex Map is partition-local -> geometry-global. A geometry
+                // vertex can be repeated in later partitions when its triangles
+                // are split across bone palettes. It is still one mesh vertex:
+                // do not append another copy of its complete influence list.
+                if assigned_vertices[mesh_vertex] { continue; }
+                let mut vertex_influences = Vec::with_capacity(weights_per_vertex);
                 for slot in 0..weights_per_vertex {
                     let at = local_vertex * weights_per_vertex + slot;
                     let weight = weights[at];
                     if !weight.is_finite() || weight <= 0.0 { continue; }
                     if let Some(&global_bone) = bone_map.get(bone_indices[at]) {
-                        influences[mesh_vertex].push((global_bone, weight));
+                        vertex_influences.push((global_bone, weight));
                     }
+                }
+                if !vertex_influences.is_empty() {
+                    influences[mesh_vertex] = vertex_influences;
+                    assigned_vertices[mesh_vertex] = true;
                 }
             }
         }
@@ -793,9 +805,32 @@ fn parse_partition_data(
     if c.p != block.len() {
         return Err(skin_error(format!("NiSkinPartition block has {} trailing bytes", block.len() - c.p)));
     }
-    Ok((influences, triangles))
+    Ok((influences, triangles, partition_copies))
 }
-
+fn skin_vertex_influences(
+    nif: &Nif,
+    bytes: &[u8],
+    instance: &SkinInstanceData,
+    skin_bones: &[SkinBoneData],
+    vertex_count: usize,
+) -> Result<(Vec<Vec<(usize, f32)>>, Vec<[u16; 3]>, Vec<usize>), NifError> {
+    if instance.partition_ref >= 0 {
+        // A present partition is authoritative, just as in NifSkope. The
+        // returned copy counts are diagnostic only; one global vertex receives
+        // one influence set even when it is referenced by multiple partitions.
+        parse_partition_data(nif, bytes, instance.partition_ref as usize, vertex_count)
+    } else {
+        let mut weights = vec![Vec::new(); vertex_count];
+        for (bone_index, bone) in skin_bones.iter().enumerate() {
+            for &(vertex, weight) in &bone.weights {
+                if vertex < weights.len() && weight.is_finite() && weight > 0.0 {
+                    weights[vertex].push((bone_index, weight));
+                }
+            }
+        }
+        Ok((weights, Vec::new(), vec![0; vertex_count]))
+    }
+}
 fn append_partition_triangle(
     output: &mut Vec<[u16; 3]>,
     vertex_map: &[usize],
@@ -946,6 +981,49 @@ fn resolve_external_node_world(
     // Self-contained skins, or extra nodes with no actor-skeleton ancestor,
     // retain their own bind-world transform as before.
     Some(bind_world)
+}
+fn resolve_skin_bone_matrices(
+    scene: &Scene,
+    instance: &SkinInstanceData,
+    root_parent_to_skin: &Transform,
+    skin_bones: &[SkinBoneData],
+    external_bones: Option<&HashMap<String, Transform>>,
+    local_nodes: &HashMap<String, Transform>,
+) -> Result<Vec<Transform>, NifError> {
+    if instance.bone_refs.len() != skin_bones.len() {
+        return Err(skin_error(format!(
+            "NiSkinInstance has {} bones but NiSkinData has {}",
+            instance.bone_refs.len(), skin_bones.len()
+        )));
+    }
+    let skeleton_root_name = if instance.skeleton_root >= 0 {
+        match scene.nodes.get(instance.skeleton_root as usize) {
+            Some(SceneNode::Node(node)) => node.name.as_deref(),
+            _ => None,
+        }
+    } else { None };
+    let root_parent_world = skeleton_root_name
+        .and_then(|_| parent_node_name(scene, instance.skeleton_root as usize))
+        .and_then(|name| external_bones.and_then(|m| m.get(&name)).or_else(|| local_nodes.get(&name)))
+        .copied()
+        .unwrap_or_default();
+    let root_parent_inverse = inverse_transform(&root_parent_world)
+        .ok_or_else(|| skin_error("skeleton root parent has a singular transform"))?;
+    let mut bone_matrices = Vec::with_capacity(instance.bone_refs.len());
+    for (bone_index, &bone_ref) in instance.bone_refs.iter().enumerate() {
+        if bone_ref < 0 { return Err(skin_error(format!("negative bone reference at index {bone_index}"))); }
+        let name = match scene.nodes.get(bone_ref as usize) {
+            Some(SceneNode::Node(node)) => node.name.as_deref(),
+            _ => None,
+        }.ok_or_else(|| skin_error(format!("bone {bone_index} is not a named NiNode")))?;
+        let bone_world = resolve_external_node_world(scene, bone_ref as usize, external_bones, local_nodes)
+            .ok_or_else(|| skin_error(format!("bone node {name:?} is absent from both skeletons")))?;
+        let bone_to_root_parent = root_parent_inverse.mul(&bone_world);
+        bone_matrices.push(
+            root_parent_to_skin.mul(&bone_to_root_parent).mul(&skin_bones[bone_index].skin_to_bone)
+        );
+    }
+    Ok(bone_matrices)
 }
 fn shape_world_transform(scene: &Scene, target: usize) -> Option<Transform> {
     fn visit(
@@ -1101,55 +1179,13 @@ pub fn bind_pose_mesh(
         return Err(skin_error("NiSkinInstance has no NiSkinData"));
     }
     let (root_parent_to_skin, skin_bones) = parse_skin_data(nif, bytes, instance.data_ref as usize)?;
-    if instance.bone_refs.len() != skin_bones.len() {
-        return Err(skin_error(format!("NiSkinInstance has {} bones but NiSkinData has {}", instance.bone_refs.len(), skin_bones.len())));
-    }
-
     let local_nodes = node_world_transforms(scene);
-    let skeleton_root_name = if instance.skeleton_root >= 0 {
-        match scene.nodes.get(instance.skeleton_root as usize) {
-            Some(SceneNode::Node(node)) => node.name.as_deref(),
-            _ => None,
-        }
-    } else { None };
-    let root_parent_world = skeleton_root_name
-        .and_then(|_| parent_node_name(scene, instance.skeleton_root as usize))
-        .and_then(|name| external_bones.and_then(|m| m.get(&name)).or_else(|| local_nodes.get(&name)))
-        .copied()
-        .unwrap_or_default();
-    let root_parent_inverse = inverse_transform(&root_parent_world)
-        .ok_or_else(|| skin_error("skeleton root parent has a singular transform"))?;
-
-    let mut bone_matrices = Vec::with_capacity(instance.bone_refs.len());
-    for (bone_index, &bone_ref) in instance.bone_refs.iter().enumerate() {
-        if bone_ref < 0 { return Err(skin_error(format!("negative bone reference at index {bone_index}"))); }
-        let name = match scene.nodes.get(bone_ref as usize) {
-            Some(SceneNode::Node(node)) => node.name.as_deref(),
-            _ => None,
-        }.ok_or_else(|| skin_error(format!("bone {bone_index} is not a named NiNode")))?;
-        let bone_world = resolve_external_node_world(scene, bone_ref as usize, external_bones, &local_nodes)
-            .ok_or_else(|| skin_error(format!("bone node {name:?} is absent from both skeletons")))?;
-        let bone_to_root_parent = root_parent_inverse.mul(&bone_world);
-        bone_matrices.push(
-            root_parent_to_skin.mul(&bone_to_root_parent).mul(&skin_bones[bone_index].skin_to_bone)
-        );
-    }
-
-    let (influences, partition_triangles) = if instance.partition_ref >= 0 {
-        // Match NifSkope: a present partition is authoritative; NiSkinData
-        // per-bone weights are ignored in this branch.
-        parse_partition_data(nif, bytes, instance.partition_ref as usize, mesh.positions.len())?
-    } else {
-        let mut weights = vec![Vec::new(); mesh.positions.len()];
-        for (bone_index, bone) in skin_bones.iter().enumerate() {
-            for &(vertex, weight) in &bone.weights {
-                if vertex < weights.len() && weight.is_finite() && weight > 0.0 {
-                    weights[vertex].push((bone_index, weight));
-                }
-            }
-        }
-        (weights, Vec::new())
-    };
+    let bone_matrices = resolve_skin_bone_matrices(
+        scene, &instance, &root_parent_to_skin, &skin_bones, external_bones, &local_nodes,
+    )?;
+    let (influences, partition_triangles, _partition_copies) = skin_vertex_influences(
+        nif, bytes, &instance, &skin_bones, mesh.positions.len(),
+    )?;
 
     let mut posed = apply_skin_matrices(&mesh, &bone_matrices, &influences)?;
     if instance.partition_ref >= 0 {
@@ -1160,6 +1196,96 @@ pub fn bind_pose_mesh(
     for position in &mut posed.positions { *position = shape_world.transform_point(*position); }
     for normal in &mut posed.normals { *normal = shape_world.transform_normal(*normal); }
     Ok(posed)
+}
+/// Print above-threshold posed vertices for one skinned shape, including the
+/// actual per-influence movement from the actor bind skeleton to the pose.
+/// `bind_bones` and `posed_bones` are world transforms from the same actor rig.
+/// This is opt-in diagnostics; normal baking does not allocate these strings.
+pub fn trace_skin_spikes(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+    bind_bones: &HashMap<String, Transform>,
+    posed_bones: &HashMap<String, Transform>,
+    mesh_path: &str,
+    threshold_z: f32,
+) -> Result<(), NifError> {
+    let shape = match scene.nodes.get(shape_index) {
+        Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
+        _ => return Err(skin_error("shape index is not skinned")),
+    };
+    let mut source_mesh = parse_mesh(nif, bytes, shape.data as usize)?;
+    if let Some(morph_data) = geom_morph_data_for_shape(nif, bytes, shape_index) {
+        if let Ok(positions) = parse_morph_base_positions(
+            nif, bytes, morph_data, source_mesh.positions.len(),
+        ) {
+            source_mesh.positions = positions;
+        }
+    }
+    let instance = parse_skin_instance(nif, bytes, shape.skin as usize)?;
+    if instance.data_ref < 0 {
+        return Err(skin_error("NiSkinInstance has no NiSkinData"));
+    }
+    let (root_parent_to_skin, skin_bones) = parse_skin_data(nif, bytes, instance.data_ref as usize)?;
+    let local_nodes = node_world_transforms(scene);
+    let bind_matrices = resolve_skin_bone_matrices(
+        scene, &instance, &root_parent_to_skin, &skin_bones, Some(bind_bones), &local_nodes,
+    )?;
+    let posed_matrices = resolve_skin_bone_matrices(
+        scene, &instance, &root_parent_to_skin, &skin_bones, Some(posed_bones), &local_nodes,
+    )?;
+    let (influences, _partition_triangles, partition_copies) = skin_vertex_influences(
+        nif, bytes, &instance, &skin_bones, source_mesh.positions.len(),
+    )?;
+    let bind_mesh = apply_skin_matrices(&source_mesh, &bind_matrices, &influences)?;
+    let posed_mesh = apply_skin_matrices(&source_mesh, &posed_matrices, &influences)?;
+    let shape_world = shape_world_transform(scene, shape_index)
+        .ok_or_else(|| skin_error("skinned shape is not reachable from a visible scene root"))?;
+    let shape_name = shape.name.as_deref().unwrap_or("<unnamed>");
+    let mut printed = 0usize;
+    for vertex in 0..source_mesh.positions.len() {
+        if printed >= 20 { break; }
+        let bind_position = shape_world.transform_point(bind_mesh.positions[vertex]);
+        let posed_position = shape_world.transform_point(posed_mesh.positions[vertex]);
+        if !posed_position[2].is_finite() || posed_position[2] <= threshold_z { continue; }
+        let weight_sum = influences[vertex].iter().map(|(_, weight)| *weight).sum::<f32>();
+        let source_position = source_mesh.positions[vertex];
+        let mut bone_details = Vec::with_capacity(influences[vertex].len());
+        for &(bone_index, weight) in &influences[vertex] {
+            let (Some(bind_matrix), Some(posed_matrix)) = (
+                bind_matrices.get(bone_index), posed_matrices.get(bone_index),
+            ) else { continue };
+            let name = instance.bone_refs.get(bone_index)
+                .and_then(|&reference| usize::try_from(reference).ok())
+                .and_then(|index| scene.nodes.get(index))
+                .and_then(|node| match node {
+                    SceneNode::Node(node) => node.name.as_deref(),
+                    _ => None,
+                })
+                .unwrap_or("<invalid-bone>");
+            let bind_point = shape_world.transform_point(bind_matrix.transform_point(source_position));
+            let posed_point = shape_world.transform_point(posed_matrix.transform_point(source_position));
+            let delta = [
+                posed_point[0] - bind_point[0],
+                posed_point[1] - bind_point[1],
+                posed_point[2] - bind_point[2],
+            ];
+            bone_details.push(format!(
+                "{name}#{bone_index} w={weight:.4} delta=[{:.2},{:.2},{:.2}] weighted=[{:.2},{:.2},{:.2}]",
+                delta[0], delta[1], delta[2],
+                delta[0] * weight, delta[1] * weight, delta[2] * weight,
+            ));
+        }
+        eprintln!(
+            "POSE-SPIKE mesh={mesh_path} shape={shape_index}:{shape_name} vertex={vertex} bind=[{:.2},{:.2},{:.2}] posed=[{:.2},{:.2},{:.2}] weight_sum={weight_sum:.4} influences={} partition_copies={} bones=[{}]",
+            bind_position[0], bind_position[1], bind_position[2],
+            posed_position[0], posed_position[1], posed_position[2],
+            influences[vertex].len(), partition_copies[vertex], bone_details.join("; "),
+        );
+        printed += 1;
+    }
+    Ok(())
 }
 /// Return the NiMorphData block attached to a shape by a NiGeomMorpherController.
 ///

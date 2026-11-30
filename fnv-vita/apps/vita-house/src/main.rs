@@ -7,6 +7,7 @@ use vitagl_sys as _; // links libvitaGL + deps via its build script
 mod audio;
 mod translucent;
 mod hud; // c-164 (50-C): game fonts + HUD textures
+mod hud_menu;
 mod ui;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -644,15 +645,54 @@ impl<'a> GameWorld for VitaGameWorld<'a> {
         50.0
     }
 }
-
-struct VitaHooks;
+#[derive(Default)]
+struct VitaHooks {
+    info_said: Option<u32>,
+}
 impl DialogueHooks for VitaHooks {
     fn on_info_said(&mut self, info_id: u32) {
+        self.info_said = Some(info_id);
         log_line(&format!("hook: on_info_said(0x{:08X})", info_id));
     }
     fn on_topic_added(&mut self, topic_id: u32) {
         log_line(&format!("hook: on_topic_added(0x{:08X})", topic_id));
     }
+}
+
+/// Execute a QPK INFO Begin/End script against the persistent world state.
+/// Locals and references are built only when a dialogue result fires, never per frame.
+fn run_qpack_info_result_script(
+    state: &mut game::host::GameState<'_, '_>,
+    pack: &game::qpack::Qpack<'_>,
+    info_id: u32,
+    begin: bool,
+) -> Result<(), String> {
+    let Some(info) = pack.info_scripts(info_id) else { return Ok(()); };
+    let script = if begin { info.begin_script() } else { info.end_script() };
+    let Some(script) = script else { return Ok(()); };
+
+    let mut references = Vec::with_capacity(script.reference_count());
+    for index in 0..script.reference_count() {
+        references.push(script.reference_at(index)
+            .ok_or_else(|| format!("INFO 0x{info_id:08X}: invalid reference {index}"))?);
+    }
+    let definitions = script.runtime_locals()
+        .map_err(|error| format!("INFO 0x{info_id:08X}: locals: {error:?}"))?;
+    let mut locals = game::vm::ScriptLocals::from_definitions(&definitions)
+        .map_err(|error| format!("INFO 0x{info_id:08X}: locals: {error:?}"))?;
+    let mut commands = game::vm::CommandRegistry::new();
+    game::host::register_script_commands(state.command_table(), &mut commands)
+        .map_err(|error| format!("INFO 0x{info_id:08X}: command registry: {error:?}"))?;
+    let program = game::vm::ScriptProgram {
+        form_id: script.form_id,
+        code: script.code(),
+        references: &references,
+    };
+    let mut vm = game::vm::ScriptVm::new();
+    state.set_active_event(0, None);
+    vm.run(&program, &mut locals, state, &mut commands)
+        .map(|_| ())
+        .map_err(|error| format!("INFO 0x{info_id:08X}: VM: {error:?}"))
 }
 
 fn parse_items_sidecar(path: &Path) -> Vec<PlacedItem> {
@@ -946,11 +986,62 @@ fn real_main() {
     let mut budget_lod1_acc = 0u32;
     let mut class_tris_acc = [0u32; 6];
     sync_stream(&mut gl, &mut stream, &cell.name);
-
     let mut quests = QuestLog::new();
-    if let Ok(qb) = fs::read(Path::new(DATA_DIR).join("quests.qst")) {
-        let _ = quests.load_qst1(&qb);
-    }
+    // Keep the parsed QPK/CT1 byte buffers alive: Qpack and CommandTable are
+    // zero-copy views, and the installed quest-script runner borrows their data.
+    let quest_dir = Path::new(DATA_DIR);
+    let quest_qpk_bytes = match fs::read(quest_dir.join("quests.qpk")) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => { log_line(&format!("quest-runtime: quests.qpk read failed: {error}")); None }
+    };
+    let quest_ct1_bytes = match fs::read(quest_dir.join("cmdtable.ct1")) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => { log_line(&format!("quest-runtime: cmdtable.ct1 read failed: {error}")); None }
+    };
+    let quest_pack = match quest_qpk_bytes.as_deref() {
+        Some(bytes) => match game::qpack::Qpack::parse(bytes) {
+            Ok(pack) => Some(pack),
+            Err(error) => { log_line(&format!("quest-runtime: QPK1 parse failed: {error}")); None }
+        },
+        None => None,
+    };
+    let quest_table = match quest_ct1_bytes.as_deref() {
+        Some(bytes) => match game::params::CommandTable::parse(bytes) {
+            Ok(table) => Some(table),
+            Err(error) => { log_line(&format!("quest-runtime: CT1 parse failed: {error}")); None }
+        },
+        None => None,
+    };
+    let mut quest_operand_evaluator = game::operands::ScriptOperandEvaluator;
+    let mut quest_game = if let (Some(pack), Some(table)) = (quest_pack.as_ref(), quest_table.as_ref()) {
+        let mut state = Box::new(game::host::GameState::with_capacity(
+            *table,
+            0x14,
+            &mut quest_operand_evaluator,
+            game::host::GameCapacity::whole_game(),
+        ));
+        // Load saved quest IDs first so QPK start-enabled flags remain active.
+        if let Ok(qb) = fs::read(quest_dir.join("quests.qst")) {
+            let _ = state.quests.load_qst1(&qb);
+        }
+        match game::qpack::install_quest_runtime(&mut state, pack, table) {
+            Ok(()) => {
+                Some(state)
+            }
+            Err(error) => {
+                log_line(&format!("quest-runtime: QPK install failed: {error}"));
+                None
+            }
+        }
+    } else {
+        if let Ok(qb) = fs::read(quest_dir.join("quests.qst")) {
+            let _ = quests.load_qst1(&qb);
+        }
+        log_line("quest-runtime: unavailable (quests.qpk or cmdtable.ct1 missing/invalid)");
+        None
+    };
+    let mut quest_first_tick_logged = false;
+    let mut quest_tick_slow_log = Instant::now();
     let item_catalog_bytes = match fs::read(Path::new(DATA_DIR).join("items.it1")) {
         Ok(bytes) => bytes,
         Err(e) => { log_line(&format!("items.it1: {e}")); Vec::new() }
@@ -965,12 +1056,30 @@ fn real_main() {
     let mut dialogue_cache = DialogueCache::new();
     let mut active_dialogue_idx: Option<usize> = None;
     let mut dlg_session = DialogueSession::new();
+    let mut pending_info_end: Option<u32> = None;
     let mut ui_mode = UiMode::None;
     let mut menu_cursor: usize = 0;
     let mut start_was_held_long = false;
     let mut ui_batch = ui::UiBatch::new();
     // c-164 (50-C): original game fonts (VFN1) + HUD textures (VUI1) from ux0:data/fnvhouse/ui; fallback = procedural font
     let mut hud = match hud::Hud::load(&format!("{DATA_DIR}/ui")) { Ok(h) => { log_line("hud: game fonts loaded"); Some(h) } Err(e) => { log_line(&format!("hud: {e} (procedural font fallback)")); None } };
+    let mut hud_menu = if hud.is_some() {
+        match hud_menu::HudMenu::load(DATA_DIR) {
+            Ok((menu, warnings)) => {
+                for warning in warnings { log_line(&format!("hud menu: {warning}")); }
+                log_line("hud menu: loaded menus/main/hud_main_menu.xml and gmst.gms1");
+                Some(menu)
+            }
+            Err(error) => {
+                log_line(&format!("hud menu: {error} (original HUD menu disabled)"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let hud_menu_inputs = hud_menu::placeholder_inputs();
+    let mut hud_menu_reported = false;
     let (voice, voice_msg) = audio::Audio::start(); log_line(&voice_msg); // c-083
     let mut voice_key: (Option<usize>, usize) = (None, 0);
     let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
@@ -1117,6 +1226,29 @@ fn real_main() {
         // v6: real frame time (v1–v5 used a fixed 1/30 s at 60 fps = double speed), clamped for hitches
         let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
         last_frame = Instant::now();
+        if let Some(state) = quest_game.as_mut() {
+            let tick_started = Instant::now();
+            if let Err(error) = state.tick(f64::from(dt)) {
+                log_line(&format!("quest-runtime: tick failed: {error:?}"));
+            }
+            let elapsed = tick_started.elapsed();
+            if !quest_first_tick_logged {
+                let loaded = quest_pack.as_ref().map_or(0, |pack| pack.quest_count());
+                let running = state.quests.quests[..state.quests.count]
+                    .iter().filter(|quest| quest.active).count();
+                log_line(&format!(
+                    "quest-runtime: loaded={} running={} first_tick={}us",
+                    loaded, running, elapsed.as_micros()
+                ));
+                quest_first_tick_logged = true;
+            }
+            if elapsed > Duration::from_millis(2)
+                && quest_tick_slow_log.elapsed() >= Duration::from_secs(1)
+            {
+                log_line(&format!("quest-runtime: slow tick {}us", elapsed.as_micros()));
+                quest_tick_slow_log = Instant::now();
+            }
+        }
         let move_speed = 400.0 * dt;
         let look_speed = 2.0 * dt;
         // c-083: speak the shown dialogue response (baked voice/<INFO>_<page+1>.pcm); stop when leaving dialogue
@@ -1143,7 +1275,15 @@ fn real_main() {
                     // c-106: line finished → next response of the same INFO (only if there is one; menus stay)
                     if line_end.is_some_and(|t| Instant::now() >= t) {
                         line_end = None;
-                        let _ = dlg_session.next_page(dlg_table);
+                        if !dlg_session.next_page(dlg_table) {
+                            if let Some(info_id) = pending_info_end.take() {
+                                if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                        log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     ui_mode = UiMode::None;
@@ -1179,13 +1319,40 @@ fn real_main() {
                         if line_end.is_some() {
                             // c-166: X while the NPC speaks skips to its next line (or ends the line so the options show)
                             voice.stop_voice();
-                            if !dlg_session.next_page(dlg_table) { line_end = None; }
+                            if !dlg_session.next_page(dlg_table) {
+                                line_end = None;
+                                if let Some(info_id) = pending_info_end.take() {
+                                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                            log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                        }
+                                    }
+                                }
+                            }
                         } else if dlg_session.next_page(dlg_table) {
                             // advanced response page
                         } else if dlg_session.available_topic_count > 0 {
-                            let gw = VitaGameWorld { quests: &quests, inv: &inventory, cell_id: 0 };
-                            let mut hooks = VitaHooks;
-                            let _ = dlg_session.choose_menu_slot(dlg_table, menu_cursor, &gw, &mut hooks, 0x14, dlg_table.npc_form_id);
+                            let info_said = {
+                                let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+                                let mut hooks = VitaHooks::default();
+                                let _ = dlg_session.choose_menu_slot(dlg_table, menu_cursor, &gw, &mut hooks, 0x14, dlg_table.npc_form_id);
+                                hooks.info_said
+                            };
+                            if let Some(info_id) = info_said {
+                                pending_info_end = Some(info_id);
+                                if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                        log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
+                                    }
+                                    if dlg_session.ended || !dlg_session.active {
+                                        pending_info_end = None;
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                            log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                        }
+                                    }
+                                }
+                            }
                             menu_cursor = 0;
                             if dlg_session.ended || !dlg_session.active {
                                 ui_mode = UiMode::None;
@@ -1227,9 +1394,28 @@ fn real_main() {
                         if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
                             let npc_form_id = dlg_table.npc_form_id;
                             cell_npcs[idx].form_id = npc_form_id;
-                            let gw = VitaGameWorld { quests: &quests, inv: &inventory, cell_id: 0 };
-                            let mut hooks = VitaHooks;
-                            if dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id) {
+                            let (started, info_said) = {
+                                let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+                                let mut hooks = VitaHooks::default();
+                                let started = dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id);
+                                (started, hooks.info_said)
+                            };
+                            if started {
+                                if let Some(info_id) = info_said {
+                                    pending_info_end = Some(info_id);
+                                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                            log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
+                                        }
+                                        if dlg_session.ended || !dlg_session.active {
+                                            pending_info_end = None;
+                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                                log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                            }
+                                        }
+                                    }
+                                }
                                 active_dialogue_idx = Some(dlg_idx);
                                 menu_cursor = 0;
                                 ui_mode = UiMode::Dialogue;
@@ -1452,6 +1638,16 @@ fn real_main() {
         for k in 0..6 { class_tris_acc[k] += class_tris[k]; }
         ui_batch.begin();
         if let Some(h) = hud.as_mut() { h.begin(); }
+        if let (Some(menu), Some(renderer)) = (hud_menu.as_mut(), hud.as_mut()) {
+            let stats = menu.frame(renderer, &hud_menu_inputs);
+            if !hud_menu_reported {
+                log_line(&format!(
+                    "hud menu: {} visible tiles drawn, {} image textures missing",
+                    stats.tiles_drawn, stats.textures_missing,
+                ));
+                hud_menu_reported = true;
+            }
+        }
         match ui_mode {
             UiMode::None => {
                 match look_target {

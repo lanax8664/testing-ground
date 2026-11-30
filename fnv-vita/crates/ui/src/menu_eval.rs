@@ -192,6 +192,12 @@ pub struct EvaluatedTile {
     pub depth: Option<MenuValue>,
     pub filename: Option<MenuValue>,
     pub string: Option<MenuValue>,
+    /// Parent index in the same evaluated tile slice (the menu root has none).
+    /// Vita rendering uses this to apply ancestor `locus` coordinate inheritance.
+    pub parent_index: Option<usize>,
+    /// Complete post-fold trait values. This is snapshot data: it is rebuilt
+    /// only when `evaluate` runs, not read from the XML on every frame.
+    pub traits: BTreeMap<String, MenuValue>,
 }
 
 #[derive(Debug, Clone)]
@@ -340,26 +346,23 @@ impl MenuInstance {
     /// path does not identify a tile in this menu tree.
     pub fn set_trait(&mut self, tile_path: &str, trait_name: &str, value: MenuValue) -> bool {
         let Some(index) = self.tile_index(tile_path) else { return false; };
-        self.runtime_values[index].insert(trait_name.to_ascii_lowercase(), value);
+        set_trait_map_value(&mut self.runtime_values[index], trait_name, value);
         true
     }
-
     /// Write a runtime trait by flattened tile index. This is needed for HUD
     /// creation because the original creates repeated same-named children.
     pub fn set_trait_index(&mut self, index: usize, trait_name: &str, value: MenuValue) -> bool {
         if index >= self.main_tile_count || index >= self.runtime_values.len() { return false; }
-        self.runtime_values[index].insert(trait_name.to_ascii_lowercase(), value);
+        set_trait_map_value(&mut self.runtime_values[index], trait_name, value);
         true
     }
-
     /// Read a raw seed/runtime trait value without running the operator fold.
     /// The HUD meter's `_TotalWidth`, `_ImageWidth`, and `_OriginalX` are
     /// literal template values, so this is sufficient for UpdateMeter.
     pub fn trait_value(&self, tile_path: &str, trait_name: &str) -> Option<MenuValue> {
         let index = self.tile_index(tile_path)?;
-        let name = trait_name.to_ascii_lowercase();
-        self.runtime_values.get(index).and_then(|m| m.get(&name)).cloned()
-            .or_else(|| self.base_values.get(index).and_then(|m| m.get(&name)).cloned())
+        self.runtime_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned()
+            .or_else(|| self.base_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned())
     }
 
     /// Add a concrete template instance under a path in the main menu tree.
@@ -453,8 +456,7 @@ impl MenuInstance {
 
     /// Resolve a full tile component path to its flattened tree index.
     pub fn tile_index(&self, path: &str) -> Option<usize> {
-        let wanted = normalize_path(path);
-        self.tiles.iter().take(self.main_tile_count).position(|tile| normalize_path(&tile.path) == wanted)
+        self.tiles.iter().take(self.main_tile_count).position(|tile| paths_equal(&tile.path, path))
     }
 
     /// Re-evaluate the retained tree using the current runtime writes and the
@@ -544,6 +546,8 @@ impl MenuInstance {
                 depth: values[index].get("depth").cloned(),
                 filename: values[index].get("filename").cloned(),
                 string: values[index].get("string").cloned(),
+                parent_index: tile.parent,
+                traits: values[index].clone(),
             });
         }
 
@@ -621,7 +625,51 @@ where
     let result = evaluate_menu_960x544(menu_path, read_file, environment)?;
     Ok(format_evaluation(&result))
 }
-
+// Repeated HUD meter updates use ordinary component paths and existing trait
+// keys. Keep those reads/writes allocation-free; paths containing `.` or `..`
+// retain the fully normalized fallback below.
+fn set_trait_map_value(map: &mut BTreeMap<String, MenuValue>, name: &str, value: MenuValue) {
+    if let Some((_, current)) = map.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+        *current = value;
+    } else {
+        map.insert(name.to_ascii_lowercase(), value);
+    }
+}
+fn trait_map_value<'a>(map: &'a BTreeMap<String, MenuValue>, name: &str) -> Option<&'a MenuValue> {
+    map.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+}
+fn paths_equal(left: &str, right: &str) -> bool {
+    let has_dot_component = |path: &str| {
+        path.split(|ch| ch == '/' || ch == '\\').any(|part| part == "." || part == "..")
+    };
+    if has_dot_component(left) || has_dot_component(right) {
+        return normalize_path(left) == normalize_path(right);
+    }
+    fn strip_data_prefix(path: &str) -> &str {
+        let path = path.trim_start_matches(|ch| ch == '/' || ch == '\\');
+        let Some(separator) = path.find(|ch| ch == '/' || ch == '\\') else { return path; };
+        let rest = &path[separator + 1..];
+        if path[..separator].eq_ignore_ascii_case("data")
+            && rest.split(|ch| ch == '/' || ch == '\\').any(|part| !part.is_empty())
+        {
+            rest
+        } else {
+            path
+        }
+    }
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split(|ch| ch == '/' || ch == '\\').filter(|part| !part.is_empty())
+    }
+    let mut left_parts = parts(strip_data_prefix(left));
+    let mut right_parts = parts(strip_data_prefix(right));
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
 fn normalize_path(path: &str) -> String {
     let normalized = path.replace('/', "\\");
     let mut parts: Vec<&str> = Vec::new();
@@ -1531,7 +1579,17 @@ mod runtime_tests {
         assert_eq!(evaluated_number(second, "Root/Bar", "width"), 75.0);
         assert!(!instance.set_trait("Root/Missing", "user1", MenuValue::Number(1.0)));
     }
-
+    #[test]
+    fn repeated_hud_trait_access_is_case_insensitive_and_path_lookup_is_fast_path_safe() {
+        let xml = r#"<menu name="Root"><rect name="Parent"/><rect name="Bar"/></menu>"#;
+        let mut instance = MenuInstance::load("menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment).unwrap();
+        assert_eq!(instance.tile_index("data/Root//Bar"), Some(2));
+        assert_eq!(instance.tile_index("Root/Parent/../Bar"), Some(2));
+        assert!(instance.set_trait("data\\Root\\Bar", "User1", MenuValue::Number(0.25)));
+        assert!(instance.set_trait("Root/Bar", "user1", MenuValue::Number(0.75)));
+        assert_eq!(instance.runtime_values[2].len(), 1);
+        assert_eq!(instance.trait_value("ROOT\\BAR", "USER1").unwrap().as_number(), Some(0.75));
+    }
     #[test]
     fn named_sibling_reference_resolves_when_target_is_after_source() {
         let xml = r#"<menu name="Root"><rect name="Consumer"><x><copy src="sibling(target)" trait="width"/></x></rect><rect name="target"><width>37</width></rect></menu>"#;

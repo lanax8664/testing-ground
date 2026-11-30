@@ -42,8 +42,8 @@ use crate::quests::{
     QuestLog, QuestState, MAX_OBJECTIVES_PER_QUEST, MAX_QUESTS, MAX_QUEST_VARS,
 };
 use crate::vm::{
-    CommandCall, CommandRegistry, ExpressionCommandCall, RegistryError, ScriptHost,
-    ScriptReference, VmError,
+    CommandCall, CommandRegistry, ExpressionCommandCall, RegistryError,
+    ScriptHost, ScriptReference, VmError,
 };
 use crate::world::{WorldRefView, WorldState};
 
@@ -2184,7 +2184,7 @@ impl FormReferenceValidator for GameState<'_, '_> {
 impl crate::expr::ExprFunctions for GameState<'_, '_> {
     fn global_value(&mut self, form_id: u32) -> Result<f64, crate::vm::ExprError> {
         <Self as ScriptHost>::get_global_value(self, form_id)
-            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+            .map_err(|_| crate::vm::ExprError::EvaluationFailed(crate::vm::ExprFailureReason::Unspecified))
     }
     fn referenced_variable(
         &mut self,
@@ -2192,7 +2192,7 @@ impl crate::expr::ExprFunctions for GameState<'_, '_> {
         variable_id: u16,
     ) -> Result<f64, crate::vm::ExprError> {
         <Self as ScriptHost>::get_reference_variable(self, reference, variable_id)
-            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+            .map_err(|_| crate::vm::ExprError::EvaluationFailed(crate::vm::ExprFailureReason::Unspecified))
     }
     fn call(
         &mut self,
@@ -2212,8 +2212,16 @@ impl crate::expr::ExprFunctions for GameState<'_, '_> {
             references: context.references,
             locals: context.locals,
         };
-        self.execute_expression_command(&mut call)
-            .map_err(|_| crate::vm::ExprError::EvaluationFailed)
+        self.execute_expression_command(&mut call).map_err(|error| {
+            use crate::vm::ExprFailureReason;
+            let reason = match error {
+                VmError::UnknownCommand => ExprFailureReason::FunctionNotImplemented { opcode: func_id },
+                VmError::MissingCommandReference => ExprFailureReason::FunctionRequiresReference { opcode: func_id },
+                VmError::InvalidCommandParameter => ExprFailureReason::FunctionParameterFailure { opcode: func_id },
+                _ => ExprFailureReason::FunctionExecutionFailed { opcode: func_id },
+            };
+            crate::vm::ExprError::EvaluationFailed(reason)
+        })
     }
     fn is_known_function(&self, func_id: u16) -> bool {
         self.command_table.lookup(func_id)
