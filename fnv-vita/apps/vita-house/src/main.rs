@@ -140,6 +140,10 @@ extern "C" {
     fn scePowerGetBusClockFrequency() -> c_int;
     fn scePowerGetGpuClockFrequency() -> c_int;
     fn scePowerGetGpuXbarClockFrequency() -> c_int;
+    fn scePowerSetArmClockFrequency(freq: c_int) -> c_int; // c-219
+    fn scePowerSetBusClockFrequency(freq: c_int) -> c_int;
+    fn scePowerSetGpuClockFrequency(freq: c_int) -> c_int;
+    fn scePowerSetGpuXbarClockFrequency(freq: c_int) -> c_int;
     fn sceCtrlSetSamplingMode(mode: c_uint) -> c_int;
 
     // SceSysmem — free memory probe
@@ -268,7 +272,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v74: HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v74: full clocks 444/222 MHz requested (was mostly 166/83), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -1103,6 +1107,8 @@ fn real_main() {
     }));
 
 
+    // c-219: logs since v29 show the app mostly at 166/83/83/83 MHz (CPU/GPU/bus/xbar); request the full clocks like other ports do
+    set_max_clocks();
     // 2. vitaGL init
     // vglInit* returns GL_FALSE on SUCCESS ("resolution fell back"; hardware-verified by open-thunder):
     // call once, log the value, never treat it as failure.
@@ -2738,6 +2744,7 @@ fn real_main() {
 
         frame += 1;
         if frame % 60 == 0 { log_line(&prof.report()); }
+        if frame % 300 == 0 && unsafe { scePowerGetArmClockFrequency() } < 444 { set_max_clocks(); } // c-219: re-assert after suspend / governor changes
         fps_frames += 1;
         let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         if fps_timer.elapsed() >= Duration::from_secs(1) {
@@ -2791,6 +2798,10 @@ fn save_bmp(path: &str) -> bool {
 }
 
 /// v19: current clocks in MHz as "cpu/gpu/bus/xbar" (owner's clock plugin changes them; thunder: log clocks next to fps).
+fn set_max_clocks() {
+    let rc = unsafe { [scePowerSetArmClockFrequency(444), scePowerSetBusClockFrequency(222), scePowerSetGpuClockFrequency(222), scePowerSetGpuXbarClockFrequency(166)] };
+    log_line(&format!("clocks: set 444/222/222/166 rc={rc:?} now={}", clocks()));
+}
 fn clocks() -> String {
     let (a, g, b, x) = unsafe { (scePowerGetArmClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBusClockFrequency(), scePowerGetGpuXbarClockFrequency()) };
     format!("{a}/{g}/{b}/{x}")
