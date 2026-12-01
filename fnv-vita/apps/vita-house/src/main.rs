@@ -1926,11 +1926,11 @@ fn real_main() {
                 if mat.flags & 32 != 0 { continue; }
                 let model = phys::model_matrix(transform);
                 let dyn_mvp = mat4_mul(&mvp, &model);
-                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); }
+                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
                 draw(&cell, chunk, mat, false, (0, chunk.index_count));
             }
         }
-        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
         translucent.sort_back_to_front(cam.pos);
         for it in translucent.as_slice() {
             let Some(dc) = dcells[it.cell_slot as usize] else { continue };
@@ -1943,24 +1943,24 @@ fn real_main() {
         for actor in &actor_set.actors {
             let model = actor.model_matrix();
             let actor_mvp = mat4_mul(&mvp, &model);
-            unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); }
+            unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
             for mesh in &actor.meshes {
                 let Some(mat) = cell.materials.get(mesh.gpu.material as usize) else { continue };
                 draw(&cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
             }
         }
-        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
         if let Some(scene) = physics.as_ref() {
             for (transform, chunk) in scene.drawables() {
                 let Some(mat) = cell.materials.get(chunk.material as usize) else { continue };
                 if mat.flags & 32 == 0 { continue; }
                 let model = phys::model_matrix(transform);
                 let dyn_mvp = mat4_mul(&mvp, &model);
-                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); }
+                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
                 draw(&cell, chunk, mat, true, (0, chunk.index_count));
             }
         }
-        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
         unsafe { glDepthMask(1); glDisable(GL_BLEND); }
         translucent_drawn_acc += translucent.len() as u32;
         fog_culled_acc += fog_culled;
@@ -2356,4 +2356,19 @@ fn say_wrapped(ui_batch: &mut ui::UiBatch, hud: &mut Option<hud::Hud>, font: u8,
         say(ui_batch, hud, font, x, y + k as f32 * line_h, &text[s..e.min(text.len())], rgba);
     }
     y + n as f32 * line_h
+}
+
+/// c-205: camera position in an object's local space (inverse of a column-major model matrix with
+/// rotation + optional uniform scale + translation). The fog shader measures distance from local vertices,
+/// so NPCs and physics objects (drawn with a model matrix) need the camera in their space too — otherwise
+/// they are "infinitely far" and fully fog-coloured (Easy Pete as a sky-blue silhouette).
+fn cam_local(model: &[f32; 16], cam: [f32; 3]) -> [f32; 3] {
+    let d = [cam[0] - model[12], cam[1] - model[13], cam[2] - model[14]];
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        let c = [model[i * 4], model[i * 4 + 1], model[i * 4 + 2]];
+        let len2 = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).max(1e-12);
+        out[i] = (c[0] * d[0] + c[1] * d[1] + c[2] * d[2]) / len2;
+    }
+    out
 }
