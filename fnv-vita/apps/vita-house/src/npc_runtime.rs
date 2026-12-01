@@ -374,6 +374,9 @@ impl ActorSet {
         let Some(actor) = self.actors.iter_mut().find(|actor| actor.reference_form_id == speaker_ref) else {
             return false;
         };
+        // Do not replace a script request while this actor is already walking
+        // to start one, or while its completed request awaits app consumption.
+        if actor.forced_dialogue_topic.is_some() || actor.dialogue_request.is_some() { return false; }
         actor.forced_dialogue_topic = Some(topic_form_id);
         actor.dialogue_request = None;
         actor.dialogue_started = false;

@@ -620,6 +620,7 @@ fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
 }
 
 const DIALOGUE_CACHE_CAPACITY: usize = 8;
+const MAX_PENDING_DIALOGUE_EVENTS: usize = 16;
 
 struct DialogueCacheEntry {
     edid: String,
@@ -666,7 +667,34 @@ impl DialogueCache {
         Some(self.entries.len() - 1)
     }
 }
-
+/// Load the speaker's DLG1 table and open the supplied topic. The session API
+/// performs the engine-style GREETING fallback if the requested topic has no
+/// eligible INFO. This runs only when a conversation actually starts.
+fn start_topic_dialogue(
+    cache: &mut DialogueCache,
+    session: &mut DialogueSession,
+    edid: &str,
+    topic_form_id: u32,
+    quests: &QuestLog,
+    inventory: &Inventory,
+) -> Option<(usize, Option<u32>)> {
+    let dialogue_index = cache.load(edid)?;
+    let (started, info_said) = {
+        let table = &cache.entries.get(dialogue_index)?.table;
+        let world = VitaGameWorld { quests, inv: inventory, cell_id: 0 };
+        let mut hooks = VitaHooks::default();
+        let started = session.start_conversation_with_topic(
+            table,
+            &world,
+            &mut hooks,
+            0x14,
+            table.npc_form_id,
+            topic_form_id,
+        );
+        (started, hooks.info_said)
+    };
+    if started { Some((dialogue_index, info_said)) } else { None }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LookTarget {
     Item(usize),
@@ -1254,6 +1282,8 @@ fn real_main() {
     };
     let mut navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
     let mut dialogue_cache = DialogueCache::new();
+    let mut pending_dialogue_events: [Option<game::host::MessageEvent>; MAX_PENDING_DIALOGUE_EVENTS] = [None; MAX_PENDING_DIALOGUE_EVENTS];
+    let mut pending_dialogue_count = 0usize;
     let mut active_dialogue_idx: Option<usize> = None;
     let mut dlg_session = DialogueSession::new();
     let mut pending_info_end: Option<u32> = None;
@@ -1521,11 +1551,96 @@ fn real_main() {
                 copy_inventory(&mut inventory, player_inventory);
             }
         }
+        // Script StartConversation requests are retained until their speaker
+        // exists in the loaded ACT1 set. Only one is handed to an actor per
+        // frame so two requests cannot overwrite the same actor's path/topic.
+        if ui_mode == UiMode::None {
+            if let Some(state) = quest_game.as_mut() {
+                while pending_dialogue_count < pending_dialogue_events.len() {
+                    let Some(event) = state.pop_conversation_message() else { break; };
+                    pending_dialogue_events[pending_dialogue_count] = Some(event);
+                    pending_dialogue_count += 1;
+                }
+            }
+            let mut pending_index = 0usize;
+            while pending_index < pending_dialogue_count {
+                if let Some(event) = pending_dialogue_events[pending_index] {
+                    if actor_set.request_conversation(event.source_ref, event.target_ref, event.form_id) {
+                        log_line(&format!(
+                            "dialogue request: script speaker={:08X} topic={:08X}",
+                            event.source_ref, event.form_id
+                        ));
+                        pending_dialogue_events.copy_within(
+                            pending_index + 1..pending_dialogue_count,
+                            pending_index,
+                        );
+                        pending_dialogue_count -= 1;
+                        pending_dialogue_events[pending_dialogue_count] = None;
+                        break;
+                    }
+                }
+                pending_index += 1;
+            }
+        }
         {
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
             let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
             // Until the game clock is wired in, use 08:00 on weekday index 0 (Sunday).
             actor_set.update(navmesh.as_ref(), package_table.as_ref(), &world, &cell_items, feet, dt, save_extra.game_hours, (save_extra.game_days % 7) as u8);
+        }
+        // A Dialogue package or a queued StartConversation request becomes a
+        // UI conversation only after ActorSet has walked the speaker into range.
+        if ui_mode == UiMode::None {
+            if let Some(request) = actor_set.pop_dialogue_request() {
+                if let Some(edid) = actor_set.dialogue_actor_edid(request.speaker_ref) {
+                    let started = {
+                        let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                        start_topic_dialogue(
+                            &mut dialogue_cache,
+                            &mut dlg_session,
+                            edid,
+                            request.topic_form_id,
+                            quest_log,
+                            &inventory,
+                        )
+                    };
+                    if let Some((dialogue_index, info_said)) = started {
+                        log_line(&format!(
+                            "dialogue open: npc={} ref={:08X} package={:08X} topic={:08X}",
+                            edid, request.speaker_ref, request.package_form_id, request.topic_form_id
+                        ));
+                        if let Some(info_id) = info_said {
+                            pending_info_end = Some(info_id);
+                            if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                    log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
+                                }
+                                if dlg_session.ended || !dlg_session.active {
+                                    pending_info_end = None;
+                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                        log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                    }
+                                }
+                            }
+                        }
+                        active_dialogue_idx = Some(dialogue_index);
+                        menu_cursor = 0;
+                        voice_key = (None, 0);
+                        line_end = None;
+                        ui_mode = UiMode::Dialogue;
+                    } else {
+                        log_line(&format!(
+                            "dialogue request: no eligible topic for npc={} ref={:08X} topic={:08X}",
+                            edid, request.speaker_ref, request.topic_form_id
+                        ));
+                    }
+                } else {
+                    log_line(&format!(
+                        "dialogue request: speaker {:08X} is not in the loaded ACT1 set",
+                        request.speaker_ref
+                    ));
+                }
+            }
         }
         let move_speed = 400.0 * dt;
         let look_speed = 2.0 * dt;
