@@ -37,7 +37,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Scaffolding to be replaced by generic versions (see [D-00] point 7): per-NPC `.dialogue`, `.items`, `quests.qst`, `.npcs` sidecars, the 5×7 font, Gemini's hand-patched UI.
 
 ## 6. Open work (in order)
-1. **Now (c-222): v76 on the card (untested): HUD compass ~30x cheaper (turning was 9 fps), 960x544 default, physics.txt 0/1/2, no auto-quit. Batch 64 (pinned 1fba786, 7 requests incl. music + pickup sounds) ready. Open: HUD placement + Pip-Boy rows (recheck at 960), world draw batching after v76 numbers. Owner target: 22–30 fps outside, 25–60 inside at 166/83 MHz.**
+1. **Now (c-224): v77 on the card (untested): HUD notifications + original prompt, Pip-Boy item stats, region ambience. v76 measured 33 fps outside / ~40 inside at 166/83 (target met). Batch 65 (5 requests) ready; 67C2a still out. Patch tools: scripts/llm/.**
 2. Then: a script host that implements commands over the form store + quest log (SetStage, Get/SetObjective…, AddItem/RemoveItem, Enable/Disable, MoveTo, StartConversation, ShowMessage…) driven by `cmdtable.ct1`; conditions from the same table (condition id = opcode − 0x1000); run quest scripts + INFO result scripts → VCG01 plays from the data.
 3. Original UI: evaluate the menu XML (after 30-D), game fonts. Then KF animation + skinning, AI packages, sound playback (after 30-E2), saves.
 4. Vita: split forms loading (after 30-C2), swap the scaffolding for the generic systems, autopilot runs.
