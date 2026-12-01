@@ -1150,6 +1150,32 @@ fn real_main() {
         log_line("quest-runtime: unavailable (quests.qpk or cmdtable.ct1 missing/invalid)");
         None
     };
+    let player_actor_values = match quest_pack.as_ref() {
+        Some(pack) => match hud_menu::load_player_actor_values(DATA_DIR, pack) {
+            Ok(values) => Some(values),
+            Err(error) => {
+                log_line(&format!("player actor values: {error}"));
+                None
+            }
+        },
+        None => {
+            log_line("player actor values: quests.qpk unavailable; cannot resolve GMST formulas");
+            None
+        }
+    };
+    if let (Some(state), Some(values)) = (quest_game.as_mut(), player_actor_values.as_ref()) {
+        let mut base_values = [0.0f32; game::actor_values::ACTOR_VALUE_COUNT];
+        for (index, value) in base_values.iter_mut().enumerate() {
+            *value = values.base_value(index).unwrap_or(0.0);
+        }
+        if state.install_actor_base_values(0x0000_0014, 0x0000_0007, &base_values) {
+            log_line("player actor values: installed Player NPC_ bases into GameState");
+        } else {
+            log_line("player actor values: GameState rejected Player base values");
+        }
+    } else if player_actor_values.is_some() {
+        log_line("player actor values: quest runtime unavailable; HUD will use baked Player bases");
+    }
     let mut quest_first_tick_logged = false;
     let mut quest_tick_slow_log = Instant::now();
     let quicksave_path = quest_dir.join("saves").join("quick.sav");
@@ -1296,22 +1322,42 @@ fn real_main() {
     // c-164 (50-C): original game fonts (VFN1) + HUD textures (VUI1) from ux0:data/fnvhouse/ui; fallback = procedural font
     let mut hud = match hud::Hud::load(&format!("{DATA_DIR}/ui")) { Ok(h) => { log_line("hud: game fonts loaded"); Some(h) } Err(e) => { log_line(&format!("hud: {e} (procedural font fallback)")); None } };
     let mut hud_menu = if hud.is_some() {
-        match hud_menu::HudMenu::load(DATA_DIR) {
-            Ok((menu, warnings)) => {
-                for warning in warnings { log_line(&format!("hud menu: {warning}")); }
-                log_line("hud menu: loaded menus/main/hud_main_menu.xml and gmst.gms1");
-                Some(menu)
+        // c-207 (60-D): the HUD meters are driven by the Player's real actor values
+        if let Some(values) = player_actor_values.as_ref() {
+            match hud_menu::HudMenu::load(DATA_DIR, *values) {
+                Ok((menu, warnings)) => {
+                    for warning in warnings { log_line(&format!("hud menu: {warning}")); }
+                    log_line("hud menu: loaded with Player actor-value bases");
+                    Some(menu)
+                }
+                Err(error) => {
+                    log_line(&format!("hud menu: {error} (original HUD menu disabled)"));
+                    None
+                }
             }
-            Err(error) => {
-                log_line(&format!("hud menu: {error} (original HUD menu disabled)"));
-                None
-            }
+        } else {
+            log_line("hud menu: Player actor values unavailable; placeholder meters disabled");
+            None
         }
     } else {
         None
     };
-    let hud_menu_inputs = hud_menu::placeholder_inputs();
     let mut hud_menu_reported = false;
+    // c-208 (58-A3b): the original Pip-Boy inventory menu
+    let mut inventory_menu_view = match hud_menu::InventoryMenuView::load(DATA_DIR) {
+        Ok((menu, warnings)) => {
+            for warning in warnings {
+                log_line(&format!("inventory menu: {warning}"));
+            }
+            log_line("inventory menu: loaded menus/main/inventory_menu.xml and gmst.gms1");
+            Some(menu)
+        }
+        Err(error) => {
+            log_line(&format!("inventory menu: {error} (original inventory menu disabled)"));
+            None
+        }
+    };
+    let mut inventory_menu_reported = false;
     let (voice, voice_msg) = audio::Audio::start(); log_line(&voice_msg); // c-083
     let mut voice_key: (Option<usize>, usize) = (None, 0);
     let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
@@ -1371,8 +1417,14 @@ fn real_main() {
             if start_held >= 60 { start_was_held_long = true; }
         } else if start_held > 0 {
             if !start_was_held_long && ui_mode != UiMode::Dialogue {
-                ui_mode = if ui_mode == UiMode::Inventory { UiMode::None } else { UiMode::Inventory };
+                let opening_inventory = ui_mode != UiMode::Inventory;
+                ui_mode = if opening_inventory { UiMode::Inventory } else { UiMode::None };
                 menu_cursor = 0;
+                if opening_inventory {
+                    if let Some(menu) = inventory_menu_view.as_mut() {
+                        menu.set_inventory(&inventory, item_catalog.as_ref());
+                    }
+                }
             }
             start_held = 0;
             start_was_held_long = false;
@@ -1472,6 +1524,14 @@ fn real_main() {
                 Ok(scene) => scene,
                 Err(error) => { log_line(&format!("physics load failed: {error}")); None }
             };
+            if let Some(state) = quest_game.as_ref() {
+                if let Some(scene) = physics.as_mut() {
+                    let removed = scene.remove_disabled_refs(&mut gl, |form_id| {
+                        state.world.refs.is_disabled(form_id) == Some(true)
+                    });
+                    if removed != 0 { log_line(&format!("physics: removed {removed} ledger-disabled references")); }
+                }
+            }
             actor_set = match npc_runtime::ActorSet::load(&mut gl, &cell, DATA_DIR) {
                 Ok(actors) => actors,
                 Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
@@ -1780,16 +1840,35 @@ fn real_main() {
                 ui_mode = UiMode::None;
             }
         } else if ui_mode == UiMode::Inventory {
-            if pressed(SCE_CTRL_UP) && menu_cursor > 0 { menu_cursor -= 1; }
-            if pressed(SCE_CTRL_DOWN) && menu_cursor + 1 < inventory.slot_count { menu_cursor += 1; }
-            if pressed(SCE_CTRL_CIRCLE) { ui_mode = UiMode::None; }
+            if pressed(SCE_CTRL_CIRCLE) {
+                ui_mode = UiMode::None;
+            } else if let Some(menu) = inventory_menu_view.as_mut() {
+                menu.navigate(
+                    pressed(SCE_CTRL_UP),
+                    pressed(SCE_CTRL_DOWN),
+                    pressed(SCE_CTRL_LEFT),
+                    pressed(SCE_CTRL_RIGHT),
+                );
+            } else {
+                if pressed(SCE_CTRL_UP) && menu_cursor > 0 { menu_cursor -= 1; }
+                if pressed(SCE_CTRL_DOWN) && menu_cursor + 1 < inventory.slot_count { menu_cursor += 1; }
+            }
         } else if pressed(SCE_CTRL_CROSS) {
             match look_target {
                 Some(LookTarget::Item(idx)) => {
                     let mut it = cell_items[idx].clone();
                     if !it.picked && inventory.add_item(it.base_fid, 1, it.weight, it.value) {
+                        let dynamic_base = physics.as_ref().and_then(|scene| scene.reference_base_form(it.form_id));
+                        let physics_removed = physics.as_mut().map_or(false, |scene| scene.remove_reference(&mut gl, it.form_id));
+                        let ledger_disabled = quest_game.as_mut().map_or(false, |state| {
+                            state.world.refs.set_disabled(it.form_id, true)
+                        });
                         inventory.mark_ref_picked_up(it.form_id);
-                        cell_items[idx].picked = true;
+                        cell_items.remove(idx);
+                        log_line(&format!(
+                            "pickup ref={:08X} base={:08X} dyn_base={:08X} physics_removed={} ledger_disabled={}",
+                            it.form_id, it.base_fid, dynamic_base.unwrap_or(0), physics_removed, ledger_disabled
+                        ));
                     }
                 }
                 Some(LookTarget::Npc(idx)) => {
@@ -2084,8 +2163,12 @@ fn real_main() {
         for k in 0..6 { class_tris_acc[k] += class_tris[k]; }
         ui_batch.begin();
         if let Some(h) = hud.as_mut() { h.begin(); }
-        if let (Some(menu), Some(renderer)) = (hud_menu.as_mut(), hud.as_mut()) {
-            let stats = menu.frame(renderer, &hud_menu_inputs);
+        let hud_inputs = quest_game.as_ref()
+            .and_then(|state| state.reference(0x0000_0014))
+            .map(|reference| hud_menu::hud_inputs_from_actor_values(&reference.actor_value_layers))
+            .or_else(|| hud_menu.as_ref().map(hud_menu::HudMenu::player_inputs));
+        if let (Some(menu), Some(renderer), Some(inputs)) = (hud_menu.as_mut(), hud.as_mut(), hud_inputs) {
+            let stats = menu.frame(renderer, &inputs);
             if !hud_menu_reported {
                 log_line(&format!(
                     "hud menu: {} visible tiles drawn, {} image textures missing",
@@ -2127,39 +2210,17 @@ fn real_main() {
                 }
             }
             UiMode::Inventory => {
-                ui_batch.push_rect(120.0, 60.0, 720.0, 420.0, [16, 18, 24, 230]);
-                say(&mut ui_batch, &mut hud, 1, 136.0, 76.0, &format!("INVENTORY ({} ITEMS)", inventory.slot_count), [255, 220, 110, 255]);
-                let n = inventory.slot_count.min(game::inventory::MAX_INV_SLOTS);
-                let mut order = [0usize; game::inventory::MAX_INV_SLOTS];
-                for i in 0..n { order[i] = i; }
-                order[..n].sort_unstable_by(|&a, &b| {
-                    let left_slot = inventory.slots[a];
-                    let right_slot = inventory.slots[b];
-                    let left = item_catalog.as_ref().and_then(|db| db.get(left_slot.item_id));
-                    let right = item_catalog.as_ref().and_then(|db| db.get(right_slot.item_id));
-                    match (left, right) {
-                        (Some(l), Some(r)) => l.kind.cmp(&r.kind).then_with(|| l.name.cmp(r.name)),
-                        (Some(_), None) => std::cmp::Ordering::Less,
-                        (None, Some(_)) => std::cmp::Ordering::Greater,
-                        (None, None) => std::cmp::Ordering::Equal,
+                if let (Some(menu), Some(renderer)) = (inventory_menu_view.as_mut(), hud.as_mut()) {
+                    let stats = menu.draw(renderer);
+                    if stats.textures_missing != 0 && !inventory_menu_reported {
+                        log_line(&format!("inventory menu: {} image tiles have no loaded texture; icons remain blank", stats.textures_missing));
+                        inventory_menu_reported = true;
                     }
-                    .then_with(|| left_slot.item_id.cmp(&right_slot.item_id))
-                });
-                for row in 0..n.min(14) {
-                    let s = inventory.slots[order[row]];
-                    let prefix = if row == menu_cursor { "> " } else { "  " };
-                    let y = 104.0 + row as f32 * 22.0;
-                    if let Some(item) = item_catalog.as_ref().and_then(|db| db.get(s.item_id)) {
-                        say(&mut ui_batch, &mut hud, 1, 136.0, y, &format!("{prefix}{} x{}   WT {:.2}   VAL {}", item.name, s.count, item.weight, item.value), [230, 235, 240, 255]);
-                    } else {
-                        say(&mut ui_batch, &mut hud, 1, 136.0, y, &format!("{prefix}ITEM {:08X} x{}   WT {:.2}   VAL {}", s.item_id, s.count, s.unit_weight, s.unit_value), [230, 235, 240, 255]);
-                    }
+                } else {
+                    ui_batch.push_rect(120.0, 60.0, 720.0, 120.0, [16, 18, 24, 230]);
+                    say(&mut ui_batch, &mut hud, 1, 136.0, 76.0, "INVENTORY MENU UNAVAILABLE", [255, 220, 110, 255]);
+                    say(&mut ui_batch, &mut hud, 1, 136.0, 104.0, "Check ui/menus/main/inventory_menu.xml and gmst.gms1", [230, 235, 240, 255]);
                 }
-                let total_weight = item_catalog.as_ref().map_or_else(
-                    || inventory.slots[..n].iter().map(|s| s.unit_weight * s.count.max(0) as f32).sum(),
-                    |db| db.total_weight(&inventory),
-                );
-                say(&mut ui_batch, &mut hud, 1, 136.0, 426.0, &format!("TOTAL WEIGHT  {:.2}", total_weight), [255, 220, 110, 255]);
             }
         }
         if let Some(until) = save_notice_until {

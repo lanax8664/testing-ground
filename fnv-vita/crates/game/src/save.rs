@@ -748,6 +748,7 @@ fn copy_reference(source: &GameReferenceState) -> GameReferenceState {
         cell_id: source.cell_id,
         inventory: copy_inventory(&source.inventory),
         actor_values: source.actor_values,
+        actor_value_layers: source.actor_value_layers, // c-207: copied along (not yet in the save format)
     }
 }
 

@@ -190,19 +190,6 @@ fn parse_items_icon_paths(bytes: &[u8]) -> Result<Vec<String>, String> {
     }
     Ok(paths.into_iter().collect())
 }
-
-fn append_inventory_icon_cache(evaluation: &mut MenuEvaluation, icon_paths: &[String]) {
-    for (index, path) in icon_paths.iter().enumerate() {
-        let mut tile = menu_eval::EvaluatedTile::default();
-        tile.path = format!("__InventoryIconCache__/ICON_{index:05}");
-        tile.name = Some(format!("InventoryIconCache{index:05}"));
-        tile.kind = "image".to_owned();
-        tile.filename = Some(MenuValue::Text(path.clone()));
-        tile.visible = Some(MenuValue::Number(0.0));
-        evaluation.tiles.push(tile);
-    }
-}
-
 fn load_items_icon_paths(data_dir: &Path, out_dir: &Path) -> Result<Option<(String, Vec<String>)>, String> {
     for path in [out_dir.join("items.it1"), data_dir.join("items.it1")] {
         match fs::read(&path) {
@@ -233,6 +220,116 @@ fn decode_dds(path: &str, bytes: &[u8]) -> Result<BakedTexture, String> {
         return Err(format!("{path}: decoder returned {} bytes, expected {expected}", rgba.len()));
     }
     Ok(BakedTexture { path: path.to_owned(), width, height, rgba })
+}
+
+fn pack_icon_rgba4444(image: &BakedTexture) -> Result<Vec<u8>, String> {
+    let expected = (image.width as usize).checked_mul(image.height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| format!("{}: icon source dimensions overflow", image.path))?;
+    if image.width == 0 || image.height == 0 || image.rgba.len() != expected {
+        return Err(format!("{}: invalid decoded icon buffer", image.path));
+    }
+    let mut packed = vec![0u8; ui::icons::ICON_PACKED_BYTES];
+    for y in 0..ui::icons::ICON_HEIGHT {
+        let source_y = (y * image.height as usize / ui::icons::ICON_HEIGHT)
+            .min(image.height as usize - 1);
+        for x in 0..ui::icons::ICON_WIDTH {
+            let source_x = (x * image.width as usize / ui::icons::ICON_WIDTH)
+                .min(image.width as usize - 1);
+            let source = (source_y * image.width as usize + source_x) * 4;
+            let channel = |value: u8| -> u16 {
+                ((value as u16 * 15 + 127) / 255).min(15)
+            };
+            let red = channel(image.rgba[source]);
+            let green = channel(image.rgba[source + 1]);
+            let blue = channel(image.rgba[source + 2]);
+            let alpha = channel(image.rgba[source + 3]);
+            let value = (red << 12) | (green << 8) | (blue << 4) | alpha;
+            let destination = (y * ui::icons::ICON_WIDTH + x) * 2;
+            packed[destination..destination + 2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(packed)
+}
+
+/// Build the indexed IIC1 icon file. Failed DDS paths keep their index and use
+/// a transparent 64x64 RGBA4444 payload so IT1 path-to-index mapping is stable.
+fn encode_item_icon_file<F>(
+    icon_paths: &[String],
+    mut read_texture: F,
+) -> Result<(Vec<u8>, usize, Vec<String>), String>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let count = icon_paths.len();
+    let table_bytes = count.checked_mul(ui::icons::ICON_ENTRY_SIZE)
+        .ok_or_else(|| "IIC1 entry table size overflow".to_owned())?;
+    let strings_offset = ui::icons::ICON_HEADER_SIZE.checked_add(table_bytes)
+        .ok_or_else(|| "IIC1 string offset overflow".to_owned())?;
+    let mut strings = Vec::new();
+    let mut pixels = Vec::with_capacity(count.saturating_mul(ui::icons::ICON_PACKED_BYTES));
+    let mut rows = Vec::with_capacity(count);
+    let mut decoded = 0usize;
+    let mut warnings = Vec::new();
+
+    for path in icon_paths {
+        let path_offset = strings_offset.checked_add(strings.len())
+            .ok_or_else(|| "IIC1 path offset overflow".to_owned())?;
+        let path_offset = u32::try_from(path_offset)
+            .map_err(|_| "IIC1 path offset exceeds 4 GiB".to_owned())?;
+        let path_len = u32::try_from(path.len())
+            .map_err(|_| "IIC1 path length exceeds 4 GiB".to_owned())?;
+        strings.extend_from_slice(path.as_bytes());
+
+        let packed = match read_texture(path) {
+            Some(dds) => match decode_dds(path, &dds).and_then(|image| pack_icon_rgba4444(&image)) {
+                Ok(pixels) => { decoded += 1; pixels }
+                Err(error) => {
+                    warnings.push(error);
+                    vec![0u8; ui::icons::ICON_PACKED_BYTES]
+                }
+            },
+            None => {
+                warnings.push(format!("missing item icon texture: {path}"));
+                vec![0u8; ui::icons::ICON_PACKED_BYTES]
+            }
+        };
+        rows.push((path_offset, path_len));
+        pixels.extend_from_slice(&packed);
+    }
+
+    let pixels_offset = strings_offset.checked_add(strings.len())
+        .ok_or_else(|| "IIC1 pixel offset overflow".to_owned())?;
+    let total_len = pixels_offset.checked_add(pixels.len())
+        .ok_or_else(|| "IIC1 total length overflow".to_owned())?;
+    u32::try_from(total_len).map_err(|_| "IIC1 file exceeds 4 GiB".to_owned())?;
+
+    let mut output = Vec::with_capacity(total_len);
+    output.extend_from_slice(b"IIC1");
+    output.extend_from_slice(&ui::icons::ICON_FILE_VERSION.to_le_bytes());
+    output.extend_from_slice(&(ui::icons::ICON_WIDTH as u16).to_le_bytes());
+    output.extend_from_slice(&(ui::icons::ICON_HEIGHT as u16).to_le_bytes());
+    output.extend_from_slice(&ui::icons::ICON_PIXEL_FORMAT_RGBA4444.to_le_bytes());
+    push_u32(&mut output, u32::try_from(count).map_err(|_| "IIC1 icon count exceeds u32".to_owned())?);
+    push_u32(&mut output, ui::icons::ICON_ENTRY_SIZE as u32);
+    push_u32(&mut output, ui::icons::ICON_HEADER_SIZE as u32);
+    push_u32(&mut output, u32::try_from(strings_offset).map_err(|_| "IIC1 string offset exceeds u32".to_owned())?);
+    push_u32(&mut output, u32::try_from(pixels_offset).map_err(|_| "IIC1 pixel offset exceeds u32".to_owned())?);
+    for (index, (path_offset, path_len)) in rows.into_iter().enumerate() {
+        push_u32(&mut output, path_offset);
+        push_u32(&mut output, path_len);
+        let pixel_offset = pixels_offset.checked_add(index.checked_mul(ui::icons::ICON_PACKED_BYTES)
+            .ok_or_else(|| "IIC1 pixel row offset overflow".to_owned())?)
+            .ok_or_else(|| "IIC1 pixel row offset overflow".to_owned())?;
+        push_u32(&mut output, u32::try_from(pixel_offset).map_err(|_| "IIC1 pixel offset exceeds u32".to_owned())?);
+        push_u32(&mut output, ui::icons::ICON_PACKED_BYTES as u32);
+    }
+    output.extend_from_slice(&strings);
+    output.extend_from_slice(&pixels);
+    if output.len() != total_len {
+        return Err(format!("IIC1 size mismatch: encoded {} expected {total_len}", output.len()));
+    }
+    Ok((output, decoded, warnings))
 }
 
 fn push_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
@@ -827,14 +924,19 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         }
     }
     let _ = menu_instance.evaluate(&menu_eval::EmptyMenuEnvironment);
-    let mut evaluation = menu_instance.into_evaluation();
+    let evaluation = menu_instance.into_evaluation();
+    let mut item_icon_file: Option<(Vec<u8>, usize, usize, String)> = None;
     if is_inventory_menu {
         match load_items_icon_paths(data_dir, out_dir) {
             Ok(Some((source, icons))) => {
-                eprintln!("inventory icon cache: {} unique icon paths from {source}", icons.len());
-                append_inventory_icon_cache(&mut evaluation, &icons);
+                let (icon_bytes, decoded, mut icon_warnings) = encode_item_icon_file(
+                    &icons,
+                    |path| archives.read(path).map(|value| value.0),
+                )?;
+                inventory_warnings.append(&mut icon_warnings);
+                item_icon_file = Some((icon_bytes, icons.len(), decoded, source));
             }
-            Ok(None) => inventory_warnings.push("items.it1 was not found; dynamic item icons will not be present in VUI1".to_owned()),
+            Ok(None) => inventory_warnings.push("items.it1 was not found; item_icons.iic was not written".to_owned()),
             Err(error) => inventory_warnings.push(format!("could not read item icon paths: {error}")),
         }
     }
@@ -870,6 +972,17 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     let output = output_dir.join(format!("{stem}.vui"));
     eprintln!("  menu XML: requested={} available={} written={menu_xml_written}", menu_xml_sources.requested.len(), menu_xml_sources.files.len());
     fs::write(&output, &bytes).map_err(|e| format!("writing {}: {e}", output.display()))?;
+    let item_icon_file_bytes = if let Some((icon_bytes, icon_count, decoded, source)) = item_icon_file {
+        let icon_output = output_dir.join("item_icons.iic");
+        fs::write(&icon_output, &icon_bytes)
+            .map_err(|error| format!("writing {}: {error}", icon_output.display()))?;
+        let missing = icon_count.saturating_sub(decoded);
+        eprintln!(
+            "IIC1 {}: source={} icons={icon_count} decoded={decoded} placeholder={missing} bytes={}",
+            icon_output.display(), source, icon_bytes.len()
+        );
+        icon_bytes.len()
+    } else { 0 };
     let tile_count = evaluation.tiles.len();
     let texture_count = read_u32(&bytes, 20).unwrap_or(0);
     eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} xml_image_texture_paths={} texture_failures={texture_failures} bytes={}", output.display(), extra_texture_paths.len(), bytes.len());
@@ -881,7 +994,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     }
     for warning in warnings { eprintln!("  warning: {warning}"); }
     for warning in &evaluation.warnings { eprintln!("  menu-eval: {warning}"); }
-    Ok(format!("Wrote {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len()))
+    Ok(format!("Wrote {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={} item_icon_file_bytes={item_icon_file_bytes}", output.display(), bytes.len()))
 }
 
 #[cfg(test)]
@@ -926,6 +1039,34 @@ mod tests {
         bytes[84..88].copy_from_slice(b"RGBA");
         for px in bytes[128..].chunks_exact_mut(4) { px.copy_from_slice(&[10, 20, 30, 255]); }
         bytes
+    }
+    #[test]
+    fn item_icon_file_is_indexed_compact_and_decodable_without_game_data() {
+        let paths = vec!["textures\\interface\\icons\\test.dds".to_owned()];
+        let dds = test_dds_rgba_4x4();
+        let (bytes, decoded, warnings) = encode_item_icon_file(&paths, |_| Some(dds.clone())).unwrap();
+        assert_eq!(decoded, 1);
+        assert!(warnings.is_empty());
+        let file = ui::icons::IconFile::parse(&bytes).unwrap();
+        assert_eq!(file.path(0), Some("textures\\interface\\icons\\test.dds"));
+        let mut rgba = vec![0u8; ui::icons::ICON_RGBA_BYTES];
+        file.decode_rgba(0, &mut rgba).unwrap();
+        assert_eq!(&rgba[..4], &[17, 17, 34, 255]);
+        assert_eq!(bytes.len(), ui::icons::ICON_HEADER_SIZE + ui::icons::ICON_ENTRY_SIZE
+            + paths[0].len() + ui::icons::ICON_PACKED_BYTES);
+    }
+
+    #[test]
+    fn missing_item_icon_keeps_its_index_with_transparent_pixels() {
+        let paths = vec!["textures\\missing.dds".to_owned()];
+        let (bytes, decoded, warnings) = encode_item_icon_file(&paths, |_| None).unwrap();
+        assert_eq!(decoded, 0);
+        assert_eq!(warnings.len(), 1);
+        let file = ui::icons::IconFile::parse(&bytes).unwrap();
+        assert_eq!(file.path(0), Some("textures\\missing.dds"));
+        let mut rgba = vec![1u8; ui::icons::ICON_RGBA_BYTES];
+        file.decode_rgba(0, &mut rgba).unwrap();
+        assert_eq!(&rgba[..4], &[0, 0, 0, 0]);
     }
 
     #[test]

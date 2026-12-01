@@ -338,8 +338,8 @@ struct Body {
     friction: f32,
     awake: bool,
     quiet_steps: u16,
+    enabled: bool,
 }
-
 impl Body {
     fn kinetic_score(&self) -> f32 {
         len2(self.velocity) + len2(self.angular_velocity) * 0.25
@@ -425,14 +425,27 @@ impl World {
             friction: DEFAULT_FRICTION,
             awake: inv_mass > 0.0,
             quiet_steps: 0,
+            enabled: true,
         });
         self.enforce_awake_cap();
         id
     }
-
+    /// Tombstone a body without removing its slot: BodyId values remain stable and no storage grows.
+    pub fn remove_body(&mut self, id: BodyId) -> bool {
+        {
+            let Some(body) = self.bodies.get_mut(id.0) else { return false; };
+            if !body.enabled { return false; }
+            body.enabled = false;
+            body.sleep();
+            body.inv_mass = 0.0;
+            body.inv_inertia = [0.0; 3];
+        }
+        self.contacts.retain(|contact| contact.a != id.0 && contact.b != Some(id.0));
+        true
+    }
     pub fn apply_impulse(&mut self, id: BodyId, point: Vec3, impulse: Vec3) {
         let Some(body) = self.bodies.get_mut(id.0) else { return; };
-        if body.inv_mass <= 0.0 { return; }
+        if !body.enabled || body.inv_mass <= 0.0 { return; }
         body.wake();
         body.velocity = add(body.velocity, mul(impulse, body.inv_mass));
         let r = sub(point, body.transform.position);
@@ -453,14 +466,13 @@ impl World {
         self.update_sleeping();
         self.enforce_awake_cap();
     }
-
     pub fn transform(&self, id: BodyId) -> Option<Transform> {
-        self.bodies.get(id.0).map(|b| b.transform)
+        self.bodies.get(id.0).filter(|body| body.enabled).map(|body| body.transform)
     }
     /// Explicitly control the sleep state for newly loaded save/cell bodies.
     pub fn set_body_awake(&mut self, id: BodyId, awake: bool) {
         if let Some(body) = self.bodies.get_mut(id.0) {
-            if awake { body.wake(); } else { body.sleep(); }
+            if body.enabled { if awake { body.wake(); } else { body.sleep(); } }
         }
         if awake { self.enforce_awake_cap(); }
     }
@@ -493,7 +505,7 @@ impl World {
     fn detect_contacts(&mut self) {
         self.contacts.clear();
         for i in 0..self.bodies.len() {
-            if !self.bodies[i].awake || self.bodies[i].inv_mass <= 0.0 { continue; }
+            if !self.bodies[i].enabled || !self.bodies[i].awake || self.bodies[i].inv_mass <= 0.0 { continue; }
             query_body_contacts(&self.static_mesh, &self.bodies[i], i, &mut self.contacts);
             if self.contacts.len() >= CONTACT_CAPACITY { break; }
         }
@@ -501,7 +513,8 @@ impl World {
             if self.contacts.len() >= CONTACT_CAPACITY { break; }
             for j in (i + 1)..self.bodies.len() {
                 if self.contacts.len() >= CONTACT_CAPACITY { break; }
-                if (!self.bodies[i].awake && !self.bodies[j].awake)
+                if !self.bodies[i].enabled || !self.bodies[j].enabled
+                    || (!self.bodies[i].awake && !self.bodies[j].awake)
                     || (self.bodies[i].inv_mass <= 0.0 && self.bodies[j].inv_mass <= 0.0) { continue; }
                 let delta = sub(self.bodies[i].transform.position, self.bodies[j].transform.position);
                 let reach = self.bodies[i].shape.bounding_radius() + self.bodies[j].shape.bounding_radius();
@@ -1040,7 +1053,19 @@ mod tests {
         assert!((t.position[1] - 0.5).abs() < 0.08, "rest y={}", t.position[1]);
         assert_eq!(world.awake_count(), 0, "body did not sleep");
     }
-
+    #[test]
+    fn remove_body_hides_it_without_shifting_later_ids() {
+        let mut world = World::new(floor_mesh());
+        let removed = world.add_body(box_shape(), Transform::from_translation([0.0, 2.0, 0.0]), 1.0);
+        let remaining = world.add_body(box_shape(), Transform::from_translation([2.0, 2.0, 0.0]), 1.0);
+        assert!(world.remove_body(removed));
+        assert_eq!(world.transform(removed), None);
+        assert_eq!(world.transform(remaining).unwrap().position, [2.0, 2.0, 0.0]);
+        assert_eq!(world.awake_count(), 1);
+        assert!(!world.remove_body(removed));
+        world.step();
+        assert_eq!(world.transform(removed), None);
+    }
     #[test]
     fn three_box_stack_stays_stable_for_ten_seconds() {
         let mut world = World::new(floor_mesh());

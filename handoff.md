@@ -37,7 +37,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Scaffolding to be replaced by generic versions (see [D-00] point 7): per-NPC `.dialogue`, `.items`, `quests.qst`, `.npcs` sidecars, the 5×7 font, Gemini's hand-patched UI.
 
 ## 6. Open work (in order)
-1. **NEXT SESSION: rerun the Vita data upload (content-aware now, c-167) + upload v62 (VER=62 vpk); owner tests heads (fixed since v59 but never uploaded), wrap, options timing. Then: 50-E idle pose (sent? see STATUS), 50-B2 HUD driver, GMST defaults request (FO3 exe scan in Rust + FNV online table, c-167), 47-C1b.**
+1. **Vita offline (owner 2026-12-01) until confirmed: build VPKs to dist/, list untested versions, ask every few rounds. Untested on the device: v67 (HUD textures, quicksave, dialogue packages), v68 (fog in object space), v69 (StartConversation topics).**
 2. Then: a script host that implements commands over the form store + quest log (SetStage, Get/SetObjective…, AddItem/RemoveItem, Enable/Disable, MoveTo, StartConversation, ShowMessage…) driven by `cmdtable.ct1`; conditions from the same table (condition id = opcode − 0x1000); run quest scripts + INFO result scripts → VCG01 plays from the data.
 3. Original UI: evaluate the menu XML (after 30-D), game fonts. Then KF animation + skinning, AI packages, sound playback (after 30-E2), saves.
 4. Vita: split forms loading (after 30-C2), swap the scaffolding for the generic systems, autopilot runs.

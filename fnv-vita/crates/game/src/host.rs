@@ -22,9 +22,11 @@
 //! which intentionally discard their oldest entry when full.
 
 use std::rc::Rc;
-
 use crate::inventory::Inventory;
+use crate::clock::Clock; // c-206
+use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
 use crate::factions::FactionTable;
+use crate::reputation::ReputationTable;
 // c-110 (GPT 37-B): faction commands
 pub const OP_GET_IN_FACTION: u16 = 0x1047;
 pub const OP_GET_FACTION_RANK: u16 = 0x1049;
@@ -34,6 +36,8 @@ pub const OP_MOD_FACTION_RANK: u16 = 0x108A;
 pub const OP_SET_FACTION_REACTION: u16 = 0x10A8;
 pub const OP_MOD_FACTION_REACTION: u16 = 0x10A9;
 pub const OP_GET_FACTION_RELATION: u16 = 0x11C2;
+pub const OP_GET_CURRENT_TIME: u16 = 0x1012;
+pub const OP_GET_DAY_OF_WEEK: u16 = 0x10AA;
 use crate::params::{
     decode_parameters, CommandInfo, CommandTable, DecodedParams, FormReferenceValidator,
     Param, ParamError, ParamEvalContext, ParamOperandEvaluator,
@@ -117,7 +121,11 @@ pub const OP_GET_DISTANCE: u16 = 0x1001;
 pub const OP_GET_SECONDS_PASSED: u16 = 0x100c;
 pub const OP_ADD_ITEM: u16 = 0x1002;
 pub const OP_GET_ACTOR_VALUE: u16 = 0x100e;
+pub const OP_SET_ACTOR_VALUE: u16 = 0x100f;
 pub const OP_MOD_ACTOR_VALUE: u16 = 0x1010;
+pub const OP_GET_BASE_ACTOR_VALUE: u16 = 0x1115;
+pub const OP_DAMAGE_ACTOR_VALUE: u16 = 0x1181;
+pub const OP_RESTORE_ACTOR_VALUE: u16 = 0x1182;
 pub const OP_START_COMBAT: u16 = 0x1016;
 pub const OP_ENABLE: u16 = 0x1021;
 pub const OP_DISABLE: u16 = 0x1022;
@@ -150,7 +158,9 @@ pub const OP_SET_OBJECTIVE_COMPLETED: u16 = 0x11a2;
 pub const OP_SET_OBJECTIVE_DISPLAYED: u16 = 0x11a3;
 pub const OP_GET_OBJECTIVE_COMPLETED: u16 = 0x11a4;
 pub const OP_GET_OBJECTIVE_DISPLAYED: u16 = 0x11a5;
-
+pub const OP_SET_REPUTATION: u16 = 0x1238;
+pub const OP_ADD_REPUTATION: u16 = 0x1239;
+pub const OP_GET_REPUTATION_THRESHOLD: u16 = 0x123f;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
 const FORM_TYPE_QUEST: u8 = 0x19;
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
@@ -337,8 +347,8 @@ pub struct GameReferenceState {
     pub cell_id: u32,
     pub inventory: Inventory,
     pub actor_values: [f32; MAX_ACTOR_VALUES],
+    pub actor_value_layers: ActorValueLayers,
 }
-
 impl GameReferenceState {
     pub const fn empty() -> Self {
         Self {
@@ -350,9 +360,9 @@ impl GameReferenceState {
             cell_id: 0,
             inventory: Inventory::new(),
             actor_values: [0.0; MAX_ACTOR_VALUES],
+            actor_value_layers: ActorValueLayers::empty(),
         }
     }
-
     fn new(form_id: u32) -> Self {
         let mut state = Self::empty();
         state.form_id = form_id;
@@ -650,6 +660,7 @@ pub struct GameState<'ct1, 'hooks> {
     sound_sink: Option<&'hooks mut dyn SoundSink>,
     pub quests: QuestLog,
     pub factions: FactionTable,
+    pub reputation: ReputationTable,
     pub world: WorldState,
     pub references: Vec<GameReferenceState>,
     pub reference_count: usize,
@@ -663,9 +674,9 @@ pub struct GameState<'ct1, 'hooks> {
     quest_definition_count: usize,
     quest_runtimes: Vec<QuestRuntimeState>,
     quest_runtime_count: usize,
+    clock: Clock,
     game_time_seconds: f64,
     active_script_elapsed_seconds: f64,
-
     pub player_reference_id: u32,
     pub player_position: Vec3,
     pub player_cell_id: u32,
@@ -725,6 +736,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             sound_sink: None,
             quests: QuestLog::with_capacity(cap.quests),
             factions: FactionTable::new(),
+            reputation: ReputationTable::new(),
             world: WorldState::default(),
             references: (0..cap.references).map(|_| GameReferenceState::empty()).collect(),
             reference_count: 0,
@@ -738,6 +750,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             quest_definition_count: 0,
             quest_runtimes: vec![QuestRuntimeState::new(0, 0.0); cap.quest_runtimes],
             quest_runtime_count: 0,
+            clock: Clock::default(),
             game_time_seconds: 0.0,
             active_script_elapsed_seconds: 0.0,
             player_reference_id,
@@ -830,7 +843,26 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         }
         true
     }
-
+    /// Install record-derived base actor values for a placed actor reference.
+    /// The caller supplies the base NPC_ FormID and the 77 GMST-derived values.
+    pub fn install_actor_base_values(
+        &mut self,
+        reference_id: u32,
+        base_form_id: u32,
+        values: &[f32; ACTOR_VALUE_COUNT],
+    ) -> bool {
+        if reference_id == 0 || base_form_id == 0 || values.iter().any(|value| !value.is_finite()) {
+            return false;
+        }
+        let Some(reference) = self.ensure_reference(reference_id) else { return false; };
+        reference.base_form_id = base_form_id;
+        reference.actor_value_layers = ActorValueLayers::from_base_values(values);
+        reference.actor_values = [0.0; ACTOR_VALUE_STORAGE];
+        for (index, value) in values.iter().copied().enumerate() {
+            reference.actor_values[index] = value;
+        }
+        true
+    }
     fn actor_base_form_id(&self, actor_ref_id: u32) -> u32 {
         self.reference(actor_ref_id)
             .map(|r| r.base_form_id)
@@ -1003,7 +1035,9 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             self.quest_runtimes[index].last_script_run_seconds = self.game_time_seconds;
         }
     }
-
+    pub(crate) fn bind_clock_global(&mut self, form_id: u32, editor_id: &str) {
+        self.clock.bind_global(form_id, editor_id);
+    }
     /// Advance the game clock and dispatch each active QUST script once when
     /// its own processing delay has elapsed.
     pub fn tick(&mut self, seconds: f64) -> Result<(), VmError> {
@@ -1011,6 +1045,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             return Err(VmError::HostRejected);
         }
         self.game_time_seconds += seconds;
+        self.clock.advance(&mut self.globals, seconds);
         let Some(runner) = self.stage_runner.clone() else { return Ok(()); };
         for index in 0..self.quest_runtime_count {
             let runtime = self.quest_runtimes[index];
@@ -1583,21 +1618,48 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let b = self.reference(second).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1252\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
         Ok(a.position.distance(b.position))
     }
-
     fn actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
-        if actor_value < 0 || actor_value as usize >= MAX_ACTOR_VALUES { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1257\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1257\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
         let reference = self.reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1258\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
         Ok(f64::from(reference.actor_values[actor_value as usize]))
     }
-
+    fn base_actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err(VmError::HostRejected); }
+        let reference = self.reference(target).ok_or(VmError::HostRejected)?;
+        Ok(f64::from(reference.actor_value_layers.base_value(actor_value as usize).ok_or(VmError::HostRejected)?))
+    }
     fn modify_actor_value(&mut self, target: u32, actor_value: i32, delta: f32) -> Result<(), VmError> {
-        if actor_value < 0 || actor_value as usize >= MAX_ACTOR_VALUES { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1263\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1263\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
         let reference = self.ensure_reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1264\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
-        let slot = &mut reference.actor_values[actor_value as usize];
-        *slot += delta;
+        let index = actor_value as usize;
+        if !reference.actor_value_layers.mod_actor_value(index, delta) { return Err(VmError::HostRejected); }
+        reference.actor_values[index] = reference.actor_value_layers.current_value(index).ok_or(VmError::HostRejected)?;
         Ok(())
     }
-
+    fn set_actor_value(&mut self, target: u32, actor_value: i32, value: f32) -> Result<(), VmError> {
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err(VmError::HostRejected); }
+        let reference = self.ensure_reference(target).ok_or(VmError::HostRejected)?;
+        let index = actor_value as usize;
+        if !reference.actor_value_layers.set_actor_value(index, value) { return Err(VmError::HostRejected); }
+        reference.actor_values[index] = reference.actor_value_layers.current_value(index).ok_or(VmError::HostRejected)?;
+        Ok(())
+    }
+    fn damage_actor_value(&mut self, target: u32, actor_value: i32, amount: f32) -> Result<(), VmError> {
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err(VmError::HostRejected); }
+        let reference = self.ensure_reference(target).ok_or(VmError::HostRejected)?;
+        let index = actor_value as usize;
+        if !reference.actor_value_layers.damage_actor_value(index, amount) { return Err(VmError::HostRejected); }
+        reference.actor_values[index] = reference.actor_value_layers.current_value(index).ok_or(VmError::HostRejected)?;
+        Ok(())
+    }
+    fn restore_actor_value(&mut self, target: u32, actor_value: i32, amount: f32) -> Result<(), VmError> {
+        if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err(VmError::HostRejected); }
+        let reference = self.ensure_reference(target).ok_or(VmError::HostRejected)?;
+        let index = actor_value as usize;
+        if !reference.actor_value_layers.restore_actor_value(index, amount) { return Err(VmError::HostRejected); }
+        reference.actor_values[index] = reference.actor_value_layers.current_value(index).ok_or(VmError::HostRejected)?;
+        Ok(())
+    }
     fn set_dead(&mut self, target: u32, dead: bool) -> Result<(), VmError> {
         if let Some(reference) = self.reference_mut(target) { reference.dead = dead; return Ok(()); }
         if self.world.refs.get(target).is_some() { // c-118
@@ -1676,6 +1738,13 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     fn expression_value(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
         let command = self.command_table.lookup(call.opcode).ok_or(VmError::UnknownCommand)?;
         if !command.is_condition { return Err(VmError::UnknownCommand); }
+        if call.payload.is_empty() {
+            match call.opcode {
+                OP_GET_CURRENT_TIME => return Ok(self.clock.current_time(&self.globals).unwrap_or(0.0)),
+                OP_GET_DAY_OF_WEEK => return Ok(f64::from(self.clock.day_of_week(&self.globals).unwrap_or(0))),
+                _ => {}
+            }
+        }
         if call.opcode == OP_GET_SECONDS_PASSED && call.payload.is_empty() {
             return Ok(self.active_script_elapsed_seconds);
         }
@@ -1691,6 +1760,11 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let actor_value = param_i32(&params, 0)?;
                 let this = target.unwrap_or(self.player_reference_id);
                 self.actor_value(this, actor_value)
+            }
+            OP_GET_BASE_ACTOR_VALUE => {
+                let actor_value = param_i32(&params, 0)?;
+                let this = target.unwrap_or(self.player_reference_id);
+                self.base_actor_value(this, actor_value)
             }
             OP_GET_DISABLED => {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
@@ -1778,6 +1852,13 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             OP_GET_GLOBAL_VALUE => {
                 let global_id = param_form(&params, 0)?;
                 self.get_global_value(global_id)
+            }
+            OP_GET_REPUTATION_THRESHOLD => {
+                let reputation_id = param_form(&params, 0)?;
+                let axis = param_i32(&params, 1)?;
+                let value = self.reputation.get_reputation_threshold(reputation_id, axis)
+                    .ok_or(VmError::InvalidCommandParameter)?;
+                Ok(f64::from(value))
             }
             OP_GET_SCRIPT_VARIABLE | OP_GET_QUEST_VARIABLE => {
                 let owner_id = param_form(&params, 0)?;
@@ -1960,6 +2041,26 @@ impl ScriptHost for GameState<'_, '_> {
         }
         let params = self.params_for_statement(call)?;
         match call.opcode {
+            OP_SET_REPUTATION => {
+                let reputation_id = param_form(&params, 0)?;
+                let fame_infamy = param_i32(&params, 1)?;
+                let amount = param_f32(&params, 2)?;
+                if self.reputation.set_reputation(reputation_id, fame_infamy, amount) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_REPUTATION => {
+                let reputation_id = param_form(&params, 0)?;
+                let fame_infamy = param_i32(&params, 1)?;
+                let selector = param_i32(&params, 2)?;
+                if self.reputation.add_reputation(reputation_id, fame_infamy, selector) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
             OP_SET_OBJECTIVE_DISPLAYED => {
                 let quest = param_form(&params, 0)?;
                 let objective = param_i32(&params, 1)? as u32;
@@ -2200,6 +2301,24 @@ impl ScriptHost for GameState<'_, '_> {
                 let actor_value = param_i32(&params, 0)?;
                 let amount = param_f32(&params, 1)?;
                 self.modify_actor_value(target, actor_value, amount)
+            }
+            OP_SET_ACTOR_VALUE => {
+                let target = Self::target_form_id(call.target).unwrap_or(self.player_reference_id);
+                let actor_value = param_i32(&params, 0)?;
+                let value = param_f32(&params, 1)?;
+                self.set_actor_value(target, actor_value, value)
+            }
+            OP_DAMAGE_ACTOR_VALUE => {
+                let target = Self::target_form_id(call.target).unwrap_or(self.player_reference_id);
+                let actor_value = param_i32(&params, 0)?;
+                let amount = param_f32(&params, 1)?;
+                self.damage_actor_value(target, actor_value, amount)
+            }
+            OP_RESTORE_ACTOR_VALUE => {
+                let target = Self::target_form_id(call.target).unwrap_or(self.player_reference_id);
+                let actor_value = param_i32(&params, 0)?;
+                let amount = param_f32(&params, 1)?;
+                self.restore_actor_value(target, actor_value, amount)
             }
             OP_REWARD_XP => {
                 let amount = param_i32(&params, 0)?;
@@ -2461,10 +2580,15 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_ADD_ITEM
             | OP_REMOVE_ITEM
             | OP_MOVE_TO
+            | OP_SET_REPUTATION
+            | OP_ADD_REPUTATION
             | OP_START_CONVERSATION
             | OP_SHOW_MESSAGE
             | OP_PLAY_SOUND
             | OP_MOD_ACTOR_VALUE
+            | OP_SET_ACTOR_VALUE
+            | OP_DAMAGE_ACTOR_VALUE
+            | OP_RESTORE_ACTOR_VALUE
             | OP_MOD_PC_SKILL
             | OP_REWARD_XP
             | OP_SET_ENEMY

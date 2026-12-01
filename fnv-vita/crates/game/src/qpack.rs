@@ -25,8 +25,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::rc::Rc;
-
 use crate::factions::FactionTable;
+use crate::reputation::ReputationTable;
 use crate::host::{
     register_script_commands, FormMetadata, GameState, GlobalValue,
     StageScriptRunner, Vec3, MAX_FORMS, MAX_GLOBALS,
@@ -1897,6 +1897,8 @@ where
 {
     let (base_factions, _) = load_base_factions(pack);
     game.factions = *base_factions;
+    game.reputation = ReputationTable::from_qpack(pack)
+        .ok_or_else(|| "invalid or over-capacity QPK REPU/GMS1 data".to_owned())?;
     game.world = load_world_state(pack)?;
     if pack.global_count() > game.globals.len() {
         return Err(format!("{} GLOB records exceed GameState global capacity {}", pack.global_count(), game.globals.len()));
@@ -1921,12 +1923,14 @@ where
             return Err("GameState reference capacity exhausted while seeding PlayerRef".to_owned());
         }
     }
-
     for index in 0..pack.global_count() {
         let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
         game.globals[index] = GlobalValue { form_id, value, used: true };
     }
-
+    for index in 0..pack.named_global_count() {
+        let (form_id, editor_id) = pack.global_editor_id_at(index).ok_or_else(|| format!("invalid QPK1 named global entry {index}"))?;
+        game.bind_clock_global(form_id, editor_id);
+    }
     let mut quest_scripts = Vec::new();
     let mut stage_scripts = Vec::new();
     for index in 0..pack.quest_count() {
@@ -2031,6 +2035,8 @@ fn run_quest_with_factions<'p, 'ct1>(
         // inventory, quest and faction arrays are too large for the main stack.
         let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
         game.factions = (*base_factions).clone();
+        game.reputation = ReputationTable::from_qpack(pack)
+            .ok_or_else(|| "invalid or over-capacity QPK REPU/GMS1 data".to_owned())?;
         game.world = base_world.fresh_clone();
         for id in &form_ids {
             let metadata = pack.form_metadata(*id).unwrap_or_else(|| FormMetadata::new(*id, 0xff));
@@ -2049,6 +2055,10 @@ fn run_quest_with_factions<'p, 'ct1>(
         for index in 0..pack.global_count() {
             let (form_id, value) = pack.global_at(index).ok_or_else(|| "invalid QPK1 global entry".to_owned())?;
             game.globals[index] = GlobalValue { form_id, value, used: true };
+        }
+        for index in 0..pack.named_global_count() {
+            let (form_id, editor_id) = pack.global_editor_id_at(index).ok_or_else(|| format!("invalid QPK1 named global entry {index}"))?;
+            game.bind_clock_global(form_id, editor_id);
         }
         if quest.start_game_enabled {
             let Some(state) = game.quests.get_or_create(quest.quest_id) else {

@@ -8,10 +8,17 @@
 
 use std::fs;
 use std::path::{Component, Path};
-
+use game::actor_values::{
+    derive_base_values_from_qpack, ActorBaseTable, ActorValueLayers,
+    AV_ACTION_POINTS, AV_HEALTH,
+};
+use game::qpack::Qpack;
 use ui::gmst::{GmstMenuEnvironment, GmstView};
 use ui::hud_driver::{create_hud, update_hud, HudEnv, HudInputs};
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
+use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
+use game::inventory::Inventory;
+use game::items::{ItemTable, ItemType};
 
 use crate::hud::{Hud, HudQuad, HudText};
 
@@ -22,16 +29,36 @@ const VIRTUAL_W: f32 = VIRTUAL_H * SCREEN_W / SCREEN_H;
 const VIRTUAL_TO_SCREEN: f32 = SCREEN_H / VIRTUAL_H;
 const MENU_FILE: &str = "menus\\main\\hud_main_menu.xml";
 const GMST_FILE: &str = "gmst.gms1";
+const ACTOR_VALUES_FILE: &str = "actors.av1";
+const PLAYER_NPC_FORM_ID: u32 = 0x0000_0007;
 
-/// Player values are not connected to the app's world/player state yet.
-/// Keep these as explicit placeholders until that API exists.
-pub fn placeholder_inputs() -> HudInputs {
+/// Read the Player NPC_ record and derive its initial actor values from QPK GMSTs.
+pub fn load_player_actor_values(
+    data_dir: &str,
+    pack: &Qpack<'_>,
+) -> Result<ActorValueLayers, String> {
+    let path = Path::new(data_dir).join(ACTOR_VALUES_FILE);
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let table = ActorBaseTable::parse(&bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let record = table.get(PLAYER_NPC_FORM_ID)
+        .ok_or_else(|| "actors.av1 does not contain Player NPC_ FormID 00000007".to_owned())?;
+    let base_values = derive_base_values_from_qpack(&record, pack)
+        .map_err(|error| format!("Player actor values: {error}"))?;
+    Ok(ActorValueLayers::from_base_values(&base_values))
+}
+
+/// Translate the actor-value pools to the HUD driver's live HP/AP inputs.
+pub fn hud_inputs_from_actor_values(values: &ActorValueLayers) -> HudInputs {
     HudInputs {
-        health: 100.0,                    // PLACEHOLDER: player current HP
-        health_max: 100.0,                // PLACEHOLDER: player maximum HP
-        action_points: 80.0,              // PLACEHOLDER: player current AP
-        action_points_max: 80.0,          // PLACEHOLDER: player maximum AP
-        action_points_player_vcall_22c: 0, // PLACEHOLDER: unknown player vcall result
+        health: values.current_value(AV_HEALTH).unwrap_or(0.0),
+        health_max: values.undamaged_value(AV_HEALTH).unwrap_or(0.0),
+        action_points: values.current_value(AV_ACTION_POINTS).unwrap_or(0.0),
+        action_points_max: values.undamaged_value(AV_ACTION_POINTS).unwrap_or(0.0),
+        // The original actor vcall's 0x22C result is not yet represented by
+        // GameState; retain zero rather than fabricating a gameplay predicate.
+        action_points_player_vcall_22c: 0,
     }
 }
 
@@ -49,6 +76,7 @@ pub struct HudMenu {
     text_values: Vec<Option<String>>,
     last_inputs: Option<HudInputs>,
     textures_missing: usize,
+    player_actor_values: ActorValueLayers, // c-207 (60-D)
     /// First five distinct missing names, retained so later input changes do
     /// not print the same missing resource repeatedly.
     missing_texture_names: Vec<String>,
@@ -58,7 +86,7 @@ impl HudMenu {
     /// Load the baked XML + GMST inputs and create the engine's HP/AP tile tree.
     /// The caller must have initialized the GL context; this function itself
     /// does not touch GL resources.
-    pub fn load(data_dir: &str) -> Result<(Self, Vec<String>), String> {
+    pub fn load(data_dir: &str, player_actor_values: ActorValueLayers) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
         let gmst_path = root.join(GMST_FILE);
         let gmst_bytes = fs::read(&gmst_path)
@@ -87,12 +115,12 @@ impl HudMenu {
             bracket_h: 15,
         };
         let mut warnings = create_hud(&mut menu, &hud_env);
+        let initial_inputs = hud_inputs_from_actor_values(&player_actor_values);
         // Seed the two actor-meter runtime slots before entering the frame loop.
         // The per-frame update then replaces existing numeric values in place.
-        update_hud(&mut menu, &placeholder_inputs());
+        update_hud(&mut menu, &initial_inputs);
         let evaluated = menu.evaluate(&environment).to_vec();
         warnings.extend(menu.warnings().iter().cloned());
-
         Ok((
             Self {
                 menu,
@@ -102,6 +130,7 @@ impl HudMenu {
                 text_values: Vec::new(),
                 last_inputs: None,
                 textures_missing: 0,
+                player_actor_values, // c-207
                 missing_texture_names: Vec::with_capacity(5),
             },
             warnings,
@@ -118,7 +147,9 @@ impl HudMenu {
         }
         self.draw(renderer)
     }
-
+    pub fn player_inputs(&self) -> HudInputs {
+        hud_inputs_from_actor_values(&self.player_actor_values)
+    }
     fn re_evaluate(&mut self, renderer: &Hud, inputs: HudInputs) {
         // The GMS1 bytes were fully validated in load(); parsing a borrowed view
         // here avoids a self-referential struct while keeping the table zero-copy.
@@ -242,6 +273,293 @@ impl HudMenu {
     }
 }
 
+/// Retained renderer for the vanilla InventoryMenu XML and its generated rows.
+/// Item strings and evaluated tile data are rebuilt only on open/navigation;
+/// the ordinary draw path reuses the cached vectors.
+pub struct InventoryMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    build: InventoryMenuBuild,
+    entries: Vec<InventoryEntry>,
+    evaluated: Vec<EvaluatedTile>,
+    texture_indices: Vec<Option<u32>>,
+    text_values: Vec<Option<String>>,
+    tab: InventoryTab,
+    selected: usize,
+    dirty: bool,
+    textures_missing: usize,
+    missing_texture_names: Vec<String>,
+}
+
+impl InventoryMenuView {
+    pub fn load(data_dir: &str) -> Result<(Self, Vec<String>), String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(
+            inventory_driver::INVENTORY_MENU_FILE,
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested),
+            &environment,
+        )?;
+        let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu)?;
+        inventory_driver::update_inventory_menu(
+            &mut menu,
+            &[],
+            &build,
+            0,
+            InventoryTab::Weapons,
+        );
+        warnings.extend(menu.warnings().iter().cloned());
+        Ok((
+            Self {
+                menu,
+                gmst_bytes,
+                build,
+                entries: Vec::with_capacity(64),
+                evaluated: Vec::new(),
+                texture_indices: Vec::new(),
+                text_values: Vec::new(),
+                tab: InventoryTab::Weapons,
+                selected: 0,
+                dirty: true,
+                textures_missing: 0,
+                missing_texture_names: Vec::with_capacity(8),
+            },
+            warnings,
+        ))
+    }
+
+    /// Snapshot the current player inventory when the menu opens. Unknown
+    /// FormIDs remain visible in Misc. rather than being silently discarded.
+    pub fn set_inventory(&mut self, inventory: &Inventory, catalog: Option<&ItemTable<'_>>) {
+        self.entries.clear();
+        let count = inventory.slot_count.min(inventory.slots.len());
+        if count > self.entries.capacity() {
+            self.entries.reserve(count - self.entries.capacity());
+        }
+        for slot in &inventory.slots[..count] {
+            if slot.count <= 0 {
+                continue;
+            }
+            let info = catalog.and_then(|table| table.get(slot.item_id));
+            let (name, weight, value, icon_path, category) = match info {
+                Some(item) => (
+                    item.name.to_owned(),
+                    item.weight,
+                    item.value,
+                    item.icon.to_owned(),
+                    item_type_tab(item.kind),
+                ),
+                None => (
+                    format!("ITEM {:08X}", slot.item_id),
+                    slot.unit_weight,
+                    slot.unit_value,
+                    String::new(),
+                    InventoryTab::Misc,
+                ),
+            };
+            self.entries.push(InventoryEntry {
+                name,
+                count: slot.count,
+                weight,
+                value,
+                icon_path,
+                category,
+            });
+        }
+        self.entries.sort_by(|left, right| {
+            inventory_tab_rank(left.category)
+                .cmp(&inventory_tab_rank(right.category))
+                .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+        });
+        self.tab = InventoryTab::Weapons;
+        self.selected = 0;
+        self.dirty = true;
+    }
+
+    /// D-pad up/down selects rows; left/right selects the vanilla category tabs.
+    pub fn navigate(&mut self, up: bool, down: bool, left: bool, right: bool) {
+        let old_tab = self.tab;
+        let old_selected = self.selected;
+        if left {
+            self.tab = self.tab.previous();
+            self.selected = 0;
+        } else if right {
+            self.tab = self.tab.next();
+            self.selected = 0;
+        }
+        let count = self.entries.iter().filter(|entry| entry.category == self.tab).count();
+        if up && self.selected > 0 {
+            self.selected -= 1;
+        }
+        if down && self.selected + 1 < count {
+            self.selected += 1;
+        }
+        if old_tab != self.tab || old_selected != self.selected {
+            self.dirty = true;
+        }
+    }
+
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty {
+            self.rebuild(renderer);
+        }
+        let mut stats = HudDrawStats {
+            tiles_drawn: 0,
+            textures_missing: self.textures_missing,
+        };
+        for (index, tile) in self.evaluated.iter().enumerate() {
+            if !tile_is_visible(&self.evaluated, index) {
+                continue;
+            }
+            if tile.kind.eq_ignore_ascii_case("image")
+                && self.texture_indices.get(index).copied().flatten().is_none()
+            {
+                // No icon-cache entry yet: leave the vanilla tile empty.
+                continue;
+            }
+            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let x = virtual_x_to_screen(virtual_x);
+            let y = virtual_y * VIRTUAL_TO_SCREEN;
+            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
+            let rgb = [
+                trait_channel(tile, "red"),
+                trait_channel(tile, "green"),
+                trait_channel(tile, "blue"),
+            ];
+            if tile.kind.eq_ignore_ascii_case("image") {
+                let Some(texture) = self.texture_indices.get(index).copied().flatten() else {
+                    continue;
+                };
+                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
+                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
+                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
+                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                    continue;
+                }
+                renderer.quad(&HudQuad {
+                    texture,
+                    x,
+                    y,
+                    w: width * zoom * VIRTUAL_TO_SCREEN,
+                    h: height * zoom * VIRTUAL_TO_SCREEN,
+                    alpha,
+                    rgb,
+                });
+                stats.tiles_drawn += 1;
+            } else if tile.kind.eq_ignore_ascii_case("text") {
+                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                let font = trait_number(tile, "font")
+                    .unwrap_or(1.0)
+                    .trunc()
+                    .clamp(1.0, 9.0) as u8;
+                if renderer.line_height(font) <= 0.0 {
+                    continue;
+                }
+                let justify = trait_number(tile, "justify")
+                    .unwrap_or(1.0)
+                    .trunc() as u8;
+                renderer.text(&HudText {
+                    font,
+                    x,
+                    y,
+                    text,
+                    alpha,
+                    rgb,
+                    justify,
+                });
+                stats.tiles_drawn += 1;
+            }
+        }
+        stats
+    }
+
+    fn rebuild(&mut self, renderer: &Hud) {
+        let gmst = GmstView::parse(&self.gmst_bytes)
+            .expect("GMS1 bytes changed after successful InventoryMenu load");
+        let environment = GmstMenuEnvironment { gmst };
+        self.selected = inventory_driver::update_inventory_menu(
+            &mut self.menu,
+            &self.entries,
+            &self.build,
+            self.selected,
+            self.tab,
+        );
+        let next = self.menu.evaluate(&environment).to_vec();
+        self.texture_indices.clear();
+        self.texture_indices.reserve(next.len());
+        self.text_values.clear();
+        self.text_values.reserve(next.len());
+        self.textures_missing = 0;
+        for (index, tile) in next.iter().enumerate() {
+            let texture = if tile.kind.eq_ignore_ascii_case("image")
+                && tile_is_visible(&next, index)
+            {
+                let filename = tile.filename.as_ref().and_then(value_as_str);
+                let found = filename
+                    .filter(|path| !path.is_empty())
+                    .and_then(|path| renderer.texture_index(path));
+                if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
+                    self.textures_missing += 1;
+                    let shown = filename.unwrap_or("<unset filename>");
+                    if self.missing_texture_names.len() < 8
+                        && !self.missing_texture_names.iter().any(|name| name == shown)
+                    {
+                        self.missing_texture_names.push(shown.to_owned());
+                        eprintln!("inventory menu: missing image texture '{shown}'");
+                    }
+                }
+                found
+            } else {
+                None
+            };
+            self.texture_indices.push(texture);
+            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+        }
+        self.evaluated = next;
+        self.dirty = false;
+    }
+}
+
+fn item_type_tab(kind: ItemType) -> InventoryTab {
+    match kind {
+        ItemType::Weap => InventoryTab::Weapons,
+        ItemType::Armo => InventoryTab::Apparel,
+        ItemType::Alch => InventoryTab::Aid,
+        ItemType::Ammo => InventoryTab::Ammo,
+        ItemType::Book
+        | ItemType::Ccrd
+        | ItemType::Chip
+        | ItemType::Imod
+        | ItemType::Keym
+        | ItemType::Misc
+        | ItemType::Note => InventoryTab::Misc,
+    }
+}
+
+fn inventory_tab_rank(tab: InventoryTab) -> u8 {
+    match tab {
+        InventoryTab::Weapons => 0,
+        InventoryTab::Apparel => 1,
+        InventoryTab::Aid => 2,
+        InventoryTab::Misc => 3,
+        InventoryTab::Ammo => 4,
+    }
+}
+
 fn read_menu_file(menu_root: &Path, requested: &str) -> Option<(Vec<u8>, String)> {
     let relative = menu_relative_path(requested)?;
     let path = menu_root.join(relative);
@@ -325,11 +643,20 @@ fn tile_position(tiles: &[EvaluatedTile], index: usize) -> (f32, f32) {
 fn virtual_x_to_screen(x: f32) -> f32 {
     (x - VIRTUAL_W * 0.5) * VIRTUAL_TO_SCREEN + SCREEN_W * 0.5
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn inventory_item_types_follow_vanilla_tabs() {
+        assert_eq!(item_type_tab(ItemType::Weap), InventoryTab::Weapons);
+        assert_eq!(item_type_tab(ItemType::Armo), InventoryTab::Apparel);
+        assert_eq!(item_type_tab(ItemType::Alch), InventoryTab::Aid);
+        assert_eq!(item_type_tab(ItemType::Ammo), InventoryTab::Ammo);
+        assert_eq!(item_type_tab(ItemType::Note), InventoryTab::Misc);
+        assert_eq!(item_type_tab(ItemType::Book), InventoryTab::Misc);
+    }
 
     fn tile(name: &str, parent_index: Option<usize>, traits: &[(&str, f64)]) -> EvaluatedTile {
         let mut values = BTreeMap::new();
@@ -382,5 +709,27 @@ mod tests {
         tiles[0].traits.insert("locus".to_owned(), MenuValue::Number(0.0));
         tiles[0].traits.insert("visible".to_owned(), MenuValue::Number(1.0));
         assert_eq!(tile_position(&tiles, 1), (10.0, 20.0));
+    }
+}
+
+#[cfg(test)]
+mod actor_value_hud_tests {
+    use super::*;
+    use game::actor_values::ACTOR_VALUE_COUNT;
+
+    #[test]
+    fn hud_inputs_read_current_and_undamaged_health_and_ap() {
+        let mut base = [0.0f32; ACTOR_VALUE_COUNT];
+        base[AV_HEALTH] = 125.0;
+        base[AV_ACTION_POINTS] = 86.0;
+        let mut values = ActorValueLayers::from_base_values(&base);
+        assert!(values.damage_actor_value(AV_HEALTH, 25.0));
+        assert!(values.damage_actor_value(AV_ACTION_POINTS, 16.0));
+        let inputs = hud_inputs_from_actor_values(&values);
+        assert_eq!(inputs.health, 100.0);
+        assert_eq!(inputs.health_max, 125.0);
+        assert_eq!(inputs.action_points, 70.0);
+        assert_eq!(inputs.action_points_max, 86.0);
+        assert_eq!(inputs.action_points_player_vcall_22c, 0);
     }
 }

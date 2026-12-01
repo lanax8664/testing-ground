@@ -23,6 +23,8 @@ struct DynMesh {
 }
 
 struct DynBody {
+    reference_id: u32,
+    base_form_id: u32,
     transform: Transform,
     mass: f32,
     shape: DynShape,
@@ -56,11 +58,13 @@ fn parse_dyn(bytes: &[u8]) -> Result<Vec<DynBody>, String> {
     let mut c = Cursor { bytes, at: 0 };
     if c.take(4)? != b"FDYN" { return Err("bad FDYN magic".into()); }
     let version = c.u32()?;
-    if version != 1 { return Err(format!("unsupported FDYN version {version}")); }
+    if version != 2 { return Err(format!("unsupported FDYN version {version}")); }
     let body_count = c.u32()? as usize;
     if body_count > 100_000 { return Err("FDYN body count exceeds limit".into()); }
     let mut bodies = Vec::with_capacity(body_count);
     for _ in 0..body_count {
+        let reference_id = c.u32()?;
+        let base_form_id = c.u32()?;
         let position = c.vec3()?;
         let rotation = [c.f32()?, c.f32()?, c.f32()?, c.f32()?];
         let mass = c.f32()?;
@@ -97,7 +101,7 @@ fn parse_dyn(bytes: &[u8]) -> Result<Vec<DynBody>, String> {
             }
             meshes.push(DynMesh { material, vertices, indices, aabb_min, aabb_max });
         }
-        bodies.push(DynBody { transform: Transform::new(position, rotation), mass, shape, meshes });
+        bodies.push(DynBody { reference_id, base_form_id, transform: Transform::new(position, rotation), mass, shape, meshes });
     }
     if c.at != bytes.len() { return Err("trailing bytes in FDYN".into()); }
     Ok(bodies)
@@ -110,6 +114,8 @@ struct DrawMesh {
 
 struct BodyContact {
     id: BodyId,
+    reference_id: u32,
+    base_form_id: u32,
     mass: f32,
     radius: f32,
 }
@@ -187,7 +193,13 @@ pub fn load(
         };
         let id = world.add_body(shape, transform, body.mass);
         world.set_body_awake(id, false);
-        contacts.push(BodyContact { id, mass: body.mass, radius: radius.max(0.1) });
+        contacts.push(BodyContact {
+            id,
+            reference_id: body.reference_id,
+            base_form_id: body.base_form_id,
+            mass: body.mass,
+            radius: radius.max(0.1),
+        });
         for mesh in body.meshes {
             if mesh.indices.is_empty() { continue; }
             let vbo = gl.gen_buffer();
@@ -286,7 +298,56 @@ impl PhysicsScene {
             }
         }
     }
-
+    /// Return the current physics position for the placed REFR, if it owns a body.
+    pub fn reference_position(&self, reference_id: u32) -> Option<[f32; 3]> {
+        let body = self.contacts.iter().find(|body| body.reference_id == reference_id)?;
+        self.world.transform(body.id).map(|transform| transform.position)
+    }
+    /// Base form recorded beside the REFR in FDYN, for identity checks and pickup logs.
+    pub fn reference_base_form(&self, reference_id: u32) -> Option<u32> {
+        self.contacts.iter().find(|body| body.reference_id == reference_id)
+            .map(|body| body.base_form_id)
+    }
+    /// Remove every render buffer and physics body associated with this placed reference.
+    /// `swap_remove` and the physics tombstone preserve BodyId indices without allocating.
+    pub fn remove_reference(&mut self, gl: &mut dyn Gl, reference_id: u32) -> bool {
+        let Some(contact_index) = self.contacts.iter().position(|body| body.reference_id == reference_id) else {
+            return false;
+        };
+        let body_id = self.contacts[contact_index].id;
+        let removed = self.world.remove_body(body_id);
+        let mut draw_index = 0;
+        while draw_index < self.draws.len() {
+            if self.draws[draw_index].body == body_id {
+                let draw = self.draws.swap_remove(draw_index);
+                gl.delete_buffer(draw.chunk.vbo);
+                gl.delete_buffer(draw.chunk.ibo);
+            } else {
+                draw_index += 1;
+            }
+        }
+        self.contacts.swap_remove(contact_index);
+        removed
+    }
+    /// Apply the already-restored world ledger to a newly loaded cell without growing storage.
+    pub fn remove_disabled_refs(
+        &mut self,
+        gl: &mut dyn Gl,
+        mut is_disabled: impl FnMut(u32) -> bool,
+    ) -> usize {
+        let mut index = 0;
+        let mut removed = 0;
+        while index < self.contacts.len() {
+            let reference_id = self.contacts[index].reference_id;
+            if is_disabled(reference_id) {
+                if self.remove_reference(gl, reference_id) { removed += 1; }
+                else { index += 1; }
+            } else {
+                index += 1;
+            }
+        }
+        removed
+    }
     pub fn drawables(&self) -> impl Iterator<Item = (Transform, &GpuChunk)> {
         self.draws.iter().filter_map(move |draw| {
             self.world.transform(draw.body).map(|transform| (transform, &draw.chunk))
@@ -325,8 +386,10 @@ mod tests {
 
     fn sphere_file() -> Vec<u8> {
         let mut out = b"FDYN".to_vec();
+        push_u32(&mut out, 2);
         push_u32(&mut out, 1);
-        push_u32(&mut out, 1);
+        push_u32(&mut out, 0x0100_1234);
+        push_u32(&mut out, 0x0000_5678);
         for value in [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, 4.0] { push_f32(&mut out, value); }
         push_u32(&mut out, 0);
         push_f32(&mut out, 0.75);
@@ -347,6 +410,8 @@ mod tests {
     fn parses_fdyn_header_and_sphere_body() {
         let bodies = parse_dyn(&sphere_file()).unwrap();
         assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].reference_id, 0x0100_1234);
+        assert_eq!(bodies[0].base_form_id, 0x0000_5678);
         assert_eq!(bodies[0].transform.position, [1.0, 2.0, 3.0]);
         assert_eq!(bodies[0].mass, 4.0);
         assert!(matches!(&bodies[0].shape, DynShape::Sphere(r) if (*r - 0.75).abs() < 1.0e-6));

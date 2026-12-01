@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::path::Path;
-
 use esm::{FourCC, FormId, LoadOrder, Plugin, Record, Subrecord};
+use game::actor_values::ActorBaseRecord;
 use game::factions::FactionTable;
 use game::world::{WorldCellEntry, WorldRefEntry, WorldRefKind};
 use game::host::{
@@ -63,6 +63,101 @@ fn fourcc_eq(value: FourCC, expected: [u8; 4]) -> bool { value == tag(expected) 
 
 fn find_subrecord<'a>(record: &'a Record, kind: [u8; 4]) -> Option<&'a Subrecord> {
     record.subrecords.iter().find(|s| fourcc_eq(s.kind, kind))
+}
+
+const ACTORS_AV1_HEADER_SIZE: usize = 12;
+const ACTORS_AV1_RECORD_SIZE: usize = 52;
+const PLAYER_NPC_FORM_ID: u32 = 0x0000_0007;
+
+fn actor_base_record_from_bytes(
+    form_id: u32,
+    acbs: &[u8],
+    data: &[u8],
+    dnam: &[u8],
+) -> Option<ActorBaseRecord> {
+    if form_id == 0 || acbs.len() < 24 || data.len() < 11 || dnam.len() < 28 {
+        return None;
+    }
+    let mut special = [0u8; 7];
+    special.copy_from_slice(&data[4..11]);
+    let mut skills = [0u8; 14];
+    skills.copy_from_slice(&dnam[..14]);
+    let mut skill_offsets = [0u8; 14];
+    skill_offsets.copy_from_slice(&dnam[14..28]);
+    Some(ActorBaseRecord {
+        form_id,
+        level: i16_at(acbs, 8)?,
+        flags: u32_at(acbs, 0)?,
+        base_health: i32::from_le_bytes(data.get(0..4)?.try_into().ok()?),
+        special,
+        skills,
+        skill_offsets,
+    })
+}
+
+fn actor_base_record_from_esm(record: &Record) -> Option<ActorBaseRecord> {
+    let acbs = find_subrecord(record, *b"ACBS")?;
+    let data = find_subrecord(record, *b"DATA")?;
+    let dnam = find_subrecord(record, *b"DNAM")?;
+    actor_base_record_from_bytes(record.header.form_id.0, &acbs.data, &data.data, &dnam.data)
+}
+
+fn encode_actors_av1(records: &[ActorBaseRecord]) -> Result<Vec<u8>, String> {
+    let mut sorted = records.to_vec();
+    sorted.sort_unstable_by_key(|record| record.form_id);
+    let count = u32::try_from(sorted.len())
+        .map_err(|_| "actors.av1 contains more than u32::MAX records".to_owned())?;
+    let payload_len = sorted.len().checked_mul(ACTORS_AV1_RECORD_SIZE)
+        .ok_or_else(|| "actors.av1 size overflow".to_owned())?;
+    let total_len = ACTORS_AV1_HEADER_SIZE.checked_add(payload_len)
+        .ok_or_else(|| "actors.av1 size overflow".to_owned())?;
+    let mut bytes = Vec::with_capacity(total_len);
+    bytes.extend_from_slice(b"AV01");
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&(ACTORS_AV1_HEADER_SIZE as u16).to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
+    let mut previous = 0u32;
+    for record in &sorted {
+        if record.form_id == 0 || record.form_id <= previous {
+            return Err(format!("actors.av1 has a zero or duplicate FormID {:08X}", record.form_id));
+        }
+        previous = record.form_id;
+        bytes.extend_from_slice(&record.form_id.to_le_bytes());
+        bytes.extend_from_slice(&record.level.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&record.flags.to_le_bytes());
+        bytes.extend_from_slice(&record.base_health.to_le_bytes());
+        bytes.extend_from_slice(&record.special);
+        bytes.extend_from_slice(&record.skills);
+        bytes.extend_from_slice(&record.skill_offsets);
+        bytes.push(0);
+    }
+    if bytes.len() != total_len {
+        return Err("internal actors.av1 encoder length mismatch".to_owned());
+    }
+    Ok(bytes)
+}
+
+fn build_actors_av1(plugin: &Plugin) -> Result<(Vec<u8>, usize, usize), String> {
+    let mut records = Vec::new();
+    let mut skipped = 0usize;
+    for entry in plugin.records_of_type(tag(*b"NPC_")) {
+        let record = plugin.record(&entry)
+            .map_err(|error| format!("reading NPC_ actor-value record: {error}"))?;
+        if record.header.flags & 0x20 != 0 {
+            continue;
+        }
+        match actor_base_record_from_esm(&record) {
+            Some(actor) => records.push(actor),
+            None => skipped += 1,
+        }
+    }
+    if !records.iter().any(|record| record.form_id == PLAYER_NPC_FORM_ID) {
+        return Err("NPC_ Player (FormID 00000007) is missing ACBS/DATA/DNAM or is absent".to_owned());
+    }
+    let count = records.len();
+    let bytes = encode_actors_av1(&records)?;
+    Ok((bytes, count, skipped))
 }
 
 fn editor_id(record: &Record) -> Option<String> {
@@ -1230,6 +1325,7 @@ fn qpack_quest(asset: &PreparedQuest) -> QpackQuest {
 pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let esm_path = data_dir.join("FalloutNV.esm");
     let plugin = Plugin::open(&esm_path).map_err(|e| format!("opening {}: {e}", esm_path.display()))?;
+    let (actors_av1, actor_base_count, actor_base_skipped) = build_actors_av1(&plugin)?;
     let globals = read_globals(&plugin)?;
     let global_editor_ids = read_global_editor_ids(&plugin)?;
     let (gmst_blob, gmst_counts) = build_qpk_gmst_blob(data_dir, &plugin)?;
@@ -1338,11 +1434,61 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     fs::create_dir_all(out_dir).map_err(|e| format!("creating {}: {e}", out_dir.display()))?;
     let path = out_dir.join("quests.qpk");
     fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    let actors_path = out_dir.join("actors.av1");
+    fs::write(&actors_path, &actors_av1)
+        .map_err(|e| format!("writing {}: {e}", actors_path.display()))?;
     Ok(format!(
-        "Wrote {} (QPK v4): quests={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} bytes={}",
-        path.display(), quests.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
-        gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw, metadata.len(), bytes.len()
+        "Wrote {} (QPK v4) and {} (AV1): quests={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} NPC_actor_bases={} skipped_NPC_actor_bases={} qpk_bytes={} av1_bytes={}",
+        path.display(), actors_path.display(), quests.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
+        gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw, metadata.len(), actor_base_count, actor_base_skipped, bytes.len(), actors_av1.len()
     ))
+}
+
+#[cfg(test)]
+mod actor_values_bake_tests {
+    use super::*;
+    use game::actor_values::ActorBaseTable;
+
+    fn raw_record(form_id: u32, level: i16, health: i32, special: [u8; 7]) -> ActorBaseRecord {
+        let mut acbs = [0u8; 24];
+        acbs[0..4].copy_from_slice(&0x10u32.to_le_bytes());
+        acbs[8..10].copy_from_slice(&level.to_le_bytes());
+        // Include nonzero trailing ACBS bytes to exercise the full struct layout.
+        acbs[10..24].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        let mut data = [0u8; 15];
+        data[0..4].copy_from_slice(&health.to_le_bytes());
+        data[4..11].copy_from_slice(&special);
+        data[11..15].copy_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut dnam = [0u8; 28];
+        for index in 0..14 {
+            dnam[index] = index as u8 + 10;
+            dnam[14 + index] = index as u8 + 30;
+        }
+        actor_base_record_from_bytes(form_id, &acbs, &data, &dnam).unwrap()
+    }
+
+    #[test]
+    fn av1_writer_sorts_and_round_trips_realistic_npc_subrecord_layouts() {
+        let player = raw_record(7, 1, 100, [5, 6, 7, 8, 9, 10, 5]);
+        let other = raw_record(0x0100_1234, 18, 245, [4, 3, 8, 6, 7, 5, 9]);
+        let bytes = encode_actors_av1(&[other, player]).unwrap();
+        let table = ActorBaseTable::parse(&bytes).unwrap();
+        assert_eq!(table.len(), 2);
+        let loaded_player = table.get(7).unwrap();
+        assert_eq!(loaded_player.level, 1);
+        assert_eq!(loaded_player.base_health, 100);
+        assert_eq!(loaded_player.special, [5, 6, 7, 8, 9, 10, 5]);
+        assert_eq!(loaded_player.skills, [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+        assert_eq!(loaded_player.skill_offsets, [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43]);
+        assert_eq!(table.get(0x0100_1234).unwrap().base_health, 245);
+    }
+
+    #[test]
+    fn av1_subrecord_reader_rejects_truncated_sections() {
+        assert!(actor_base_record_from_bytes(7, &[0; 23], &[0; 11], &[0; 28]).is_none());
+        assert!(actor_base_record_from_bytes(7, &[0; 24], &[0; 10], &[0; 28]).is_none());
+        assert!(actor_base_record_from_bytes(7, &[0; 24], &[0; 11], &[0; 27]).is_none());
+    }
 }
 
 /// Run one selected quest, or every QUST when `quest_selector == "all"`.

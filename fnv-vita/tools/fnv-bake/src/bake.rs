@@ -23,6 +23,8 @@ struct DynBakeMesh {
 }
 
 struct DynBakeBody {
+    reference_id: u32,
+    base_form_id: u32,
     position: [f32; 3],
     rotation: [f32; 4],
     mass: f32,
@@ -103,9 +105,11 @@ fn push_dyn_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to
 fn write_dyn_sidecar(path: &Path, bodies: &[DynBakeBody]) -> Result<(), String> {
     let mut out = Vec::new();
     out.extend_from_slice(b"FDYN");
-    push_dyn_u32(&mut out, 1);
+    push_dyn_u32(&mut out, 2);
     push_dyn_u32(&mut out, bodies.len() as u32);
     for body in bodies {
+        push_dyn_u32(&mut out, body.reference_id);
+        push_dyn_u32(&mut out, body.base_form_id);
         for value in body.position { push_dyn_f32(&mut out, value); }
         for value in body.rotation { push_dyn_f32(&mut out, value); }
         push_dyn_f32(&mut out, body.mass.max(0.01));
@@ -603,6 +607,8 @@ pub fn run_bake(
             scale: ri.scale,
         };
         let mut dynamic_instance = job_dynamic.map(|info| DynBakeBody {
+            reference_id: ri.form_id.0,
+            base_form_id: ri.base_fid.0,
             position: ri.pos,
             rotation: mat3_to_quat(rot),
             mass: info.mass,

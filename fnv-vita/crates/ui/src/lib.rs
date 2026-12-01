@@ -5,3 +5,4 @@ pub mod menu_eval;
 pub mod hud_driver;
 pub mod inventory_driver;
 pub mod gmst;
+pub mod icons;
