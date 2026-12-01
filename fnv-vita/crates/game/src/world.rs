@@ -760,6 +760,7 @@ pub mod world_effect {
     pub const UNLOCKED: u16 = 3;
     pub const FAST_TRAVEL: u16 = 4;
     pub const RESTRAINED: u16 = 5;
+    pub const ACTOR_BASE_DEAD_COUNT: u16 = 6;
 }
 pub const WORLD_COMMAND_LEDGER_CAPACITY: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

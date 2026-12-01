@@ -102,6 +102,84 @@ impl World {
     }
     pub fn tri_count(&self)->usize{self.tris.len()}
     pub fn triangles(&self)->&[CollTri]{&self.tris} // c-199 (55-B2)
+    /// Visit existing collision triangles overlapping a 3D AABB.
+    /// `scratch` is caller-owned and reused; this does not copy the triangle
+    /// array or construct another spatial index. The XY grid gathers a
+    /// conservative candidate set, then the cached 3D AABBs reject extras.
+    pub fn for_each_triangle_aabb(
+        &self,
+        min: [f32; 3],
+        max: [f32; 3],
+        scratch: &mut [u32],
+        visit: &mut dyn FnMut([[f32; 3]; 3]) -> bool,
+    ) {
+        if min.iter().chain(max.iter()).any(|v| !finite(*v)) {
+            return;
+        }
+        let lo = [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])];
+        let hi = [min[0].max(max[0]), min[1].max(max[1]), min[2].max(max[2])];
+        let overlaps = |bb: &[f32; 6]| {
+            bb[0] <= hi[0] && bb[3] >= lo[0]
+                && bb[1] <= hi[1] && bb[4] >= lo[1]
+                && bb[2] <= hi[2] && bb[5] >= lo[2]
+        };
+        // A degenerate/oversized grid uses the same exact, allocation-free
+        // fallback as an overflowing candidate scratch buffer below.
+        if self.ids.is_empty() || self.w == 0 || self.h == 0 {
+            for (id, triangle) in self.tris.iter().enumerate() {
+                if self.bb.get(id).is_some_and(|bb| overlaps(bb)) && !visit(triangle.v) {
+                    break;
+                }
+            }
+            return;
+        }
+        let x0 = cell_coord(lo[0], self.origin[0], self.cell, self.w);
+        let x1 = cell_coord(hi[0], self.origin[0], self.cell, self.w);
+        let y0 = cell_coord(lo[1], self.origin[1], self.cell, self.h);
+        let y1 = cell_coord(hi[1], self.origin[1], self.cell, self.h);
+        let mut count = 0usize;
+        let mut overflow = false;
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                let k = (cy * self.w + cx) as usize;
+                if k + 1 >= self.starts.len() { continue; }
+                for q in self.starts[k] as usize..self.starts[k + 1] as usize {
+                    if count < scratch.len() {
+                        scratch[count] = self.ids[q];
+                        count += 1;
+                    } else {
+                        overflow = true;
+                    }
+                }
+            }
+        }
+        // Very large bodies may cover more grid references than the bounded
+        // scratch can hold. Fall back to the authoritative triangle array.
+        if overflow {
+            for (id, triangle) in self.tris.iter().enumerate() {
+                if self.bb.get(id).is_some_and(|bb| overlaps(bb)) && !visit(triangle.v) {
+                    break;
+                }
+            }
+            return;
+        }
+        scratch[..count].sort_unstable();
+        let mut unique = 0usize;
+        for read in 0..count {
+            let id = scratch[read];
+            if unique == 0 || scratch[unique - 1] != id {
+                scratch[unique] = id;
+                unique += 1;
+            }
+        }
+        for &raw_id in &scratch[..unique] {
+            let id = raw_id as usize;
+            let Some(bb) = self.bb.get(id) else { continue };
+            if !overlaps(bb) { continue; }
+            let Some(triangle) = self.tris.get(id) else { continue };
+            if !visit(triangle.v) { break; }
+        }
+    }
     pub fn to_bytes(&self)->Vec<u8>{
         let mut b=Vec::new();
         b.extend_from_slice(b"VCOL"); put_u32(&mut b,1); put_u32(&mut b,self.tris.len() as u32);

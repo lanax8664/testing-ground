@@ -190,6 +190,19 @@ impl SfxRuntime {
             self.loaded_cells.swap_remove(index);
         }
     }
+    /// Cell loops stop immediately; one-shots keep playing to their natural end.
+    /// The global SFX index is intentionally retained for the next cell.
+    pub fn unload_all_cells<M: SfxMixer>(&mut self, mixer: &M) {
+        for slot in 0..audio::NUM_SFX {
+            let Some(active) = self.active[slot] else { continue };
+            if self.entries.get(active.record_index).is_some_and(|entry| entry.looping) {
+                mixer.stop_sfx(slot);
+                self.active[slot] = None;
+            }
+        }
+        self.loaded_cells.clear();
+    }
+     /// Stops every slot owned by this runtime (used at application exit).
 
     /// Stops every slot owned by this runtime (used at application exit).
     pub fn stop_all<M: SfxMixer>(&mut self, mixer: &M) {
@@ -501,7 +514,31 @@ mod tests {
         bytes.extend_from_slice(&record);
         bytes
     }
+    #[test]
+    fn explicit_cell_unload_stops_loops_but_preserves_one_shots() {
+        let mut bytes = v2_index("RoomA", true);
+        let one_shot = v2_index("RoomA", false);
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&one_shot[HEADER_BYTES..]);
+        let (version, entries) = parse_index(&bytes, Path::new("sfx")).unwrap();
+        let mut runtime = SfxRuntime {
+            version,
+            entries,
+            active: [None; audio::NUM_SFX],
+            loaded_cells: Vec::new(),
+        };
+        let mixer = FakeMixer::default();
+        assert_eq!(runtime.touch_cell(&mixer, "RoomA", 8.0), Some(2));
+        assert_eq!(mixer.active_mask(), 0b11);
 
+        runtime.unload_all_cells(&mixer);
+
+        assert_eq!(mixer.stops.borrow().as_slice(), &[0]);
+        assert_eq!(mixer.active_mask(), 0b10);
+        assert!(runtime.active[0].is_none());
+        assert!(runtime.active[1].is_some());
+        assert!(runtime.loaded_cells.is_empty());
+    }
     #[test]
     fn parses_v1_and_v2_index_rows() {
         let (version1, old_rows) = parse_index(&v1_index(), Path::new("sfx")).unwrap();

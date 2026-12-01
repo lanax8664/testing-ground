@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use crate::inventory::Inventory;
 use crate::clock::Clock; // c-206
-use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
+use crate::actor_values::{ActorValueLayers, AV_HEALTH, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
 use crate::factions::FactionTable;
 use crate::reputation::ReputationTable;
 // c-110 (GPT 37-B): faction commands
@@ -126,6 +126,7 @@ pub const OP_MOD_ACTOR_VALUE: u16 = 0x1010;
 pub const OP_GET_BASE_ACTOR_VALUE: u16 = 0x1115;
 pub const OP_DAMAGE_ACTOR_VALUE: u16 = 0x1181;
 pub const OP_RESTORE_ACTOR_VALUE: u16 = 0x1182;
+pub const OP_GET_HEALTH_PERCENTAGE: u16 = 0x11af;
 pub const OP_START_COMBAT: u16 = 0x1016;
 pub const OP_ENABLE: u16 = 0x1021;
 pub const OP_DISABLE: u16 = 0x1022;
@@ -134,6 +135,7 @@ pub const OP_PLACE_AT_ME: u16 = 0x1025;
 pub const OP_PLAY_SOUND: u16 = 0x1026;
 pub const OP_GET_DETECTED: u16 = 0x102d;
 pub const OP_GET_DEAD: u16 = 0x102e;
+pub const OP_GET_DEAD_COUNT: u16 = 0x1054;
 pub const OP_GET_ITEM_COUNT: u16 = 0x102f;
 pub const OP_SET_STAGE: u16 = 0x1039;
 pub const OP_GET_STAGE: u16 = 0x103a;
@@ -907,7 +909,33 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             .filter(|id| *id != 0)
             .unwrap_or(actor_ref_id)
     }
-
+    /// Number of recorded deaths for one NPC_ / Creature base FormID.
+    /// Counts are keyed by base, not by a placed actor reference.
+    pub fn actor_base_dead_count(&self, actor_base_form_id: u32) -> u32 {
+        if actor_base_form_id == 0 { return 0; }
+        self.world.effects
+            .get(world_effect::ACTOR_BASE_DEAD_COUNT, actor_base_form_id)
+            .map_or(0, |state| state.value.max(0) as u32)
+    }
+    /// Record one actual death transition for an actor base. The death system
+    /// calls this only when it observes a new death; SetDead/Resurrect are not
+    /// wired here because they also represent initial state and reversals.
+    pub fn record_actor_base_death(&mut self, actor_base_form_id: u32) -> Result<u32, VmError> {
+        if actor_base_form_id == 0 { return Err(VmError::HostRejected); }
+        let next = self.actor_base_dead_count(actor_base_form_id)
+            .saturating_add(1)
+            .min(i32::MAX as u32);
+        if !self.world.effects.set(
+            world_effect::ACTOR_BASE_DEAD_COUNT,
+            actor_base_form_id,
+            next as i32,
+            0,
+            0,
+        ) {
+            return Err(VmError::HostRejected);
+        }
+        Ok(next)
+    }
     pub fn reference(&self, form_id: u32) -> Option<&GameReferenceState> {
         self.references[..self.reference_count]
             .binary_search_by_key(&form_id, |r| r.form_id)
@@ -1720,11 +1748,28 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         reference.cell_id = new_cell;
         Ok(())
     }
-
+    fn reference_position_in_cell(&self, form_id: u32) -> Result<(u32, Vec3), VmError> {
+        // Prefer a live per-quest reference when it has a parent cell. The
+        // player is pre-created with cell_id=0, so that placeholder must fall
+        // through to the complete, load-time world-reference table.
+        if let Some(reference) = self.reference(form_id) {
+            if reference.cell_id != 0 {
+                return Ok((reference.cell_id, reference.position));
+            }
+        }
+        let reference = self.world_reference(form_id).ok_or(VmError::HostRejected)?;
+        let cell_id = reference.cell_id();
+        if cell_id == 0 { return Err(VmError::HostRejected); }
+        let position = reference.position();
+        Ok((cell_id, Vec3::new(position[0], position[1], position[2])))
+    }
     fn distance_between(&self, first: u32, second: u32) -> Result<f64, VmError> {
-        let a = self.reference(first).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1251\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
-        let b = self.reference(second).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1252\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
-        Ok(a.position.distance(b.position))
+        let (first_cell, a) = self.reference_position_in_cell(first)?;
+        let (second_cell, b) = self.reference_position_in_cell(second)?;
+        // Vanilla GetDistance is only valid for references in the current
+        // cell; GECK documents other-cell references as a script-crash case.
+        if first_cell != second_cell { return Err(VmError::HostRejected); }
+        Ok(a.distance(b))
     }
     fn actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
         if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1257\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
@@ -1874,6 +1919,15 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let this = target.unwrap_or(self.player_reference_id);
                 self.base_actor_value(this, actor_value)
             }
+            OP_GET_HEALTH_PERCENTAGE => {
+                let this = target.unwrap_or(self.player_reference_id);
+                let base_health = self.base_actor_value(this, AV_HEALTH as i32)?;
+                if base_health == 0.0 {
+                    Ok(1.0)
+                } else {
+                    self.actor_value(this, AV_HEALTH as i32).map(|current| current / base_health)
+                }
+            }
             OP_GET_DISABLED => {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
                 Ok(if self.get_disabled(this)? { 1.0 } else { 0.0 })
@@ -1881,6 +1935,10 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             OP_GET_DEAD => {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
                 Ok(if self.get_dead(this)? { 1.0 } else { 0.0 })
+            }
+            OP_GET_DEAD_COUNT => {
+                let actor_base = param_form(&params, 0)?;
+                Ok(f64::from(self.actor_base_dead_count(actor_base)))
             }
             OP_GET_ITEM_COUNT => {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
@@ -2691,9 +2749,9 @@ impl crate::expr::ExprFunctions for GameState<'_, '_> {
         })
     }
     fn is_known_function(&self, func_id: u16) -> bool {
-        // Opcode presence and expression support are separate facts.
-        // call maps unsupported commands to FunctionNotImplemented.
-        self.command_table.lookup(func_id).is_some()
+        // The CT1 flag is copied from CommandInfo.eval and is the
+        // executable's generic expression-capability bit.
+        self.command_table.lookup(func_id).map_or(false, |command| command.is_condition)
     }
     fn log_unknown_function_once(&mut self, func_id: u16) {
         self.log_once(func_id, HostLogKind::UnknownCommand);
@@ -3393,9 +3451,13 @@ mod tests {
     }
 
     fn slice3_ct1() -> Vec<u8> {
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 7] = [
+        // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 10] = [
+            (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
             (OP_GET_TALKED_TO_PC as u32, "GetTalkedToPC", true, true, &[]),
+            (OP_GET_DEAD_COUNT as u32, "GetDeadCount", false, true, &[(0x19, 0)]),
             (OP_IS_IN_COMBAT as u32, "IsInCombat", true, true, &[]),
+            (OP_GET_HEALTH_PERCENTAGE as u32, "GetHealthPercentage", true, true, &[]),
             (OP_ADD_SPECIAL_POINTS as u32, "AddSPECIALPoints", false, false, &[(0x01, 0)]),
             (OP_IS_IMAGE_SPACE_ACTIVE as u32, "IsImageSpaceActive", false, true, &[(0x3d, 0)]),
             (OP_IS_HARDCORE as u32, "IsHardcore", true, true, &[]),
@@ -3480,7 +3542,138 @@ mod tests {
         ref_param(&mut payload, 1);
         payload
     }
-
+    #[test]
+    fn expression_visibility_uses_the_ct1_capability_flag() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_HEALTH_PERCENTAGE));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_DEAD_COUNT));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_HARDCORE));
+        assert!(!crate::expr::ExprFunctions::is_known_function(&game, OP_ADD_SPECIAL_POINTS));
+    }
+    #[test]
+    fn get_distance_uses_world_reference_fallback_and_rejects_another_cell() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let target_id = 0x0100_1000;
+        let cell_a = 0x0100_2000;
+        let cell_b = 0x0100_2001;
+        let worldspace = 0x0100_3000;
+        let mut metadata = FormMetadata::new(target_id, 0x3d);
+        metadata.has_script = true;
+        assert!(game.register_form(metadata));
+        assert!(game.register_reference(
+            PLAYER_FORM_ID,
+            PLAYER_FORM_ID,
+            cell_a,
+            Vec3::new(0.0, 0.0, 0.0),
+        ));
+        let world_refs_for = |cell_id| {
+            let entry = crate::world::WorldRefEntry::from_record(
+                target_id,
+                target_id,
+                cell_id,
+                worldspace,
+                [3.0, 4.0, 0.0],
+                0,
+                crate::world::WorldRefKind::Reference,
+                false,
+            ).unwrap();
+            let cell = crate::world::WorldCellEntry::new(
+                cell_id, worldspace, false, false, "TestCell",
+            ).unwrap();
+            crate::world::WorldRefs::new(vec![entry], vec![cell]).unwrap()
+        };
+        game.world.refs = world_refs_for(cell_a);
+        let payload = one_ref_payload();
+        let references = [ScriptReference::from_scro(target_id)];
+        let caller = Some(ScriptReference::from_scro(PLAYER_FORM_ID));
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references).unwrap(),
+            5.0,
+        );
+        game.world.refs = world_refs_for(cell_b);
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references),
+            Err(VmError::HostRejected),
+        );
+    }
+    #[test]
+    fn get_health_percentage_uses_current_and_base_health_without_clamping() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_5100;
+        let actor_base_id = 0x0100_5200;
+        let mut values = [0.0f32; ACTOR_VALUE_COUNT];
+        values[AV_HEALTH] = 100.0;
+        assert!(game.install_actor_base_values(actor_id, actor_base_id, &values));
+        game.damage_actor_value(actor_id, AV_HEALTH as i32, 65.0).unwrap();
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_GET_HEALTH_PERCENTAGE,
+                &[],
+                Some(ScriptReference::from_scro(actor_id)),
+                &[],
+            ).unwrap(),
+            0.35,
+        );
+        game.modify_actor_value(actor_id, AV_HEALTH as i32, 90.0).unwrap();
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_GET_HEALTH_PERCENTAGE,
+                &[],
+                Some(ScriptReference::from_scro(actor_id)),
+                &[],
+            ).unwrap(),
+            1.25,
+        );
+        let zero_actor_id = 0x0100_5300;
+        let zero_values = [0.0f32; ACTOR_VALUE_COUNT];
+        assert!(game.install_actor_base_values(zero_actor_id, 0x0100_5301, &zero_values));
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_GET_HEALTH_PERCENTAGE,
+                &[],
+                Some(ScriptReference::from_scro(zero_actor_id)),
+                &[],
+            ).unwrap(),
+            1.0,
+        );
+    }
+    #[test]
+    fn get_dead_count_is_keyed_by_actor_base_and_starts_at_zero() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let first_base = 0x0100_6100;
+        let second_base = 0x0100_6200;
+        assert!(game.register_form(FormMetadata::new(first_base, 0x2a)));
+        assert!(game.register_form(FormMetadata::new(second_base, 0x2b)));
+        let payload = one_ref_payload();
+        let references = [ScriptReference::from_scro(first_base)];
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_DEAD_COUNT, &payload, None, &references).unwrap(),
+            0.0,
+        );
+        assert_eq!(game.record_actor_base_death(first_base).unwrap(), 1);
+        assert_eq!(game.record_actor_base_death(first_base).unwrap(), 2);
+        assert_eq!(game.actor_base_dead_count(first_base), 2);
+        assert_eq!(game.actor_base_dead_count(second_base), 0);
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_DEAD_COUNT, &payload, None, &references).unwrap(),
+            2.0,
+        );
+    }
     #[test]
     fn remaining_expression_commands_read_world_state_and_vanilla_defaults() {
         let ct1 = slice3_ct1();

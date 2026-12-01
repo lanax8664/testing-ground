@@ -47,9 +47,30 @@ const POSITION_CORRECTION: f32 = 0.22;
 const DEFAULT_RESTITUTION: f32 = 0.4;
 const DEFAULT_FRICTION: f32 = 0.4;
 const EPS: f32 = 1.0e-6;
-
 pub type Vec3 = [f32; 3];
 pub type Quat = [f32; 4];
+
+/// A borrowed source of static triangles. Implementations must visit each
+/// overlapping triangle once, in deterministic order, and reuse `scratch`.
+/// The callback returns false to stop the query (for example at contact cap).
+pub trait StaticCollider {
+    fn for_each_triangle_aabb(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        scratch: &mut [u32],
+        visit: &mut dyn FnMut([Vec3; 3]) -> bool,
+    );
+}
+
+impl StaticCollider for collide::World {
+    fn for_each_triangle_aabb(
+        &self, min: Vec3, max: Vec3, scratch: &mut [u32],
+        visit: &mut dyn FnMut([Vec3; 3]) -> bool,
+    ) {
+        collide::World::for_each_triangle_aabb(self, min, max, scratch, visit);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -292,9 +313,10 @@ impl StaticMesh {
         if !mesh.triangles.is_empty() { mesh.build_node(0, mesh.triangles.len()); }
         mesh
     }
-
+    /// An allocation-free empty mesh for worlds whose static collider is
+    /// supplied by reference on each step.
+    pub fn empty() -> Self { Self { triangles: Vec::new(), order: Vec::new(), nodes: Vec::new() } }
     pub fn triangle_count(&self) -> usize { self.triangles.len() }
-
     fn build_node(&mut self, start: usize, end: usize) -> usize {
         let index = self.nodes.len();
         self.nodes.push(BvhNode::default());
@@ -378,8 +400,8 @@ pub struct World {
     substeps: usize,
     max_awake: usize,
     tuning: Tuning,
+    static_candidate_scratch: Vec<u32>,
 }
-
 impl World {
     pub fn new(static_mesh: StaticMesh) -> Self {
         Self {
@@ -390,9 +412,9 @@ impl World {
             substeps: 1,
             max_awake: 32,
             tuning: Tuning::default(),
+            static_candidate_scratch: vec![0; 32_768],
         }
     }
-
     pub fn add_body(&mut self, shape: Shape, mut transform: Transform, mass: f32) -> BodyId {
         let shape = match shape {
             Shape::Sphere { radius } => Shape::sphere(if radius.is_finite() { radius } else { 0.01 }),
@@ -466,6 +488,22 @@ impl World {
         self.update_sleeping();
         self.enforce_awake_cap();
     }
+    /// Step against a borrowed cell collider instead of the owned `StaticMesh`.
+    /// This keeps the solver deterministic while avoiding a second triangle
+    /// array and BVH for the same cell. The candidate buffer is fixed-size
+    /// and owned by this world, so the query path never allocates.
+    pub fn step_with_static_collider(&mut self, collider: &dyn StaticCollider) {
+        let count = self.substeps.clamp(1, 8);
+        let dt = FIXED_DT / count as f32;
+        for _ in 0..count {
+            self.integrate_forces(dt);
+            self.detect_contacts_with_static_collider(collider);
+            self.solve_contacts(dt);
+            self.integrate_transforms(dt);
+        }
+        self.update_sleeping();
+        self.enforce_awake_cap();
+    }
     pub fn transform(&self, id: BodyId) -> Option<Transform> {
         self.bodies.get(id.0).filter(|body| body.enabled).map(|body| body.transform)
     }
@@ -527,7 +565,37 @@ impl World {
             }
         }
     }
-
+    fn detect_contacts_with_static_collider(&mut self, collider: &dyn StaticCollider) {
+        self.contacts.clear();
+        {
+            let bodies = &self.bodies;
+            let contacts = &mut self.contacts;
+            let scratch = &mut self.static_candidate_scratch;
+            for i in 0..bodies.len() {
+                let body = &bodies[i];
+                if !body.enabled || !body.awake || body.inv_mass <= 0.0 { continue; }
+                query_body_contacts_with_static_collider(collider, body, i, contacts, scratch);
+                if contacts.len() >= CONTACT_CAPACITY { break; }
+            }
+        }
+        for i in 0..self.bodies.len() {
+            if self.contacts.len() >= CONTACT_CAPACITY { break; }
+            for j in (i + 1)..self.bodies.len() {
+                if self.contacts.len() >= CONTACT_CAPACITY { break; }
+                if !self.bodies[i].enabled || !self.bodies[j].enabled
+                    || (!self.bodies[i].awake && !self.bodies[j].awake)
+                    || (self.bodies[i].inv_mass <= 0.0 && self.bodies[j].inv_mass <= 0.0) { continue; }
+                let delta = sub(self.bodies[i].transform.position, self.bodies[j].transform.position);
+                let reach = self.bodies[i].shape.bounding_radius() + self.bodies[j].shape.bounding_radius();
+                if len2(delta) > reach * reach { continue; }
+                if let Some((normal, point, penetration)) = collide_pair(&self.bodies[i], &self.bodies[j]) {
+                    if !self.bodies[i].awake { self.bodies[i].wake(); }
+                    if !self.bodies[j].awake { self.bodies[j].wake(); }
+                    self.contacts.push(Contact { a: i, b: Some(j), point, normal, penetration, normal_impulse: 0.0, tangent_impulse: 0.0 });
+                }
+            }
+        }
+    }
     fn solve_contacts(&mut self, dt: f32) {
         if self.contacts.is_empty() { return; }
         for _ in 0..SOLVER_ITERATIONS {
@@ -688,6 +756,44 @@ fn query_body_contacts(mesh: &StaticMesh, body: &Body, body_id: usize, contacts:
             }
         }
     }
+}
+fn query_body_contacts_with_static_collider(
+    collider: &dyn StaticCollider,
+    body: &Body,
+    body_id: usize,
+    contacts: &mut Vec<Contact>,
+    scratch: &mut [u32],
+) {
+    if contacts.len() >= CONTACT_CAPACITY { return; }
+    let radius = body.shape.bounding_radius();
+    let position = body.transform.position;
+    let query_min = sub(position, [radius; 3]);
+    let query_max = add(position, [radius; 3]);
+    collider.for_each_triangle_aabb(query_min, query_max, scratch, &mut |vertices| {
+        if contacts.len() >= CONTACT_CAPACITY { return false; }
+        let Some(triangle) = tri_from_vertices(vertices) else { return true; };
+        if let Some((normal, point, penetration)) = collide_triangle(body, triangle) {
+            contacts.push(Contact {
+                a: body_id,
+                b: None,
+                point,
+                normal,
+                penetration,
+                normal_impulse: 0.0,
+                tangent_impulse: 0.0,
+            });
+        }
+        true
+    });
+}
+
+fn tri_from_vertices(v: [Vec3; 3]) -> Option<Tri> {
+    if !finite3(v[0]) || !finite3(v[1]) || !finite3(v[2]) { return None; }
+    if len2(cross(sub(v[1], v[0]), sub(v[2], v[0]))) <= 1.0e-10 { return None; }
+    let min = min3(min3(v[0], v[1]), v[2]);
+    let max = max3(max3(v[0], v[1]), v[2]);
+    let centre = mul(add(add(v[0], v[1]), v[2]), 1.0 / 3.0);
+    Some(Tri { v, min, max, centre })
 }
 
 fn collide_triangle(body: &Body, tri: Tri) -> Option<(Vec3, Vec3, f32)> {
@@ -1101,6 +1207,21 @@ mod tests {
             for k in 0..3 { assert_eq!(x.position[k].to_bits(), y.position[k].to_bits()); }
             for k in 0..4 { assert_eq!(x.rotation[k].to_bits(), y.rotation[k].to_bits()); }
         }
+    }
+    #[test]
+    fn borrowed_collide_world_supports_a_falling_body_without_mesh_copy() {
+        let floor = collide::World::build(&[
+            collide::CollTri { v: [[-20.0, 0.0, -20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]] },
+            collide::CollTri { v: [[-20.0, 0.0, -20.0], [20.0, 0.0, 20.0], [-20.0, 0.0, 20.0]] },
+        ], 64.0);
+        assert_eq!(floor.tri_count(), 2);
+        let mut world = World::new(StaticMesh::empty());
+        assert_eq!(world.static_mesh.triangle_count(), 0);
+        let id = world.add_body(Shape::sphere(0.5), Transform::from_translation([0.0, 2.0, 0.0]), 1.0);
+        for _ in 0..600 { world.step_with_static_collider(&floor); }
+        let y = world.transform(id).unwrap().position[1];
+        assert!((y - 0.5).abs() < 0.08, "borrowed floor rest y={y}");
+        assert_eq!(world.awake_count(), 0, "borrowed-collider body did not sleep");
     }
 
     #[test]

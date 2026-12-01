@@ -13,7 +13,7 @@
 //!
 //! The vanilla engine populates many item-specific traits through native
 //! functions that are not part of this renderer. We bind the stable row data
-//! (name, count, icon) and the selected weight/value fields by matching XML
+//! (display name and stack count) while leaving art and marker assets in XML
 //! tile names. Missing optional bindings are reported as warnings, not guessed.
 
 use crate::menu_eval::{EmptyMenuEnvironment, EvaluatedTile, MenuInstance, MenuValue};
@@ -23,8 +23,8 @@ pub const INVENTORY_LIST_PATH: &str =
     "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_InventoryList";
 pub const INVENTORY_TABLINE_PATH: &str = "InventoryMenu/GLOW_BRANCH/IM_Tabline";
 pub const INVENTORY_ROW_TEMPLATE: &str = "IM_InventoryListTemplate";
+pub const INVENTORY_TAB_TEMPLATE: &str = "TabButtonTemplate";
 pub const MAX_VISIBLE_ROWS: usize = 14;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryTab {
     Weapons,
@@ -100,7 +100,6 @@ struct RowBinding {
     root: usize,
     name: Option<usize>,
     count: Option<usize>,
-    icon: Option<usize>,
     marker: Option<usize>,
 }
 
@@ -111,6 +110,7 @@ pub struct InventoryMenuBuild {
     /// same `IM_InventoryListTemplateRect` name for every row.
     pub row_roots: Vec<usize>,
     rows: Vec<RowBinding>,
+    tabline: usize,
     tab_labels: [Option<usize>; 5],
     weight_value: Option<usize>,
     item_value: Option<usize>,
@@ -153,6 +153,11 @@ pub fn create_inventory_menu(
         .and_then(|tile| tile.height.as_ref())
         .and_then(MenuValue::as_number)
         .filter(|height| height.is_finite() && *height > 1.0)
+        .or_else(|| {
+            menu.trait_value(INVENTORY_LIST_PATH, "_scroll_delta")
+                .and_then(|value| value.as_number())
+                .filter(|height| height.is_finite() && *height > 1.0)
+        })
         .unwrap_or(24.0);
 
     let mut row_roots = Vec::with_capacity(MAX_VISIBLE_ROWS);
@@ -166,26 +171,69 @@ pub fn create_inventory_menu(
         row_roots.push(root);
     }
 
-    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-
     let mut warnings = Vec::new();
+    let tabline = menu.tile_index(INVENTORY_TABLINE_PATH).ok_or_else(|| {
+        format!("InventoryMenu tab line not found: {INVENTORY_TABLINE_PATH}")
+    })?;
+    menu.set_trait_index(
+        tabline,
+        "_buttoncount",
+        MenuValue::Number(InventoryTab::ALL.len() as f64),
+    );
+    menu.set_trait_index(tabline, "_CurrentTab", MenuValue::Number(0.0));
+
+    // The vanilla XML declares TabButtonTemplate but has no concrete children
+    // under IM_Tabline. The port instantiates the menu-owned template here
+    // using the known tab names and the menu-owned template structure.
+    let mut tab_buttons = [None; 5];
+    for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
+        let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
+        let existing = menu.tile_index(&path).or_else(|| {
+            menu.tile_index(&format!("{INVENTORY_TABLINE_PATH}/{}", tab.label()))
+        });
+        let tab_root = match existing {
+            Some(root) => Some(root),
+            None => match menu.add_template_instance(
+                INVENTORY_TABLINE_PATH,
+                INVENTORY_TAB_TEMPLATE,
+                Some(tab.tile_name()),
+            ) {
+                Ok(root) => Some(root),
+                Err(error) => {
+                    warnings.push(format!(
+                        "inventory tab {}: could not instantiate {}: {error}",
+                        tab.label(), INVENTORY_TAB_TEMPLATE
+                    ));
+                    None
+                }
+            },
+        };
+        tab_buttons[slot] = tab_root;
+        if let Some(root) = tab_root {
+            // TabButtonTemplate compares parent _CurrentTab with this listindex.
+            menu.set_trait_index(root, "listindex", MenuValue::Number(slot as f64));
+            menu.set_trait_index(root, "string", MenuValue::Text(tab.label().to_owned()));
+        } else {
+            warnings.push(format!("inventory tab tile not found: {path}"));
+        }
+    }
+
+    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
     let mut rows = Vec::with_capacity(row_roots.len());
     for (row_number, root) in row_roots.iter().copied().enumerate() {
         let descendants = descendant_indices(&evaluated, root);
         let name = find_descendant(&evaluated, &descendants, |tile| {
+            is_text(tile)
+                && tile.name.as_deref().map_or(false, |name| {
+                    name.eq_ignore_ascii_case("ListItemText")
+                })
+        })
+        .or_else(|| find_descendant(&evaluated, &descendants, |tile| {
             is_text(tile) && name_contains(tile, &["itemname", "item_name", "name"])
-        }).or_else(|| first_text(&evaluated, &descendants, 0));
+        }))
+        .or_else(|| first_text(&evaluated, &descendants, 0));
         let count = find_descendant(&evaluated, &descendants, |tile| {
             is_text(tile) && name_contains(tile, &["count", "quantity", "stack"])
-        }).or_else(|| first_text(&evaluated, &descendants, 1));
-        let icon = find_descendant(&evaluated, &descendants, |tile| {
-            tile.kind.eq_ignore_ascii_case("image")
-                && name_contains(tile, &["itemicon", "item_icon", "icon"])
-        }).or_else(|| {
-            descendants
-                .iter()
-                .copied()
-                .find(|index| evaluated.get(*index).map_or(false, |tile| tile.kind.eq_ignore_ascii_case("image")))
         });
         let marker = find_descendant(&evaluated, &descendants, |tile| {
             name_contains(tile, &["itemmarker", "item_marker", "marker"])
@@ -195,27 +243,15 @@ pub fn create_inventory_menu(
                 "inventory row {row_number}: no text child matched the item-name binding"
             ));
         }
-        if count.is_none() {
-            warnings.push(format!(
-                "inventory row {row_number}: no text child matched the count binding"
-            ));
-        }
-        if icon.is_none() {
-            warnings.push(format!(
-                "inventory row {row_number}: no image child matched the icon binding"
-            ));
-        }
-        rows.push(RowBinding { root, name, count, icon, marker });
+        // The vanilla template has one `ListItemText` child. Its string is
+        // copied from the row root; a separate count child is not required.
+        rows.push(RowBinding { root, name, count, marker });
         menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
     }
-
     let mut tab_labels = [None; 5];
     for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
         let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
-        let tab_root = menu.tile_index(&path).or_else(|| {
-            // Some UI replacements retain the visible label as the tile name.
-            menu.tile_index(&format!("{INVENTORY_TABLINE_PATH}/{}", tab.label()))
-        });
+        let tab_root = tab_buttons[slot];
         let label_index = tab_root.and_then(|root| {
             if evaluated.get(root).map_or(false, is_text) {
                 Some(root)
@@ -225,7 +261,9 @@ pub fn create_inventory_menu(
             }
         });
         tab_labels[slot] = label_index.or(tab_root);
-        if tab_labels[slot].is_none() {
+        if tab_root.is_some() && label_index.is_none() {
+            warnings.push(format!("inventory tab {} has no text child in {INVENTORY_TAB_TEMPLATE}", tab.label()));
+        } else if tab_root.is_none() {
             warnings.push(format!("inventory tab tile not found: {path}"));
         }
     }
@@ -273,6 +311,7 @@ pub fn create_inventory_menu(
         InventoryMenuBuild {
             row_roots,
             rows,
+            tabline,
             tab_labels,
             weight_value,
             item_value,
@@ -317,14 +356,28 @@ pub fn update_inventory_menu(
             MenuValue::Number(build.row_y + build.row_height * slot as f64),
         );
         if let Some(entry) = entry {
-            if let Some(index) = row.name {
-                menu.set_trait_index(index, "string", MenuValue::Text(entry.name.clone()));
+            // The engine selects COUNT_FORMAT or MOD_COUNT_FORMAT based on item mods;
+            // that native format selector is not exposed by InventoryEntry.
+            let display_name = if entry.count > 1 {
+                format!("{} ({})", entry.name, entry.count)
+            } else {
+                entry.name.clone()
+            };
+            // Vanilla writes the combined display name to the row root. The
+            // real `ListItemText` copies this parent `string` trait.
+            if row.count.is_some() {
+                if let Some(index) = row.name {
+                    menu.set_trait_index(index, "string", MenuValue::Text(entry.name.clone()));
+                }
             }
+            menu.set_trait_index(row.root, "string", MenuValue::Text(display_name));
             if let Some(index) = row.count {
-                menu.set_trait_index(index, "string", MenuValue::Text(format!("x{}", entry.count)));
-            }
-            if let Some(index) = row.icon {
-                menu.set_trait_index(index, "filename", MenuValue::Text(entry.icon_path.clone()));
+                let count_text = if entry.count > 1 {
+                    format!("x{}", entry.count)
+                } else {
+                    String::new()
+                };
+                menu.set_trait_index(index, "string", MenuValue::Text(count_text));
             }
             let is_selected = page_start + slot == selected;
             if let Some(index) = row.marker {
@@ -367,7 +420,10 @@ pub fn update_inventory_menu(
             menu.set_trait_index(index, "string", MenuValue::Text(String::new()));
         }
     }
-
+    let current_tab = InventoryTab::ALL.iter()
+        .position(|candidate| *candidate == tab)
+        .unwrap_or(0);
+    menu.set_trait_index(build.tabline, "_CurrentTab", MenuValue::Number(current_tab as f64));
     for (slot, index) in build.tab_labels.iter().copied().enumerate() {
         if let Some(index) = index {
             menu.set_trait_index(
@@ -523,7 +579,101 @@ mod tests {
             category,
         }
     }
+    fn vanilla_row_fixture_menu() -> MenuInstance {
+        const XML: &str = r#"
+<menu name="InventoryMenu">
+  <rect name="GLOW_BRANCH">
+    <rect name="IM_MainRect">
+      <hotrect name="IM_InventoryList">
+        <_scroll_delta>26</_scroll_delta>
+        <_enabled>1</_enabled>
+        <locus>1</locus>
+      </hotrect>
+    </rect>
+    <rect name="IM_Tabline">
+      <text name="Weapons"><string>Weapons</string></text>
+      <text name="Apparel"><string>Apparel</string></text>
+      <text name="Aid"><string>Aid</string></text>
+      <text name="Misc"><string>Misc.</string></text>
+      <text name="Ammo"><string>Ammo</string></text>
+    </rect>
+  </rect>
+  <template name="IM_InventoryListTemplate">
+    <hotrect name="IM_InventoryListTemplateRect">
+      <y>2</y>
+      <height>0</height>
+      <width>393</width>
+      <target>1</target>
+      <visible>1</visible>
+      <text name="ListItemText">
+        <string><copy src="parent()" trait="string"/></string>
+        <wrapwidth>300</wrapwidth>
+        <x>40</x>
+        <y>20</y>
+      </text>
+      <image name="IM_Template_ItemMarker">
+        <filename>square_filled.dds</filename>
+        <visible>0</visible>
+      </image>
+    </hotrect>
+  </template>
+</menu>
+"#;
+        MenuInstance::load(
+            INVENTORY_MENU_FILE,
+            960.0,
+            544.0,
+            |path| {
+                if path.eq_ignore_ascii_case(INVENTORY_MENU_FILE) {
+                    Some((XML.as_bytes().to_vec(), "hand-built vanilla row fixture".to_owned()))
+                } else {
+                    None
+                }
+            },
+            &EmptyMenuEnvironment,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn vanilla_single_text_row_displays_names_and_stack_counts() {
+        let mut menu = vanilla_row_fixture_menu();
+        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        assert!(!warnings.iter().any(|warning| {
+            warning.contains("item-name binding") || warning.contains("count binding")
+        }), "row binding warnings: {warnings:?}");
+        let mut items = vec![
+            entry("10mm Pistol", InventoryTab::Weapons, 50),
+            entry("Service Rifle", InventoryTab::Weapons, 120),
+            entry("Armored Vault Suit", InventoryTab::Apparel, 80),
+            entry("Combat Armor", InventoryTab::Apparel, 150),
+            entry("Stimpak", InventoryTab::Aid, 75),
+            entry("Sunset Sarsaparilla", InventoryTab::Aid, 5),
+        ];
+        items[1].count = 2;
+        items[4].count = 3;
 
+        assert_eq!(update_inventory_menu(&mut menu, &items, &build, 1, InventoryTab::Weapons), 1);
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        let first = &evaluated[build.row_roots[0]];
+        let second = &evaluated[build.row_roots[1]];
+        assert_eq!(first.string.as_ref().map(MenuValue::as_text).as_deref(), Some("10mm Pistol"));
+        assert_eq!(second.string.as_ref().map(MenuValue::as_text).as_deref(), Some("Service Rifle (2)"));
+        assert_eq!(evaluated[build.rows[1].name.unwrap()].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Service Rifle (2)"));
+        assert_eq!(build.rows[1].count, None, "vanilla row has no separate count text child");
+        assert_eq!(
+            evaluated[build.rows[1].marker.unwrap()].filename.as_ref().map(MenuValue::as_text).as_deref(),
+            Some("square_filled.dds")
+        );
+        assert_eq!(second.y.as_ref().and_then(MenuValue::as_number), Some(28.0));
+        assert_eq!(evaluated[build.rows[1].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[build.row_roots[2]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+
+        assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Aid), 0);
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(evaluated[build.row_roots[0]].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Stimpak (3)"));
+        assert_eq!(evaluated[build.row_roots[1]].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Sunset Sarsaparilla"));
+        assert_eq!(evaluated[build.row_roots[2]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+    }
     #[test]
     fn creates_template_rows_and_binds_three_items_with_stable_positions() {
         let mut menu = fixture_menu();
@@ -552,7 +702,7 @@ mod tests {
         let name_index = build.rows[1].name.unwrap();
         assert_eq!(evaluated[name_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Service Rifle"));
         let count_index = build.rows[1].count.unwrap();
-        assert_eq!(evaluated[count_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some("x1"));
+        assert_eq!(evaluated[count_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some(""));
         let weight_index = build.weight_value.unwrap();
         let value_index = build.item_value.unwrap();
         assert_ne!(weight_index, value_index, "weight and value must bind distinct tiles");
@@ -569,5 +719,136 @@ mod tests {
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons), 0);
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
         assert_eq!(evaluated[build.row_roots[0]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+    }
+
+    #[test]
+    fn creates_vanilla_named_tab_buttons_and_filters_rows() {
+        const XML: &str = r#"
+<menu name="InventoryMenu">
+  <rect name="GLOW_BRANCH">
+    <rect name="IM_MainRect">
+      <hotrect name="IM_InventoryList">
+        <_scroll_delta>26</_scroll_delta>
+        <_enabled>1</_enabled>
+        <locus>1</locus>
+      </hotrect>
+      <rect name="IM_ItemInfoRect">
+        <text name="IM_ItemWeightValue"><string>WG 0</string></text>
+        <text name="IM_ItemValueValue"><string>VAL 0</string></text>
+      </rect>
+    </rect>
+    <rect name="IM_Tabline">
+      <width>855</width>
+      <height>60</height>
+      <_buttoncount>0</_buttoncount>
+      <_currenttab>0</_currenttab>
+      <_leftlinelength>0</_leftlinelength>
+      <_enabled>1</_enabled>
+    </rect>
+  </rect>
+  <template name="IM_InventoryListTemplate">
+    <hotrect name="IM_InventoryListTemplateRect">
+      <x>32</x><y>2</y><width>393</width><height>0</height>
+      <target>1</target><visible>1</visible>
+      <text name="ListItemText">
+        <string><copy src="parent()" trait="string"/></string>
+        <wrapwidth>300</wrapwidth><x>40</x><y>20</y>
+      </text>
+      <image name="IM_Template_ItemMarker">
+        <filename>square_filled.dds</filename>
+        <visible>0</visible>
+      </image>
+    </hotrect>
+  </template>
+  <template name="TabButtonTemplate">
+    <hotrect name="TabButton">
+      <width>100</width><height>60</height><target>1</target>
+      <_selected>
+        <copy src="parent()" trait="_CurrentTab"/>
+        <eq src="me()" trait="listindex"/>
+      </_selected>
+      <text name="TabButtonText">
+        <string><copy src="parent()" trait="string"/></string>
+      </text>
+    </hotrect>
+  </template>
+</menu>
+"#;
+        let mut menu = MenuInstance::load(
+            INVENTORY_MENU_FILE,
+            960.0,
+            544.0,
+            |path| {
+                if path.eq_ignore_ascii_case(INVENTORY_MENU_FILE) {
+                    Some((XML.as_bytes().to_vec(), "hand-built tab template fixture".to_owned()))
+                } else {
+                    None
+                }
+            },
+            &EmptyMenuEnvironment,
+        )
+        .unwrap();
+
+        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        assert!(!warnings.iter().any(|warning| {
+            warning.contains("tab tile not found")
+                || warning.contains("could not instantiate")
+                || warning.contains("has no text child")
+        }), "tab creation warnings: {warnings:?}");
+        for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
+            let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
+            assert!(menu.tile_index(&path).is_some(), "missing tab {path}");
+            assert_eq!(
+                menu.trait_value(&path, "listindex").and_then(|value| value.as_number()),
+                Some(slot as f64)
+            );
+        }
+
+        let mut items = vec![
+            entry("10mm Pistol", InventoryTab::Weapons, 50),
+            entry("Service Rifle", InventoryTab::Weapons, 120),
+            entry("Armored Vault Suit", InventoryTab::Apparel, 80),
+            entry("Combat Armor", InventoryTab::Apparel, 150),
+            entry("Stimpak", InventoryTab::Aid, 75),
+            entry("Sunset Sarsaparilla", InventoryTab::Aid, 5),
+        ];
+        items[3].count = 2;
+        assert_eq!(
+            update_inventory_menu(&mut menu, &items, &build, 1, InventoryTab::Apparel),
+            1
+        );
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(
+            evaluated[build.tabline].traits.get("_currenttab").and_then(MenuValue::as_number),
+            Some(1.0)
+        );
+        for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
+            let label = build.tab_labels[slot].expect("template text child should be discovered");
+            assert_eq!(
+                evaluated[label].string.as_ref().map(MenuValue::as_text).as_deref(),
+                Some(tab.label())
+            );
+        }
+        assert_eq!(
+            evaluated[build.tab_labels[1].unwrap()].traits.get("alpha").and_then(MenuValue::as_number),
+            Some(255.0)
+        );
+        let apparel_root = menu.tile_index(&format!("{INVENTORY_TABLINE_PATH}/Apparel")).unwrap();
+        let weapons_root = menu.tile_index(&format!("{INVENTORY_TABLINE_PATH}/Weapons")).unwrap();
+        assert!(evaluated[apparel_root].traits.get("_selected").is_some_and(MenuValue::is_true));
+        assert!(!evaluated[weapons_root].traits.get("_selected").is_some_and(MenuValue::is_true));
+        assert_eq!(
+            evaluated[build.rows[0].name.unwrap()].string.as_ref().map(MenuValue::as_text).as_deref(),
+            Some("Armored Vault Suit")
+        );
+        assert_eq!(
+            evaluated[build.rows[1].name.unwrap()].string.as_ref().map(MenuValue::as_text).as_deref(),
+            Some("Combat Armor (2)")
+        );
+        assert_eq!(evaluated[build.row_roots[0]].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[build.row_roots[1]].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[build.row_roots[2]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[build.rows[0].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[build.rows[1].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
     }
 }

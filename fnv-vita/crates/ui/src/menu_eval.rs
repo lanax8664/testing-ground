@@ -21,8 +21,8 @@
 // Runtime API: MenuEnvironment::template_instances and TemplateInstance (menu_eval.rs); no guessed engine APIs.
 // Not verified: native HP/Compass tile-creation call sites and exact template IDs.
 // First real-data test: compare HUDMainMenu tile paths/counts, then check ActionPoints and HitPoints/compass_window children.
-
 use crate::menus::{self, XmlNode};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 
@@ -243,6 +243,17 @@ pub struct MenuInstance {
     base_values: Vec<BTreeMap<String, MenuValue>>,
     runtime_values: Vec<BTreeMap<String, MenuValue>>,
     templates: BTreeMap<String, XmlNode>,
+    // Dependency graph and retained fixed-point buffers for HUD updates.
+    dependents: Vec<Vec<usize>>,
+    dirty_tiles: Vec<bool>,
+    affected_tiles: Vec<bool>,
+    affected_indices: Vec<usize>,
+    current_values: Vec<BTreeMap<String, MenuValue>>,
+    next_values: Vec<BTreeMap<String, MenuValue>>,
+    random_cache: BTreeMap<(usize, usize), u32>,
+    pass_warnings: Vec<String>,
+    evaluation_initialized: bool,
+    last_evaluated_tile_count: usize,
     output_tiles: Vec<EvaluatedTile>,
     load_warnings: Vec<String>,
     warnings: Vec<String>,
@@ -320,8 +331,10 @@ impl MenuInstance {
         let width = if screen_w.is_finite() && screen_w > 0.0 { screen_w } else { DEFAULT_SCREEN_WIDTH };
         let height = if screen_h.is_finite() && screen_h > 0.0 { screen_h } else { DEFAULT_SCREEN_HEIGHT };
         let base_values = seed_values(&tiles, environment, &mut warnings);
+        let tile_count = tiles.len();
+        let dependents = build_tile_dependents(&tiles, main_root_index, globals_root_index);
+        let empty_values = vec![BTreeMap::new(); tile_count];
         let runtime_values = vec![BTreeMap::new(); tiles.len()];
-
         Ok(MenuInstance {
             source_path,
             screen_width: width,
@@ -333,6 +346,16 @@ impl MenuInstance {
             base_values,
             runtime_values,
             templates,
+            dependents,
+            dirty_tiles: vec![false; tile_count],
+            affected_tiles: vec![false; tile_count],
+            affected_indices: Vec::with_capacity(tile_count),
+            current_values: empty_values.clone(),
+            next_values: empty_values,
+            random_cache: BTreeMap::new(),
+            pass_warnings: Vec::with_capacity(16),
+            evaluation_initialized: false,
+            last_evaluated_tile_count: 0,
             output_tiles: Vec::new(),
             load_warnings: warnings.clone(),
             warnings,
@@ -346,14 +369,26 @@ impl MenuInstance {
     /// path does not identify a tile in this menu tree.
     pub fn set_trait(&mut self, tile_path: &str, trait_name: &str, value: MenuValue) -> bool {
         let Some(index) = self.tile_index(tile_path) else { return false; };
-        set_trait_map_value(&mut self.runtime_values[index], trait_name, value);
+        if set_trait_map_value(&mut self.runtime_values[index], trait_name, value) {
+            self.dirty_tiles[index] = true;
+        }
         true
     }
     /// Write a runtime trait by flattened tile index. This is needed for HUD
     /// creation because the original creates repeated same-named children.
     pub fn set_trait_index(&mut self, index: usize, trait_name: &str, value: MenuValue) -> bool {
         if index >= self.main_tile_count || index >= self.runtime_values.len() { return false; }
-        set_trait_map_value(&mut self.runtime_values[index], trait_name, value);
+        if set_trait_map_value(&mut self.runtime_values[index], trait_name, value) {
+            self.dirty_tiles[index] = true;
+        }
+        true
+    }
+    /// Set a text trait without constructing a new String when the value is unchanged.
+    pub fn set_trait_text(&mut self, tile_path: &str, trait_name: &str, value: &str) -> bool {
+        let Some(index) = self.tile_index(tile_path) else { return false; };
+        if set_trait_map_text(&mut self.runtime_values[index], trait_name, value) {
+            self.dirty_tiles[index] = true;
+        }
         true
     }
     /// Read a raw seed/runtime trait value without running the operator fold.
@@ -448,6 +483,18 @@ impl MenuInstance {
         self.tiles[parent_index].children.extend(new_roots.iter().copied());
         self.main_tile_count += new_count;
         self.output_tiles.clear();
+        let tile_count = self.tiles.len();
+        self.dependents = build_tile_dependents(&self.tiles, self.main_root_index, self.globals_root_index);
+        self.dirty_tiles.resize(tile_count, false);
+        self.dirty_tiles.fill(false);
+        self.affected_tiles.resize(tile_count, false);
+        self.affected_tiles.fill(false);
+        self.affected_indices.clear();
+        self.affected_indices.reserve(tile_count);
+        self.current_values.clear();
+        self.next_values.clear();
+        self.evaluation_initialized = false;
+        self.last_evaluated_tile_count = 0;
         self.warnings = self.load_warnings.clone();
         self.passes = 0;
         self.converged = false;
@@ -522,15 +569,16 @@ impl MenuInstance {
         }
 
         let mut warnings = self.load_warnings.clone();
-        warnings.extend(final_pass_warnings);
+        for warning in final_pass_warnings {
+            if !warnings.iter().any(|existing| existing == &warning) {
+                warnings.push(warning);
+            }
+        }
         if !converged {
             warnings.push(format!(
                 "trait evaluation did not reach a fixed point after {passes} passes (budget {pass_budget}); cyclic or externally varying references may remain unresolved"
             ));
         }
-        warnings.sort();
-        warnings.dedup();
-
         let mut output_tiles = Vec::with_capacity(self.main_tile_count);
         for (index, tile) in self.tiles.iter().enumerate().take(self.main_tile_count) {
             output_tiles.push(EvaluatedTile {
@@ -555,7 +603,179 @@ impl MenuInstance {
         self.warnings = warnings;
         self.passes = passes;
         self.converged = converged;
+        self.current_values = values;
+        self.next_values.clone_from(&self.current_values);
+        self.dirty_tiles.fill(false);
+        self.affected_tiles.fill(false);
+        self.affected_indices.clear();
+        self.affected_indices.extend(0..self.main_tile_count);
+        self.evaluation_initialized = true;
+        self.last_evaluated_tile_count = self.main_tile_count;
         &self.output_tiles
+    }
+
+    /// Evaluate only tiles transitively dependent on changed runtime traits.
+    /// Call `evaluate` again when the external MenuEnvironment itself changes.
+    pub fn evaluate_incremental(&mut self, environment: &dyn MenuEnvironment) -> &[EvaluatedTile] {
+        if !self.evaluation_initialized {
+            return self.evaluate(environment);
+        }
+        self.evaluate_dirty(environment);
+        &self.output_tiles
+    }
+    pub fn evaluated_tiles(&self) -> &[EvaluatedTile] {
+        &self.output_tiles
+    }
+    pub fn last_evaluated_indices(&self) -> &[usize] {
+        &self.affected_indices
+    }
+    pub fn last_evaluated_tile_count(&self) -> usize {
+        self.last_evaluated_tile_count
+    }
+
+    fn evaluate_dirty(&mut self, environment: &dyn MenuEnvironment) {
+        self.affected_indices.clear();
+        self.affected_tiles.fill(false);
+        self.last_evaluated_tile_count = 0;
+        for index in 0..self.dirty_tiles.len() {
+            if !self.dirty_tiles[index] {
+                continue;
+            }
+            self.dirty_tiles[index] = false;
+            let changed = self.runtime_values[index].iter().any(|(name, value)| {
+                trait_map_value(&self.current_values[index], name) != Some(value)
+            });
+            if changed {
+                self.affected_tiles[index] = true;
+                self.affected_indices.push(index);
+            }
+        }
+        if self.affected_indices.is_empty() {
+            return;
+        }
+
+        // Close over the statically resolved <copy src=... trait=...> graph.
+        let mut cursor = 0usize;
+        while cursor < self.affected_indices.len() {
+            let source = self.affected_indices[cursor];
+            for dependent in self.dependents[source].iter().copied() {
+                if !self.affected_tiles[dependent] {
+                    self.affected_tiles[dependent] = true;
+                    self.affected_indices.push(dependent);
+                }
+            }
+            cursor += 1;
+        }
+        self.affected_indices.sort_unstable();
+        self.last_evaluated_tile_count = self.affected_indices.len();
+
+        // Re-seed affected tiles exactly as the full evaluator does: XML base
+        // values plus runtime overrides, not the previous pass's computed values.
+        for index in self.affected_indices.iter().copied() {
+            for trait_name in self.tiles[index].source_traits.keys() {
+                if let Some(base) = trait_map_value(&self.base_values[index], trait_name) {
+                    set_trait_map_ref(&mut self.current_values[index], trait_name, base);
+                } else {
+                    self.current_values[index].retain(|key, _| !key.eq_ignore_ascii_case(trait_name));
+                }
+            }
+            for (name, value) in &self.runtime_values[index] {
+                set_trait_map_ref(&mut self.current_values[index], name, value);
+            }
+        }
+
+        self.random_cache.clear();
+        let pass_budget = self.affected_indices.len().saturating_add(8).max(64).min(MAX_FIXED_POINT_PASSES);
+        let mut converged = false;
+        let mut passes = 0usize;
+        for pass in 0..pass_budget {
+            passes = pass + 1;
+            self.pass_warnings.clear();
+            for index in self.affected_indices.iter().copied() {
+                sync_value_map(&mut self.next_values[index], &self.current_values[index]);
+            }
+            {
+                let affected_indices = &self.affected_indices;
+                let main_root_index = self.main_root_index;
+                let globals_root_index = self.globals_root_index;
+                let screen_width = self.screen_width;
+                let screen_height = self.screen_height;
+                let tiles = &self.tiles;
+                let base_values = &self.base_values;
+                let runtime_values = &self.runtime_values;
+                let current_values = &self.current_values;
+                let next_values = &mut self.next_values;
+                let pass_warnings = &mut self.pass_warnings;
+                let random_cache = &mut self.random_cache;
+                for index in affected_indices.iter().copied() {
+                    for (trait_name, source) in &tiles[index].source_traits {
+                        if runtime_values[index].contains_key(trait_name) {
+                            continue;
+                        }
+                        let prior = trait_map_value(&base_values[index], trait_name).cloned();
+                        let value = evaluate_trait_source(
+                            source,
+                            prior,
+                            index,
+                            tiles,
+                            current_values,
+                            main_root_index,
+                            globals_root_index,
+                            screen_width,
+                            screen_height,
+                            environment,
+                            pass_warnings,
+                            random_cache,
+                        );
+                        if let Some(value) = value {
+                            set_trait_map_value(&mut next_values[index], trait_name, value);
+                        }
+                    }
+                }
+            }
+            let stable = self.affected_indices.iter().copied().all(|index| {
+                trait_maps_equal(&self.current_values[index], &self.next_values[index])
+            });
+            for index in self.affected_indices.iter().copied() {
+                std::mem::swap(&mut self.current_values[index], &mut self.next_values[index]);
+            }
+            if stable {
+                converged = true;
+                break;
+            }
+        }
+
+        self.warnings.truncate(self.load_warnings.len());
+        for warning in self.pass_warnings.drain(..) {
+            if !self.warnings.iter().any(|existing| existing == &warning) {
+                self.warnings.push(warning);
+            }
+        }
+        if !converged {
+            self.warnings.push(format!(
+                "incremental trait evaluation did not reach a fixed point after {passes} passes (budget {pass_budget}); cyclic or externally varying references may remain unresolved"
+            ));
+        }
+        self.passes = passes;
+        self.converged = converged;
+
+        for index in self.affected_indices.iter().copied() {
+            if index < self.main_tile_count {
+                let values = &self.current_values[index];
+                let output = &mut self.output_tiles[index];
+                update_option_value(&mut output.x, values.get("x"));
+                update_option_value(&mut output.y, values.get("y"));
+                update_option_value(&mut output.width, values.get("width"));
+                update_option_value(&mut output.height, values.get("height"));
+                update_option_value(&mut output.visible, values.get("visible"));
+                update_option_value(&mut output.alpha, values.get("alpha"));
+                update_option_value(&mut output.depth, values.get("depth"));
+                update_option_value(&mut output.filename, values.get("filename"));
+                update_option_value(&mut output.string, values.get("string"));
+                sync_value_map(&mut output.traits, values);
+            }
+            self.affected_tiles[index] = false;
+        }
     }
 
     /// Warnings from the most recent evaluation (or load, before evaluation).
@@ -627,12 +847,70 @@ where
 // Repeated HUD meter updates use ordinary component paths and existing trait
 // keys. Keep those reads/writes allocation-free; paths containing `.` or `..`
 // retain the fully normalized fallback below.
-fn set_trait_map_value(map: &mut BTreeMap<String, MenuValue>, name: &str, value: MenuValue) {
+fn set_trait_map_value(map: &mut BTreeMap<String, MenuValue>, name: &str, value: MenuValue) -> bool {
     if let Some((_, current)) = map.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
-        *current = value;
+        if *current == value {
+            return false;
+        }
+        match (current, value) {
+            (MenuValue::Number(current), MenuValue::Number(next)) => *current = next,
+            (MenuValue::Text(current), MenuValue::Text(next)) => current.clone_from(&next),
+            (current, next) => *current = next,
+        }
     } else {
         map.insert(name.to_ascii_lowercase(), value);
     }
+    true
+}
+fn set_trait_map_text(map: &mut BTreeMap<String, MenuValue>, name: &str, value: &str) -> bool {
+    if let Some((_, current)) = map.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+        if let MenuValue::Text(current) = current {
+            if current == value { return false; }
+            current.clear();
+            current.push_str(value);
+        } else {
+            *current = MenuValue::Text(value.to_owned());
+        }
+    } else {
+        map.insert(name.to_ascii_lowercase(), MenuValue::Text(value.to_owned()));
+    }
+    true
+}
+fn set_trait_map_ref(map: &mut BTreeMap<String, MenuValue>, name: &str, value: &MenuValue) {
+    if let Some((_, current)) = map.iter_mut().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+        update_menu_value(current, value);
+    } else {
+        map.insert(name.to_ascii_lowercase(), value.clone());
+    }
+}
+fn update_menu_value(target: &mut MenuValue, source: &MenuValue) {
+    match (target, source) {
+        (MenuValue::Number(target), MenuValue::Number(source)) => *target = *source,
+        (MenuValue::Text(target), MenuValue::Text(source)) => target.clone_from(source),
+        (target, source) => *target = source.clone(),
+    }
+}
+fn update_option_value(target: &mut Option<MenuValue>, source: Option<&MenuValue>) {
+    match source {
+        Some(source) => match target {
+            Some(target) => update_menu_value(target, source),
+            None => *target = Some(source.clone()),
+        },
+        None => *target = None,
+    }
+}
+fn sync_value_map(target: &mut BTreeMap<String, MenuValue>, source: &BTreeMap<String, MenuValue>) {
+    target.retain(|key, _| source.contains_key(key));
+    for (key, value) in source {
+        if let Some(existing) = target.get_mut(key) {
+            update_menu_value(existing, value);
+        } else {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+}
+fn trait_maps_equal(left: &BTreeMap<String, MenuValue>, right: &BTreeMap<String, MenuValue>) -> bool {
+    left.len() == right.len() && left.iter().all(|(key, value)| right.get(key) == Some(value))
 }
 fn trait_map_value<'a>(map: &'a BTreeMap<String, MenuValue>, name: &str) -> Option<&'a MenuValue> {
     map.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
@@ -975,9 +1253,11 @@ fn set_attribute(node: &mut XmlNode, key: &str, value: &str) {
     }
 }
 
-fn is_tile_tag(name: &str) -> bool { TILE_TAGS.contains(&name.to_ascii_lowercase().as_str()) }
-fn is_operator_tag(name: &str) -> bool { OPERATOR_TAGS.contains(&name.to_ascii_lowercase().as_str()) }
-
+fn is_tile_tag(name: &str) -> bool { TILE_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
+fn is_operator_tag(name: &str) -> bool { OPERATOR_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
+fn canonical_operator(name: &str) -> &str {
+    OPERATOR_TAGS.iter().copied().find(|tag| name.eq_ignore_ascii_case(tag)).unwrap_or(name)
+}
 fn flatten_tile_tree(node: &XmlNode, parent: Option<usize>, tiles: &mut Vec<Tile>) -> usize {
     let name = node.attribute("name").map(str::to_owned);
     let kind = node.name.to_ascii_lowercase();
@@ -1057,7 +1337,7 @@ fn evaluate_trait_source(
             if is_operator_tag(&operator.name) {
                 let is_copy = operator.name.eq_ignore_ascii_case("copy");
                 current = apply_operator(
-                    &operator.name.to_ascii_lowercase(), operator, current,
+                    canonical_operator(&operator.name), operator, current,
                     previous_was_copy,
                     current_tile, tiles, values, main_root, globals_root,
                     screen_width, screen_height, environment, warnings, random_cache,
@@ -1246,7 +1526,7 @@ fn eval_nested_expression(
         if is_operator_tag(&child.name) {
             let is_copy = child.name.eq_ignore_ascii_case("copy");
             current = apply_operator(
-                &child.name.to_ascii_lowercase(), child, current, previous_was_copy, current_tile, tiles, values,
+                canonical_operator(&child.name), child, current, previous_was_copy, current_tile, tiles, values,
                 main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache,
             );
             previous_was_copy = is_copy;
@@ -1273,11 +1553,10 @@ fn operator_operand(
         let resolved = resolve_source(src, current_tile, tiles, main_root, globals_root);
         return match resolved {
             Some(SourceRef::Tile(index)) => {
-                let key = trait_name.to_ascii_lowercase();
-                let value = values.get(index).and_then(|m| m.get(&key)).cloned().or_else(|| {
+                let value = values.get(index).and_then(|m| trait_map_value(m, trait_name)).cloned().or_else(|| {
                     let tile = tiles.get(index)?;
                     let tile_values = values.get(index)?;
-                    default_tile_trait(tile, tile_values, &key)
+                    default_tile_trait(tile, tile_values, trait_name)
                 });
                 if value.is_none() {
                     warnings.push(format!("src '{}' has no evaluated trait '{}'", src, trait_name));
@@ -1295,7 +1574,7 @@ fn operator_operand(
                 value
             }
             Some(SourceRef::Globals) => {
-                let value = globals_root.and_then(|i| values.get(i)).and_then(|m| m.get(&trait_name.to_ascii_lowercase()).cloned());
+                let value = globals_root.and_then(|i| values.get(i)).and_then(|m| trait_map_value(m, trait_name).cloned());
                 if value.is_none() { warnings.push(format!("globals has no evaluated trait '{}'", trait_name)); }
                 value
             }
@@ -1324,13 +1603,16 @@ fn default_tile_trait(
     values: &BTreeMap<String, MenuValue>,
     trait_name: &str,
 ) -> Option<MenuValue> {
-    match trait_name {
-        "x" | "y" | "width" | "height" => Some(MenuValue::Number(0.0)),
-        "mouseover" => Some(MenuValue::Number(0.0)),
-        "font" if tile.kind.eq_ignore_ascii_case("text") => Some(MenuValue::Number(1.0)),
-        "_filename_" => Some(values.get("filename").cloned().unwrap_or_else(|| MenuValue::Text(String::new()))),
-        _ => None,
+    if ["x", "y", "width", "height", "mouseover"].iter().any(|name| trait_name.eq_ignore_ascii_case(name)) {
+        return Some(MenuValue::Number(0.0));
     }
+    if trait_name.eq_ignore_ascii_case("font") && tile.kind.eq_ignore_ascii_case("text") {
+        return Some(MenuValue::Number(1.0));
+    }
+    if trait_name.eq_ignore_ascii_case("_filename_") {
+        return Some(values.get("filename").cloned().unwrap_or_else(|| MenuValue::Text(String::new())));
+    }
+    None
 }
 fn resolve_source(
     source: &str,
@@ -1340,14 +1622,13 @@ fn resolve_source(
     globals_root: Option<usize>,
 ) -> Option<SourceRef> {
     let src = source.trim();
-    let lower = src.to_ascii_lowercase();
-    if lower == "screen" || lower == "screen()" { return Some(SourceRef::Screen); }
-    if lower == "io" || lower == "io()" { return Some(SourceRef::Io); }
-    if lower == "globals" || lower == "globals()" { return Some(SourceRef::Globals); }
-    let (function, argument) = parse_source_function(&lower);
-    match function.as_str() {
-        "me" => return Some(SourceRef::Tile(current)),
-        "parent" => {
+    if src.eq_ignore_ascii_case("screen") || src.eq_ignore_ascii_case("screen()") { return Some(SourceRef::Screen); }
+    if src.eq_ignore_ascii_case("io") || src.eq_ignore_ascii_case("io()") { return Some(SourceRef::Io); }
+    if src.eq_ignore_ascii_case("globals") || src.eq_ignore_ascii_case("globals()") { return Some(SourceRef::Globals); }
+    let (function, argument) = parse_source_function(src);
+    if function.eq_ignore_ascii_case("me") {
+        return Some(SourceRef::Tile(current));
+    } else if function.eq_ignore_ascii_case("parent") {
             let mut ancestor = tiles.get(current)?.parent;
             if let Some(wanted) = argument {
                 while let Some(index) = ancestor {
@@ -1359,12 +1640,10 @@ fn resolve_source(
                 return None;
             }
             return ancestor.map(SourceRef::Tile);
-        }
-        "grandparent" => {
+    } else if function.eq_ignore_ascii_case("grandparent") {
             let parent = tiles.get(current)?.parent?;
             return tiles.get(parent)?.parent.map(SourceRef::Tile);
-        }
-        "child" => {
+    } else if function.eq_ignore_ascii_case("child") {
             // GECK documents child(name) as a descendant search (children,
             // grandchildren and below); the last matching descendant wins.
             // The no-name form is documented as dependent on the engine's
@@ -1384,8 +1663,7 @@ fn resolve_source(
                 }
             }
             return found.map(SourceRef::Tile);
-        }
-        "sibling" => {
+    } else if function.eq_ignore_ascii_case("sibling") {
             let tile = tiles.get(current)?;
             let parent = tile.parent?;
             let siblings = &tiles[parent].children;
@@ -1408,37 +1686,79 @@ fn resolve_source(
                 }
             }
             return None;
-        }
-        _ => {}
     }
-    if lower == "hudmainmenu" {
+    if src.eq_ignore_ascii_case("hudmainmenu") {
         let root_name = tiles.get(main_root)?.name.as_deref().unwrap_or("");
         if root_name.eq_ignore_ascii_case("HUDMainMenu") { return Some(SourceRef::Tile(main_root)); }
     }
     if let Some(index) = tiles.iter().position(|tile| tile.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(src))) {
         return Some(SourceRef::Tile(index));
     }
-    if lower.starts_with("globals") && globals_root.is_some() { return Some(SourceRef::Globals); }
+    if src.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("globals")) && globals_root.is_some() { return Some(SourceRef::Globals); }
     None
 }
-
-fn parse_source_function(source: &str) -> (String, Option<&str>) {
+fn collect_node_dependencies(
+    node: &XmlNode,
+    current: usize,
+    tiles: &[Tile],
+    main_root: usize,
+    globals_root: Option<usize>,
+    sources: &mut Vec<usize>,
+) {
+    if let (Some(source), Some(_trait_name)) = (node.attribute("src"), node.attribute("trait")) {
+        match resolve_source(source, current, tiles, main_root, globals_root) {
+            Some(SourceRef::Tile(index)) => sources.push(index),
+            Some(SourceRef::Globals) => {
+                if let Some(index) = globals_root { sources.push(index); }
+            }
+            Some(SourceRef::Screen) | Some(SourceRef::Io) | None => {}
+        }
+    }
+    for child in &node.children {
+        collect_node_dependencies(child, current, tiles, main_root, globals_root, sources);
+    }
+}
+fn build_tile_dependents(
+    tiles: &[Tile],
+    main_root: usize,
+    globals_root: Option<usize>,
+) -> Vec<Vec<usize>> {
+    let mut dependents = vec![Vec::new(); tiles.len()];
+    for (dependent, tile) in tiles.iter().enumerate() {
+        let mut sources = Vec::new();
+        for source in tile.source_traits.values() {
+            for node in &source.nodes {
+                collect_node_dependencies(node, dependent, tiles, main_root, globals_root, &mut sources);
+            }
+        }
+        sources.sort_unstable();
+        sources.dedup();
+        for source in sources {
+            if source != dependent && source < dependents.len() {
+                dependents[source].push(dependent);
+            }
+        }
+    }
+    dependents
+}
+fn parse_source_function(source: &str) -> (&str, Option<&str>) {
     if let Some(open) = source.find('(') {
         if let Some(close) = source.rfind(')') {
             if close > open {
                 let arg = source[open + 1..close].trim();
-                return (source[..open].trim().to_owned(), if arg.is_empty() { None } else { Some(arg) });
+                return (source[..open].trim(), if arg.is_empty() { None } else { Some(arg) });
             }
         }
     }
-    (source.trim().to_owned(), None)
+    (source.trim(), None)
 }
-
 fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvironment) -> Option<MenuValue> {
-    match name.to_ascii_lowercase().as_str() {
-        "width" | "screenwidth" => Some(MenuValue::Number(width)),
-        "height" | "screenheight" => Some(MenuValue::Number(height)),
-        _ => environment.screen_trait(name),
+    if name.eq_ignore_ascii_case("width") || name.eq_ignore_ascii_case("screenwidth") {
+        Some(MenuValue::Number(width))
+    } else if name.eq_ignore_ascii_case("height") || name.eq_ignore_ascii_case("screenheight") {
+        Some(MenuValue::Number(height))
+    } else {
+        environment.screen_trait(name)
     }
 }
 
@@ -1462,8 +1782,11 @@ fn parse_value(input: &str) -> MenuValue {
     else { MenuValue::Text(trimmed.to_owned()) }
 }
 
-fn resolve_entities(input: &str, environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> String {
+fn resolve_entities<'a>(input: &'a str, environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> Cow<'a, str> {
     let bytes = input.as_bytes();
+    if !bytes.contains(&b'&') {
+        return Cow::Borrowed(input);
+    }
     let mut output = String::with_capacity(input.len());
     let mut p = 0usize;
     while p < bytes.len() {
@@ -1492,9 +1815,8 @@ fn resolve_entities(input: &str, environment: &dyn MenuEnvironment, warnings: &m
         }
         p = end + 1;
     }
-    output
+    Cow::Owned(output)
 }
-
 fn values_equal(a: &[BTreeMap<String, MenuValue>], b: &[BTreeMap<String, MenuValue>]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left == right)
 }
@@ -1597,6 +1919,31 @@ mod runtime_tests {
         let second = instance.evaluate(&EmptyMenuEnvironment);
         assert_eq!(evaluated_number(second, "Root/Bar", "width"), 75.0);
         assert!(!instance.set_trait("Root/Missing", "user1", MenuValue::Number(1.0)));
+    }
+    #[test]
+    fn compass_change_only_evaluates_dependent_tiles() {
+        let xml = r#"<menu name="Root">
+            <rect name="Compass"><_heading>0</_heading></rect>
+            <rect name="Needle"><x><copy src="Compass" trait="_heading"/></x></rect>
+            <rect name="Unrelated"><x>7</x></rect>
+        </menu>"#;
+        let mut instance = MenuInstance::load(
+            "menus\\test.xml", 960.0, 544.0, file_reader(xml), &EmptyMenuEnvironment,
+        ).unwrap();
+        instance.evaluate(&EmptyMenuEnvironment);
+        assert_eq!(instance.last_evaluated_tile_count(), 4);
+        assert!(instance.set_trait("Root/Compass", "_heading", MenuValue::Number(42.0)));
+        let tiles = instance.evaluate_incremental(&EmptyMenuEnvironment);
+        assert_eq!(evaluated_number(tiles, "Root/Needle", "x"), 42.0);
+        assert_eq!(evaluated_number(tiles, "Root/Unrelated", "x"), 7.0);
+        assert_eq!(instance.last_evaluated_tile_count(), 2);
+        let compass = instance.tile_index("Root/Compass").unwrap();
+        let needle = instance.tile_index("Root/Needle").unwrap();
+        assert!(instance.last_evaluated_indices().contains(&compass));
+        assert!(instance.last_evaluated_indices().contains(&needle));
+        assert!(instance.set_trait("Root/Compass", "_heading", MenuValue::Number(42.0)));
+        instance.evaluate_incremental(&EmptyMenuEnvironment);
+        assert_eq!(instance.last_evaluated_tile_count(), 0);
     }
     #[test]
     fn repeated_hud_trait_access_is_case_insensitive_and_path_lookup_is_fast_path_safe() {

@@ -5,9 +5,9 @@
 //! GMS1 table. The retained menu is evaluated only when HP/AP inputs change;
 //! texture indices and text strings are cached at that point so the ordinary
 //! frame draw pass does not allocate.
-
 use std::fs;
 use std::path::{Component, Path};
+use std::time::Instant;
 use game::actor_values::{
     ActorBaseTable, ActorValueLayers,
     AV_ACTION_POINTS, AV_HEALTH,
@@ -17,6 +17,7 @@ use ui::gmst::{GmstMenuEnvironment, GmstView};
 pub use ui::hud_driver::{HudFrame, HudMarker, HudMarkerKind};
 use ui::hud_driver::{create_hud, update_hud, update_hud_frame, HudEnv, HudInputs};
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
+use ui::dialog_driver::{self, DialogView};
 use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
 use ui::icons::{IconCache, IconFile, ICON_HEIGHT, ICON_WIDTH};
 use game::inventory::Inventory;
@@ -31,6 +32,9 @@ const VIRTUAL_TO_SCREEN: f32 = SCREEN_H / VIRTUAL_H;
 const MENU_FILE: &str = "menus\\main\\hud_main_menu.xml";
 const GMST_FILE: &str = "gmst.gms1";
 const ACTOR_VALUES_FILE: &str = "actors.av1";
+const DIALOG_VUI_HEADER_SIZE: usize = 44;
+const DIALOG_VUI_TILE_SIZE: usize = 72;
+const DIALOG_VUI_TEXTURE_SIZE: usize = 24;
 const PLAYER_NPC_FORM_ID: u32 = 0x0000_0007;
 const ICON_GPU_SLOTS: usize = 32;
 const NO_ICON_INDEX: usize = usize::MAX;
@@ -147,28 +151,75 @@ struct HudCompassCache {
 impl HudCompassCache {
     fn matches(&self, frame: &HudFrame<'_>) -> bool {
         let markers = &frame.markers[..frame.markers.len().min(MAX_COMPASS_INPUTS)];
-        self.camera_yaw == frame.camera_yaw
-            && self.player_pos == frame.player_pos
-            && self.markers.as_slice() == markers
-            && self.landmark_range_squared == frame.landmark_range_squared
-            && self.hud_opacity == frame.hud_opacity
+        let markers_match = self.markers.len() == markers.len()
+            && self.markers.iter().zip(markers.iter()).all(|(cached, current)| {
+                cached.kind == current.kind
+                    && cached.discovered == current.discovered
+                    && (0..3).all(|axis| same_quantized_bucket(
+                        cached.position[axis], current.position[axis], HUD_POSITION_QUANTUM,
+                    ))
+            });
+        self.camera_yaw.to_bits() == ui::hud_driver::quantize_compass_yaw(frame.camera_yaw).to_bits()
+            && (0..3).all(|axis| same_quantized_bucket(self.player_pos[axis], frame.player_pos[axis], HUD_POSITION_QUANTUM))
+            && markers_match
+            && same_optional_bucket(self.landmark_range_squared, frame.landmark_range_squared, HUD_RANGE_QUANTUM)
+            && same_quantized_bucket(self.hud_opacity, frame.hud_opacity, HUD_OPACITY_QUANTUM)
     }
     fn update(&mut self, frame: &HudFrame<'_>) {
-        self.camera_yaw = frame.camera_yaw;
-        self.player_pos = frame.player_pos;
+        self.camera_yaw = ui::hud_driver::quantize_compass_yaw(frame.camera_yaw);
+        for axis in 0..3 {
+            self.player_pos[axis] = quantize_scalar(frame.player_pos[axis], HUD_POSITION_QUANTUM);
+        }
         self.markers.clear();
-        self.markers.extend(frame.markers.iter().copied().take(MAX_COMPASS_INPUTS));
-        self.landmark_range_squared = frame.landmark_range_squared;
-        self.hud_opacity = frame.hud_opacity;
+        for marker in frame.markers.iter().copied().take(MAX_COMPASS_INPUTS) {
+            let mut cached = marker;
+            for axis in 0..3 {
+                cached.position[axis] = quantize_scalar(cached.position[axis], HUD_POSITION_QUANTUM);
+            }
+            self.markers.push(cached);
+        }
+        self.landmark_range_squared = frame.landmark_range_squared.map(|v| quantize_scalar(v, HUD_RANGE_QUANTUM));
+        self.hud_opacity = quantize_scalar(frame.hud_opacity, HUD_OPACITY_QUANTUM);
     }
 }
 const MAX_COMPASS_INPUTS: usize = ui::hud_driver::COMPASS_MARKER_SLOTS * 2;
+const HUD_POSITION_QUANTUM: f32 = 1.0 / 16.0;
+const HUD_RANGE_QUANTUM: f32 = 0.25;
+const HUD_OPACITY_QUANTUM: f32 = 1.0 / 255.0;
+fn quantize_scalar(value: f32, quantum: f32) -> f32 {
+    if !value.is_finite() { return value; }
+    let bucket = (value / quantum).round();
+    if bucket == 0.0 { 0.0 } else { bucket * quantum }
+}
+fn same_quantized_bucket(cached: f32, current: f32, quantum: f32) -> bool {
+    cached.to_bits() == quantize_scalar(current, quantum).to_bits()
+}
+fn same_optional_bucket(cached: Option<f32>, current: Option<f32>, quantum: f32) -> bool {
+    match (cached, current) {
+        (Some(cached), Some(current)) => same_quantized_bucket(cached, current, quantum),
+        (None, None) => true,
+        _ => false,
+    }
+}
+#[derive(Default)]
+struct HudPerf {
+    frames: u32,
+    update_hud_calls: u32,
+    update_hud_frame_calls: u32,
+    reevaluations: u32,
+    update_hud_us: u64,
+    update_hud_frame_us: u64,
+    reevaluate_us: u64,
+    draw_us: u64,
+    evaluated_tiles: u64,
+}
 pub struct HudMenu {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
-    evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
+    draw_visible: Vec<bool>,
+    draw_positions: Vec<(f32, f32)>,
     last_inputs: Option<HudInputs>,
     last_compass: Option<HudCompassCache>,
     textures_missing: usize,
@@ -176,6 +227,7 @@ pub struct HudMenu {
     /// First five distinct missing names, retained so later input changes do
     /// not print the same missing resource repeatedly.
     missing_texture_names: Vec<String>,
+    perf: HudPerf,
 }
 
 impl HudMenu {
@@ -215,28 +267,28 @@ impl HudMenu {
         // Seed the two actor-meter runtime slots before entering the frame loop.
         // The per-frame update then replaces existing numeric values in place.
         update_hud(&mut menu, &initial_inputs);
-        let evaluated = menu.evaluate(&environment).to_vec();
+        let tile_count = menu.evaluate(&environment).len();
         warnings.extend(menu.warnings().iter().cloned());
         Ok((
             Self {
                 menu,
                 gmst_bytes,
-                evaluated,
-                texture_indices: Vec::new(),
-                text_values: Vec::new(),
-                last_inputs: None,
+                texture_indices: Vec::with_capacity(tile_count),
+                text_values: Vec::with_capacity(tile_count),
+                draw_visible: Vec::with_capacity(tile_count),
+                draw_positions: Vec::with_capacity(tile_count),
+                last_inputs: Some(initial_inputs),
                 last_compass: None,
                 textures_missing: 0,
                 player_actor_values, // c-207
                 missing_texture_names: Vec::with_capacity(5),
+                perf: HudPerf::default(),
             },
             warnings,
         ))
     }
 
-    /// Apply live inputs and draw the evaluated HUD. `update_hud` is called on
-    /// every frame; the expensive XML trait fold and cache rebuild happen only
-    /// when the supplied inputs differ from the previous frame.
+    /// Apply only changed HUD inputs; draw from retained evaluated data otherwise.
     pub fn frame(&mut self, renderer: &mut Hud, inputs: &HudInputs) -> HudDrawStats {
         let frame = HudFrame {
             camera_yaw: 0.0,
@@ -254,11 +306,26 @@ impl HudMenu {
         inputs: &HudInputs,
         frame: &HudFrame<'_>,
     ) -> HudDrawStats {
-        update_hud(&mut self.menu, inputs);
-        update_hud_frame(&mut self.menu, frame);
+        let inputs_changed = self.last_inputs != Some(*inputs);
         let compass_changed = self.last_compass.as_ref().map_or(true, |last| !last.matches(frame));
-        if self.last_inputs != Some(*inputs) || compass_changed {
+        if inputs_changed {
+            let started = Instant::now();
+            update_hud(&mut self.menu, inputs);
+            self.perf.update_hud_us += started.elapsed().as_micros() as u64;
+            self.perf.update_hud_calls += 1;
+        }
+        if compass_changed {
+            let started = Instant::now();
+            update_hud_frame(&mut self.menu, frame);
+            self.perf.update_hud_frame_us += started.elapsed().as_micros() as u64;
+            self.perf.update_hud_frame_calls += 1;
+        }
+        if inputs_changed || compass_changed {
+            let started = Instant::now();
             self.re_evaluate(renderer, *inputs);
+            self.perf.reevaluate_us += started.elapsed().as_micros() as u64;
+            self.perf.reevaluations += 1;
+            self.perf.evaluated_tiles += self.menu.last_evaluated_tile_count() as u64;
             match self.last_compass.as_mut() {
                 Some(last) => last.update(frame),
                 None => {
@@ -274,7 +341,23 @@ impl HudMenu {
                 }
             }
         }
-        self.draw(renderer)
+        let started = Instant::now();
+        let stats = self.draw(renderer);
+        self.perf.draw_us += started.elapsed().as_micros() as u64;
+        self.perf.frames += 1;
+        if self.perf.frames == 60 {
+            let frames = f64::from(self.perf.frames);
+            crate::log_line(&format!(
+                "hud/60f ms/frame: update_hud={:.3}({}) update_hud_frame={:.3}({}) re_evaluate={:.3}({}) draw={:.3} eval_tiles/frame={:.1}",
+                self.perf.update_hud_us as f64 / (frames * 1000.0), self.perf.update_hud_calls,
+                self.perf.update_hud_frame_us as f64 / (frames * 1000.0), self.perf.update_hud_frame_calls,
+                self.perf.reevaluate_us as f64 / (frames * 1000.0), self.perf.reevaluations,
+                self.perf.draw_us as f64 / (frames * 1000.0),
+                self.perf.evaluated_tiles as f64 / frames,
+            ));
+            self.perf = HudPerf::default();
+        }
+        stats
     }
     pub fn player_inputs(&self) -> HudInputs {
         hud_inputs_from_actor_values(&self.player_actor_values)
@@ -285,17 +368,36 @@ impl HudMenu {
         let gmst = GmstView::parse(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful HUD load");
         let environment = GmstMenuEnvironment { gmst };
-        let next = self.menu.evaluate(&environment).to_vec();
-
-        self.texture_indices.clear();
-        self.texture_indices.reserve(next.len());
-        self.text_values.clear();
-        self.text_values.reserve(next.len());
+        self.menu.evaluate_incremental(&environment);
+        let next = self.menu.evaluated_tiles();
+        if self.text_values.len() == next.len() && self.menu.last_evaluated_tile_count() == 0 {
+            self.last_inputs = Some(inputs);
+            return;
+        }
+        let refresh_all_text = self.text_values.len() != next.len();
+        if refresh_all_text {
+            self.text_values.resize(next.len(), None);
+            for (index, tile) in next.iter().enumerate() {
+                update_cached_text(&mut self.text_values[index], tile.string.as_ref());
+            }
+        } else {
+            for index in self.menu.last_evaluated_indices().iter().copied() {
+                if index < next.len() {
+                    update_cached_text(&mut self.text_values[index], next[index].string.as_ref());
+                }
+            }
+        }
+        self.draw_visible.clear();
+        self.draw_positions.clear();
+        for index in 0..next.len() {
+            self.draw_visible.push(tile_is_visible(next, index));
+            self.draw_positions.push(tile_position(next, index));
+        }
+        self.texture_indices.resize(next.len(), None);
         self.textures_missing = 0;
-
         for (index, tile) in next.iter().enumerate() {
             let texture = if tile.kind.eq_ignore_ascii_case("image")
-                && tile_is_visible(&next, index)
+                && self.draw_visible[index]
             {
                 let filename = tile.filename.as_ref().and_then(value_as_str);
                 let found = filename.and_then(|path| renderer.texture_index(path));
@@ -313,22 +415,20 @@ impl HudMenu {
             } else {
                 None
             };
-            self.texture_indices.push(texture);
-            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+            self.texture_indices[index] = texture;
         }
-
-        self.evaluated = next;
         self.last_inputs = Some(inputs);
     }
+
 
     fn draw(&self, renderer: &mut Hud) -> HudDrawStats {
         let mut stats = HudDrawStats {
             tiles_drawn: 0,
             textures_missing: self.textures_missing,
         };
-
-        for (index, tile) in self.evaluated.iter().enumerate() {
-            if !tile_is_visible(&self.evaluated, index) {
+        let evaluated = self.menu.evaluated_tiles();
+        for (index, tile) in evaluated.iter().enumerate() {
+            if !self.draw_visible.get(index).copied().unwrap_or(false) {
                 continue;
             }
             // An image without a VUI1 texture row is never a drawable white
@@ -338,7 +438,7 @@ impl HudMenu {
             {
                 continue;
             }
-            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let (virtual_x, virtual_y) = self.draw_positions.get(index).copied().unwrap_or((0.0, 0.0));
             let x = virtual_x_to_screen(virtual_x);
             let y = virtual_y * VIRTUAL_TO_SCREEN;
             let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
@@ -401,7 +501,22 @@ impl HudMenu {
         stats
     }
 }
-
+fn update_cached_text(slot: &mut Option<String>, value: Option<&MenuValue>) {
+    match value {
+        Some(MenuValue::Text(source)) => match slot {
+            Some(cached) => cached.clone_from(source),
+            None => *slot = Some(source.clone()),
+        },
+        Some(source @ MenuValue::Number(_)) => {
+            let formatted = source.as_text();
+            match slot {
+                Some(cached) => cached.clone_from(&formatted),
+                None => *slot = Some(formatted),
+            }
+        }
+        None => *slot = None,
+    }
+}
 /// Retained renderer for the vanilla InventoryMenu XML and its generated rows.
 /// Item strings and evaluated tile data are rebuilt only on open/navigation;
 /// the ordinary draw path reuses the cached vectors.
@@ -705,6 +820,438 @@ impl InventoryMenuView {
         self.dirty = false;
     }
 }
+struct DialogVuiTexture {
+    width: u32,
+    height: u32,
+    source_path: String,
+    rgba: Vec<u8>,
+}
+
+struct DialogTextureBinding {
+    normalized_path: String,
+    texture_index: u32,
+}
+
+fn dialog_vui_u16(bytes: &[u8], offset: usize, field: &str) -> Result<u16, String> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| format!("VUI1 {field}: offset overflow"))?;
+    let value = bytes
+        .get(offset..end)
+        .ok_or_else(|| format!("VUI1 {field}: truncated"))?;
+    Ok(u16::from_le_bytes([value[0], value[1]]))
+}
+
+fn dialog_vui_u32(bytes: &[u8], offset: usize, field: &str) -> Result<u32, String> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| format!("VUI1 {field}: offset overflow"))?;
+    let value = bytes
+        .get(offset..end)
+        .ok_or_else(|| format!("VUI1 {field}: truncated"))?;
+    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+}
+
+fn dialog_vui_range(
+    total_len: usize,
+    offset: u32,
+    byte_len: usize,
+    field: &str,
+) -> Result<std::ops::Range<usize>, String> {
+    let start = usize::try_from(offset)
+        .map_err(|_| format!("VUI1 {field}: offset exceeds usize"))?;
+    let end = start
+        .checked_add(byte_len)
+        .ok_or_else(|| format!("VUI1 {field}: range overflow"))?;
+    if end > total_len {
+        return Err(format!("VUI1 {field}: range {start}..{end} exceeds {total_len} bytes"));
+    }
+    Ok(start..end)
+}
+
+/// Read the texture payloads from the dedicated DialogMenu VUI1 file. Hud's
+/// initial load owns hud_main_menu.vui, so these rows are uploaded as dynamic
+/// textures and bound by their normalized source paths below.
+fn parse_dialog_vui_textures(bytes: &[u8]) -> Result<Vec<DialogVuiTexture>, String> {
+    if bytes.len() < DIALOG_VUI_HEADER_SIZE {
+        return Err("VUI1: header is truncated".to_owned());
+    }
+    if bytes.get(..4) != Some(&b"VUI1"[..]) {
+        return Err("VUI1: bad magic".to_owned());
+    }
+    let version = dialog_vui_u16(bytes, 4, "version")?;
+    let header_size = dialog_vui_u16(bytes, 6, "header size")?;
+    if version != 1 {
+        return Err(format!("VUI1: unsupported version {version}"));
+    }
+    if usize::from(header_size) != DIALOG_VUI_HEADER_SIZE {
+        return Err(format!("VUI1: unexpected header size {header_size}"));
+    }
+    let tile_count = usize::try_from(dialog_vui_u32(bytes, 16, "tile count")?)
+        .map_err(|_| "VUI1: tile count exceeds usize".to_owned())?;
+    let texture_count = usize::try_from(dialog_vui_u32(bytes, 20, "texture count")?)
+        .map_err(|_| "VUI1: texture count exceeds usize".to_owned())?;
+    let tile_table_offset = dialog_vui_u32(bytes, 24, "tile table offset")?;
+    let texture_table_offset = dialog_vui_u32(bytes, 28, "texture table offset")?;
+    let strings_offset = dialog_vui_u32(bytes, 32, "strings offset")?;
+    let pixel_data_offset = dialog_vui_u32(bytes, 36, "pixel-data offset")?;
+    let total_len = usize::try_from(dialog_vui_u32(bytes, 40, "total length")?)
+        .map_err(|_| "VUI1: total length exceeds usize".to_owned())?;
+    if total_len != bytes.len() {
+        return Err(format!(
+            "VUI1: total_len {total_len} does not match file length {}",
+            bytes.len()
+        ));
+    }
+    if usize::try_from(strings_offset).unwrap_or(usize::MAX) > total_len
+        || usize::try_from(pixel_data_offset).unwrap_or(usize::MAX) > total_len
+    {
+        return Err("VUI1: strings or pixel-data offset is outside the file".to_owned());
+    }
+    if tile_count != 0 {
+        let tile_bytes = tile_count
+            .checked_mul(DIALOG_VUI_TILE_SIZE)
+            .ok_or_else(|| "VUI1: tile table size overflow".to_owned())?;
+        let tile_range = dialog_vui_range(total_len, tile_table_offset, tile_bytes, "tile table")?;
+        if tile_range.start < DIALOG_VUI_HEADER_SIZE {
+            return Err("VUI1: tile table overlaps header".to_owned());
+        }
+    }
+    let texture_bytes = texture_count
+        .checked_mul(DIALOG_VUI_TEXTURE_SIZE)
+        .ok_or_else(|| "VUI1: texture table size overflow".to_owned())?;
+    let texture_range = dialog_vui_range(
+        total_len,
+        texture_table_offset,
+        texture_bytes,
+        "texture table",
+    )?;
+    if texture_count != 0 && texture_range.start < DIALOG_VUI_HEADER_SIZE {
+        return Err("VUI1: texture table overlaps header".to_owned());
+    }
+    let mut textures = Vec::with_capacity(texture_count);
+    for index in 0..texture_count {
+        let row = texture_range.start + index * DIALOG_VUI_TEXTURE_SIZE;
+        let width = dialog_vui_u32(bytes, row, "texture width")?;
+        let height = dialog_vui_u32(bytes, row + 4, "texture height")?;
+        let pixel_offset = dialog_vui_u32(bytes, row + 8, "texture pixel offset")?;
+        let pixel_len = dialog_vui_u32(bytes, row + 12, "texture pixel length")?;
+        let path_offset = dialog_vui_u32(bytes, row + 16, "texture path offset")?;
+        let path_len = dialog_vui_u32(bytes, row + 20, "texture path length")?;
+        let width_usize = usize::try_from(width)
+            .map_err(|_| format!("VUI1 texture {index}: width exceeds usize"))?;
+        let height_usize = usize::try_from(height)
+            .map_err(|_| format!("VUI1 texture {index}: height exceeds usize"))?;
+        if width_usize == 0 || height_usize == 0 {
+            return Err(format!("VUI1 texture {index}: zero dimensions"));
+        }
+        let expected_len = width_usize
+            .checked_mul(height_usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| format!("VUI1 texture {index}: pixel size overflow"))?;
+        if usize::try_from(pixel_len).ok() != Some(expected_len) {
+            return Err(format!(
+                "VUI1 texture {index}: pixel_len {pixel_len} does not equal {expected_len}"
+            ));
+        }
+        if pixel_offset < pixel_data_offset {
+            return Err(format!("VUI1 texture {index}: pixel payload precedes pixel_data_offset"));
+        }
+        let pixel_range = dialog_vui_range(total_len, pixel_offset, expected_len, "texture pixels")?;
+        let source_path = if path_len != 0 {
+            if path_offset < strings_offset {
+                return Err(format!("VUI1 texture {index}: path precedes strings_offset"));
+            }
+            let path_range = dialog_vui_range(
+                total_len,
+                path_offset,
+                usize::try_from(path_len)
+                    .map_err(|_| format!("VUI1 texture {index}: path length exceeds usize"))?,
+                "texture path",
+            )?;
+            std::str::from_utf8(&bytes[path_range])
+                .map_err(|_| format!("VUI1 texture {index}: path is not UTF-8"))?
+                .trim_end_matches('\0')
+                .to_owned()
+        } else {
+            String::new()
+        };
+        textures.push(DialogVuiTexture {
+            width,
+            height,
+            source_path,
+            rgba: bytes[pixel_range].to_vec(),
+        });
+    }
+    Ok(textures)
+}
+
+fn normalize_dialog_texture_path(path: &str) -> String {
+    let raw = path.trim().trim_matches('"').replace('/', "\\");
+    let mut components = Vec::new();
+    for component in raw.split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop();
+            }
+            value => components.push(value.to_ascii_lowercase()),
+        }
+    }
+    let mut normalized = components.join("\\");
+    loop {
+        if let Some(rest) = normalized.strip_prefix("data\\textures\\") {
+            normalized = rest.to_owned();
+        } else if let Some(rest) = normalized.strip_prefix("textures\\") {
+            normalized = rest.to_owned();
+        } else if let Some(rest) = normalized.strip_prefix("data\\") {
+            normalized = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+    normalized.trim_start_matches('\\').to_owned()
+}
+
+#[derive(Debug)]
+struct DialogMenuSnapshot {
+    speaker_name: String,
+    speaker_text: Option<String>,
+    topics: Vec<String>,
+    selected: usize,
+    showing_text: bool,
+}
+
+impl DialogMenuSnapshot {
+    fn from_view(view: &DialogView<'_>) -> Self {
+        Self {
+            speaker_name: view.speaker_name.to_owned(),
+            speaker_text: view.speaker_text.map(str::to_owned),
+            topics: view.topics.iter().map(|topic| (*topic).to_owned()).collect(),
+            selected: view.selected,
+            showing_text: view.showing_text,
+        }
+    }
+
+    fn matches(&self, view: &DialogView<'_>) -> bool {
+        self.speaker_name.as_str() == view.speaker_name
+            && self.speaker_text.as_deref() == view.speaker_text
+            && self.topics.len() == view.topics.len()
+            && self
+                .topics
+                .iter()
+                .zip(view.topics.iter())
+                .all(|(left, right)| left.as_str() == *right)
+            && self.selected == view.selected
+            && self.showing_text == view.showing_text
+    }
+}
+
+/// Retained renderer for the vanilla DialogMenu XML and its dedicated VUI1
+/// textures. Evaluated tiles, texture bindings, and text values are rebuilt
+/// only when the visible dialogue view changes.
+pub struct DialogMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    build: dialog_driver::DialogMenuBuild,
+    dialog_texture_indices: Vec<DialogTextureBinding>,
+    last_view: Option<DialogMenuSnapshot>,
+    evaluated: Vec<EvaluatedTile>,
+    texture_indices: Vec<Option<u32>>,
+    text_values: Vec<Option<String>>,
+    textures_missing: usize,
+}
+
+impl DialogMenuView {
+    pub fn load(data_dir: &str, renderer: &mut Hud) -> Result<(Self, Vec<String>), String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(
+            dialog_driver::DIALOG_MENU_FILE,
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested),
+            &environment,
+        )?;
+        let (build, mut warnings) = dialog_driver::create_dialog_menu(&mut menu)?;
+        let dialog_vui_path = root.join("ui").join("dialog_menu.vui");
+        let dialog_vui_bytes = fs::read(&dialog_vui_path)
+            .map_err(|error| format!("{}: {error}", dialog_vui_path.display()))?;
+        let dialog_vui_textures = parse_dialog_vui_textures(&dialog_vui_bytes)
+            .map_err(|error| format!("{}: {error}", dialog_vui_path.display()))?;
+        let mut dialog_texture_indices = Vec::with_capacity(dialog_vui_textures.len());
+        for texture in &dialog_vui_textures {
+            // Reserve exactly one GL name per real VUI row; the const-generic
+            // renderer API otherwise reserves every requested slot up front.
+            let texture_index = renderer.reserve_dynamic_textures::<1>()?[0];
+            renderer.update_dynamic_texture(
+                texture_index,
+                texture.width,
+                texture.height,
+                &texture.rgba,
+            )?;
+            if !texture.source_path.is_empty() {
+                dialog_texture_indices.push(DialogTextureBinding {
+                    normalized_path: normalize_dialog_texture_path(&texture.source_path),
+                    texture_index,
+                });
+            }
+        }
+        warnings.extend(menu.warnings().iter().cloned());
+        Ok((
+            Self {
+                menu,
+                gmst_bytes,
+                build,
+                dialog_texture_indices,
+                last_view: None,
+                evaluated: Vec::new(),
+                texture_indices: Vec::new(),
+                text_values: Vec::new(),
+                textures_missing: 0,
+            },
+            warnings,
+        ))
+    }
+
+    pub fn frame(
+        &mut self,
+        renderer: &mut Hud,
+        view: &DialogView<'_>,
+    ) -> Result<HudDrawStats, String> {
+        let changed = self
+            .last_view
+            .as_ref()
+            .map_or(true, |last| !last.matches(view));
+        if changed {
+            dialog_driver::update_dialog_menu(&mut self.menu, &mut self.build, view)?;
+            let gmst = GmstView::parse(&self.gmst_bytes)
+                .expect("GMS1 bytes changed after successful DialogMenu load");
+            let environment = GmstMenuEnvironment { gmst };
+            let next = self.menu.evaluate(&environment).to_vec();
+            self.rebuild(renderer, next);
+            self.last_view = Some(DialogMenuSnapshot::from_view(view));
+        }
+        Ok(self.draw(renderer))
+    }
+
+    fn rebuild(&mut self, renderer: &Hud, next: Vec<EvaluatedTile>) {
+        self.texture_indices.clear();
+        self.texture_indices.reserve(next.len());
+        self.text_values.clear();
+        self.text_values.reserve(next.len());
+        self.textures_missing = 0;
+        for (index, tile) in next.iter().enumerate() {
+            let texture = if tile.kind.eq_ignore_ascii_case("image")
+                && tile_is_visible(&next, index)
+            {
+                let filename = tile.filename.as_ref().and_then(value_as_str);
+                let found = filename
+                    .filter(|path| !path.is_empty())
+                    .and_then(|path| {
+                        renderer.texture_index(path).or_else(|| {
+                            let normalized = normalize_dialog_texture_path(path);
+                            self.dialog_texture_indices
+                                .iter()
+                                .find(|binding| binding.normalized_path.as_str() == normalized.as_str())
+                                .map(|binding| binding.texture_index)
+                        })
+                    });
+                if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
+                    self.textures_missing += 1;
+                }
+                found
+            } else {
+                None
+            };
+            self.texture_indices.push(texture);
+            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+        }
+        self.evaluated = next;
+    }
+
+    fn draw(&self, renderer: &mut Hud) -> HudDrawStats {
+        let mut stats = HudDrawStats {
+            tiles_drawn: 0,
+            textures_missing: self.textures_missing,
+        };
+        for (index, tile) in self.evaluated.iter().enumerate() {
+            if !tile_is_visible(&self.evaluated, index) {
+                continue;
+            }
+            if tile.kind.eq_ignore_ascii_case("image")
+                && self.texture_indices.get(index).copied().flatten().is_none()
+            {
+                continue;
+            }
+            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let x = virtual_x_to_screen(virtual_x);
+            let y = virtual_y * VIRTUAL_TO_SCREEN;
+            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
+            let rgb = [
+                trait_channel(tile, "red"),
+                trait_channel(tile, "green"),
+                trait_channel(tile, "blue"),
+            ];
+            if tile.kind.eq_ignore_ascii_case("image") {
+                let Some(texture) = self.texture_indices.get(index).copied().flatten() else {
+                    continue;
+                };
+                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
+                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
+                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
+                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                    continue;
+                }
+                renderer.quad(&HudQuad {
+                    texture,
+                    x,
+                    y,
+                    w: width * zoom * VIRTUAL_TO_SCREEN,
+                    h: height * zoom * VIRTUAL_TO_SCREEN,
+                    alpha,
+                    rgb,
+                });
+                stats.tiles_drawn += 1;
+            } else if tile.kind.eq_ignore_ascii_case("text") {
+                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                let font = trait_number(tile, "font")
+                    .unwrap_or(1.0)
+                    .trunc()
+                    .clamp(1.0, 9.0) as u8;
+                if renderer.line_height(font) <= 0.0 {
+                    continue;
+                }
+                let justify = trait_number(tile, "justify")
+                    .unwrap_or(1.0)
+                    .trunc() as u8;
+                renderer.text(&HudText {
+                    font,
+                    x,
+                    y,
+                    text,
+                    alpha,
+                    rgb,
+                    justify,
+                });
+                stats.tiles_drawn += 1;
+            }
+        }
+        stats
+    }
+}
 
 fn item_type_tab(kind: ItemType) -> InventoryTab {
     match kind {
@@ -980,5 +1527,121 @@ mod actor_value_hud_tests {
         assert_eq!(inputs.action_points, 70.0);
         assert_eq!(inputs.action_points_max, 86.0);
         assert_eq!(inputs.action_points_player_vcall_22c, 0);
+    }
+}
+#[cfg(test)]
+mod dialog_menu_view_tests {
+    use super::*;
+
+    fn push_u16(bytes: &mut Vec<u8>, value: u16) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn synthetic_dialog_vui() -> Vec<u8> {
+        let path = b"textures\\interface\\dialog\\frame.dds";
+        let tile_offset = DIALOG_VUI_HEADER_SIZE;
+        let texture_offset = tile_offset + DIALOG_VUI_TILE_SIZE;
+        let strings_offset = texture_offset + 2 * DIALOG_VUI_TEXTURE_SIZE;
+        let pixel_offset = strings_offset + path.len();
+        let total_len = pixel_offset + 16 + 4;
+        let mut bytes = Vec::with_capacity(total_len);
+        bytes.extend_from_slice(b"VUI1");
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, DIALOG_VUI_HEADER_SIZE as u16);
+        push_u32(&mut bytes, 960);
+        push_u32(&mut bytes, 544);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, tile_offset as u32);
+        push_u32(&mut bytes, texture_offset as u32);
+        push_u32(&mut bytes, strings_offset as u32);
+        push_u32(&mut bytes, pixel_offset as u32);
+        push_u32(&mut bytes, total_len as u32);
+        bytes.resize(texture_offset, 0);
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, pixel_offset as u32);
+        push_u32(&mut bytes, 16);
+        push_u32(&mut bytes, strings_offset as u32);
+        push_u32(&mut bytes, path.len() as u32);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, (pixel_offset + 16) as u32);
+        push_u32(&mut bytes, 4);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+        bytes.extend_from_slice(path);
+        bytes.extend_from_slice(&[255; 16]);
+        bytes.extend_from_slice(&[128; 4]);
+        bytes
+    }
+
+    fn synthetic_empty_dialog_vui() -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(DIALOG_VUI_HEADER_SIZE);
+        bytes.extend_from_slice(b"VUI1");
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, DIALOG_VUI_HEADER_SIZE as u16);
+        push_u32(&mut bytes, 960);
+        push_u32(&mut bytes, 544);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, DIALOG_VUI_HEADER_SIZE as u32);
+        push_u32(&mut bytes, DIALOG_VUI_HEADER_SIZE as u32);
+        push_u32(&mut bytes, DIALOG_VUI_HEADER_SIZE as u32);
+        push_u32(&mut bytes, DIALOG_VUI_HEADER_SIZE as u32);
+        push_u32(&mut bytes, DIALOG_VUI_HEADER_SIZE as u32);
+        bytes
+    }
+
+    #[test]
+    fn dialog_vui_reads_tile_section_paths_and_optional_empty_path_rows() {
+        let bytes = synthetic_dialog_vui();
+        let textures = parse_dialog_vui_textures(&bytes).unwrap();
+        assert_eq!(textures.len(), 2);
+        assert_eq!((textures[0].width, textures[0].height), (2, 2));
+        assert_eq!(textures[0].source_path, "textures\\interface\\dialog\\frame.dds");
+        assert_eq!(textures[0].rgba, vec![255; 16]);
+        assert_eq!((textures[1].width, textures[1].height), (1, 1));
+        assert!(textures[1].source_path.is_empty());
+        assert_eq!(textures[1].rgba, vec![128; 4]);
+    }
+
+    #[test]
+    fn dialog_vui_accepts_empty_tile_and_texture_tables() {
+        let bytes = synthetic_empty_dialog_vui();
+        assert!(parse_dialog_vui_textures(&bytes).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dialog_snapshot_only_changes_when_visible_menu_state_changes() {
+        let topics = ["Trade", "Goodbye"];
+        let view = DialogView {
+            speaker_name: "Doc Mitchell",
+            speaker_text: Some("Howdy."),
+            topics: &topics,
+            selected: 0,
+            showing_text: true,
+        };
+        let snapshot = DialogMenuSnapshot::from_view(&view);
+        assert!(snapshot.matches(&view));
+
+        let selected = DialogView { selected: 1, ..view };
+        assert!(!snapshot.matches(&selected));
+        let finished = DialogView {
+            speaker_text: None,
+            showing_text: false,
+            ..view
+        };
+        assert!(!snapshot.matches(&finished));
+        let renamed_topic = ["Trade", "Farewell"];
+        let changed_topics = DialogView {
+            topics: &renamed_topic,
+            ..view
+        };
+        assert!(!snapshot.matches(&changed_topics));
     }
 }

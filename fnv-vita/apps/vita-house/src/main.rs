@@ -25,13 +25,16 @@ use game::dialogue::{DialogueHooks, DialogueSession, DialogueTable};
 use game::inventory::Inventory;
 use game::quests::QuestLog;
 use game::packages::PackageTable;
+use ::ui::dialog_driver::DialogView;
 use cells::{Cell, Gl};
-
 // ---------------------------------------------------------------------------
 // newlib heap — keep modest so vitaGL can claim CDRAM
 // ---------------------------------------------------------------------------
 #[used]
 #[export_name = "_newlib_heap_size_user"]
+// c-219: vita-elf-create needs ~3.5 KiB free between the text and data segments ("Cannot allocate N bytes for SCE data ... segment 1 overlaps"). If it fails again, change this size so the text end lands just past a 4 KiB boundary.
+#[used]
+static ELF_GAP_PAD: [u8; 2560] = [0; 2560];
 static HEAP_SIZE: u32 = 160 << 20; // c-217: 96 → 160 MiB: saloon crashed out of heap (70 MiB in use + physics copy of 92k tris); vitaGL RAM pool had 167 MiB free. Real fix: no duplicate static mesh + free on unload (66B)
 
 // ---------------------------------------------------------------------------
@@ -265,7 +268,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v74: HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -560,6 +563,7 @@ fn switch(gl: &mut VitaGl, cell: Cell, name: &str) -> Option<Cell> {
     cells::unload_cell(gl, cell);
     log_line(&format!("unloaded {old} in {} ms", t.elapsed().as_millis()));
     log_free_mem(&format!("after unload {old}"));
+    log_heap(&format!("after unload {old}"));
     load(gl, name)
 }
 
@@ -835,7 +839,10 @@ impl DialogueCache {
     fn new() -> Self {
         Self { entries: Vec::with_capacity(DIALOGUE_CACHE_CAPACITY), clock: 0 }
     }
-
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.clock = 0;
+    }
     fn load(&mut self, edid: &str) -> Option<usize> {
         self.clock = self.clock.wrapping_add(1);
         let stamp = self.clock;
@@ -1442,7 +1449,15 @@ fn real_main() {
             log_line("quicksave: saved cell name is empty or contains path characters");
         } else if !saved_cell_ready {
             let old_name = cell.name.clone();
-            if let Some(scene) = physics.as_mut() { scene.unload(&mut gl); }
+            if let Some(mut scene) = physics.take() {
+                scene.unload(&mut gl);
+                drop(scene);
+            }
+            log_heap("quicksave transition: physics scene dropped");
+            if ext_key(&saved_cell).is_none() {
+                sync_stream(&mut gl, &mut stream, &saved_cell);
+                log_heap("quicksave transition: exterior streamer dropped");
+            }
             let loaded = switch(&mut gl, cell, &saved_cell).or_else(|| {
                 log_line(&format!("quicksave: saved cell {saved_cell} unavailable; falling back to {old_name}"));
                 load(&mut gl, &old_name)
@@ -1586,6 +1601,29 @@ fn real_main() {
         }
     };
     let mut inventory_menu_reported = false;
+    // Load the original DialogMenu and its separate VUI1 textures once.
+    let mut dialog_menu_view = if let Some(renderer) = hud.as_mut() {
+        match hud_menu::DialogMenuView::load(DATA_DIR, renderer) {
+            Ok((menu, warnings)) => {
+                log_line(&format!(
+                    "dialog menu: loaded menus/dialog/dialog_menu.xml and dialog_menu.vui ({} warnings)",
+                    warnings.len(),
+                ));
+                Some(menu)
+            }
+            Err(error) => {
+                log_line(&format!(
+                    "dialog menu: {error} (original dialog menu disabled; using fallback)"
+                ));
+                None
+            }
+        }
+    } else {
+        log_line("dialog menu: HUD renderer unavailable (original dialog menu disabled; using fallback)");
+        None
+    };
+    let mut dialog_menu_failed_reported = dialog_menu_view.is_none();
+    let mut dialog_menu_textures_reported = false;
     let (voice, voice_msg) = audio::Audio::start(); log_line(&voice_msg); // c-083
     voice.set_listener(cam.pos, cam.yaw);
     let sfx_index_path = Path::new(DATA_DIR).join("sfx").join("index.bin");
@@ -1766,8 +1804,37 @@ fn real_main() {
         }
         if let Some((dest, place)) = travel {
             let old_name = cell.name.clone();
-            if let Some(scene) = physics.as_mut() { scene.unload(&mut gl); } // c-199 (55-B2)
+            log_heap("cell transition: before release");
+            if let Some(mut scene) = physics.take() {
+                scene.unload(&mut gl);
+                drop(scene);
+            }
+            log_heap("cell transition: physics scene dropped");
             actor_set.unload(&mut gl);
+            log_heap("cell transition: actor meshes and CPU buffers dropped");
+            navmesh = None;
+            log_heap("cell transition: active navmesh dropped");
+            cell_items = Vec::new();
+            cell_npcs = Vec::new();
+            log_heap("cell transition: item and NPC sidecars dropped");
+            dialogue_cache.clear();
+            active_dialogue_idx = None;
+            dialogue_speaker_ref = None;
+            pending_info_end = None;
+            dlg_session = DialogueSession::new();
+            for event in &mut pending_dialogue_events { *event = None; }
+            pending_dialogue_count = 0;
+            voice_key = (None, 0);
+            line_end = None;
+            ui_mode = UiMode::None;
+            menu_cursor = 0;
+            log_heap("cell transition: dialogue cache and pending conversation state dropped");
+            if ext_key(&dest).is_none() {
+                sfx_runtime.unload_all_cells(&voice);
+                log_heap("cell transition: cell SFX loops stopped");
+                sync_stream(&mut gl, &mut stream, &dest);
+                log_heap("cell transition: streamed cells and worker dropped");
+            }
             let loaded = switch(&mut gl, cell, &dest).or_else(|| {
                 log_line(&format!("falling back to {old_name}"));
                 load(&mut gl, &old_name)
@@ -1835,7 +1902,8 @@ fn real_main() {
         last_frame = Instant::now();
         prof.mark(0);
         if let Some(scene) = physics.as_mut() {
-            scene.step(dt, &mut |m: &str| log_line(m));
+            let static_collider = cell.world.as_ref().map(|world| world as &dyn physics::StaticCollider);
+            scene.step(dt, static_collider, &mut |m: &str| log_line(m));
         }
         prof.mark(1);
         if let Some(state) = quest_game.as_mut() {
@@ -2538,20 +2606,92 @@ fn real_main() {
                 }
             }
             UiMode::Dialogue => {
-                ui_batch.push_rect(40.0, 250.0, 880.0, 286.0, [16, 18, 24, 230]);
+                let mut dialog_xml_drawn = false;
                 if let Some(dlg_table) = active_dialogue_idx.and_then(|i| dialogue_cache.entries.get(i)).map(|e| &e.table) {
-                    let mut opt_y: f32 = 316.0;
-                    if let Some(resp) = dlg_session.active_response(dlg_table) {
-                        let end = say_wrapped(&mut ui_batch, &mut hud, 1, 56.0, 258.0, 848.0, dlg_table.response_text(resp), [255, 255, 255, 255]);
-                        opt_y = opt_y.max(end + 6.0);
+                    let mut topic_labels = [""; game::dialogue::MAX_TOPICS];
+                    let topic_count = dlg_session.available_topic_count.min(topic_labels.len());
+                    for slot in 0..topic_count {
+                        topic_labels[slot] = dlg_session.menu_label(dlg_table, slot);
                     }
-                    // c-166: your options appear only once the NPC has finished speaking (the original hides them meanwhile)
-                    // c-167: also "speaking" while more response pages follow (no options flash between lines)
-                    let speaking = line_end.is_some() || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
-                    for slot in 0..if speaking { 0 } else { dlg_session.available_topic_count.min(6) } {
-                        let prefix = if slot == menu_cursor { "> " } else { "  " };
-                        let col = if slot == menu_cursor { [255, 220, 110, 255] } else { [210, 215, 225, 255] };
-                        say(&mut ui_batch, &mut hud, 3, 56.0, opt_y + slot as f32 * 34.0, &format!("{prefix}{}", dlg_session.menu_label(dlg_table, slot)), col); // c-085 prompt (RNAM)
+                    // Keep the text branch active across consecutive response pages.
+                    let showing_text = line_end.is_some()
+                        || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                    let speaker_text = if showing_text {
+                        dlg_session
+                            .active_response(dlg_table)
+                            .map(|response| dlg_table.response_text(response))
+                    } else {
+                        None
+                    };
+                    let actor_name = dialogue_speaker_ref
+                        .and_then(|reference| {
+                            actor_set.actors.iter().find(|actor| actor.reference_form_id == reference)
+                        })
+                        .filter(|actor| actor.base_form_id == dlg_table.npc_form_id)
+                        .map(|actor| actor.display_name.as_str())
+                        .or_else(|| {
+                            actor_set
+                                .actors
+                                .iter()
+                                .find(|actor| actor.base_form_id == dlg_table.npc_form_id)
+                                .map(|actor| actor.display_name.as_str())
+                        })
+                        .filter(|name| !name.is_empty());
+                    let sidecar_name = cell_npcs
+                        .iter()
+                        .find(|npc| npc.form_id == dlg_table.npc_form_id)
+                        .map(|npc| npc.name.as_str());
+                    let view = DialogView {
+                        speaker_name: actor_name.or(sidecar_name).unwrap_or(""),
+                        speaker_text,
+                        topics: &topic_labels[..topic_count],
+                        selected: menu_cursor,
+                        showing_text,
+                    };
+                    let frame_result = match (dialog_menu_view.as_mut(), hud.as_mut()) {
+                        (Some(menu), Some(renderer)) => Some(menu.frame(renderer, &view)),
+                        _ => None,
+                    };
+                    if let Some(result) = frame_result {
+                        match result {
+                            Ok(stats) => {
+                                dialog_xml_drawn = true;
+                                if stats.textures_missing != 0 && !dialog_menu_textures_reported {
+                                    log_line(&format!(
+                                        "dialog menu: {} image textures missing",
+                                        stats.textures_missing,
+                                    ));
+                                    dialog_menu_textures_reported = true;
+                                }
+                            }
+                            Err(error) => {
+                                if !dialog_menu_failed_reported {
+                                    log_line(&format!(
+                                        "dialog menu: update failed ({error}); using fallback"
+                                    ));
+                                    dialog_menu_failed_reported = true;
+                                }
+                                dialog_menu_view = None;
+                            }
+                        }
+                    }
+                }
+                if !dialog_xml_drawn {
+                    ui_batch.push_rect(40.0, 250.0, 880.0, 286.0, [16, 18, 24, 230]);
+                    if let Some(dlg_table) = active_dialogue_idx.and_then(|i| dialogue_cache.entries.get(i)).map(|e| &e.table) {
+                        let mut opt_y: f32 = 316.0;
+                        if let Some(resp) = dlg_session.active_response(dlg_table) {
+                            let end = say_wrapped(&mut ui_batch, &mut hud, 1, 56.0, 258.0, 848.0, dlg_table.response_text(resp), [255, 255, 255, 255]);
+                            opt_y = opt_y.max(end + 6.0);
+                        }
+                        // c-166: your options appear only once the NPC has finished speaking (the original hides them meanwhile)
+                        // c-167: also "speaking" while more response pages follow (no options flash between lines)
+                        let speaking = line_end.is_some() || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                        for slot in 0..if speaking { 0 } else { dlg_session.available_topic_count.min(6) } {
+                            let prefix = if slot == menu_cursor { "> " } else { "  " };
+                            let col = if slot == menu_cursor { [255, 220, 110, 255] } else { [210, 215, 225, 255] };
+                            say(&mut ui_batch, &mut hud, 3, 56.0, opt_y + slot as f32 * 34.0, &format!("{prefix}{}", dlg_session.menu_label(dlg_table, slot)), col); // c-085 prompt (RNAM)
+                        }
                     }
                 }
             }
@@ -2677,6 +2817,7 @@ fn sync_stream(gl: &mut VitaGl, stream: &mut Option<cells::stream::ExteriorStrea
                 s.unload_all(gl);
                 log_line("stream: stopped (indoors), all streamed cells unloaded");
             }
+            log_heap("stream: after streamed CPU/GPU cells and worker dropped");
         }
     }
 }

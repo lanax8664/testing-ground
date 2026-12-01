@@ -145,18 +145,9 @@ pub fn load(
     let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
     let bodies = parse_dyn(&bytes)?;
     log(&format!("physics: {} bodies parsed from {} bytes", bodies.len(), bytes.len())); super::log_heap("physics: after parse"); // c-216 probe
-
-    let mut static_vertices = Vec::new();
-    let mut static_indices = Vec::new();
-    if let Some(world) = cell.world.as_ref() {
-        for tri in world.triangles() {
-            let base = static_vertices.len() as u32;
-            static_vertices.extend_from_slice(&tri.v);
-            static_indices.push([base, base + 1, base + 2]);
-        }
-    }
-    log(&format!("physics: static mesh {} tris", static_indices.len())); super::log_heap("physics: before World::new"); // c-216 probe
-    let mut world = World::new(StaticMesh::new(&static_vertices, &static_indices));
+    let static_triangle_count = cell.world.as_ref().map_or(0, |world| world.tri_count());
+    log(&format!("physics: borrowed static collider {} tris", static_triangle_count)); super::log_heap("physics: before World::new"); // c-216 probe
+    let mut world = World::new(StaticMesh::empty());
     super::log_heap("physics: after World::new"); // c-216 probe
     // FNV's runtime coordinates are Z-up; override physics::World's Y-up default.
     world.set_gravity([0.0, 0.0, -9.81]);
@@ -250,14 +241,17 @@ pub fn load(
         step_ms: 0.0,
     }))
 }
-
 impl PhysicsScene {
-    pub fn step(&mut self, dt: f32, log: &mut dyn FnMut(&str)) {
+    pub fn step(&mut self, dt: f32, static_collider: Option<&dyn physics::StaticCollider>, log: &mut dyn FnMut(&str)) {
         self.accumulator = (self.accumulator + dt.clamp(0.0, 0.1)).min(0.25);
         let started = Instant::now();
         let mut steps = 0usize;
         while self.accumulator >= FIXED_DT && steps < 8 {
-            self.world.step();
+            if let Some(collider) = static_collider {
+                self.world.step_with_static_collider(collider);
+            } else {
+                self.world.step();
+            }
             self.accumulator -= FIXED_DT;
             steps += 1;
         }

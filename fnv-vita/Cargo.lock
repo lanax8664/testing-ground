@@ -148,6 +148,9 @@ dependencies = [
 [[package]]
 name = "physics"
 version = "0.1.0"
+dependencies = [
+ "collide",
+]
 
 [[package]]
 name = "proc-macro2"

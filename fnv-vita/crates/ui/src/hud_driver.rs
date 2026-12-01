@@ -73,6 +73,13 @@ const COMPASS_STRIP_SHIFT: f32 = 0.5; // STRIP_SHIFT at 0x01070c80; vanilla valu
 const COMPASS_INNER_SHARE: f32 = 0.5; // INNER_SHARE at 0x010217d8; vanilla value not runtime-read yet.
 const COMPASS_ANGLE_SCALE: f32 = 1.0; // ANGLE_SCALE at 0x010734f8; vanilla value not runtime-read yet.
 const COMPASS_MAX_ALPHA: f32 = 255.0;
+/// Half-degree compass steps suppress sub-pixel camera jitter.
+pub const COMPASS_YAW_QUANTUM_RAD: f32 = 0.008_726_646;
+pub fn quantize_compass_yaw(yaw: f32) -> f32 {
+    if !yaw.is_finite() { return yaw; }
+    let bucket = (yaw / COMPASS_YAW_QUANTUM_RAD).round();
+    if bucket == 0.0 { 0.0 } else { bucket * COMPASS_YAW_QUANTUM_RAD }
+}
 /// Values read by `HUDMainMenu::UpdateActorValue` for actor values 0x0c/0x10.
 ///
 /// `action_points_player_vcall_22c` is the raw result of the player vcall
@@ -509,7 +516,8 @@ pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
 /// the normalized strip value as `_StripOffset` for a future scene renderer.
 pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
     // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
-    let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - frame.camera_yaw);
+    let camera_yaw = quantize_compass_yaw(frame.camera_yaw);
+    let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - camera_yaw);
     let _ = menu.set_trait(
         COMPASS_WINDOW_PATH,
         "_StripOffset",
@@ -564,7 +572,7 @@ pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
         let Some(x) = compass_marker_x(
             marker.position,
             frame.player_pos,
-            frame.camera_yaw,
+            camera_yaw,
             display_width,
             COMPASS_HALF_ANGLE_DEGREES,
             clamp_to_edge,
@@ -587,7 +595,7 @@ pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
         let _ = menu.set_trait(path, "_Heading", MenuValue::Number(f64::from(x)));
         let _ = menu.set_trait(path, "_Distance", MenuValue::Number(f64::from(distance_squared)));
         let _ = menu.set_trait(path, "alpha", MenuValue::Number(f64::from(alpha)));
-        let _ = menu.set_trait(path, "filename", MenuValue::Text(texture.to_owned()));
+        let _ = menu.set_trait_text(path, "filename", texture);
         let _ = menu.set_trait(path, "visible", MenuValue::Number(1.0));
     }
 }

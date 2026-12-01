@@ -351,7 +351,6 @@ fn log_dialogue_trigger(ref_id: u32, edid: &str, package_id: u32, topic_id: u32,
 pub struct ActorSet {
     pub(super) actors: Vec<ActorState>,
     loaded_cells: Vec<String>,
-    navmeshes: Vec<(String, Option<NavMesh>)>,
     pending: Vec<PendingActorCell>,
 }
 struct PendingActorCell {
@@ -368,14 +367,13 @@ impl ActorSet {
     pub fn empty() -> Self {
         Self {
             actors: Vec::new(), loaded_cells: Vec::with_capacity(6),
-            navmeshes: Vec::with_capacity(6), pending: Vec::with_capacity(6),
+            pending: Vec::with_capacity(6),
         }
     }
-    fn for_cell(cell: &Cell, data_dir: &str, actors: Vec<ActorState>) -> Self {
+    fn for_cell(cell: &Cell, actors: Vec<ActorState>) -> Self {
         let mut set = Self::empty();
         set.actors = actors;
         set.loaded_cells.push(cell.name.clone());
-        set.navmeshes.push((cell.name.clone(), load_navmesh(data_dir, &cell.name)));
         set
     }
     pub fn load(gl: &mut dyn Gl, cell: &Cell, data_dir: &str) -> Result<Self, String> {
@@ -384,7 +382,7 @@ impl ActorSet {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
-                return Ok(Self::for_cell(cell, data_dir, Vec::new()));
+                return Ok(Self::for_cell(cell, Vec::new()));
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
@@ -444,7 +442,7 @@ impl ActorSet {
             });
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
-        Ok(Self::for_cell(cell, data_dir, actors))
+        Ok(Self::for_cell(cell, actors))
     }
     pub fn unload(&mut self, gl: &mut dyn Gl) {
         while let Some(cell_name) = self.loaded_cells.pop() {
@@ -456,14 +454,16 @@ impl ActorSet {
                 gl.delete_buffer(mesh.gpu.ibo);
             }
         }
-        self.pending.clear();
-        self.navmeshes.clear();
+        // Release the backing allocations too: this ActorSet remains alive
+        // while the destination cell and its actors are loaded.
+        self.actors = Vec::new();
+        self.loaded_cells = Vec::new();
+        self.pending = Vec::new();
     }
     fn queue_actor_bytes(
         &mut self,
         cell_name: &str,
         material_count: usize,
-        data_dir: &str,
         bytes: Vec<u8>,
     ) -> Result<usize, String> {
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{cell_name}.act1: {e}"))?;
@@ -510,7 +510,6 @@ impl ActorSet {
         let layout = file.layout();
         drop(file);
         if actor_count != 0 {
-            self.navmeshes.push((cell_name.to_string(), load_navmesh(data_dir, cell_name)));
             self.pending.push(PendingActorCell {
                 cell_name: cell_name.to_string(), bytes, layout,
                 actor_at: 0, shape_at: first_shape, vertex_at: 0,
@@ -526,7 +525,7 @@ impl ActorSet {
         gl: &mut dyn Gl,
         main_cell: &Cell,
         stream: Option<&mut cells::stream::ExteriorStreamer>,
-        data_dir: &str,
+        _data_dir: &str,
     ) -> bool {
         let mut keep: [Option<&str>; 6] = [None; 6];
         keep[0] = Some(main_cell.name.as_str());
@@ -547,7 +546,7 @@ impl ActorSet {
                 if actor_data.is_empty() {
                     super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
                 } else if let Err(error) = self.queue_actor_bytes(
-                    &cell.name, cell.materials.len(), data_dir, actor_data,
+                    &cell.name, cell.materials.len(), actor_data,
                 ) {
                     super::log_line(&format!("actor runtime {}: {error}", cell.name));
                 }
@@ -656,7 +655,6 @@ impl ActorSet {
             }
         }
         self.pending.retain(|job| job.cell_name != cell_name);
-        self.navmeshes.retain(|(name, _)| name != cell_name);
         super::log_line(&format!("actors: unloaded {removed} ACT1 actors for {cell_name}"));
     }
     pub(super) fn request_conversation(
