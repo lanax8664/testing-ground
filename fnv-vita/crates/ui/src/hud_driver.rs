@@ -617,7 +617,7 @@ pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
     update_hud_prompt(menu, frame.prompt);
     // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
     let camera_yaw = quantize_compass_yaw(frame.camera_yaw);
-    let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - camera_yaw);
+    let strip_offset = compass_strip_offset(camera_yaw - std::f32::consts::FRAC_PI_2); // c-226 (owner v78): turning right still moved the strip right → negated
     let _ = menu.set_trait(
         COMPASS_WINDOW_PATH,
         "_StripOffset",
@@ -708,11 +708,9 @@ fn compass_strip_offset(camera_yaw: f32) -> f32 {
         return 0.0;
     }
     let degrees = camera_yaw.to_degrees();
-    let turns = (degrees.abs() / COMPASS_FULL_TURN_DEGREES).trunc();
-    let offset_degrees = degrees - turns * COMPASS_FULL_TURN_DEGREES;
+    let offset_degrees = degrees.rem_euclid(COMPASS_FULL_TURN_DEGREES); // c-226: also correct for negative angles
     let normalized = offset_degrees / COMPASS_STRIP_DEGREES;
-    let offset = normalized - COMPASS_STRIP_SHIFT;
-    if offset < 0.0 { offset + 1.0 } else { offset }
+    (normalized - COMPASS_STRIP_SHIFT).rem_euclid(1.0)
 }
 
 /// The typed compass maps [-half,+half] linearly onto [0,2*HUD_WIDTH].
