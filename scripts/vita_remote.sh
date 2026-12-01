@@ -39,6 +39,7 @@ sync_all(){
   for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/gmst.gms1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
   mkd voice; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")"; done
   mkd sfx; for f in logs/bake/sfx/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/sfx/$(basename "$f")"; done # c-213 (64C)
+  if [ -n "${MUSIC:-}" ]; then mkd music; for f in logs/bake/music/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/music/$(basename "$f")"; done; fi # c-224 (64E): ~56 MB for Goodsprings, opt-in MUSIC=1
   mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
   for d in $(cd logs/bake/ui && find menus -type d); do mkd "ui/$d"; done
   for f in $(cd logs/bake/ui && find menus -name "*.xml"); do sync_file "logs/bake/ui/$f" "ux0:/data/fnvhouse/ui/$f"; done

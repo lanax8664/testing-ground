@@ -39,7 +39,7 @@ fn hud_incremental_matches_full_and_is_fast() {
     let (mut t_inc, mut t_full, mut evald, mut t_upd, mut t_ev) = (0u128, 0u128, 0usize, 0u128, 0u128);
     let frames = 600;
     for f in 0..frames {
-        let frame = HudFrame { camera_yaw: f as f32 * 0.01, player_pos: [0.0; 3], markers: &[], messages: &[], landmark_range_squared: None, hud_opacity: 1.0 };
+        let frame = HudFrame { camera_yaw: f as f32 * 0.01, player_pos: [0.0; 3], markers: &[], messages: &[], landmark_range_squared: None, hud_opacity: 1.0, prompt: None };
         let s = Instant::now();
         update_hud_frame(&mut inc, &frame);
         t_upd += s.elapsed().as_nanos();

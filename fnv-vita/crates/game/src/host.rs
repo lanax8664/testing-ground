@@ -1219,7 +1219,6 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         Ok(())
     }
     pub fn quest(&self, quest_id: u32) -> Option<&QuestState> { self.quests.get(quest_id) }
-
     pub fn pop_message(&mut self) -> Option<MessageEvent> {
         if self.message_count == 0 { return None; }
         let event = self.messages[self.message_head];
@@ -1227,7 +1226,30 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         self.message_count -= 1;
         Some(event)
     }
-
+    /// Remove the oldest HUD-only notification while retaining every other
+    /// message event in its original FIFO order.
+    pub fn pop_hud_message(&mut self) -> Option<MessageEvent> {
+        let logical = (0..self.message_count).find(|offset| {
+            let index = (self.message_head + *offset) % MAX_MESSAGE_QUEUE;
+            matches!(
+                self.messages[index].kind,
+                MessageKind::ShowMessage
+                    | MessageKind::ObjectiveDisplayed
+                    | MessageKind::ObjectiveCompleted
+            )
+        })?;
+        let index = (self.message_head + logical) % MAX_MESSAGE_QUEUE;
+        let event = self.messages[index];
+        for offset in logical..self.message_count.saturating_sub(1) {
+            let to = (self.message_head + offset) % MAX_MESSAGE_QUEUE;
+            let from = (self.message_head + offset + 1) % MAX_MESSAGE_QUEUE;
+            self.messages[to] = self.messages[from];
+        }
+        self.message_count -= 1;
+        let tail = (self.message_head + self.message_count) % MAX_MESSAGE_QUEUE;
+        self.messages[tail] = MessageEvent::EMPTY;
+        Some(event)
+    }
     /// Remove the oldest conversation event without consuming unrelated
     /// message, objective, or inventory notifications.
     pub fn pop_conversation_message(&mut self) -> Option<MessageEvent> {
@@ -3016,6 +3038,39 @@ mod quest_runtime_tests {
         assert_eq!(conversation.kind, MessageKind::ForceGreet);
         assert_eq!(conversation.form_id, 0x20);
         assert_eq!(game.pop_message().unwrap().kind, MessageKind::ShowMessage);
+        assert_eq!(game.pop_message().unwrap().kind, MessageKind::StartConversation);
+        assert_eq!(game.pop_message().unwrap().kind, MessageKind::ItemAdded);
+        assert_eq!(game.message_count(), 0);
+    }
+    #[test]
+    fn pop_hud_message_keeps_conversation_and_inventory_events_ordered() {
+        let ct1 = tiny_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = crate::params::ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let make_event = |kind, form_id| MessageEvent {
+            kind,
+            form_id,
+            quest_id: 0,
+            objective_id: 0,
+            source_ref: 0x0100_1000,
+            target_ref: PLAYER_FORM_ID,
+            speaker_location_ref: 0,
+            target_location_ref: 0,
+            head_track: true,
+            allow_movement: false,
+            value: 0,
+            variables: [0.0; 9],
+            variable_count: 0,
+        };
+        game.queue_message(make_event(MessageKind::ShowMessage, 0x10));
+        game.queue_message(make_event(MessageKind::StartConversation, 0x18));
+        game.queue_message(make_event(MessageKind::ObjectiveDisplayed, 0x20));
+        game.queue_message(make_event(MessageKind::ItemAdded, 0x30));
+        game.queue_message(make_event(MessageKind::ObjectiveCompleted, 0x40));
+        assert_eq!(game.pop_hud_message().unwrap().form_id, 0x10);
+        assert_eq!(game.pop_hud_message().unwrap().form_id, 0x20);
+        assert_eq!(game.pop_hud_message().unwrap().form_id, 0x40);
         assert_eq!(game.pop_message().unwrap().kind, MessageKind::StartConversation);
         assert_eq!(game.pop_message().unwrap().kind, MessageKind::ItemAdded);
         assert_eq!(game.message_count(), 0);

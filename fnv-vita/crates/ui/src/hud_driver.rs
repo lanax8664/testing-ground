@@ -5,6 +5,7 @@
 //! and 0x10. It does not emulate the HUD's external scene objects or EXE/INI
 //! globals.
 
+use std::collections::VecDeque;
 use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
 
 /// Gamebryo Tile::eTileValue IDs used by the implemented HUD paths.
@@ -121,6 +122,91 @@ pub struct HudMarker {
 /// Per-frame inputs consumed by the compass part of HUDMainMenu::DoIdle.
 /// `camera_yaw` substitutes for the actor + process heading pair until the
 /// gameplay camera exposes those two original heading values separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudNotificationKind {
+    Message,
+    QuestAdded,
+    ObjectiveDisplayed,
+    ObjectiveCompleted,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HudNotification {
+    pub kind: HudNotificationKind,
+    pub text: String,
+    pub icon_path: String,
+    pub duration_ms: u64,
+}
+impl HudNotification {
+    pub fn message(text: &str, icon_path: &str, duration_ms: u64) -> Self {
+        Self {
+            kind: HudNotificationKind::Message,
+            text: text.to_owned(),
+            icon_path: icon_path.to_owned(),
+            duration_ms,
+        }
+    }
+    pub fn quest_added(text: &str) -> Self {
+        Self {
+            kind: HudNotificationKind::QuestAdded,
+            text: text.to_owned(),
+            icon_path: String::new(),
+            duration_ms: 2_000,
+        }
+    }
+    pub fn objective(text: &str, completed: bool) -> Self {
+        Self {
+            kind: if completed {
+                HudNotificationKind::ObjectiveCompleted
+            } else {
+                HudNotificationKind::ObjectiveDisplayed
+            },
+            text: text.to_owned(),
+            icon_path: String::new(),
+            duration_ms: 2_000,
+        }
+    }
+}
+/// A FIFO whose clock is supplied by its caller, making display timing testable.
+/// A zero-duration corner message expires on the first update, like the game's
+/// elapsed-time check against its stored message duration.
+#[derive(Default)]
+pub struct HudNotificationQueue {
+    pending: VecDeque<HudNotification>,
+    active: Option<(HudNotification, u64)>,
+}
+impl HudNotificationQueue {
+    pub fn push(&mut self, notification: HudNotification) {
+        self.pending.push_back(notification);
+    }
+    pub fn current(&self) -> Option<&HudNotification> {
+        self.active.as_ref().map(|(notification, _)| notification)
+    }
+    /// Start the next queued notice or expire the current one at `now_ms`.
+    /// Returns true only when the visible notice changes.
+    pub fn advance(&mut self, now_ms: u64) -> bool {
+        let previous = self.current().cloned();
+        if self.active.as_ref().map_or(false, |(notice, started)| {
+            now_ms.saturating_sub(*started) >= notice.duration_ms
+        }) {
+            self.active = None;
+        }
+        while self.active.is_none() {
+            match self.pending.pop_front() {
+                Some(next) if next.duration_ms != 0 => self.active = Some((next, now_ms)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        previous != self.current().cloned()
+    }
+}
+/// Original Info hot-rect text: the input verb comes from the game's GMST.
+pub fn reticle_prompt_text(verb: &str, target_name: &str) -> String {
+    if target_name.is_empty() { verb.to_owned() } else { format!("{verb} {target_name}") }
+}
+/// Per-frame inputs consumed by the compass part of HUDMainMenu::DoIdle.
+/// `camera_yaw` substitutes for the actor + process heading pair until the
+/// gameplay camera exposes those two original heading values separately.
 #[derive(Debug, Clone, Copy)]
 pub struct HudFrame<'a> {
     pub camera_yaw: f32,
@@ -128,6 +214,7 @@ pub struct HudFrame<'a> {
     pub markers: &'a [HudMarker],
     /// Reserved for the message/subtitle pass in Request 63-A part 2.
     pub messages: &'a [&'a str],
+    pub prompt: Option<&'a str>,
     /// Optional squared world-unit range for map landmarks. `None` leaves the
     /// range unconstrained until the game setting is supplied by the caller.
     pub landmark_range_squared: Option<f32>,
@@ -183,7 +270,6 @@ const ACTOR_METER_Y: f64 = 41.0; // 0x010733ec (f32 in .rdata)
 pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
     let mut warnings = Vec::new();
     let screen = interface_screen_dimensions(env, &mut warnings);
-
     if !menu.set_trait(
         "HUDMainMenu",
         "visible",
@@ -191,6 +277,19 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
     ) {
         warnings.push("HUDMainMenu root tile not found; root visibility was not set".to_owned());
     }
+    if let Some(reticle) = add_template(menu, "HUDMainMenu/ReticleCenter", "template_reticle_center", &mut warnings) {
+        let _ = menu.set_trait_index(reticle, "visible", MenuValue::Number(1.0));
+    }
+    let _ = add_template(menu, "HUDMainMenu/Info/justify_center_hotrect", "template_justify_center_text", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestAdded", "template_justify_left_text", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_checkbox", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_filled_checkbox", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_justify_left_text", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/Messages", "template_message_bracket", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/Messages", "template_message_icon", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/Messages", "template_justify_left_text", &mut warnings);
+    update_hud_prompt(menu, None);
+    update_hud_notifications(menu, None, None);
     for parent in [ACTION_POINTS_PATH, HIT_POINTS_PATH] {
         if !menu.set_trait(parent, "locus", MenuValue::Number(1.0)) {
             warnings.push(format!("HUD container '{parent}' not found; locus was not set"));
@@ -320,7 +419,7 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         "compass marker tiles are created; the native NiAVObject strip from create_scene is not rendered by the tile-only Vita HUD".to_owned(),
     );
     warnings.push(
-        "other Create sections are outside this HP/AP pass: create_radiation_enemy_quest, create_region_reticle_sneak_messages, create_info_subtitles, create_hotkeys_xp_breath_explosives, create_crippled_limbs, and create_ddt_and_hardcore".to_owned(),
+        "remaining sections are outside this HP/AP + notification pass: create_radiation_enemy_quest, region/sneak state, create_info_subtitles, create_hotkeys_xp_breath_explosives, create_crippled_limbs, and create_ddt_and_hardcore".to_owned(),
     );
     warnings
 }
@@ -515,6 +614,7 @@ pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
 /// icon tiles. The retained menu has no scene-object handle, so this stores
 /// the normalized strip value as `_StripOffset` for a future scene renderer.
 pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
+    update_hud_prompt(menu, frame.prompt);
     // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
     let camera_yaw = quantize_compass_yaw(frame.camera_yaw);
     let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - camera_yaw);
@@ -650,7 +750,81 @@ fn compass_marker_x(
     }
     Some(((angle_degrees + half_angle_degrees) / (2.0 * half_angle_degrees)) * (2.0 * display_width))
 }
-
+/// Write the original Info/justify_center_hotrect target prompt.
+pub fn update_hud_prompt(menu: &mut MenuInstance, prompt: Option<&str>) {
+    let parent = "HUDMainMenu/Info/justify_center_hotrect";
+    set_tile_number(menu, parent, "visible", if prompt.is_some() { 1.0 } else { 0.0 });
+    let path = "HUDMainMenu/Info/justify_center_hotrect/justify_center_text";
+    if let Some(index) = menu.tile_index(path) {
+        let visible = prompt.is_some();
+        let _ = menu.set_trait_index(index, "visible", MenuValue::Number(if visible { 1.0 } else { 0.0 }));
+        if let Some(text) = prompt {
+            let _ = menu.set_trait_index(index, "string", MenuValue::Text(text.to_owned()));
+            let _ = menu.set_trait_index(index, "alpha", MenuValue::Number(255.0));
+        }
+    }
+}
+fn set_tile_number(menu: &mut MenuInstance, path: &str, name: &str, value: f64) {
+    if let Some(index) = menu.tile_index(path) {
+        let _ = menu.set_trait_index(index, name, MenuValue::Number(value));
+    }
+}
+fn set_tile_text(menu: &mut MenuInstance, path: &str, value: &str) {
+    if let Some(index) = menu.tile_index(path) {
+        let _ = menu.set_trait_index(index, "string", MenuValue::Text(value.to_owned()));
+        let _ = menu.set_trait_index(index, "visible", MenuValue::Number(1.0));
+        let _ = menu.set_trait_index(index, "alpha", MenuValue::Number(255.0));
+    }
+}
+fn hide_tile(menu: &mut MenuInstance, path: &str) {
+    set_tile_number(menu, path, "visible", 0.0);
+}
+/// Update Messages, QuestAdded and QuestStages independently; the game keeps
+/// corner messages and quest notices in separate queues.
+pub fn update_hud_notifications(
+    menu: &mut MenuInstance,
+    message: Option<&HudNotification>,
+    quest: Option<&HudNotification>,
+) {
+    let message_text = "HUDMainMenu/Messages/justify_left_text";
+    let message_icon = "HUDMainMenu/Messages/message_icon";
+    let message_bracket = "HUDMainMenu/Messages/message_bracket";
+    let quest_name = "HUDMainMenu/QuestAdded/justify_left_text";
+    let objective_text = "HUDMainMenu/QuestStages/justify_left_text";
+    let checkbox = "HUDMainMenu/QuestStages/checkbox";
+    let filled_checkbox = "HUDMainMenu/QuestStages/filled_checkbox";
+    for path in [message_text, message_icon, message_bracket, quest_name, objective_text, checkbox, filled_checkbox] {
+        hide_tile(menu, path);
+    }
+    if let Some(notice) = message.filter(|notice| notice.kind == HudNotificationKind::Message) {
+        set_tile_text(menu, message_text, &notice.text);
+        set_tile_number(menu, message_icon, "visible", 1.0);
+        set_tile_number(menu, message_icon, "alpha", 255.0);
+        if !notice.icon_path.is_empty() {
+            if let Some(index) = menu.tile_index(message_icon) {
+                let _ = menu.set_trait_index(index, "filename", MenuValue::Text(notice.icon_path.clone()));
+            }
+        }
+        set_tile_number(menu, message_bracket, "visible", 1.0);
+        set_tile_number(menu, message_bracket, "alpha", 255.0);
+    }
+    if let Some(notice) = quest {
+        match notice.kind {
+            HudNotificationKind::QuestAdded => set_tile_text(menu, quest_name, &notice.text),
+            HudNotificationKind::ObjectiveDisplayed => {
+                set_tile_text(menu, objective_text, &notice.text);
+                set_tile_number(menu, checkbox, "visible", 1.0);
+                set_tile_number(menu, checkbox, "alpha", 255.0);
+            }
+            HudNotificationKind::ObjectiveCompleted => {
+                set_tile_text(menu, objective_text, &notice.text);
+                set_tile_number(menu, filled_checkbox, "visible", 1.0);
+                set_tile_number(menu, filled_checkbox, "alpha", 255.0);
+            }
+            HudNotificationKind::Message => {}
+        }
+    }
+}
 fn add_template(
     menu: &mut MenuInstance,
     parent_path: &str,
@@ -805,9 +979,26 @@ fn x87_round_to_i32(value: f64) -> i32 {
 
 #[cfg(test)]
 mod hud_driver_tests {
-    use super::{compass_marker_x, compass_strip_offset, create_hud, update_hud, HudEnv, HudInputs};
+    use super::{compass_marker_x, compass_strip_offset, create_hud, reticle_prompt_text, update_hud, HudEnv, HudInputs, HudNotification, HudNotificationQueue};
     use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
-
+    #[test]
+    fn corner_message_queue_is_fifo_and_uses_supplied_clock() {
+        let mut queue = HudNotificationQueue::default();
+        queue.push(HudNotification::message("first", "", 1_000));
+        queue.push(HudNotification::message("second", "", 500));
+        assert!(queue.advance(100));
+        assert_eq!(queue.current().map(|notice| notice.text.as_str()), Some("first"));
+        assert!(!queue.advance(1_099));
+        assert!(queue.advance(1_100));
+        assert_eq!(queue.current().map(|notice| notice.text.as_str()), Some("second"));
+        assert!(queue.advance(1_600));
+        assert!(queue.current().is_none());
+    }
+    #[test]
+    fn reticle_prompt_uses_game_verb_for_item_and_npc_targets() {
+        assert_eq!(reticle_prompt_text("Take", "Sunset Sarsaparilla"), "Take Sunset Sarsaparilla");
+        assert_eq!(reticle_prompt_text("Talk", "Doc Mitchell"), "Talk Doc Mitchell");
+    }
     fn test_menu() -> MenuInstance {
         let xml = br#"
             <menu name="HUDMainMenu">

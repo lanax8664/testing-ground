@@ -25,6 +25,31 @@ pub const INVENTORY_TABLINE_PATH: &str = "InventoryMenu/GLOW_BRANCH/IM_Tabline";
 pub const INVENTORY_ROW_TEMPLATE: &str = "IM_InventoryListTemplate";
 pub const INVENTORY_TAB_TEMPLATE: &str = "TabButtonTemplate";
 pub const MAX_VISIBLE_ROWS: usize = 14;
+
+const ITEM_STATS_CARD_COUNT: usize = 13;
+const ITEM_STATS_CARD_NAMES: [&str; ITEM_STATS_CARD_COUNT] = [
+    "DamageResistInfo",
+    "DPSInfo",
+    "WeightInfo",
+    "ValueInfo",
+    "ConditionInfo",
+    "AmmoInfo",
+    "EffectsInfo",
+    "ModInfoOne",
+    "ModInfoTwo",
+    "ModInfoThree",
+    "StrengthReqInfo",
+    "DAMInfo",
+    "DamageThresholdInfo",
+];
+const ITEM_STATS_WEIGHT: usize = 2;
+const ITEM_STATS_VALUE: usize = 3;
+
+#[derive(Debug, Clone, Copy)]
+struct ItemStatsBindings {
+    roots: [Option<usize>; ITEM_STATS_CARD_COUNT],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryTab {
     Weapons,
@@ -114,6 +139,7 @@ pub struct InventoryMenuBuild {
     tab_labels: [Option<usize>; 5],
     weight_value: Option<usize>,
     item_value: Option<usize>,
+    item_stats: ItemStatsBindings,
     row_y: f64,
     row_height: f64,
 }
@@ -296,7 +322,36 @@ pub fn create_inventory_menu(
     if item_value.is_none() {
         warnings.push("inventory selected-item value tile was not identified by name".to_owned());
     }
-
+    let mut item_stats_roots = [None; ITEM_STATS_CARD_COUNT];
+    for (index, tile) in evaluated.iter().enumerate() {
+        if !outside_rows(index) || !tile.kind.eq_ignore_ascii_case("rect") {
+            continue;
+        }
+        let Some(name) = tile.name.as_deref() else {
+            continue;
+        };
+        let Some(card_slot) = ITEM_STATS_CARD_NAMES
+            .iter()
+            .position(|candidate| name.eq_ignore_ascii_case(candidate))
+        else {
+            continue;
+        };
+        if item_stats_roots[card_slot].is_none() {
+            item_stats_roots[card_slot] = Some(index);
+        }
+    }
+    for (card_slot, card_name) in ITEM_STATS_CARD_NAMES.iter().enumerate() {
+        if item_stats_roots[card_slot].is_none() {
+            warnings.push(format!("inventory item stat card tile not found: {card_name}"));
+        }
+    }
+    // The native card filler has not been ported yet. Start with every card
+    // hidden so an XML default or a previous selection cannot expose stale data.
+    for root in item_stats_roots.iter().flatten().copied() {
+        menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
+        menu.set_trait_index(root, "_Title", MenuValue::Text(String::new()));
+        menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
+    }
     for (slot, index) in tab_labels.iter().copied().enumerate() {
         if let Some(index) = index {
             menu.set_trait_index(
@@ -315,6 +370,7 @@ pub fn create_inventory_menu(
             tab_labels,
             weight_value,
             item_value,
+            item_stats: ItemStatsBindings { roots: item_stats_roots },
             row_y,
             row_height,
         },
@@ -436,6 +492,47 @@ pub fn update_inventory_menu(
     selected
 }
 
+/// Fill the stats cards backed by the current item catalog. Other cards stay
+/// hidden until their source data is added to the baked item/runtime tables.
+/// `weight_title` and `value_title` are the original sWeight/sValue GMST strings.
+pub fn update_item_stats_menu(
+    menu: &mut MenuInstance,
+    entries: &[InventoryEntry],
+    build: &InventoryMenuBuild,
+    selected: usize,
+    tab: InventoryTab,
+    weight_title: Option<&str>,
+    value_title: Option<&str>,
+) {
+    let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
+    for (card_slot, root) in build.item_stats.roots.iter().copied().enumerate() {
+        let Some(root) = root else {
+            continue;
+        };
+        let card = match card_slot {
+            ITEM_STATS_WEIGHT => selected_entry.and_then(|entry| {
+                weight_title.map(|title| (title, format!("{:.2}", entry.weight)))
+            }),
+            ITEM_STATS_VALUE => selected_entry.and_then(|entry| {
+                value_title.map(|title| (title, entry.value.to_string()))
+            }),
+            // These values are deliberately not synthesized from the item's
+            // category or display name. Their ESM/runtime inputs are listed
+            // in the patch notes below.
+            _ => None,
+        };
+        if let Some((title, value)) = card {
+            menu.set_trait_index(root, "visible", MenuValue::Number(1.0));
+            menu.set_trait_index(root, "_Title", MenuValue::Text(title.to_owned()));
+            menu.set_trait_index(root, "_Value", MenuValue::Text(value));
+        } else {
+            menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
+            menu.set_trait_index(root, "_Title", MenuValue::Text(String::new()));
+            menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
+        }
+    }
+}
+
 /// Return the rendered virtual-screen position using the same parent-locus
 /// rule as the Vita HUD tile renderer. The XML traits remain parent-local.
 pub fn inventory_tile_position(tiles: &[EvaluatedTile], index: usize) -> (f64, f64) {
@@ -531,6 +628,50 @@ mod tests {
       <rect name="IM_Details">
         <text name="IM_ItemWeightValue"><string>WG 0</string></text>
         <text name="IM_ItemValueValue"><string>VAL 0</string></text>
+      </rect>
+      <rect name="ItemStats">
+        <rect name="DamageResistInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="DPSInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="WeightInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="ValueInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="ConditionInfo"><visible>0</visible><_Title></_Title><user6>0</user6>
+          <rect name="ConditionMeter"><_solidmeter>0</_solidmeter><_showbackground>1</_showbackground><_value>0</_value></rect>
+          <image name="CNDArrows"></image>
+        </rect>
+        <rect name="AmmoInfo"><visible>0</visible><_Title></_Title>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+        </rect>
+        <rect name="EffectsInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="ModInfoOne"><visible>0</visible><_Title></_Title><_Value></_Value></rect>
+        <rect name="ModInfoTwo"><visible>0</visible><_Title></_Title><_Value></_Value></rect>
+        <rect name="ModInfoThree"><visible>0</visible><_Title></_Title><_Value></_Value></rect>
+        <rect name="StrengthReqInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="DAMInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="DamageThresholdInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+          <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
       </rect>
     </rect>
     <rect name="IM_Tabline">
@@ -850,5 +991,63 @@ mod tests {
         assert_eq!(evaluated[build.row_roots[2]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[build.rows[0].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[build.rows[1].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+    }
+
+    #[test]
+    fn item_stats_fill_gmst_weight_value_and_hide_unbaked_type_cards() {
+        let mut menu = fixture_menu();
+        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        assert!(
+            !warnings.iter().any(|warning| warning.contains("item stat card tile not found")),
+            "stats card bindings: {warnings:?}"
+        );
+        let items = vec![
+            entry("10mm Pistol", InventoryTab::Weapons, 120),
+            entry("Stimpak", InventoryTab::Aid, 75),
+        ];
+
+        assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons), 0);
+        update_item_stats_menu(
+            &mut menu,
+            &items,
+            &build,
+            0,
+            InventoryTab::Weapons,
+            Some("Weight"),
+            Some("Value"),
+        );
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        let weight = build.item_stats.roots[ITEM_STATS_WEIGHT].unwrap();
+        let value = build.item_stats.roots[ITEM_STATS_VALUE].unwrap();
+        assert_eq!(evaluated[weight].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[value].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[weight].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("Weight"));
+        assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("2.50"));
+        assert_eq!(evaluated[value].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("Value"));
+        assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("120"));
+        for (slot, root) in build.item_stats.roots.iter().copied().enumerate() {
+            if slot == ITEM_STATS_WEIGHT || slot == ITEM_STATS_VALUE {
+                continue;
+            }
+            if let Some(root) = root {
+                assert_eq!(evaluated[root].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+            }
+        }
+
+        assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Aid), 0);
+        update_item_stats_menu(
+            &mut menu,
+            &items,
+            &build,
+            0,
+            InventoryTab::Aid,
+            Some("Weight"),
+            Some("Value"),
+        );
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("2.50"));
+        assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("75"));
+        let effects = build.item_stats.roots[6].unwrap();
+        assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
     }
 }

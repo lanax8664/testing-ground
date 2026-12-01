@@ -24,11 +24,20 @@ const SIG_SNAM: FourCC = FourCC::new(b"SNAM");
 const SIG_NAME: FourCC = FourCC::new(b"NAME");
 const SIG_DATA: FourCC = FourCC::new(b"DATA");
 const SIG_XCLC: FourCC = FourCC::new(b"XCLC");
+const SIG_XCLR: FourCC = FourCC::new(b"XCLR");
+const SIG_WNAM: FourCC = FourCC::new(b"WNAM");
+const SIG_RPLD: FourCC = FourCC::new(b"RPLD");
+const SIG_RDAT: FourCC = FourCC::new(b"RDAT");
+const SIG_RDSD: FourCC = FourCC::new(b"RDSD");
+const SIG_REGN: FourCC = FourCC::new(b"REGN");
 pub const SFX_INDEX_MAGIC: &[u8; 4] = b"SFXI";
-pub const SFX_INDEX_VERSION: u32 = 2;
+pub const SFX_INDEX_VERSION: u32 = 3;
 pub const SFX_INDEX_RECORD_BYTES: usize = 24;
 pub const SFX_INDEX_V2_FIXED_BYTES: usize = 49;
-
+/// SFXI v3 fixed row: v2's 48-byte payload, RDSD flags/chance, then name length.
+pub const SFX_INDEX_V3_FIXED_BYTES: usize = 57;
+const SFX_INDEX_ROW_PLACED: u8 = 0;
+const SFX_INDEX_ROW_REGION: u8 = 1;
 // ---------------------------------------------------------------------------
 // Inlined sound.rs helpers (30-E2)
 // ---------------------------------------------------------------------------
@@ -415,11 +424,38 @@ struct PlacedSoundRef {
     cell_name: String,
     pos: [f32; 3],
 }
-
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RegionSoundDef {
+    sound_form_id: u32,
+    flags: u32,
+    chance: u32,
+}
+#[derive(Clone, Debug)]
+struct RegionRecordData {
+    form_id: u32,
+    world_form_id: u32,
+    polygons: Vec<Vec<[f32; 2]>>,
+    sounds: Vec<RegionSoundDef>,
+}
+#[derive(Clone, Debug)]
+struct CellRegionProbe {
+    form_id: u32,
+    world_form_id: u32,
+    center: [f32; 2],
+    explicit_regions: Option<Vec<u32>>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RegionSoundRef {
+    region_form_id: u32,
+    cell_form_id: u32,
+    cell_name: String,
+    region_flags: u32,
+    chance: u32,
+}
 /// Build the same cell key that `cells::load_cell` receives. Interior cells
 /// use their CELL EDID; exterior cells use `<WRLD EDID>_<XCLC x>_<XCLC y>`,
 /// matching `bake-world` output names and the streamed-cell pack names.
-fn collect_runtime_cell_names(plugin: &Plugin) -> BTreeMap<u32, String> {
+pub(crate) fn collect_runtime_cell_names(plugin: &Plugin) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
     for entry in plugin.records().iter().filter(|entry| entry.header.kind == sig::CELL) {
         let Ok(rec) = plugin.record(entry) else { continue };
@@ -442,7 +478,179 @@ fn collect_runtime_cell_names(plugin: &Plugin) -> BTreeMap<u32, String> {
     }
     names
 }
-
+fn read_i32_le(b: &[u8], off: usize) -> Option<i32> {
+    if off.checked_add(4)? <= b.len() {
+        Some(i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]))
+    } else {
+        None
+    }
+}
+/// RDSD is an array of 12-byte entries: SOUN FormID, weather flags, chance.
+/// Incomplete trailing bytes are ignored rather than interpreted as a row.
+fn parse_rdsd_rows(data: &[u8]) -> Vec<RegionSoundDef> {
+    data.chunks_exact(12)
+        .filter_map(|row| {
+            let sound_form_id = read_u32_le(row, 0)?;
+            let flags = read_u32_le(row, 4)?;
+            let chance = read_u32_le(row, 8)?;
+            (sound_form_id != 0).then_some(RegionSoundDef {
+                sound_form_id,
+                flags,
+                chance,
+            })
+        })
+        .collect()
+}
+fn polygon_contains_xy(polygon: &[[f32; 2]], point: [f32; 2]) -> bool {
+    if polygon.len() < 3 || point.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = polygon.len() - 1;
+    for current in 0..polygon.len() {
+        let a = polygon[previous];
+        let b = polygon[current];
+        if a.iter().chain(b.iter()).any(|v| !v.is_finite()) {
+            previous = current;
+            continue;
+        }
+        let cross = (point[0] - a[0]) * (b[1] - a[1])
+            - (point[1] - a[1]) * (b[0] - a[0]);
+        if cross.abs() <= 0.01
+            && point[0] >= a[0].min(b[0]) - 0.01
+            && point[0] <= a[0].max(b[0]) + 0.01
+            && point[1] >= a[1].min(b[1]) - 0.01
+            && point[1] <= a[1].max(b[1]) + 0.01
+        {
+            return true;
+        }
+        if (a[1] > point[1]) != (b[1] > point[1]) {
+            let crossing_x = a[0]
+                + (point[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if point[0] < crossing_x {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+fn region_contains_xy(region: &RegionRecordData, point: [f32; 2]) -> bool {
+    region.polygons.iter().any(|polygon| polygon_contains_xy(polygon, point))
+}
+/// Decode the ordered REGN subrecord stream. RDSD rows belong to the most
+/// recent RDAT header, and are collected only while its type is 7 (Sound).
+fn parse_region_record_data(rec: &Record) -> Option<RegionRecordData> {
+    let form_id = rec.header.form_id.0;
+    let world_form_id = rec.get(SIG_WNAM).and_then(|sub| read_u32_le(&sub.data, 0))?;
+    let mut polygons = Vec::new();
+    let mut sounds = Vec::new();
+    let mut sound_data_active = false;
+    for sub in rec.subrecords.iter() {
+        if sub.kind == SIG_RDAT {
+            sound_data_active = read_u32_le(&sub.data, 0) == Some(7);
+        } else if sub.kind == SIG_RDSD && sound_data_active {
+            sounds.extend(parse_rdsd_rows(&sub.data));
+        } else if sub.kind == SIG_RPLD {
+            let points: Vec<[f32; 2]> = sub
+                .data
+                .chunks_exact(8)
+                .filter_map(|point| Some([read_f32_le(point, 0)?, read_f32_le(point, 4)?]))
+                .collect();
+            if points.len() >= 3 {
+                polygons.push(points);
+            }
+        }
+    }
+    if form_id == 0 || world_form_id == 0 || sounds.is_empty() {
+        return None;
+    }
+    Some(RegionRecordData { form_id, world_form_id, polygons, sounds })
+}
+/// Associate a hand-built cell/region record set. CELL.XCLR has precedence;
+/// polygon containment is used only when XCLR is absent.
+fn associate_region_sounds(
+    cell_names: &BTreeMap<u32, String>,
+    cells: &[CellRegionProbe],
+    regions: &[RegionRecordData],
+) -> BTreeMap<u32, Vec<RegionSoundRef>> {
+    let regions_by_id: BTreeMap<u32, &RegionRecordData> =
+        regions.iter().map(|region| (region.form_id, region)).collect();
+    let mut by_soun: BTreeMap<u32, Vec<RegionSoundRef>> = BTreeMap::new();
+    for cell in cells {
+        let Some(cell_name) = cell_names.get(&cell.form_id) else { continue };
+        let mut matched_regions = BTreeSet::new();
+        if let Some(explicit) = &cell.explicit_regions {
+            matched_regions.extend(explicit.iter().copied());
+        } else {
+            for region in regions {
+                if region.world_form_id == cell.world_form_id
+                    && region_contains_xy(region, cell.center)
+                {
+                    matched_regions.insert(region.form_id);
+                }
+            }
+        }
+        for region_id in matched_regions {
+            let Some(region) = regions_by_id.get(&region_id) else { continue };
+            for sound in &region.sounds {
+                by_soun.entry(sound.sound_form_id).or_default().push(RegionSoundRef {
+                    region_form_id: region.form_id,
+                    cell_form_id: cell.form_id,
+                    cell_name: cell_name.clone(),
+                    region_flags: sound.flags,
+                    chance: sound.chance,
+                });
+            }
+        }
+    }
+    by_soun
+}
+/// Resolve every exterior cell's region sounds. Exterior coordinates use the
+/// centre of the XCLC grid square (grid * 4096 + 2048), in worldspace units.
+fn collect_region_sound_refs(plugin: &Plugin) -> BTreeMap<u32, Vec<RegionSoundRef>> {
+    let cell_names = collect_runtime_cell_names(plugin);
+    let mut cells = Vec::new();
+    for entry in plugin.records() {
+        if entry.header.kind != sig::CELL {
+            continue;
+        }
+        let Some(world) = entry.world else { continue };
+        let Some(cell_name) = cell_names.get(&entry.header.form_id.0) else { continue };
+        let Ok(rec) = plugin.record(entry) else { continue };
+        let Some(xclc) = rec.get(SIG_XCLC) else { continue };
+        let (Some(grid_x), Some(grid_y)) =
+            (read_i32_le(&xclc.data, 0), read_i32_le(&xclc.data, 4))
+        else {
+            continue;
+        };
+        let explicit_regions = rec.get(SIG_XCLR).map(|sub| {
+            sub.data
+                .chunks_exact(4)
+                .filter_map(|row| read_u32_le(row, 0))
+                .filter(|form_id| *form_id != 0)
+                .collect::<Vec<_>>()
+        });
+        let _ = cell_name;
+        cells.push(CellRegionProbe {
+            form_id: entry.header.form_id.0,
+            world_form_id: world.0,
+            center: [grid_x as f32 * 4096.0 + 2048.0, grid_y as f32 * 4096.0 + 2048.0],
+            explicit_regions,
+        });
+    }
+    let mut regions = Vec::new();
+    for entry in plugin.records() {
+        if entry.header.kind != SIG_REGN {
+            continue;
+        }
+        let Ok(rec) = plugin.record(entry) else { continue };
+        if let Some(region) = parse_region_record_data(&rec) {
+            regions.push(region);
+        }
+    }
+    associate_region_sounds(&cell_names, &cells, &regions)
+}
 /// Builds SOUN → placed reference rows using the parser's explicit CELL
 /// ownership links, avoiding assumptions about flattened record ordering.
 fn collect_placed_sound_refs(plugin: &Plugin) -> BTreeMap<u32, Vec<PlacedSoundRef>> {
@@ -496,23 +704,26 @@ fn collect_placed_sound_refs(plugin: &Plugin) -> BTreeMap<u32, Vec<PlacedSoundRe
     }
     out
 }
-
-/// Appends one fixed SFXI v2 row followed by the UTF-8 runtime cell key.
+/// Appends one SFXI v3 row followed by the UTF-8 runtime cell key.
 /// Returns false rather than emitting a row that the runtime cannot resolve.
-fn append_v2_index_record(
+fn append_v3_index_record(
     out: &mut Vec<u8>,
     soun: &SounData,
     file_count: u32,
-    placed: &PlacedSoundRef,
+    cell_form_id: u32,
+    cell_name: &str,
+    ref_form_id: u32,
+    pos: [f32; 3],
+    region: Option<(u32, u32)>,
 ) -> bool {
-    let name = placed.cell_name.as_bytes();
+    let name = cell_name.as_bytes();
     if name.is_empty()
         || name.len() > u8::MAX as usize
-        || placed.cell_form_id == 0
+        || cell_form_id == 0
         || file_count == 0
         || !soun.min_dist().is_finite()
         || !soun.max_dist().is_finite()
-        || placed.pos.iter().any(|component| !component.is_finite())
+        || pos.iter().any(|component| !component.is_finite())
     {
         return false;
     }
@@ -523,18 +734,22 @@ fn append_v2_index_record(
     out.extend_from_slice(&soun.max_dist().to_le_bytes());
     out.extend_from_slice(&soun.static_attenuation.to_le_bytes());
     out.push(u8::from(soun.is_looping()));
-    out.push(0);
-    out.extend_from_slice(&placed.ref_form_id.to_le_bytes());
-    out.extend_from_slice(&placed.cell_form_id.to_le_bytes());
-    for component in placed.pos {
+    out.push(if region.is_some() { SFX_INDEX_ROW_REGION } else { SFX_INDEX_ROW_PLACED });
+    out.extend_from_slice(&ref_form_id.to_le_bytes());
+    out.extend_from_slice(&cell_form_id.to_le_bytes());
+    for component in pos {
         out.extend_from_slice(&component.to_le_bytes());
     }
     out.push(soun.random_chance.unwrap_or(u8::MAX));
     out.push(soun.stop_time);
     out.push(soun.start_time);
     out.push(soun.priority);
+    let (region_flags, region_chance) = region.unwrap_or((0, 0));
+    out.extend_from_slice(&region_flags.to_le_bytes());
+    out.extend_from_slice(&region_chance.to_le_bytes());
     out.push(name.len() as u8);
     out.extend_from_slice(name);
+    debug_assert_eq!(SFX_INDEX_V3_FIXED_BYTES, 57);
     true
 }
 /// Finds a CELL FormID by the same runtime key used by streamed-cell packs.
@@ -591,10 +806,13 @@ pub fn collect_cell_soun_ids(plugin: &Plugin, cell_name: &str) -> BTreeSet<u32> 
             }
         }
     }
-
+    for (sound_form_id, regions) in collect_region_sound_refs(plugin) {
+        if regions.iter().any(|region| region.cell_form_id == target_cell_id) {
+            soun_ids.insert(sound_form_id);
+        }
+    }
     soun_ids
 }
-
 fn parse_env_filter() -> Option<BTreeSet<String>> {
     let raw = std::env::var("FNV_SFX").ok()?;
     let mut set = BTreeSet::new();
@@ -630,6 +848,7 @@ pub fn bake_sfx(
     let mut report = SfxBakeReport::default();
     let mut index_records: Vec<u8> = Vec::new();
     let placed_by_soun = collect_placed_sound_refs(plugin);
+    let region_by_soun = collect_region_sound_refs(plugin);
     let mut index_record_count = 0u32;
     for entry in plugin.records_of_type(SIG_SOUN) {
         let Ok(rec) = plugin.record(entry) else {
@@ -701,7 +920,32 @@ pub fn bake_sfx(
             report.baked_soun_records += 1;
             if let Some(placements) = placed_by_soun.get(&soun.form_id) {
                 for placed in placements {
-                    if append_v2_index_record(&mut index_records, &soun, written_for_soun, placed) {
+                    if append_v3_index_record(
+                        &mut index_records,
+                        &soun,
+                        written_for_soun,
+                        placed.cell_form_id,
+                        &placed.cell_name,
+                        placed.ref_form_id,
+                        placed.pos,
+                        None,
+                    ) {
+                        index_record_count = index_record_count.saturating_add(1);
+                    }
+                }
+            }
+            if let Some(region_rows) = region_by_soun.get(&soun.form_id) {
+                for region in region_rows {
+                    if append_v3_index_record(
+                        &mut index_records,
+                        &soun,
+                        written_for_soun,
+                        region.cell_form_id,
+                        &region.cell_name,
+                        0,
+                        [0.0; 3],
+                        Some((region.region_flags, region.chance)),
+                    ) {
                         index_record_count = index_record_count.saturating_add(1);
                     }
                 }
@@ -925,6 +1169,99 @@ mod tests {
         let flagged = vec!["--cell".to_owned(), "WastelandNV_-18_0".to_owned()];
         assert_eq!(parse_cell_arg(&positional).as_deref(), Some("WastelandNV_-18_0,WastelandNV_-17_0"));
         assert_eq!(parse_cell_arg(&flagged).as_deref(), Some("WastelandNV_-18_0"));
+    }
+    #[test]
+    fn rdsd_rows_are_twelve_byte_records_and_keep_weather_flags_and_chance() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x0102_0304u32.to_le_bytes());
+        bytes.extend_from_slice(&0x1u32.to_le_bytes());
+        bytes.extend_from_slice(&5_000_000u32.to_le_bytes());
+        bytes.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+        bytes.extend_from_slice(&0x8u32.to_le_bytes());
+        bytes.extend_from_slice(&20_000_000u32.to_le_bytes());
+        bytes.extend_from_slice(&[0xAA, 0xBB]);
+        let rows = parse_rdsd_rows(&bytes);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], RegionSoundDef {
+            sound_form_id: 0x0102_0304,
+            flags: 1,
+            chance: 5_000_000,
+        });
+        assert_eq!(rows[1], RegionSoundDef {
+            sound_form_id: 0x1122_3344,
+            flags: 8,
+            chance: 20_000_000,
+        });
+    }
+    #[test]
+    fn cell_xclr_precedes_region_polygon_and_polygon_fallback_uses_cell_center() {
+        let mut names = BTreeMap::new();
+        names.insert(0x100, "WastelandNV_-18_0".to_owned());
+        names.insert(0x101, "WastelandNV_-17_0".to_owned());
+        let cells = vec![
+            CellRegionProbe {
+                form_id: 0x100,
+                world_form_id: 0x500,
+                center: [2048.0, 2048.0],
+                explicit_regions: Some(vec![0xA]),
+            },
+            CellRegionProbe {
+                form_id: 0x101,
+                world_form_id: 0x500,
+                center: [6144.0, 2048.0],
+                explicit_regions: None,
+            },
+        ];
+        let regions = vec![
+            RegionRecordData {
+                form_id: 0xA,
+                world_form_id: 0x500,
+                polygons: vec![vec![
+                    [0.0, 0.0], [4096.0, 0.0], [4096.0, 4096.0], [0.0, 4096.0],
+                ]],
+                sounds: vec![RegionSoundDef { sound_form_id: 0x900, flags: 1, chance: 5_000_000 }],
+            },
+            RegionRecordData {
+                form_id: 0xB,
+                world_form_id: 0x500,
+                // This overlaps cell 0x100, but its explicit XCLR list excludes it.
+                polygons: vec![vec![
+                    [0.0, 0.0], [8192.0, 0.0], [8192.0, 4096.0], [0.0, 4096.0],
+                ]],
+                sounds: vec![RegionSoundDef { sound_form_id: 0x901, flags: 2, chance: 10_000_000 }],
+            },
+        ];
+        let rows = associate_region_sounds(&names, &cells, &regions);
+        assert_eq!(rows[&0x900].len(), 1);
+        assert_eq!(rows[&0x900][0].cell_form_id, 0x100);
+        assert_eq!(rows[&0x900][0].cell_name, "WastelandNV_-18_0");
+        assert_eq!(rows[&0x901].len(), 1);
+        assert_eq!(rows[&0x901][0].cell_form_id, 0x101);
+        assert_eq!(rows[&0x901][0].region_flags, 2);
+        assert!(!rows[&0x901].iter().any(|row| row.cell_form_id == 0x100));
+    }
+    #[test]
+    fn v3_region_row_has_stable_fixed_offsets_and_cell_key() {
+        let mut sound = SounData::default();
+        sound.form_id = 0x0102_0304;
+        sound.flags = 0x10;
+        let mut row = Vec::new();
+        assert!(append_v3_index_record(
+            &mut row,
+            &sound,
+            2,
+            0x2222,
+            "WastelandNV_-18_0",
+            0,
+            [0.0; 3],
+            Some((0x4, 12_500_000)),
+        ));
+        assert_eq!(row.len(), SFX_INDEX_V3_FIXED_BYTES + "WastelandNV_-18_0".len());
+        assert_eq!(row[23], SFX_INDEX_ROW_REGION);
+        assert_eq!(u32::from_le_bytes(row[48..52].try_into().unwrap()), 0x4);
+        assert_eq!(u32::from_le_bytes(row[52..56].try_into().unwrap()), 12_500_000);
+        assert_eq!(row[56] as usize, "WastelandNV_-18_0".len());
+        assert_eq!(&row[57..], b"WastelandNV_-18_0");
     }
 }
 

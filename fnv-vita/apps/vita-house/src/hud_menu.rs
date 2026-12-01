@@ -14,8 +14,8 @@ use game::actor_values::{
 };
 use game::qpack::Qpack;
 use ui::gmst::{GmstMenuEnvironment, GmstView};
-pub use ui::hud_driver::{HudFrame, HudMarker, HudMarkerKind};
-use ui::hud_driver::{create_hud, update_hud, update_hud_frame, HudEnv, HudInputs};
+pub use ui::hud_driver::{reticle_prompt_text, HudFrame, HudMarker, HudMarkerKind};
+use ui::hud_driver::{create_hud, update_hud, update_hud_frame, update_hud_notifications, update_hud_prompt, HudEnv, HudInputs, HudNotification, HudNotificationQueue};
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
 use ui::dialog_driver::{self, DialogView};
 use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
@@ -135,7 +135,14 @@ pub fn hud_inputs_from_actor_values(values: &ActorValueLayers) -> HudInputs {
         action_points_player_vcall_22c: 0,
     }
 }
-
+/// Resolve the quest name through a caller-supplied lookup (QPK in the game).
+/// Keeping the lookup injectable makes the mapping testable without ESM data.
+pub fn quest_added_text<F>(quest_id: u32, lookup: F) -> Option<String>
+where
+    F: FnOnce(u32) -> Option<String>,
+{
+    lookup(quest_id)
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HudDrawStats {
     pub tiles_drawn: usize,
@@ -222,6 +229,11 @@ pub struct HudMenu {
     draw_positions: Vec<(f32, f32)>,
     last_inputs: Option<HudInputs>,
     last_compass: Option<HudCompassCache>,
+    message_notifications: HudNotificationQueue,
+    quest_notifications: HudNotificationQueue,
+    seen_quests: Vec<u32>,
+    notification_clock: Instant,
+    last_prompt: Option<String>,
     textures_missing: usize,
     player_actor_values: ActorValueLayers, // c-207 (60-D)
     /// First five distinct missing names, retained so later input changes do
@@ -279,6 +291,11 @@ impl HudMenu {
                 draw_positions: Vec::with_capacity(tile_count),
                 last_inputs: Some(initial_inputs),
                 last_compass: None,
+                message_notifications: HudNotificationQueue::default(),
+                quest_notifications: HudNotificationQueue::default(),
+                seen_quests: Vec::with_capacity(64),
+                notification_clock: Instant::now(),
+                last_prompt: None,
                 textures_missing: 0,
                 player_actor_values, // c-207
                 missing_texture_names: Vec::with_capacity(5),
@@ -295,6 +312,7 @@ impl HudMenu {
             player_pos: [0.0; 3],
             markers: &[],
             messages: &[],
+            prompt: None,
             landmark_range_squared: None,
             hud_opacity: 1.0,
         };
@@ -308,6 +326,22 @@ impl HudMenu {
     ) -> HudDrawStats {
         let inputs_changed = self.last_inputs != Some(*inputs);
         let compass_changed = self.last_compass.as_ref().map_or(true, |last| !last.matches(frame));
+        let prompt_changed = self.last_prompt.as_deref() != frame.prompt;
+        if prompt_changed {
+            update_hud_prompt(&mut self.menu, frame.prompt);
+            self.last_prompt = frame.prompt.map(str::to_owned);
+        }
+        let now_ms = self.notification_clock.elapsed().as_millis() as u64;
+        let message_changed = self.message_notifications.advance(now_ms);
+        let quest_changed = self.quest_notifications.advance(now_ms);
+        if message_changed || quest_changed {
+            update_hud_notifications(
+                &mut self.menu,
+                self.message_notifications.current(),
+                self.quest_notifications.current(),
+            );
+        }
+        let notifications_changed = message_changed || quest_changed;
         if inputs_changed {
             let started = Instant::now();
             update_hud(&mut self.menu, inputs);
@@ -320,7 +354,7 @@ impl HudMenu {
             self.perf.update_hud_frame_us += started.elapsed().as_micros() as u64;
             self.perf.update_hud_frame_calls += 1;
         }
-        if inputs_changed || compass_changed {
+        if inputs_changed || compass_changed || prompt_changed || notifications_changed {
             let started = Instant::now();
             self.re_evaluate(renderer, *inputs);
             self.perf.reevaluate_us += started.elapsed().as_micros() as u64;
@@ -361,6 +395,30 @@ impl HudMenu {
     }
     pub fn player_inputs(&self) -> HudInputs {
         hud_inputs_from_actor_values(&self.player_actor_values)
+    }
+    pub fn queue_message_notification(&mut self, text: &str, icon_path: &str, display_time_seconds: u32) {
+        self.message_notifications.push(HudNotification::message(
+            text,
+            icon_path,
+            u64::from(display_time_seconds).saturating_mul(1_000),
+        ));
+    }
+    pub fn queue_quest_notification(
+        &mut self,
+        quest_id: u32,
+        quest_name: Option<&str>,
+        objective_text: Option<&str>,
+        completed: bool,
+    ) {
+        if !self.seen_quests.contains(&quest_id) {
+            self.seen_quests.push(quest_id);
+            if let Some(name) = quest_name {
+                self.quest_notifications.push(HudNotification::quest_added(name));
+            }
+        }
+        if let Some(text) = objective_text {
+            self.quest_notifications.push(HudNotification::objective(text, completed));
+        }
     }
     fn re_evaluate(&mut self, renderer: &Hud, inputs: HudInputs) {
         // The GMS1 bytes were fully validated in load(); parsing a borrowed view
@@ -770,6 +828,15 @@ impl InventoryMenuView {
             &self.build,
             self.selected,
             self.tab,
+        );
+        inventory_driver::update_item_stats_menu(
+            &mut self.menu,
+            &self.entries,
+            &self.build,
+            self.selected,
+            self.tab,
+            gmst.get_string("sWeight"),
+            gmst.get_string("sValue"),
         );
         let next = self.menu.evaluate(&environment).to_vec();
         self.texture_indices.clear();
@@ -1643,5 +1710,16 @@ mod dialog_menu_view_tests {
             ..view
         };
         assert!(!snapshot.matches(&changed_topics));
+    }
+}
+#[cfg(test)]
+mod hud_notice_tests {
+    use super::quest_added_text;
+    #[test]
+    fn quest_added_text_uses_the_supplied_lookup() {
+        let text = quest_added_text(0x0100_1234, |quest_id| {
+            (quest_id == 0x0100_1234).then(|| "Back in the Saddle".to_owned())
+        });
+        assert_eq!(text.as_deref(), Some("Back in the Saddle"));
     }
 }

@@ -394,7 +394,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -1038,6 +1038,43 @@ enum UiMode {
     None,
     Dialogue,
     Inventory,
+}
+fn format_hud_message(text: &str, variables: &[f64; 9], variable_count: u8) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut argument = 0usize;
+    let count = usize::from(variable_count).min(variables.len());
+    while let Some(character) = chars.next() {
+        if character != '%' {
+            output.push(character);
+            continue;
+        }
+        if chars.peek() == Some(&'%') {
+            chars.next();
+            output.push('%');
+            continue;
+        }
+        let mut specifier = String::new();
+        while let Some(next) = chars.next() {
+            specifier.push(next);
+            if matches!(next, 'f' | 'F' | 'g' | 'G' | 'd' | 'i') || specifier.len() >= 8 {
+                break;
+            }
+        }
+        if argument < count && matches!(specifier.as_str(), ".0f" | ".0F" | "f" | "F" | "g" | "G" | "d" | "i") {
+            let value = variables[argument];
+            if specifier == ".0f" || specifier == ".0F" || specifier == "d" || specifier == "i" {
+                output.push_str(&format!("{value:.0}"));
+            } else {
+                output.push_str(&format!("{value}"));
+            }
+            argument += 1;
+        } else {
+            output.push('%');
+            output.push_str(&specifier);
+        }
+    }
+    output
 }
 
 struct VitaGameWorld<'a> {
@@ -2696,6 +2733,43 @@ fn real_main() {
             .and_then(|state| state.reference(0x0000_0014))
             .map(|reference| hud_menu::hud_inputs_from_actor_values(&reference.actor_value_layers))
             .or_else(|| hud_menu.as_ref().map(hud_menu::HudMenu::player_inputs));
+        if ui_mode == UiMode::None {
+            if let Some(menu) = hud_menu.as_mut() {
+                while let Some(event) = quest_game.as_mut().and_then(|state| state.pop_hud_message()) {
+                match event.kind {
+                    game::host::MessageKind::ShowMessage => {
+                        let Some(message) = quest_pack.as_ref().and_then(|pack| pack.message(event.form_id)) else {
+                            log_line(&format!("HUD message {:08X}: no QPK message entry", event.form_id));
+                            continue;
+                        };
+                        if message.flags & 1 != 0 {
+                            log_line(&format!("HUD message {:08X}: message-box flag set; skipped", event.form_id));
+                            continue;
+                        }
+                        let text = format_hud_message(&message.text, &event.variables, event.variable_count);
+                        menu.queue_message_notification(&text, message.icon_path, message.display_time);
+                    }
+                    game::host::MessageKind::ObjectiveDisplayed
+                    | game::host::MessageKind::ObjectiveCompleted => {
+                        let quest_name = hud_menu::quest_added_text(event.quest_id, |quest_id| {
+                            quest_pack.as_ref()
+                                .and_then(|pack| pack.quest_name(quest_id))
+                                .map(str::to_owned)
+                        });
+                        let objective_text = quest_pack.as_ref()
+                            .and_then(|pack| pack.objective_text(event.quest_id, event.objective_id));
+                        menu.queue_quest_notification(
+                            event.quest_id,
+                            quest_name.as_deref(),
+                            objective_text,
+                            event.kind == game::host::MessageKind::ObjectiveCompleted,
+                        );
+                    }
+                    _ => {}
+                    }
+                }
+            }
+        }
         // Door positions are the only current-cell world markers exposed by
         // the baked cell sidecar. Quest-target positions and map-marker
         // discovery state are not yet present in the game data API.
@@ -2710,11 +2784,25 @@ fn real_main() {
             compass_marker_count += 1;
         }
         prof.mark(6);
+        let reticle_prompt = if ui_mode == UiMode::None {
+            match look_target {
+                Some(LookTarget::Item(index)) => gmst_view.as_ref()
+                    .and_then(|view| view.get_string("sTake"))
+                    .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_items[index].name)),
+                Some(LookTarget::Npc(index)) => gmst_view.as_ref()
+                    .and_then(|view| view.get_string("sTalk"))
+                    .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_npcs[index].name)),
+                None => None,
+            }
+        } else {
+            None
+        };
         let hud_frame = hud_menu::HudFrame {
             camera_yaw: cam.yaw,
             player_pos: feet,
             markers: &compass_markers[..compass_marker_count],
             messages: &[],
+            prompt: reticle_prompt.as_deref(),
             landmark_range_squared: None,
             hud_opacity: 1.0,
         };
@@ -2731,19 +2819,7 @@ fn real_main() {
             }
         }
         match ui_mode {
-            UiMode::None => {
-                match look_target {
-                    Some(LookTarget::Item(i)) => {
-                        ui_batch.push_rect(320.0, 466.0, 440.0, 48.0, [20, 20, 28, 210]);
-                        say(&mut ui_batch, &mut hud, 1, 332.0, 470.0, &format!("[X] TAKE {}", cell_items[i].name), [240, 230, 180, 255]);
-                    }
-                    Some(LookTarget::Npc(i)) => {
-                        ui_batch.push_rect(320.0, 466.0, 440.0, 48.0, [20, 20, 28, 210]);
-                        say(&mut ui_batch, &mut hud, 1, 332.0, 470.0, &format!("[X] TALK {}", cell_npcs[i].name), [240, 230, 180, 255]);
-                    }
-                    None => {}
-                }
-            }
+            UiMode::None => {}
             UiMode::Dialogue => {
                 let mut dialog_xml_drawn = false;
                 if let Some(dlg_table) = active_dialogue_idx.and_then(|i| dialogue_cache.entries.get(i)).map(|e| &e.table) {
