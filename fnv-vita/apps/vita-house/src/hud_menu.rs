@@ -49,6 +49,9 @@ pub struct HudMenu {
     text_values: Vec<Option<String>>,
     last_inputs: Option<HudInputs>,
     textures_missing: usize,
+    /// First five distinct missing names, retained so later input changes do
+    /// not print the same missing resource repeatedly.
+    missing_texture_names: Vec<String>,
 }
 
 impl HudMenu {
@@ -99,6 +102,7 @@ impl HudMenu {
                 text_values: Vec::new(),
                 last_inputs: None,
                 textures_missing: 0,
+                missing_texture_names: Vec::with_capacity(5),
             },
             warnings,
         ))
@@ -137,6 +141,13 @@ impl HudMenu {
                 let found = filename.and_then(|path| renderer.texture_index(path));
                 if found.is_none() {
                     self.textures_missing += 1;
+                    let shown = filename.unwrap_or("<unset filename>");
+                    if self.missing_texture_names.len() < 5
+                        && !self.missing_texture_names.iter().any(|name| name.as_str() == shown)
+                    {
+                        self.missing_texture_names.push(shown.to_owned());
+                        eprintln!("hud menu: missing image texture '{shown}'");
+                    }
                 }
                 found
             } else {
@@ -158,6 +169,13 @@ impl HudMenu {
 
         for (index, tile) in self.evaluated.iter().enumerate() {
             if !tile_is_visible(&self.evaluated, index) {
+                continue;
+            }
+            // An image without a VUI1 texture row is never a drawable white
+            // quad; keep the resource requirement explicit before geometry.
+            if tile.kind.eq_ignore_ascii_case("image")
+                && self.texture_indices.get(index).copied().flatten().is_none()
+            {
                 continue;
             }
             let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);

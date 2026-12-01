@@ -1273,7 +1273,12 @@ fn operator_operand(
         let resolved = resolve_source(src, current_tile, tiles, main_root, globals_root);
         return match resolved {
             Some(SourceRef::Tile(index)) => {
-                let value = values.get(index).and_then(|m| m.get(&trait_name.to_ascii_lowercase())).cloned();
+                let key = trait_name.to_ascii_lowercase();
+                let value = values.get(index).and_then(|m| m.get(&key)).cloned().or_else(|| {
+                    let tile = tiles.get(index)?;
+                    let tile_values = values.get(index)?;
+                    default_tile_trait(tile, tile_values, &key)
+                });
                 if value.is_none() {
                     warnings.push(format!("src '{}' has no evaluated trait '{}'", src, trait_name));
                 }
@@ -1311,7 +1316,22 @@ fn operator_operand(
     }
     None
 }
-
+/// Return documented engine defaults only when the referenced tile has no
+/// explicit/evaluated value. GECK's XML reference documents absent size and
+/// position traits as zero, mouseover as zero without focus, and text font 1.
+fn default_tile_trait(
+    tile: &Tile,
+    values: &BTreeMap<String, MenuValue>,
+    trait_name: &str,
+) -> Option<MenuValue> {
+    match trait_name {
+        "x" | "y" | "width" | "height" => Some(MenuValue::Number(0.0)),
+        "mouseover" => Some(MenuValue::Number(0.0)),
+        "font" if tile.kind.eq_ignore_ascii_case("text") => Some(MenuValue::Number(1.0)),
+        "_filename_" => Some(values.get("filename").cloned().unwrap_or_else(|| MenuValue::Text(String::new()))),
+        _ => None,
+    }
+}
 fn resolve_source(
     source: &str,
     current: usize,
@@ -1644,6 +1664,34 @@ mod tests {
     }
 
     fn number(value: &Option<MenuValue>) -> f64 { value.as_ref().unwrap().as_number().unwrap() }
+
+    #[test]
+    fn missing_tile_trait_reads_use_geck_geometry_and_text_defaults() {
+        let xml = r#"<menu name="Root">
+            <rect name="A">
+                <x><copy src="me()" trait="width"/></x>
+                <y><copy src="parent()" trait="height"/></y>
+                <width><copy src="sibling(box)" trait="x"/></width>
+                <height><copy src="sibling(top)" trait="height"/></height>
+                <alpha><copy src="me()" trait="mouseover"/></alpha>
+            </rect>
+            <rect name="box"/>
+            <rect name="top"/>
+            <rect name="Button"><x><copy src="child(button_text)" trait="width"/></x><text name="button_text"/></rect>
+            <image name="Icon"><filename>Interface\\HUD\\icon.dds</filename><string><copy src="me()" trait="_filename_"/></string></image>
+            <text name="Label"><font><copy src="me()" trait="font"/></font></text>
+        </menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        let a = tile(&result, "A");
+        assert_eq!(number(&a.x), 0.0);
+        assert_eq!(number(&a.y), 0.0);
+        assert_eq!(number(&a.width), 0.0);
+        assert_eq!(number(&a.height), 0.0);
+        assert_eq!(number(&a.alpha), 0.0);
+        assert_eq!(number(&tile(&result, "Button").x), 0.0);
+        assert!(tile(&result, "Icon").string.as_ref().unwrap().as_text().ends_with("icon.dds"));
+        assert_eq!(tile(&result, "Label").traits.get("font").and_then(MenuValue::as_number), Some(1.0));
+    }
 
     #[test]
     fn repairs_mismatched_end_tags_and_warns_instead_of_failing() {

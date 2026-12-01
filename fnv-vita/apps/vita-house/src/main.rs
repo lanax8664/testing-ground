@@ -454,6 +454,80 @@ fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
     log_free_mem(&format!("after load {name}"));
     r.ok()
 }
+fn copy_inventory(dst: &mut Inventory, src: &Inventory) {
+    dst.slots = src.slots;
+    dst.slot_count = src.slot_count;
+    dst.picked_refs = src.picked_refs;
+    dst.picked_count = src.picked_count;
+}
+
+fn safe_saved_cell_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+        })
+}
+
+/// Replace the save atomically: a crash while writing `.tmp` leaves the
+/// previous `quick.sav` untouched. The temporary file is a sibling so rename
+/// stays on the same filesystem.
+fn atomic_replace_save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temporary_name = path.as_os_str().to_os_string();
+    temporary_name.push(".tmp");
+    let temporary_path = std::path::PathBuf::from(temporary_name);
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+
+    if let Err(error) = fs::rename(&temporary_path, path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn write_quick_save(
+    state: &mut game::host::GameState<'_, '_>,
+    inventory: &Inventory,
+    extra: &mut game::save::SaveExtra,
+    cell_name: &str,
+    position: game::host::Vec3,
+    rotation: game::host::Vec3,
+    play_time_seconds: u64,
+    path: &Path,
+) -> Result<usize, String> {
+    let player_inventory = state
+        .player_inventory_mut()
+        .ok_or_else(|| "player reference inventory is unavailable".to_owned())?;
+    copy_inventory(player_inventory, inventory);
+
+    let cell_id = state.player_cell_id;
+    state.set_player_location(cell_id, position);
+    extra.player_position = position;
+    extra.player_rotation = rotation;
+    extra.current_cell_name.clear();
+    extra.current_cell_name.push_str(cell_name);
+    extra.play_time_seconds = play_time_seconds;
+
+    let mut bytes = Vec::new();
+    game::save::write_save(state, extra, &mut bytes);
+    let size = bytes.len();
+    atomic_replace_save(path, &bytes).map_err(|error| error.to_string())?;
+    Ok(size)
+}
 
 /// Unload the current cell (deletes GL objects, presents cells::GC_FRAMES blank frames), then load `name`.
 fn switch(gl: &mut VitaGl, cell: Cell, name: &str) -> Option<Cell> {
@@ -963,14 +1037,14 @@ fn real_main() {
         pitch: 0.0,
     };
     let proj = mat4_perspective(70.0, 960.0 / 544.0, 5.0, 6000.0);
-    let mut frustum_cull = true; // v2: on by default (SELECT toggles)
+    let mut frustum_cull = true; // v2: on by default (long SELECT toggles)
     let mut opaque_q: Vec<(f32, u8, u16, i32, i32)> = Vec::with_capacity(1024); // c-070
     let budget_on = std::fs::read_to_string("ux0:data/fnvhouse/budget_off").is_err(); // c-070: file present = budget off
     let mut cull_mode: u32 = 0; // v2: 0 off, 1 CW, 2 CCW (TRIANGLE cycles)
     let mut prev_buttons: u32 = 0;
     let mut start_held: u32 = 0; // v16: quit = hold START 1 s (PS+START is the system screenshot combo)
+    let mut select_held_frames: u32 = 0; // short release = quicksave; long release keeps the old culling toggle
     let mut shot_n: u32 = 0;
-
     // M-16: collision world + spawn come with the cell; walk mode on by default when both loaded
     log_line(&format!("collision: {} tris, spawn={:?}", cell.world.as_ref().map_or(0, |w| w.tri_count()), cell.spawn));
     let capsule = collide::Capsule { radius: 18.0, height: 128.0 };
@@ -1050,6 +1124,96 @@ fn real_main() {
     };
     let mut quest_first_tick_logged = false;
     let mut quest_tick_slow_log = Instant::now();
+    let quicksave_path = quest_dir.join("saves").join("quick.sav");
+    let mut save_extra = game::save::SaveExtra {
+        game_hours: 8.0,
+        ..game::save::SaveExtra::default()
+    };
+    let mut quicksave_loaded = false;
+    if let Some(state) = quest_game.as_mut() {
+        match fs::read(&quicksave_path) {
+            Ok(bytes) => {
+                let size = bytes.len();
+                let load_started = Instant::now();
+                match game::save::read_save(&bytes, state, &mut save_extra) {
+                    Ok(()) => {
+                        quicksave_loaded = true;
+                        log_line(&format!(
+                            "quicksave: loaded {size} bytes in {} ms",
+                            load_started.elapsed().as_millis()
+                        ));
+                    }
+                    Err(error) => log_line(&format!("quicksave: rejected {}: {error}", quicksave_path.display())),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                log_line("quicksave: no quick.sav; starting from baked defaults");
+            }
+            Err(error) => log_line(&format!("quicksave: read failed: {error}")),
+        }
+    } else {
+        log_line("quicksave: load unavailable because the QPK runtime is unavailable");
+    }
+
+    // Load the saved scene only after the QPK runtime and its authored world
+    // ledger exist. A bad/missing cell pack leaves the current scene intact.
+    if quicksave_loaded {
+        let saved_cell = save_extra.current_cell_name.clone();
+        let mut saved_cell_ready = saved_cell == cell.name;
+        if !safe_saved_cell_name(&saved_cell) {
+            log_line("quicksave: saved cell name is empty or contains path characters");
+        } else if !saved_cell_ready {
+            let old_name = cell.name.clone();
+            if let Some(scene) = physics.as_mut() { scene.unload(&mut gl); }
+            let loaded = switch(&mut gl, cell, &saved_cell).or_else(|| {
+                log_line(&format!("quicksave: saved cell {saved_cell} unavailable; falling back to {old_name}"));
+                load(&mut gl, &old_name)
+            });
+            let Some(loaded_cell) = loaded else {
+                log_line("FATAL: quicksave cell and initial cell could not be loaded");
+                return;
+            };
+            cell = loaded_cell;
+            saved_cell_ready = cell.name == saved_cell;
+            physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |message| log_line(message)) {
+                Ok(scene) => scene,
+                Err(error) => { log_line(&format!("physics load failed after quicksave cell switch: {error}")); None }
+            };
+            set_clear_for(&cell.name);
+            sync_stream(&mut gl, &mut stream, &cell.name);
+            if let Some(index) = CELL_CYCLE.iter().position(|name| *name == cell.name) {
+                cell_idx = index;
+            }
+        }
+
+        if saved_cell_ready {
+            let position = save_extra.player_position;
+            feet = [position.x, position.y, position.z];
+            walk = cell.world.is_some();
+            cam.yaw = save_extra.player_rotation.z;
+            cam.pitch = save_extra.player_rotation.y.clamp(-1.48, 1.48);
+            cam.pos = if walk {
+                [feet[0], feet[1], feet[2] + EYE_HEIGHT]
+            } else {
+                feet
+            };
+            vz = 0.0;
+            on_ground = false;
+            in_door = cells::door_hit(&cell, feet).is_some();
+            if let Some(state) = quest_game.as_mut() {
+                let cell_id = state.player_cell_id;
+                state.set_player_location(cell_id, position);
+            }
+            if let Some(stream) = stream.as_mut() {
+                loading_hold(&mut gl, stream, feet, &cell.name);
+            }
+            last_frame = Instant::now();
+            log_line(&format!("quicksave: resumed {} at [{:.1},{:.1},{:.1}]", cell.name, feet[0], feet[1], feet[2]));
+        } else {
+            log_line(&format!("quicksave: kept initial scene {}; saved cell could not be loaded", cell.name));
+        }
+    }
+
     let item_catalog_bytes = match fs::read(Path::new(DATA_DIR).join("items.it1")) {
         Ok(bytes) => bytes,
         Err(e) => { log_line(&format!("items.it1: {e}")); Vec::new() }
@@ -1059,7 +1223,21 @@ fn real_main() {
         Err(e) => { log_line(&format!("items.it1 unavailable: {e}")); None }
     };
     let mut inventory = Inventory::new();
+    if let Some(state) = quest_game.as_ref() {
+        if let Some(saved_inventory) = state.player_inventory() {
+            copy_inventory(&mut inventory, saved_inventory);
+        }
+    }
     let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+    if let Some(state) = quest_game.as_ref() {
+        for item in &mut cell_items {
+            let disabled = state.world_reference(item.form_id)
+                .is_some_and(|reference| reference.is_disabled());
+            if disabled || inventory.is_ref_picked_up(item.form_id) {
+                item.picked = true;
+            }
+        }
+    }
     let mut cell_npcs: Vec<NpcTarget> = Vec::new();
     // Keep PKG1's backing bytes alive: PackageTable is a validated zero-copy view.
     let packages_bytes = match fs::read(Path::new(DATA_DIR).join("packages.pk1")) {
@@ -1082,6 +1260,8 @@ fn real_main() {
     let mut ui_mode = UiMode::None;
     let mut menu_cursor: usize = 0;
     let mut start_was_held_long = false;
+    let mut save_notice_until: Option<Instant> = None;
+    let mut save_notice_text: &'static str = "";
     let mut ui_batch = ui::UiBatch::new();
     // c-164 (50-C): original game fonts (VFN1) + HUD textures (VUI1) from ux0:data/fnvhouse/ui; fallback = procedural font
     let mut hud = match hud::Hud::load(&format!("{DATA_DIR}/ui")) { Ok(h) => { log_line("hud: game fonts loaded"); Some(h) } Err(e) => { log_line(&format!("hud: {e} (procedural font fallback)")); None } };
@@ -1117,6 +1297,7 @@ fn real_main() {
     let mut auto = load_autopilot();
     let auto_t0 = Instant::now();
     let start = Instant::now();
+    let play_time_base = save_extra.play_time_seconds;
     let mut frame: u64 = 0;
     let mut fps_frames = 0u32;
     let mut fps_timer = Instant::now();
@@ -1176,9 +1357,47 @@ fn real_main() {
             cull_mode = (cull_mode + 1) % 3;
             log_line(&format!("cull_mode={cull_mode} (0 off, 1 front=CW, 2 front=CCW)"));
         }
-        if pressed(SCE_CTRL_SELECT) {
-            frustum_cull = !frustum_cull;
-            log_line(&format!("frustum_cull={frustum_cull}"));
+        if buttons & SCE_CTRL_SELECT != 0 {
+            select_held_frames = select_held_frames.saturating_add(1);
+        } else if select_held_frames != 0 {
+            if select_held_frames < 18 {
+                let save_started = Instant::now();
+                let position = if walk {
+                    game::host::Vec3::new(feet[0], feet[1], feet[2])
+                } else {
+                    game::host::Vec3::new(cam.pos[0], cam.pos[1], cam.pos[2])
+                };
+                // Camera stores yaw/pitch; SaveExtra stores the corresponding Z/Y angles.
+                let rotation = game::host::Vec3::new(0.0, cam.pitch, cam.yaw);
+                let result = match quest_game.as_mut() {
+                    Some(state) => write_quick_save(
+                        state,
+                        &inventory,
+                        &mut save_extra,
+                        &cell.name,
+                        position,
+                        rotation,
+                        play_time_base.saturating_add(start.elapsed().as_secs()),
+                        &quicksave_path,
+                    ),
+                    None => Err("quest runtime unavailable".to_owned()),
+                };
+                match result {
+                    Ok(size) => {
+                        log_line(&format!("quicksave: wrote {size} bytes in {} ms to {}", save_started.elapsed().as_millis(), quicksave_path.display()));
+                        save_notice_text = "Saved";
+                    }
+                    Err(error) => {
+                        log_line(&format!("quicksave: failed: {error}"));
+                        save_notice_text = "Save failed";
+                    }
+                }
+                save_notice_until = Some(Instant::now() + Duration::from_secs(2));
+            } else {
+                frustum_cull = !frustum_cull;
+                log_line(&format!("frustum_cull={frustum_cull}"));
+            }
+            select_held_frames = 0;
         }
         // v23 fog tuning: D-pad DOWN on/off, LEFT/RIGHT far −/+ 500 (near = 35 % of far), UP = log the current values
         if pressed(SCE_CTRL_DOWN) { fog.enabled = !fog.enabled; log_line(&format!("fog enabled={}", fog.enabled)); }
@@ -1231,6 +1450,15 @@ fn real_main() {
             set_clear_for(&cell.name);
             sync_stream(&mut gl, &mut stream, &cell.name);
             cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+            if let Some(state) = quest_game.as_ref() {
+                for item in &mut cell_items {
+                    let disabled = state.world_reference(item.form_id)
+                        .is_some_and(|reference| reference.is_disabled());
+                    if disabled || inventory.is_ref_picked_up(item.form_id) {
+                        item.picked = true;
+                    }
+                }
+            }
             cell_npcs.clear();
             active_dialogue_idx = None;
             ui_mode = UiMode::None;
@@ -1265,6 +1493,9 @@ fn real_main() {
             scene.step(dt, &mut |m: &str| log_line(m));
         }
         if let Some(state) = quest_game.as_mut() {
+            if let Some(player_inventory) = state.player_inventory_mut() {
+                copy_inventory(player_inventory, &inventory);
+            }
             let tick_started = Instant::now();
             if let Err(error) = state.tick(f64::from(dt)) {
                 log_line(&format!("quest-runtime: tick failed: {error:?}"));
@@ -1286,12 +1517,15 @@ fn real_main() {
                 log_line(&format!("quest-runtime: slow tick {}us", elapsed.as_micros()));
                 quest_tick_slow_log = Instant::now();
             }
+            if let Some(player_inventory) = state.player_inventory() {
+                copy_inventory(&mut inventory, player_inventory);
+            }
         }
         {
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
             let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
             // Until the game clock is wired in, use 08:00 on weekday index 0 (Sunday).
-            actor_set.update(navmesh.as_ref(), package_table.as_ref(), &world, &cell_items, feet, dt, 8.0, 0);
+            actor_set.update(navmesh.as_ref(), package_table.as_ref(), &world, &cell_items, feet, dt, save_extra.game_hours, (save_extra.game_days % 7) as u8);
         }
         let move_speed = 400.0 * dt;
         let look_speed = 2.0 * dt;
@@ -1324,6 +1558,9 @@ fn real_main() {
                                 if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
                                     if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
                                         log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                    }
+                                    if let Some(source_inventory) = state.player_inventory() {
+                                        copy_inventory(&mut inventory, source_inventory);
                                     }
                                 }
                             }
@@ -1372,6 +1609,9 @@ fn real_main() {
                                         if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
                                             log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                         }
+                                        if let Some(source_inventory) = state.player_inventory() {
+                                            copy_inventory(&mut inventory, source_inventory);
+                                        }
                                     }
                                 }
                             }
@@ -1396,6 +1636,9 @@ fn real_main() {
                                         if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
                                             log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                         }
+                                    }
+                                    if let Some(source_inventory) = state.player_inventory() {
+                                        copy_inventory(&mut inventory, source_inventory);
                                     }
                                 }
                             }
@@ -1459,6 +1702,9 @@ fn real_main() {
                                             if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
                                                 log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                             }
+                                        }
+                                        if let Some(source_inventory) = state.player_inventory() {
+                                            copy_inventory(&mut inventory, source_inventory);
                                         }
                                     }
                                 }
@@ -1799,6 +2045,14 @@ fn real_main() {
                     |db| db.total_weight(&inventory),
                 );
                 say(&mut ui_batch, &mut hud, 1, 136.0, 426.0, &format!("TOTAL WEIGHT  {:.2}", total_weight), [255, 220, 110, 255]);
+            }
+        }
+        if let Some(until) = save_notice_until {
+            if Instant::now() < until {
+                ui_batch.push_rect(390.0, 470.0, 180.0, 44.0, [20, 20, 28, 220]);
+                say(&mut ui_batch, &mut hud, 1, 430.0, 474.0, save_notice_text, [240, 240, 245, 255]);
+            } else {
+                save_notice_until = None;
             }
         }
         ui_batch.flush(960.0, 544.0);

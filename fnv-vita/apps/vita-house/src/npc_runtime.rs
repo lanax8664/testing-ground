@@ -24,6 +24,10 @@ const ACT1_VERTEX_STRIDE: usize = 36;
 const MAX_PATH: usize = 128;
 const ACTOR_WALK_SPEED: f32 = 70.0;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
+const DIALOGUE_ACTIVATE_DISTANCE: f32 = 150.0;
+const DIALOGUE_PACKAGE_TYPE: u8 = 15;
+// FNV PACK enum: 0=Conversation, 1=Say To; verify against shipped records.
+const PKDD_TYPE_CONVERSATION: u32 = 0;
 const TALK_HEIGHT: f32 = 90.0;
 const MAX_TALK_BIND_DISTANCE2: f32 = 160.0 * 160.0;
 const PACKAGE_FLAG_NO_WANDERING: u16 = 0x0020;
@@ -213,6 +217,15 @@ pub struct ActorState {
     talk_bound: bool,
     logged_choice: bool,
     logged_default: bool,
+    forced_dialogue_topic: Option<u32>,
+    dialogue_request: Option<DialogueStartRequest>,
+    dialogue_started: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DialogueStartRequest {
+    pub speaker_ref: u32,
+    pub package_form_id: u32,
+    pub topic_form_id: u32,
 }
 impl ActorState {
     pub fn model_matrix(&self) -> [f32; 16] {
@@ -268,6 +281,12 @@ fn log_default_choice(ref_id: u32, edid: &str) {
 fn log_package_choice(ref_id: u32, edid: &str, package_id: u32, package_type: u8, path_len: usize) {
     let mut line = StackLog::new();
     let _ = write!(&mut line, "npc {ref_id:08X} {edid}: package {package_id:08X} type={package_type} path={path_len} waypoints");
+    super::log_line(line.as_str());
+}
+fn log_dialogue_trigger(ref_id: u32, edid: &str, package_id: u32, topic_id: u32, path_len: usize) {
+    let mut line = StackLog::new();
+    let _ = write!(&mut line,
+        "npc {ref_id:08X} {edid}: dialogue package={package_id:08X} topic={topic_id:08X} path={path_len} waypoints");
     super::log_line(line.as_str());
 }
 pub struct ActorSet {
@@ -327,6 +346,9 @@ impl ActorSet {
                 talk_bound: false,
                 logged_choice: false,
                 logged_default: false,
+                forced_dialogue_topic: None,
+                dialogue_request: None,
+                dialogue_started: false,
             });
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
@@ -341,6 +363,32 @@ impl ActorSet {
             actor.meshes.clear();
         }
         self.actors.clear();
+    }
+    pub(super) fn request_conversation(
+        &mut self,
+        speaker_ref: u32,
+        target_ref: u32,
+        topic_form_id: u32,
+    ) -> bool {
+        if target_ref != PLAYER_REF_ID { return false; }
+        let Some(actor) = self.actors.iter_mut().find(|actor| actor.reference_form_id == speaker_ref) else {
+            return false;
+        };
+        actor.forced_dialogue_topic = Some(topic_form_id);
+        actor.dialogue_request = None;
+        actor.dialogue_started = false;
+        actor.path_len = 0;
+        actor.path_at = 0;
+        actor.repath_timer = 0.0;
+        true
+    }
+    pub(super) fn pop_dialogue_request(&mut self) -> Option<DialogueStartRequest> {
+        self.actors.iter_mut().find_map(|actor| actor.dialogue_request.take())
+    }
+    pub(super) fn dialogue_actor_edid(&self, speaker_ref: u32) -> Option<&str> {
+        self.actors.iter()
+            .find(|actor| actor.reference_form_id == speaker_ref)
+            .map(|actor| actor.base_edid.as_str())
     }
     pub(super) fn bind_talk_targets(&mut self, targets: &mut [super::NpcTarget]) {
         for actor in &mut self.actors { actor.talk_bound = false; }
@@ -402,7 +450,70 @@ impl ActorSet {
                 actor.repath_timer = 0.0;
                 actor.sandbox_start_done = package_type != 12;
                 actor.path_to_sandbox_start = false;
+                actor.dialogue_started = false;
+                actor.dialogue_request = None;
             }
+            let details = if package_id == 0 { None } else { packages.details(package_id) };
+            let dialogue_package = details.filter(|d| d.package_type == DIALOGUE_PACKAGE_TYPE);
+            let package_topic = dialogue_package.and_then(|details| {
+                let data = packages.dialogue_details(package_id)?;
+                let targets_player = (details.target1.kind == 0 && details.target1.value == PLAYER_REF_ID)
+                    || (details.target2.kind == 0 && details.target2.value == PLAYER_REF_ID);
+                if targets_player && data.dialog_type == PKDD_TYPE_CONVERSATION {
+                    Some(data.topic_form_id)
+                } else {
+                    None
+                }
+            });
+            let forced_topic = self.actors[i].forced_dialogue_topic;
+            if let Some(topic_form_id) = forced_topic.or(package_topic) {
+                if self.actors[i].dialogue_started { continue; }
+                let dx = self.actors[i].position[0] - player_position[0];
+                let dy = self.actors[i].position[1] - player_position[1];
+                let dz = self.actors[i].position[2] - player_position[2];
+                let activation_distance2 = DIALOGUE_ACTIVATE_DISTANCE * DIALOGUE_ACTIVATE_DISTANCE;
+                if dx * dx + dy * dy + dz * dz <= activation_distance2 {
+                    let actor = &mut self.actors[i];
+                    let path_remaining = actor.path_len.saturating_sub(actor.path_at);
+                    actor.dialogue_request = Some(DialogueStartRequest {
+                        speaker_ref: actor.reference_form_id,
+                        package_form_id: package_id,
+                        topic_form_id,
+                    });
+                    actor.dialogue_started = true;
+                    actor.forced_dialogue_topic = None;
+                    actor.path_len = 0;
+                    actor.path_at = 0;
+                    actor.repath_timer = 0.0;
+                    log_dialogue_trigger(actor.reference_form_id, &actor.base_edid, package_id, topic_form_id, path_remaining);
+                    continue;
+                }
+                let actor = &mut self.actors[i];
+                actor.repath_timer = (actor.repath_timer - dt).max(0.0);
+                if actor.path_at < actor.path_len {
+                    move_actor(actor, dt);
+                    if actor.path_at >= actor.path_len {
+                        actor.path_len = 0;
+                        actor.path_at = 0;
+                        actor.repath_timer = 0.1;
+                    }
+                    continue;
+                }
+                if actor.repath_timer > 0.0 { continue; }
+                let planned = nav.find_path(actor.position, player_position, &mut actor.path).unwrap_or(0);
+                actor.path_len = planned;
+                actor.path_at = 0;
+                actor.repath_timer = if planned == 0 { 1.0 } else { 0.0 };
+                if !actor.logged_choice {
+                    log_package_choice(ref_id, &actor.base_edid, package_id, package_type, planned);
+                    actor.logged_choice = true;
+                }
+                continue;
+            }
+            // Dialogue packages that do not target the player or whose PKDD
+            // is Say To are not ordinary travel packages. Do not send them
+            // through package_goal and accidentally walk to the wrong target.
+            if dialogue_package.is_some() { continue; }
             if package_id == 0 {
                 if !self.actors[i].logged_default {
                     log_default_choice(ref_id, &self.actors[i].base_edid);
@@ -410,7 +521,7 @@ impl ActorSet {
                 }
                 continue;
             }
-            let Some(details) = packages.details(package_id) else { continue };
+            let Some(details) = details else { continue };
             let sandbox = details.package_type == 12 || details.package_type == 5;
             {
                 let actor = &mut self.actors[i];
@@ -780,6 +891,7 @@ mod tests {
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, active_package: 0,
             package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1,
             talk_bound: false, logged_choice: false, logged_default: false,
+            forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
         };
         let m = actor.model_matrix();
         // With the baked negative-angle xyz convention, local +Y rotates to +X.
@@ -816,11 +928,40 @@ mod tests {
             path_len: 1, path_at: 0, active_package: 0, package_type: 0xFF,
             repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
             logged_choice: false, logged_default: false,
+            forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
         };
         actor.path[0] = [70.0, 0.0, 0.0];
         move_actor(&mut actor, 0.1);
         assert!((actor.position[0] - 7.0).abs() < 1.0e-5);
         assert!(actor.position[1].abs() < 1.0e-5);
         assert!((actor.rotation[2] - core::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
+    }
+    #[test]
+    fn script_conversation_is_attached_to_the_matching_actor_and_player_only() {
+        let actor = ActorState {
+            reference_form_id: 0x0100_0001, base_form_id: 0x000A_0001,
+            base_edid: "TestNpc".to_string(), display_name: String::new(),
+            skeleton_path: String::new(), position: [500.0, 0.0, 0.0],
+            initial_position: [500.0, 0.0, 0.0], rotation: [0.0; 3], meshes: Vec::new(),
+            path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0,
+            active_package: 0, package_type: 0xFF, repath_timer: 0.0,
+            pause_timer: 0.0, rng: 1, talk_bound: false,
+            logged_choice: false, logged_default: false,
+            forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
+        };
+        let mut actors = ActorSet { actors: vec![actor] };
+        assert!(!actors.request_conversation(0x0100_0001, 0x0100_0002, 0x0100_1000));
+        assert!(!actors.request_conversation(0xDEAD_BEEF, PLAYER_REF_ID, 0x0100_1000));
+        assert!(actors.request_conversation(0x0100_0001, PLAYER_REF_ID, 0x0100_1000));
+        assert_eq!(actors.dialogue_actor_edid(0x0100_0001), Some("TestNpc"));
+        assert_eq!(actors.actors[0].forced_dialogue_topic, Some(0x0100_1000));
+        let request = DialogueStartRequest {
+            speaker_ref: 0x0100_0001,
+            package_form_id: 0x0100_2000,
+            topic_form_id: 0x0100_1000,
+        };
+        actors.actors[0].dialogue_request = Some(request);
+        assert_eq!(actors.pop_dialogue_request(), Some(request));
+        assert!(actors.pop_dialogue_request().is_none());
     }
 }

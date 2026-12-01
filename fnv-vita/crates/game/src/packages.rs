@@ -68,6 +68,15 @@ pub struct PackageDetails {
     pub target1: PackageTarget,
     pub target2: PackageTarget,
 }
+/// PKDD payload retained in the PKG1 opaque-subrecord pool.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DialoguePackageData {
+    pub fov: f32,
+    pub topic_form_id: u32,
+    pub flags: u32,
+    /// Raw PKDD Dialog Type enum value.
+    pub dialog_type: u32,
+}
 /// Validated, borrowed PKG1 view. No table or per-frame heap allocation.
 #[allow(dead_code)] // c-184: fields used by the runtime selection follow-up (52-A2)
 pub struct PackageTable<'a> {
@@ -259,6 +268,47 @@ impl<'a> PackageTable<'a> {
                             unknown: f32_at(self.bytes, at + 80)?,
                         },
                     });
+                }
+            }
+        }
+        None
+    }
+    /// Read PKDD from the package's opaque TLV span. PKG1 v1 already stores
+    /// this subrecord, so this accessor does not change the file format.
+    pub fn dialogue_details(&self, package_form_id: u32) -> Option<DialoguePackageData> {
+        let mut lo = 0usize;
+        let mut hi = self.package_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let row_at = self.package_at + mid * PACKAGE_SIZE;
+            let id = u32_at(self.bytes, row_at)?;
+            match id.cmp(&package_form_id) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => {
+                    if *self.bytes.get(row_at + 4)? != 15 { return None; }
+                    let offset = u32_at(self.bytes, row_at + 92)? as usize;
+                    let length = u32_at(self.bytes, row_at + 96)? as usize;
+                    let data_at = self.data_at.checked_add(offset)?;
+                    let data = range_at(self.bytes, data_at, length)?;
+                    let mut cursor = 0usize;
+                    while cursor < data.len() {
+                        let tag = data.get(cursor..cursor.checked_add(4)?)?;
+                        let payload_len = u32_at(data, cursor.checked_add(4)?)? as usize;
+                        let payload_at = cursor.checked_add(8)?;
+                        let payload = range_at(data, payload_at, payload_len)?;
+                        if tag == b"PKDD" {
+                            if payload.len() < 20 { return None; }
+                            return Some(DialoguePackageData {
+                                fov: f32_at(payload, 0)?,
+                                topic_form_id: u32_at(payload, 4)?,
+                                flags: u32_at(payload, 8)?,
+                                dialog_type: u32_at(payload, 16)?,
+                            });
+                        }
+                        cursor = payload_at.checked_add(payload_len)?;
+                    }
+                    return None;
                 }
             }
         }
@@ -508,5 +558,68 @@ mod tests {
         assert_eq!(details.target2.count_or_distance, 11);
         assert_eq!(details.target2.unknown, 4.25);
         assert!(table.details(0x999).is_none());
+    }
+    #[test]
+    fn dialogue_details_reads_pkdd_after_an_unrelated_opaque_subrecord() {
+        let package_at = HEADER_SIZE;
+        let data_at = package_at + PACKAGE_SIZE;
+        let mut bytes = vec![0u8; data_at + 40];
+        bytes[0..4].copy_from_slice(b"PKG1");
+        put_u16(&mut bytes, 4, PKG_VERSION);
+        put_u16(&mut bytes, 6, HEADER_SIZE as u16);
+        put_u32(&mut bytes, 8, 1);
+        put_u32(&mut bytes, 24, package_at as u32);
+        put_u32(&mut bytes, 28, data_at as u32);
+        put_u32(&mut bytes, 32, data_at as u32);
+        put_u32(&mut bytes, 36, data_at as u32);
+        put_u32(&mut bytes, 40, data_at as u32);
+        put_u32(&mut bytes, package_at, 0x0100_1234);
+        bytes[package_at + 4] = 15;
+        put_u32(&mut bytes, package_at + 92, 0);
+        put_u32(&mut bytes, package_at + 96, 40);
+        // Retain and skip an unrelated INAM TLV before PKDD.
+        bytes[data_at..data_at + 4].copy_from_slice(b"INAM");
+        put_u32(&mut bytes, data_at + 4, 4);
+        put_u32(&mut bytes, data_at + 8, 0x0100_7777);
+        let pkdd_at = data_at + 12;
+        bytes[pkdd_at..pkdd_at + 4].copy_from_slice(b"PKDD");
+        put_u32(&mut bytes, pkdd_at + 4, 20);
+        bytes[pkdd_at + 8..pkdd_at + 12].copy_from_slice(&75.0f32.to_le_bytes());
+        put_u32(&mut bytes, pkdd_at + 12, 0x0100_5678);
+        put_u32(&mut bytes, pkdd_at + 16, 0x0000_0101);
+        // PKDD bytes +12..+16 are the four-byte unused field.
+        put_u32(&mut bytes, pkdd_at + 24, 1);
+
+        let table = PackageTable::parse(&bytes).unwrap();
+        assert_eq!(table.dialogue_details(0x0100_1234), Some(DialoguePackageData {
+            fov: 75.0,
+            topic_form_id: 0x0100_5678,
+            flags: 0x0000_0101,
+            dialog_type: 1, // c-204: the test writes 1 at PKDD+24 (was expecting 0)
+        }));
+        assert!(table.dialogue_details(0x0100_9999).is_none());
+    }
+    #[test]
+    fn dialogue_details_rejects_a_truncated_pkdd_payload() {
+        let package_at = HEADER_SIZE;
+        let data_at = package_at + PACKAGE_SIZE;
+        let mut bytes = vec![0u8; data_at + 27];
+        bytes[0..4].copy_from_slice(b"PKG1");
+        put_u16(&mut bytes, 4, PKG_VERSION);
+        put_u16(&mut bytes, 6, HEADER_SIZE as u16);
+        put_u32(&mut bytes, 8, 1);
+        put_u32(&mut bytes, 24, package_at as u32);
+        put_u32(&mut bytes, 28, data_at as u32);
+        put_u32(&mut bytes, 32, data_at as u32);
+        put_u32(&mut bytes, 36, data_at as u32);
+        put_u32(&mut bytes, 40, data_at as u32);
+        put_u32(&mut bytes, package_at, 0x0100_1234);
+        bytes[package_at + 4] = 15;
+        put_u32(&mut bytes, package_at + 92, 0);
+        put_u32(&mut bytes, package_at + 96, 27);
+        bytes[data_at..data_at + 4].copy_from_slice(b"PKDD");
+        put_u32(&mut bytes, data_at + 4, 19);
+        let table = PackageTable::parse(&bytes).unwrap();
+        assert!(table.dialogue_details(0x0100_1234).is_none());
     }
 }

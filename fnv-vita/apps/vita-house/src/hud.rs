@@ -503,7 +503,16 @@ fn alpha_byte(alpha: f32) -> u8 {
 }
 
 fn normalize_texture_path(path: &str) -> String {
-    let mut normalized = path.replace('/', "\\").to_ascii_lowercase();
+    let raw = path.trim().trim_matches('"').replace('/', "\\");
+    let mut components = Vec::new();
+    for component in raw.split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => { components.pop(); }
+            value => components.push(value.to_ascii_lowercase()),
+        }
+    }
+    let mut normalized = components.join("\\");
     loop {
         if let Some(rest) = normalized.strip_prefix("data\\textures\\") {
             normalized = rest.to_owned();
@@ -1158,6 +1167,11 @@ mod tests {
             normalize_texture_path("interface\\hud\\COMPASS.dds"),
         );
         assert_eq!(normalize_texture_path("textures\\hud\\meter.dds"), "hud\\meter.dds");
+        assert_eq!(
+            normalize_texture_path("Data//Textures/Interface/HUD/./compass.dds"),
+            normalize_texture_path("\"textures\\\\interface\\\\hud\\\\COMPASS.dds\""),
+        );
+        assert_eq!(normalize_texture_path("data\\textures\\interface\\hud\\..\\hud\\meter.dds"), "interface\\hud\\meter.dds");
     }
     #[test]
     fn rejects_bad_vui1_pixel_length_and_out_of_bounds_pixels() {

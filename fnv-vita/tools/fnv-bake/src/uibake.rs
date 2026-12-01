@@ -84,6 +84,9 @@ struct BuildStats {
     resolved_values: usize,
     unresolved_values: usize,
     texture_failures: usize,
+    /// Includes evaluated tile paths, preventing a second attempt when the
+    /// XML-wide pass also discovers the same filename in a template.
+    texture_paths_seen: BTreeSet<String>,
 }
 
 fn numeric(value: &Option<MenuValue>) -> Option<f32> {
@@ -108,24 +111,32 @@ fn kind_id(kind: &str) -> u8 {
 fn value_text(value: &Option<MenuValue>) -> String {
     value.as_ref().map(MenuValue::as_text).unwrap_or_default()
 }
-
 fn texture_path(filename: &str) -> Option<String> {
-    let mut path = filename.trim().trim_matches('"').replace('/', "\\");
-    if path.is_empty() || !path.to_ascii_lowercase().ends_with(".dds") {
-        return None;
-    }
+    // Canonicalize exactly like Hud::texture_index: collapse separators and
+    // dot segments, lowercase, and remove repeated Data/Textures prefixes.
+    let raw = filename.trim().trim_matches('"').replace('/', "\\");
     let mut components = Vec::new();
-    for component in path.split('\\') {
+    for component in raw.split('\\') {
         match component {
             "" | "." => {}
             ".." => { components.pop(); }
             value => components.push(value.to_ascii_lowercase()),
         }
     }
-    path = components.join("\\");
-    if let Some(rest) = path.strip_prefix("data\\") { path = rest.to_owned(); }
-    if !path.starts_with("textures\\") { path = format!("textures\\{path}"); }
-    Some(path)
+    let mut path = components.join("\\");
+    loop {
+        if let Some(rest) = path.strip_prefix("data\\textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("data\\") {
+            path = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+    if path.is_empty() || !path.ends_with(".dds") { return None; }
+    Some(format!("textures\\{path}"))
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -505,8 +516,30 @@ fn collect_extra_tiles(
         }
     }
 }
+/// Collect literal DDS filenames below every `<filename>` trait. Unlike the
+/// layout walker above, this intentionally descends through non-tile wrappers
+/// such as `<template>` and through `<copy>`/operator nodes. Includes have
+/// already been expanded by `load_menu_xml_for_traits`.
+fn collect_literal_texture_paths(
+    node: &ui::menus::XmlNode,
+    inside_image: bool,
+    inside_filename: bool,
+    output: &mut BTreeSet<String>,
+) {
+    let inside_image = inside_image || node.name.eq_ignore_ascii_case("image");
+    let inside_filename = inside_image
+        && (inside_filename || node.name.eq_ignore_ascii_case("filename"));
+    if inside_filename {
+        if let Some(path) = texture_path(node.text.trim()) {
+            output.insert(path);
+        }
+    }
+    for child in &node.children {
+        collect_literal_texture_paths(child, inside_image, inside_filename, output);
+    }
+}
 
-fn collect_menu_extras<F>(menu_path: &str, mut read_file: F) -> (BTreeMap<String, ExtraTileTraits>, Vec<String>)
+fn collect_menu_extras<F>(menu_path: &str, mut read_file: F) -> (BTreeMap<String, ExtraTileTraits>, BTreeSet<String>, Vec<String>)
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
 {
@@ -515,12 +548,25 @@ where
     let mut stack = Vec::new();
     let Some(root) = load_menu_xml_for_traits(&path, &mut read_file, &mut stack, &mut warnings, 0) else {
         warnings.push("trait scan: literal font/zoom/color values remain unresolved".to_owned());
-        return (BTreeMap::new(), warnings);
+        return (BTreeMap::new(), BTreeSet::new(), warnings);
     };
     let mut extras = BTreeMap::new();
     let mut index = 0;
     collect_extra_tiles(&root, None, &mut index, &mut extras);
-    (extras, warnings)
+    let mut texture_paths = BTreeSet::new();
+    collect_literal_texture_paths(&root, false, false, &mut texture_paths);
+    // MenuInstance::load also loads globals.xml and collects its template
+    // definitions, so its image filenames belong in the same shared VUI1
+    // texture table. Do not scan it twice when it is the requested menu.
+    if path != "menus\\globals.xml" {
+        let mut globals_stack = Vec::new();
+        if let Some(globals) = load_menu_xml_for_traits(
+            "menus\\globals.xml", &mut read_file, &mut globals_stack, &mut warnings, 0,
+        ) {
+            collect_literal_texture_paths(&globals, false, false, &mut texture_paths);
+        }
+    }
+    (extras, texture_paths, warnings)
 }
 
 fn build_tiles<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, mut read_texture: F) -> (Vec<BakedTile>, Vec<BakedTexture>, BuildStats, Vec<String>)
@@ -574,6 +620,7 @@ where
         let mut texture = NO_INDEX;
         if tile.kind.eq_ignore_ascii_case("image") {
             if let Some(path) = tile.filename.as_ref().map(MenuValue::as_text).and_then(|v| texture_path(&v)) {
+                stats.texture_paths_seen.insert(path.clone());
                 if let Some(existing) = texture_ids.get(&path) {
                     texture = *existing;
                 } else if let Some(bytes) = read_texture(&path) {
@@ -610,12 +657,38 @@ where
     }
     (tiles, textures, stats, warnings)
 }
-
 fn encode_vui<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, read_texture: F) -> Result<(Vec<u8>, usize, usize, usize, Vec<String>), String>
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
 {
-    let (tiles, textures, stats, warnings) = build_tiles(evaluation, extras, read_texture);
+    encode_vui_with_extra_textures(evaluation, extras, &BTreeSet::new(), read_texture)
+}
+fn encode_vui_with_extra_textures<F>(
+    evaluation: &MenuEvaluation,
+    extras: &BTreeMap<String, ExtraTileTraits>,
+    extra_texture_paths: &BTreeSet<String>,
+    mut read_texture: F,
+) -> Result<(Vec<u8>, usize, usize, usize, Vec<String>), String>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let (tiles, mut textures, mut stats, mut warnings) = build_tiles(evaluation, extras, &mut read_texture);
+    // The VUI1 table is also the runtime's texture cache. Pack XML literals
+    // from uninstantiated templates here, even though no static tile row refers
+    // to them yet; the Vita HUD driver may instantiate those templates later.
+    for path in extra_texture_paths {
+        if !stats.texture_paths_seen.insert(path.clone()) { continue; }
+        match read_texture(path) {
+            Some(bytes) => match decode_dds(path, &bytes) {
+                Ok(image) => textures.push(image),
+                Err(error) => { stats.texture_failures += 1; warnings.push(error); }
+            },
+            None => {
+                stats.texture_failures += 1;
+                warnings.push(format!("missing texture: {path}"));
+            }
+        }
+    }
     let tile_offset = HEADER_SIZE;
     let texture_offset = tile_offset.checked_add(tiles.len().checked_mul(TILE_SIZE).ok_or("VUI1 tile table overflow")?)
         .ok_or("VUI1 tile offset overflow")?;
@@ -776,7 +849,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
             }
         }
     }
-    let (extra_traits, extra_warnings) = collect_menu_extras(menu_path, |path| {
+    let (extra_traits, extra_texture_paths, extra_warnings) = collect_menu_extras(menu_path, |path| {
         let result = archives.read(path);
         record_menu_xml_read(
             &mut menu_xml_sources,
@@ -786,7 +859,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         result.map(|(bytes, _)| bytes)
     });
     let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
-    let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui(&evaluation, &extra_traits, |path| archives.read(path).map(|v| v.0))?;
+    let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui_with_extra_textures(&evaluation, &extra_traits, &extra_texture_paths, |path| archives.read(path).map(|v| v.0))?;
     warnings.extend(extra_warnings);
     warnings.extend(inventory_warnings);
     let normalized_menu = menu_path.replace('\\', "/");
@@ -799,7 +872,13 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     fs::write(&output, &bytes).map_err(|e| format!("writing {}: {e}", output.display()))?;
     let tile_count = evaluation.tiles.len();
     let texture_count = read_u32(&bytes, 20).unwrap_or(0);
-    eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len());
+    eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} xml_image_texture_paths={} texture_failures={texture_failures} bytes={}", output.display(), extra_texture_paths.len(), bytes.len());
+    if std::env::var("FNV_HUD").ok().as_deref() == Some("1") {
+        eprintln!("FNV_HUD: {} unique literal DDS filename(s) found across expanded menu XML and templates", extra_texture_paths.len());
+        for path in &extra_texture_paths {
+            eprintln!("FNV_HUD_TEXTURE {path}");
+        }
+    }
     for warning in warnings { eprintln!("  warning: {warning}"); }
     for warning in &evaluation.warnings { eprintln!("  menu-eval: {warning}"); }
     Ok(format!("Wrote {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} texture_failures={texture_failures} bytes={}", output.display(), bytes.len()))
@@ -851,7 +930,7 @@ mod tests {
 
     #[test]
     fn synthetic_menu_round_trips_tiles_parent_text_and_deduplicated_rgba_texture() {
-        let xml = r#"<menu name="Root"><rect name="Panel"><image name="Icon"><filename>Interface\\HUD\\icon.dds</filename><x>12</x><zoom>60</zoom><red>255</red><green>0</green><blue>0</blue></image><text name="Label"><font>2</font><string>&-sStatsXP;</string><y>23</y></text><image name="Icon2"><filename>textures\\interface\\hud\\icon.dds</filename></image></rect></menu>"#;
+        let xml = r#"<menu name="Root"><rect name="Panel"><image name="Icon"><filename>Interface\\HUD\\icon.dds</filename><x>12</x><zoom>60</zoom><red>255</red><green>0</green><blue>0</blue></image><text name="Label"><font>2</font><string>&-sStatsXP;</string><y>23</y></text><image name="Icon2"><filename>textures\\interface\\hud\\icon.dds</filename></image></rect><template name="meter"><image name="MeterImage"><filename><copy>Interface\\HUD\\meter.dds</copy></filename></image></template></menu>"#;
         let mut files = BTreeMap::new();
         files.insert("menus\\test.xml".to_owned(), (xml.as_bytes().to_vec(), "test".to_owned()));
         let evaluation = menu_eval::evaluate_menu_960x544(
@@ -860,11 +939,17 @@ mod tests {
             &menu_eval::EmptyMenuEnvironment,
         ).unwrap();
         assert_eq!(evaluation.tiles.len(), 5);
+        files.insert("menus\\globals.xml".to_owned(), (
+            br#"<globals><template name="global_meter"><image><filename><copy>Interface\\HUD\\global.dds</copy></filename></image></template></globals>"#.to_vec(),
+            "test globals".to_owned(),
+        ));
         let dds = test_dds_rgba_4x4();
-        let (extras, extra_warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).map(|entry| entry.0.clone()));
+        let (extras, xml_texture_paths, extra_warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).map(|entry| entry.0.clone()));
         assert!(extra_warnings.is_empty(), "{extra_warnings:?}");
-        let (bytes, resolved, unresolved, texture_failures, warnings) = encode_vui(&evaluation, &extras, |path| {
-            if path == "textures\\interface\\hud\\icon.dds" { Some(dds.clone()) } else { None }
+        assert!(xml_texture_paths.contains("textures\\interface\\hud\\meter.dds"));
+        assert!(xml_texture_paths.contains("textures\\interface\\hud\\global.dds"));
+        let (bytes, resolved, unresolved, texture_failures, warnings) = encode_vui_with_extra_textures(&evaluation, &extras, &xml_texture_paths, |path| {
+            if path == "textures\\interface\\hud\\icon.dds" || path == "textures\\interface\\hud\\meter.dds" || path == "textures\\interface\\hud\\global.dds" { Some(dds.clone()) } else { None }
         }).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(texture_failures, 0);
@@ -872,7 +957,9 @@ mod tests {
         assert!(unresolved >= 2); // unspecified/dynamic traits stay explicitly unresolved
         assert_eq!(&bytes[0..4], MAGIC);
         assert_eq!(read_u32(&bytes, 16), Some(5)); // five tile records
-        assert_eq!(read_u32(&bytes, 20), Some(1)); // duplicate path was stored once
+        assert_eq!(read_u32(&bytes, 20), Some(3)); // evaluated, local-template and globals-template textures
+        assert!(bytes.windows(b"textures\\interface\\hud\\meter.dds".len()).any(|w| w == b"textures\\interface\\hud\\meter.dds"));
+        assert!(bytes.windows(b"textures\\interface\\hud\\global.dds".len()).any(|w| w == b"textures\\interface\\hud\\global.dds"));
         let tile_offset = read_u32(&bytes, 24).unwrap() as usize;
         assert_eq!(read_u32(&bytes, tile_offset), Some(NO_INDEX)); // root parent
         let panel_offset = tile_offset + TILE_SIZE;
@@ -920,8 +1007,9 @@ mod tests {
     fn literal_extra_traits_follow_includes_and_keep_dynamic_values_unresolved() {
         let mut files = BTreeMap::new();
         files.insert("menus\\main\\hud.xml".to_owned(), br#"<menu name="Root"><systemcolor</systemcolor><include src="shared.xml"/><text name="Local"><font>3</font><zoom>75</zoom><red>255</red><green>0</green><blue>0</blue></text><text name="DefaultFont"/><text name="Dynamic"><font><copy src="parent()" trait="font"/></font></text></menu>"#.to_vec());
-        files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text></prefab>"#.to_vec());
-        let (extras, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
+        files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text><template name="included"><image><filename><copy>Interface\\HUD\\included.dds</copy></filename></image></template></prefab>"#.to_vec());
+        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
+        assert!(texture_paths.contains("textures\\interface\\hud\\included.dds"));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.font), Some(3));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.zoom), Some(75.0));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.color), Some(0xFF00_00FF));
@@ -936,12 +1024,13 @@ mod tests {
     fn unnamed_root_and_fragment_paths_match_menu_eval() {
         let mut files = BTreeMap::new();
         files.insert("menus\\test.xml".to_owned(), b"<menu><text><font>5</font></text></menu>".to_vec());
-        let (extras, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        assert!(texture_paths.is_empty());
         assert_eq!(extras.get("menu/text[1]").and_then(|v| v.font), Some(5));
         assert!(warnings.is_empty(), "{warnings:?}");
-
         files.insert("menus\\fragment.xml".to_owned(), b"<menu><text><font>6</font></text></menu><menu><text><font>7</font></text></menu>".to_vec());
-        let (extras, warnings) = collect_menu_extras("menus\\fragment.xml", |path| files.get(path).cloned());
+        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\fragment.xml", |path| files.get(path).cloned());
+        assert!(texture_paths.is_empty());
         assert_eq!(extras.get("#fragment/menu[1]/text[2]").and_then(|v| v.font), Some(6));
         assert_eq!(extras.get("#fragment/menu[3]/text[4]").and_then(|v| v.font), Some(7));
         assert!(warnings.is_empty(), "{warnings:?}");
