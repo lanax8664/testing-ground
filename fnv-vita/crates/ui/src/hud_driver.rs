@@ -617,7 +617,7 @@ pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
     update_hud_prompt(menu, frame.prompt);
     // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
     let camera_yaw = quantize_compass_yaw(frame.camera_yaw);
-    let strip_offset = compass_strip_offset(camera_yaw - std::f32::consts::FRAC_PI_2); // c-226 (owner v78): turning right still moved the strip right → negated
+    let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - camera_yaw); // game heading (clockwise from +Y); c-227: v79 negation reverted, the wrong-way part was the markers
     let _ = menu.set_trait(
         COMPASS_WINDOW_PATH,
         "_StripOffset",
@@ -734,7 +734,9 @@ fn compass_marker_x(
         return None;
     }
     let bearing = dy.atan2(dx);
-    let mut relative = bearing - camera_yaw;
+    // c-227: clockwise-positive like the game heading (a target to the right of the view gets a larger x).
+    // bearing - yaw was counter-clockwise: left targets were drawn on the right and moved right when turning right.
+    let mut relative = camera_yaw - bearing;
     if relative <= -std::f32::consts::PI {
         relative += std::f32::consts::TAU;
     } else if relative > std::f32::consts::PI {
@@ -1102,5 +1104,23 @@ mod hud_driver_tests {
         let behind = compass_marker_x([-100.0, 0.0, 0.0], player, 0.0, 85.0, 70.0, false);
         assert_eq!(center, Some(85.0));
         assert_eq!(behind, None);
+    }
+}
+#[cfg(test)]
+mod compass_side_tests {
+    use super::*;
+    #[test]
+    fn marker_to_the_right_of_the_view_is_drawn_right_of_centre() {
+        // Looking along +Y (maths yaw = pi/2). +X is then to the player's right, -X to the left.
+        let yaw = std::f32::consts::FRAC_PI_2;
+        let width = 85.0;
+        let centre = width; // the strip maps [-half,+half] onto [0, 2*width]
+        let right = compass_marker_x([100.0, 100.0, 0.0], [0.0; 3], yaw, width, 90.0, false).unwrap();
+        let left = compass_marker_x([-100.0, 100.0, 0.0], [0.0; 3], yaw, width, 90.0, false).unwrap();
+        assert!(right > centre, "right marker x={right}");
+        assert!(left < centre, "left marker x={left}");
+        // Turning right (yaw decreases) moves a fixed marker to the left on the compass.
+        let after_turn = compass_marker_x([100.0, 100.0, 0.0], [0.0; 3], yaw - 0.2, width, 90.0, false).unwrap();
+        assert!(after_turn < right, "turning right moved the marker from {right} to {after_turn}");
     }
 }
