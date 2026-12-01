@@ -95,3 +95,4 @@
 - nv-rs (GPL-3, docs + esm/bsa crates used by PC tools) → ref/nv-rs/crates/esm/src/lib.rs :: pub use
 - fnv_decomp (CC0 contributors' work) → ref/fnv_decomp/README.md
 - Game data → <steam-library>/Fallout New Vegas/Data/FalloutNV.esm
+- [WORKFLOW.md](WORKFLOW.md) — general workflow & code rules (helpers, verification, snapshots, performance-minded code); template for new projects
