@@ -37,11 +37,11 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Scaffolding to be replaced by generic versions (see [D-00] point 7): per-NPC `.dialogue`, `.items`, `quests.qst`, `.npcs` sidecars, the 5×7 font, Gemini's hand-patched UI.
 
 ## 6. Open work (in order)
-1. **Vita offline (owner 2026-12-01) until confirmed: build VPKs to dist/, list untested versions, ask every few rounds. Untested on the device: v67 (HUD textures, quicksave, dialogue packages), v68 (fog in object space), v69 (StartConversation topics).**
+1. **Now (c-219): v74 on the card (untested): full clocks, incremental HUD, physics without the mesh copy + cell release, Pip-Boy rows/tabs, original dialog menu. Batch 63 (pinned b036a09, `llm2llm/current/STATUS.md`) is performance-first (owner 2026-12-01: 4 fps is unacceptable; spread work over cores; simplify physics): 67A quests, 67B physics, 67C worker core, 67D 720×408 render, plus 63A2a1/a2, 57A3b, 64C2. Fixed-round loop (WORKFLOW §2): owner tests → lead fixes minor bugs → 8 requests → integrate when all are in.**
 2. Then: a script host that implements commands over the form store + quest log (SetStage, Get/SetObjective…, AddItem/RemoveItem, Enable/Disable, MoveTo, StartConversation, ShowMessage…) driven by `cmdtable.ct1`; conditions from the same table (condition id = opcode − 0x1000); run quest scripts + INFO result scripts → VCG01 plays from the data.
 3. Original UI: evaluate the menu XML (after 30-D), game fonts. Then KF animation + skinning, AI packages, sound playback (after 30-E2), saves.
 4. Vita: split forms loading (after 30-C2), swap the scaffolding for the generic systems, autopilot runs.
-5. Parked: performance (`llm2llm/parked-perf/`). FO3: FNV only for now, but log every FNV-specific detail in `fo3-notes.md` (owner: ≥ 60 % reusable).
+5. Performance is active again since c-219 (owner: 4 fps unacceptable). FO3: FNV only for now, but log every FNV-specific detail in `fo3-notes.md` (owner: ≥ 60 % reusable).
 
 ## 7. How to work with the helpers (what proved itself)
 - **Every request and follow-up is written for a brand-new chat** (owner 2026-12-01: chats get reset; old chats get lost). Full task + decisions + links; never "your earlier answer".
