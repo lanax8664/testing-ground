@@ -1,0 +1,1065 @@
+//! Versioned, compact save files for fnv-vita.
+//!
+//! This is an engine-owned format, not a Bethesda .fos file. Defaults remain in
+//! QPK/ESM; only world/reference overlays and quest runtime state are recorded.
+//! Global values and script-variable slots are written in full because the
+//! current GameState does not retain their authored baseline values.
+
+use crate::factions::FactionTable;
+use crate::host::{
+    GameReferenceState, GameState, GlobalValue, ScriptVariable, Vec3, MAX_ACTOR_VALUES,
+};
+use crate::inventory::{Inventory, InvSlot, MAX_INV_SLOTS, MAX_PICKED_REFS};
+use crate::quests::{
+    QuestLog, QuestState, MAX_OBJECTIVES_PER_QUEST,
+    MAX_STAGES_PER_QUEST,
+};
+use crate::world::WorldState;
+use core::fmt;
+
+const MAGIC: &[u8; 8] = b"FNVSV001";
+const VERSION: u16 = 1;
+const MAX_HEADER_STRING: usize = 4096;
+const MAX_QUEST_ROWS: usize = 4096;
+const MAX_WORLD_QUEST_ROWS: usize = 4096;
+const MAX_WORLD_REF_ROWS: usize = 65_536;
+const MAX_REFERENCE_ROWS: usize = 16_384;
+const MAX_GLOBAL_ROWS: usize = 65_536;
+const MAX_SCRIPT_VARIABLE_ROWS: usize = 65_536;
+const MAX_FACTION_ROWS: usize = 65_536;
+const MAX_STOPPED_QUESTS: usize = 65_536;
+const MAX_CLOCK_ROWS: usize = 65_536;
+
+/// Data shown in a save list and the scene/player transform that lives outside
+/// the script host. Position is also applied to `GameState` when loading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveExtra {
+    pub player_position: Vec3,
+    pub player_rotation: Vec3,
+    pub current_cell_name: String,
+    pub game_days: u32,
+    pub game_hours: f32,
+    pub player_name: String,
+    pub player_level: u32,
+    pub play_time_seconds: u64,
+}
+
+impl Default for SaveExtra {
+    fn default() -> Self {
+        Self {
+            player_position: Vec3::new(0.0, 0.0, 0.0),
+            player_rotation: Vec3::new(0.0, 0.0, 0.0),
+            current_cell_name: String::new(),
+            game_days: 0,
+            game_hours: 0.0,
+            player_name: String::new(),
+            player_level: 1,
+            play_time_seconds: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveError {
+    Truncated,
+    BadMagic,
+    VersionMismatch(u16),
+    ChecksumMismatch,
+    InvalidData,
+    Capacity,
+    MissingWorldReference(u32),
+    MissingWorldQuest(u32),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("save file is truncated"),
+            Self::BadMagic => f.write_str("save file has an invalid magic value"),
+            Self::VersionMismatch(version) => write!(f, "unsupported save version {version}"),
+            Self::ChecksumMismatch => f.write_str("save file checksum does not match"),
+            Self::InvalidData => f.write_str("save file contains invalid data"),
+            Self::Capacity => f.write_str("save data exceeds a runtime table capacity"),
+            Self::MissingWorldReference(id) => write!(f, "save references unknown world FormID {id:#010x}"),
+            Self::MissingWorldQuest(id) => write!(f, "save references unknown quest FormID {id:#010x}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+#[derive(Debug)]
+struct ReferenceSave {
+    form_id: u32,
+    base_form_id: u32,
+    disabled: bool,
+    dead: bool,
+    cell_id: u32,
+    position: Vec3,
+    slots: Vec<InvSlot>,
+    picked_refs: Vec<u32>,
+    actor_values: Vec<(u16, f32)>,
+}
+
+#[derive(Debug)]
+struct WorldReferenceSave {
+    form_id: u32,
+    cell_id: u32,
+    worldspace_id: u32,
+    position: [f32; 3],
+    disabled: bool,
+    dead: bool,
+}
+
+#[derive(Debug)]
+struct WorldQuestSave {
+    quest_id: u32,
+    current_stage: u16,
+    running: bool,
+    completed: bool,
+    reached_stages: Vec<u16>,
+    objectives: Vec<(u32, bool, bool)>,
+}
+
+#[derive(Debug)]
+struct ParsedSave {
+    extra: SaveExtra,
+    player_cell_id: u32,
+    engine_seconds: f64,
+    player_xp: i64,
+    active_quest: u32,
+    quests: Vec<QuestState>,
+    globals: Vec<GlobalValue>,
+    script_variables: Vec<ScriptVariable>,
+    faction_ranks: Vec<(u32, u32, i32)>,
+    world_references: Vec<WorldReferenceSave>,
+    references: Vec<ReferenceSave>,
+    world_quests: Vec<WorldQuestSave>,
+    stopped_quests: Vec<u32>,
+    runtime_clocks: Vec<(u32, f64, f64)>,
+}
+
+/// Encode the currently tracked runtime state. The output vector is replaced.
+pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>) {
+    out.clear();
+    out.extend_from_slice(MAGIC);
+    put_u16(out, VERSION);
+    put_u16(out, 0); // reserved flags
+    put_u32(out, game.player_cell_id);
+    put_vec3(out, extra.player_position);
+    put_vec3(out, extra.player_rotation);
+    put_u32(out, extra.game_days);
+    put_f32(out, extra.game_hours);
+    put_f64(out, game.save_game_time_seconds());
+    put_u64(out, extra.play_time_seconds);
+    put_u32(out, extra.player_level);
+    put_i64(out, game.player_xp);
+    put_u32(out, game.quests.active_quest);
+    put_string(out, &extra.player_name);
+    put_string(out, &extra.current_cell_name);
+
+    // QuestLog contains only runtime-created/changed rows.
+    put_u32(out, game.quests.count as u32);
+    for quest in &game.quests.quests[..game.quests.count] {
+        put_u32(out, quest.quest_id);
+        put_u8(out, (quest.active as u8) | ((quest.completed as u8) << 1));
+        put_u16(out, quest.current_stage);
+        put_u16(out, quest.reached_stage_count as u16);
+        for stage in &quest.reached_stages[..quest.reached_stage_count] {
+            put_u16(out, *stage);
+        }
+        put_u16(out, quest.objective_count as u16);
+        for objective in &quest.objectives[..quest.objective_count] {
+            put_u32(out, objective.objective_id);
+            put_u8(out, (objective.displayed as u8) | ((objective.completed as u8) << 1));
+        }
+        for value in quest.vars {
+            put_f32(out, value);
+        }
+    }
+
+    // GlobalValue has no authored-value baseline, so all occupied rows are saved.
+    put_u32(out, game.globals.iter().filter(|value| value.used).count() as u32);
+    for value in game.globals.iter().filter(|value| value.used) {
+        put_u32(out, value.form_id);
+        put_f64(out, value.value);
+    }
+
+    // These are runtime variable values stored by GameState, not the opaque
+    // ScriptLocals owned by an external StageScriptRunner.
+    put_u32(out, game.script_variables.iter().filter(|value| value.used).count() as u32);
+    for value in game.script_variables.iter().filter(|value| value.used) {
+        put_u32(out, value.form_id);
+        put_u32(out, value.variable_id);
+        put_f64(out, value.value);
+    }
+
+    let faction_rows: Vec<(u32, u32, i32)> = game.factions.runtime_rank_overrides().collect();
+    put_u32(out, faction_rows.len() as u32);
+    for (actor_id, faction_id, rank) in faction_rows {
+        put_u32(out, actor_id);
+        put_u32(out, faction_id);
+        put_i32(out, rank);
+    }
+
+    let world_ref_rows: Vec<WorldReferenceSave> = game.world.refs.entries().iter().filter_map(|authored| {
+        let form_id = authored.form_id();
+        let current = game.world.refs.get(form_id)?;
+        let position = current.position();
+        let base_position = authored.position();
+        let changed = current.is_disabled() != authored.initially_disabled()
+            || current.is_dead() != authored.initially_dead()
+            || current.cell_id() != authored.cell_id()
+            || current.worldspace_id() != authored.worldspace_id()
+            || position != base_position;
+        changed.then_some(WorldReferenceSave {
+            form_id,
+            cell_id: current.cell_id(),
+            worldspace_id: current.worldspace_id(),
+            position,
+            disabled: current.is_disabled(),
+            dead: current.is_dead(),
+        })
+    }).collect();
+    put_u32(out, world_ref_rows.len() as u32);
+    for row in world_ref_rows {
+        put_u32(out, row.form_id);
+        put_u32(out, row.cell_id);
+        put_u32(out, row.worldspace_id);
+        for value in row.position { put_f32(out, value); }
+        put_u8(out, (row.disabled as u8) | ((row.dead as u8) << 1));
+    }
+
+    let reference_rows: Vec<ReferenceSave> = game.references[..game.reference_count].iter().filter_map(|reference| {
+        let authored = game.world.refs.authored_entry(reference.form_id);
+        let default_disabled = authored.map(|value| value.initially_disabled()).unwrap_or(false);
+        let default_dead = authored.map(|value| value.initially_dead()).unwrap_or(false);
+        let default_cell = authored.map(|value| value.cell_id()).unwrap_or(0);
+        let default_pos = authored.map(|value| value.position()).unwrap_or([0.0; 3]);
+        let default_base = authored.map(|value| value.base_form_id()).unwrap_or(reference.form_id);
+        let has_inventory = reference.inventory.slot_count != 0 || reference.inventory.picked_count != 0;
+        let has_actor_values = reference.actor_values.iter().any(|value| *value != 0.0);
+        let has_local_state = reference.disabled != default_disabled
+            || reference.dead != default_dead
+            || reference.cell_id != default_cell
+            || [reference.position.x, reference.position.y, reference.position.z] != default_pos
+            || reference.base_form_id != default_base;
+        if !has_inventory && !has_actor_values && !has_local_state { return None; }
+        let slots = reference.inventory.slots[..reference.inventory.slot_count].to_vec();
+        let picked_refs = reference.inventory.picked_refs[..reference.inventory.picked_count].to_vec();
+        let actor_values = reference.actor_values.iter().enumerate()
+            .filter_map(|(index, value)| (*value != 0.0).then_some((index as u16, *value)))
+            .collect();
+        Some(ReferenceSave {
+            form_id: reference.form_id,
+            base_form_id: reference.base_form_id,
+            disabled: reference.disabled,
+            dead: reference.dead,
+            cell_id: reference.cell_id,
+            position: reference.position,
+            slots,
+            picked_refs,
+            actor_values,
+        })
+    }).collect();
+    put_u32(out, reference_rows.len() as u32);
+    for row in reference_rows {
+        put_u32(out, row.form_id);
+        put_u32(out, row.base_form_id);
+        put_u8(out, (row.disabled as u8) | ((row.dead as u8) << 1));
+        put_u32(out, row.cell_id);
+        put_vec3(out, row.position);
+        put_u16(out, row.slots.len() as u16);
+        for slot in row.slots {
+            put_u32(out, slot.item_id);
+            put_i32(out, slot.count);
+            put_f32(out, slot.unit_weight);
+            put_i32(out, slot.unit_value);
+        }
+        put_u16(out, row.picked_refs.len() as u16);
+        for id in row.picked_refs { put_u32(out, id); }
+        put_u16(out, row.actor_values.len() as u16);
+        for (index, value) in row.actor_values {
+            put_u16(out, index);
+            put_f32(out, value);
+        }
+    }
+
+    let world_quest_rows: Vec<WorldQuestSave> = game.world.quests.entries().iter().filter_map(|quest| {
+        let reached_stages: Vec<u16> = quest.stage_states()
+            .filter_map(|(stage, done)| done.then_some(stage)).collect();
+        let objectives: Vec<(u32, bool, bool)> = quest.objective_states()
+            .filter_map(|(id, displayed, completed)| (displayed || completed).then_some((id, displayed, completed)))
+            .collect();
+        let changed = quest.current_stage() != 0
+            || quest.is_completed()
+            || quest.is_running() != quest.initially_running()
+            || !reached_stages.is_empty()
+            || !objectives.is_empty();
+        changed.then_some(WorldQuestSave {
+            quest_id: quest.quest_id(),
+            current_stage: quest.current_stage(),
+            running: quest.is_running(),
+            completed: quest.is_completed(),
+            reached_stages,
+            objectives,
+        })
+    }).collect();
+    put_u32(out, world_quest_rows.len() as u32);
+    for row in world_quest_rows {
+        put_u32(out, row.quest_id);
+        put_u16(out, row.current_stage);
+        put_u8(out, (row.running as u8) | ((row.completed as u8) << 1));
+        put_u16(out, row.reached_stages.len() as u16);
+        for stage in row.reached_stages { put_u16(out, stage); }
+        put_u16(out, row.objectives.len() as u16);
+        for (id, displayed, completed) in row.objectives {
+            put_u32(out, id);
+            put_u8(out, (displayed as u8) | ((completed as u8) << 1));
+        }
+    }
+
+    let stopped = game.save_stopped_quest_ids();
+    put_u32(out, stopped.len() as u32);
+    for quest_id in stopped { put_u32(out, *quest_id); }
+
+    let clocks: Vec<(u32, f64, f64)> = game.save_quest_runtime_clocks()
+        .filter(|(_, delay, last)| *delay != 5.0 || *last != 0.0)
+        .collect();
+    put_u32(out, clocks.len() as u32);
+    for (quest_id, delay, last) in clocks {
+        put_u32(out, quest_id);
+        put_f64(out, delay);
+        put_f64(out, last);
+    }
+
+    let checksum = crc32(out);
+    put_u32(out, checksum);
+}
+
+/// Parse, validate and stage the entire file before mutating `game` or `extra`.
+pub fn read_save(
+    bytes: &[u8],
+    game: &mut GameState<'_, '_>,
+    extra: &mut SaveExtra,
+) -> Result<(), SaveError> {
+    if bytes.len() < MAGIC.len() + 2 + 4 {
+        return Err(SaveError::Truncated);
+    }
+    if bytes.get(..MAGIC.len()) != Some(&MAGIC[..]) {
+        return Err(SaveError::BadMagic);
+    }
+    let data_len = bytes.len().checked_sub(4).ok_or(SaveError::Truncated)?;
+    let expected_checksum = u32::from_le_bytes(bytes[data_len..].try_into().map_err(|_| SaveError::Truncated)?);
+    if crc32(&bytes[..data_len]) != expected_checksum {
+        return Err(SaveError::ChecksumMismatch);
+    }
+
+    let mut cursor = Cursor::new(&bytes[..data_len]);
+    if cursor.take(8)? != MAGIC { return Err(SaveError::BadMagic); }
+    let version = cursor.u16()?;
+    if version != VERSION { return Err(SaveError::VersionMismatch(version)); }
+    if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
+
+    let player_cell_id = cursor.u32()?;
+    let player_position = cursor.vec3()?;
+    let player_rotation = cursor.vec3()?;
+    let game_days = cursor.u32()?;
+    let game_hours = cursor.f32()?;
+    let engine_seconds = cursor.f64()?;
+    let play_time_seconds = cursor.u64()?;
+    let player_level = cursor.u32()?;
+    let player_xp = cursor.i64()?;
+    let active_quest = cursor.u32()?;
+    if !finite_vec3(player_position) || !finite_vec3(player_rotation)
+        || !game_hours.is_finite() || !(0.0..24.0).contains(&game_hours)
+        || !engine_seconds.is_finite() || engine_seconds < 0.0
+    {
+        return Err(SaveError::InvalidData);
+    }
+    let player_name = cursor.string(MAX_HEADER_STRING)?;
+    let current_cell_name = cursor.string(MAX_HEADER_STRING)?;
+    let save_extra = SaveExtra {
+        player_position,
+        player_rotation,
+        current_cell_name,
+        game_days,
+        game_hours,
+        player_name,
+        player_level,
+        play_time_seconds,
+    };
+
+    let quest_count = cursor.count(MAX_QUEST_ROWS)?;
+    let mut quests = Vec::with_capacity(quest_count);
+    for _ in 0..quest_count {
+        let quest_id = cursor.u32()?;
+        let flags = cursor.u8()?;
+        let current_stage = cursor.u16()?;
+        let reached_count = cursor.u16()? as usize;
+        if quest_id == 0 || flags & !0x03 != 0 || reached_count > MAX_STAGES_PER_QUEST {
+            return Err(SaveError::InvalidData);
+        }
+        let mut state = QuestState::new(quest_id);
+        state.active = flags & 1 != 0;
+        state.completed = flags & 2 != 0;
+        state.current_stage = current_stage;
+        state.reached_stage_count = reached_count;
+        for index in 0..reached_count {
+            let stage = cursor.u16()?;
+            if state.reached_stages[..index].contains(&stage) { return Err(SaveError::InvalidData); }
+            state.reached_stages[index] = stage;
+        }
+        let objective_count = cursor.u16()? as usize;
+        if objective_count > MAX_OBJECTIVES_PER_QUEST { return Err(SaveError::InvalidData); }
+        state.objective_count = objective_count;
+        for index in 0..objective_count {
+            let objective_id = cursor.u32()?;
+            let objective_flags = cursor.u8()?;
+            if objective_flags & !0x03 != 0
+                || state.objectives[..index].iter().any(|row| row.objective_id == objective_id)
+            {
+                return Err(SaveError::InvalidData);
+            }
+            state.objectives[index].objective_id = objective_id;
+            state.objectives[index].displayed = objective_flags & 1 != 0;
+            state.objectives[index].completed = objective_flags & 2 != 0;
+        }
+        for value in &mut state.vars { *value = cursor.f32()?; }
+        if quests.iter().any(|row: &QuestState| row.quest_id == quest_id) {
+            return Err(SaveError::InvalidData);
+        }
+        quests.push(state);
+    }
+
+    let global_count = cursor.count(MAX_GLOBAL_ROWS)?;
+    let mut globals = Vec::with_capacity(global_count);
+    for _ in 0..global_count {
+        let row = GlobalValue { form_id: cursor.u32()?, value: cursor.f64()?, used: true };
+        if row.form_id == 0 || globals.iter().any(|other: &GlobalValue| other.form_id == row.form_id) {
+            return Err(SaveError::InvalidData);
+        }
+        globals.push(row);
+    }
+
+    let variable_count = cursor.count(MAX_SCRIPT_VARIABLE_ROWS)?;
+    let mut script_variables = Vec::with_capacity(variable_count);
+    for _ in 0..variable_count {
+        let row = ScriptVariable {
+            form_id: cursor.u32()?,
+            variable_id: cursor.u32()?,
+            value: cursor.f64()?,
+            used: true,
+        };
+        if row.form_id == 0 || script_variables.iter().any(|other: &ScriptVariable| {
+            other.form_id == row.form_id && other.variable_id == row.variable_id
+        }) {
+            return Err(SaveError::InvalidData);
+        }
+        script_variables.push(row);
+    }
+
+    let faction_count = cursor.count(MAX_FACTION_ROWS)?;
+    let mut faction_ranks = Vec::with_capacity(faction_count);
+    for _ in 0..faction_count {
+        let row = (cursor.u32()?, cursor.u32()?, cursor.i32()?);
+        if row.0 == 0 || row.1 == 0 || faction_ranks.contains(&row) {
+            return Err(SaveError::InvalidData);
+        }
+        faction_ranks.push(row);
+    }
+
+    let world_ref_count = cursor.count(MAX_WORLD_REF_ROWS)?;
+    let mut world_references = Vec::with_capacity(world_ref_count);
+    for _ in 0..world_ref_count {
+        let form_id = cursor.u32()?;
+        let cell_id = cursor.u32()?;
+        let worldspace_id = cursor.u32()?;
+        let position = [cursor.f32()?, cursor.f32()?, cursor.f32()?];
+        let flags = cursor.u8()?;
+        if form_id == 0 || flags & !0x03 != 0 || position.iter().any(|value| !value.is_finite())
+            || world_references.iter().any(|row: &WorldReferenceSave| row.form_id == form_id)
+        {
+            return Err(SaveError::InvalidData);
+        }
+        world_references.push(WorldReferenceSave {
+            form_id,
+            cell_id,
+            worldspace_id,
+            position,
+            disabled: flags & 1 != 0,
+            dead: flags & 2 != 0,
+        });
+    }
+
+    let reference_count = cursor.count(MAX_REFERENCE_ROWS)?;
+    let mut references = Vec::with_capacity(reference_count);
+    for _ in 0..reference_count {
+        let form_id = cursor.u32()?;
+        let base_form_id = cursor.u32()?;
+        let flags = cursor.u8()?;
+        let cell_id = cursor.u32()?;
+        let position = cursor.vec3()?;
+        if form_id == 0 || base_form_id == 0 || flags & !0x03 != 0 || !finite_vec3(position)
+            || references.iter().any(|row: &ReferenceSave| row.form_id == form_id)
+        {
+            return Err(SaveError::InvalidData);
+        }
+        let slot_count = cursor.u16()? as usize;
+        if slot_count > MAX_INV_SLOTS { return Err(SaveError::InvalidData); }
+        let mut slots = Vec::with_capacity(slot_count);
+        for _ in 0..slot_count {
+            let slot = InvSlot {
+                item_id: cursor.u32()?,
+                count: cursor.i32()?,
+                unit_weight: cursor.f32()?,
+                unit_value: cursor.i32()?,
+            };
+            if slot.item_id == 0 || slot.count <= 0 || !slot.unit_weight.is_finite()
+                || slots.iter().any(|other: &InvSlot| other.item_id == slot.item_id)
+            {
+                return Err(SaveError::InvalidData);
+            }
+            slots.push(slot);
+        }
+        let picked_count = cursor.u16()? as usize;
+        if picked_count > MAX_PICKED_REFS { return Err(SaveError::InvalidData); }
+        let mut picked_refs = Vec::with_capacity(picked_count);
+        for _ in 0..picked_count {
+            let id = cursor.u32()?;
+            if id == 0 || picked_refs.contains(&id) { return Err(SaveError::InvalidData); }
+            picked_refs.push(id);
+        }
+        let actor_value_count = cursor.u16()? as usize;
+        if actor_value_count > MAX_ACTOR_VALUES { return Err(SaveError::InvalidData); }
+        let mut actor_values = Vec::with_capacity(actor_value_count);
+        for _ in 0..actor_value_count {
+            let index = cursor.u16()?;
+            let value = cursor.f32()?;
+            if usize::from(index) >= MAX_ACTOR_VALUES || !value.is_finite()
+                || actor_values.iter().any(|(other, _): &(u16, f32)| *other == index)
+            {
+                return Err(SaveError::InvalidData);
+            }
+            actor_values.push((index, value));
+        }
+        references.push(ReferenceSave {
+            form_id,
+            base_form_id,
+            disabled: flags & 1 != 0,
+            dead: flags & 2 != 0,
+            cell_id,
+            position,
+            slots,
+            picked_refs,
+            actor_values,
+        });
+    }
+
+    let world_quest_count = cursor.count(MAX_WORLD_QUEST_ROWS)?;
+    let mut world_quests = Vec::with_capacity(world_quest_count);
+    for _ in 0..world_quest_count {
+        let quest_id = cursor.u32()?;
+        let current_stage = cursor.u16()?;
+        let flags = cursor.u8()?;
+        if quest_id == 0 || flags & !0x03 != 0
+            || world_quests.iter().any(|row: &WorldQuestSave| row.quest_id == quest_id)
+        {
+            return Err(SaveError::InvalidData);
+        }
+        let stage_count = cursor.u16()? as usize;
+        if stage_count > 256 { return Err(SaveError::InvalidData); }
+        let mut reached_stages = Vec::with_capacity(stage_count);
+        for _ in 0..stage_count {
+            let stage = cursor.u16()?;
+            if reached_stages.contains(&stage) { return Err(SaveError::InvalidData); }
+            reached_stages.push(stage);
+        }
+        let objective_count = cursor.u16()? as usize;
+        if objective_count > MAX_OBJECTIVES_PER_QUEST { return Err(SaveError::InvalidData); }
+        let mut objectives = Vec::with_capacity(objective_count);
+        for _ in 0..objective_count {
+            let id = cursor.u32()?;
+            let objective_flags = cursor.u8()?;
+            if objective_flags & !0x03 != 0 || objectives.iter().any(|row: &(u32, bool, bool)| row.0 == id) {
+                return Err(SaveError::InvalidData);
+            }
+            objectives.push((id, objective_flags & 1 != 0, objective_flags & 2 != 0));
+        }
+        world_quests.push(WorldQuestSave {
+            quest_id,
+            current_stage,
+            running: flags & 1 != 0,
+            completed: flags & 2 != 0,
+            reached_stages,
+            objectives,
+        });
+    }
+
+    let stopped_count = cursor.count(MAX_STOPPED_QUESTS)?;
+    let mut stopped_quests = Vec::with_capacity(stopped_count);
+    for _ in 0..stopped_count {
+        let id = cursor.u32()?;
+        if id == 0 || stopped_quests.last().map_or(false, |previous| *previous >= id) {
+            return Err(SaveError::InvalidData);
+        }
+        stopped_quests.push(id);
+    }
+
+    let clock_count = cursor.count(MAX_CLOCK_ROWS)?;
+    let mut runtime_clocks = Vec::with_capacity(clock_count);
+    for _ in 0..clock_count {
+        let row = (cursor.u32()?, cursor.f64()?, cursor.f64()?);
+        if row.0 == 0 || !row.2.is_finite() || row.2 < 0.0
+            || runtime_clocks.iter().any(|other: &(u32, f64, f64)| other.0 == row.0)
+        {
+            return Err(SaveError::InvalidData);
+        }
+        runtime_clocks.push(row);
+    }
+    if !cursor.is_empty() { return Err(SaveError::InvalidData); }
+
+    let parsed = ParsedSave {
+        extra: save_extra,
+        player_cell_id,
+        engine_seconds,
+        player_xp,
+        active_quest,
+        quests,
+        globals,
+        script_variables,
+        faction_ranks,
+        world_references,
+        references,
+        world_quests,
+        stopped_quests,
+        runtime_clocks,
+    };
+
+    // Stage every subsystem in temporary values. Any failure below leaves the
+    // live GameState and caller's SaveExtra untouched.
+    let mut quest_log = QuestLog::with_capacity(game.quests.quests.len());
+    quest_log.active_quest = parsed.active_quest;
+    for state in &parsed.quests {
+        let Some(slot) = quest_log.get_or_create(state.quest_id) else { return Err(SaveError::Capacity); };
+        *slot = *state;
+    }
+
+    let mut globals = game.globals.clone();
+    for row in &parsed.globals {
+        let index = globals.iter().position(|entry| entry.used && entry.form_id == row.form_id)
+            .or_else(|| globals.iter().position(|entry| !entry.used))
+            .ok_or(SaveError::Capacity)?;
+        globals[index] = *row;
+    }
+    let mut script_variables = game.script_variables.clone();
+    for row in &parsed.script_variables {
+        let index = script_variables.iter().position(|entry| entry.used && entry.form_id == row.form_id && entry.variable_id == row.variable_id)
+            .or_else(|| script_variables.iter().position(|entry| !entry.used))
+            .ok_or(SaveError::Capacity)?;
+        script_variables[index] = *row;
+    }
+
+    let mut world: WorldState = game.world.clone();
+    for row in &parsed.world_references {
+        // c-198: copy the flag out so the immutable borrow ends before the setters
+        let Some(is_actor) = world.refs.authored_entry(row.form_id).map(|authored| authored.is_actor()) else {
+            return Err(SaveError::MissingWorldReference(row.form_id));
+        };
+        if row.dead && !is_actor { return Err(SaveError::InvalidData); }
+        if !world.refs.set_disabled(row.form_id, row.disabled)
+            || (is_actor && !world.refs.set_dead(row.form_id, row.dead))
+            || !world.refs.set_position(row.form_id, row.position)
+            || !world.refs.set_parent(row.form_id, row.cell_id, row.worldspace_id)
+        {
+            return Err(SaveError::Capacity);
+        }
+    }
+    for row in &parsed.world_quests {
+        let Some(quest) = world.quests.get_mut(row.quest_id) else {
+            return Err(SaveError::MissingWorldQuest(row.quest_id));
+        };
+        let stages: Vec<(u16, bool)> = row.reached_stages.iter().map(|stage| (*stage, true)).collect();
+        if !quest.restore_runtime_state(
+            row.current_stage,
+            row.running,
+            row.completed,
+            &stages,
+            &row.objectives,
+        ) {
+            return Err(SaveError::InvalidData);
+        }
+    }
+
+    let mut references: Vec<GameReferenceState> = game.references.iter().map(copy_reference).collect();
+    let mut reference_count = game.reference_count;
+    for row in &parsed.references {
+        insert_reference(&mut references, &mut reference_count, row)?;
+    }
+
+    let mut factions: FactionTable = game.factions.clone();
+    for (actor_id, faction_id, rank) in &parsed.faction_ranks {
+        let base_form = references[..reference_count].binary_search_by_key(actor_id, |row| row.form_id)
+            .ok().map(|index| references[index].base_form_id)
+            .or_else(|| world.refs.get(*actor_id).map(|row| row.base_form_id()))
+            .unwrap_or(*actor_id);
+        if !factions.set_actor_faction_rank(base_form, *actor_id, *faction_id, *rank) {
+            return Err(SaveError::Capacity);
+        }
+    }
+
+    // These host accessors preflight their complete batches before changing any
+    // clock/stop-list values. All later assignments are infallible moves.
+    if !game.can_restore_timing(&parsed.stopped_quests, &parsed.runtime_clocks, parsed.engine_seconds) {
+        return Err(SaveError::InvalidData);
+    }
+
+    // Commit.
+    game.quests = quest_log;
+    game.globals = globals;
+    game.script_variables = script_variables;
+    game.world = world;
+    game.references = references;
+    game.reference_count = reference_count;
+    game.factions = factions;
+    game.player_xp = parsed.player_xp;
+    game.set_player_location(parsed.player_cell_id, parsed.extra.player_position);
+    game.restore_timing(&parsed.stopped_quests, &parsed.runtime_clocks, parsed.engine_seconds);
+    *extra = parsed.extra;
+    Ok(())
+}
+
+fn copy_inventory(source: &Inventory) -> Inventory {
+    Inventory {
+        slots: source.slots,
+        slot_count: source.slot_count,
+        picked_refs: source.picked_refs,
+        picked_count: source.picked_count,
+    }
+}
+
+fn copy_reference(source: &GameReferenceState) -> GameReferenceState {
+    GameReferenceState {
+        form_id: source.form_id,
+        base_form_id: source.base_form_id,
+        disabled: source.disabled,
+        dead: source.dead,
+        position: source.position,
+        cell_id: source.cell_id,
+        inventory: copy_inventory(&source.inventory),
+        actor_values: source.actor_values,
+    }
+}
+
+fn insert_reference(
+    references: &mut [GameReferenceState],
+    count: &mut usize,
+    row: &ReferenceSave,
+) -> Result<(), SaveError> {
+    let index = match references[..*count].binary_search_by_key(&row.form_id, |reference| reference.form_id) {
+        Ok(index) => index,
+        Err(index) => {
+            if *count >= references.len() { return Err(SaveError::Capacity); }
+            references[index..=*count].rotate_right(1);
+            *count += 1;
+            index
+        }
+    };
+    let reference = &mut references[index];
+    reference.form_id = row.form_id;
+    reference.base_form_id = row.base_form_id;
+    reference.disabled = row.disabled;
+    reference.dead = row.dead;
+    reference.cell_id = row.cell_id;
+    reference.position = row.position;
+    reference.inventory = Inventory::new();
+    reference.inventory.slot_count = row.slots.len();
+    reference.inventory.slots[..row.slots.len()].copy_from_slice(&row.slots);
+    reference.inventory.picked_count = row.picked_refs.len();
+    reference.inventory.picked_refs[..row.picked_refs.len()].copy_from_slice(&row.picked_refs);
+    reference.actor_values = [0.0; MAX_ACTOR_VALUES];
+    for (index, value) in &row.actor_values {
+        reference.actor_values[usize::from(*index)] = *value;
+    }
+    Ok(())
+}
+
+fn finite_vec3(value: Vec3) -> bool {
+    value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+}
+
+fn put_string(out: &mut Vec<u8>, value: &str) {
+    put_u32(out, value.len() as u32);
+    out.extend_from_slice(value.as_bytes());
+}
+fn put_vec3(out: &mut Vec<u8>, value: Vec3) {
+    put_f32(out, value.x);
+    put_f32(out, value.y);
+    put_f32(out, value.z);
+}
+fn put_u8(out: &mut Vec<u8>, value: u8) { out.push(value); }
+fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
+fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+fn put_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
+fn put_i32(out: &mut Vec<u8>, value: i32) { out.extend_from_slice(&value.to_le_bytes()); }
+fn put_i64(out: &mut Vec<u8>, value: i64) { out.extend_from_slice(&value.to_le_bytes()); }
+fn put_f32(out: &mut Vec<u8>, value: f32) { put_u32(out, value.to_bits()); }
+fn put_f64(out: &mut Vec<u8>, value: f64) { put_u64(out, value.to_bits()); }
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self { Self { bytes, offset: 0 } }
+    fn take(&mut self, count: usize) -> Result<&'a [u8], SaveError> {
+        let end = self.offset.checked_add(count).ok_or(SaveError::InvalidData)?;
+        let slice = self.bytes.get(self.offset..end).ok_or(SaveError::Truncated)?;
+        self.offset = end;
+        Ok(slice)
+    }
+    fn u8(&mut self) -> Result<u8, SaveError> { Ok(self.take(1)?[0]) }
+    fn u16(&mut self) -> Result<u16, SaveError> { Ok(u16::from_le_bytes(self.take(2)?.try_into().map_err(|_| SaveError::Truncated)?)) }
+    fn u32(&mut self) -> Result<u32, SaveError> { Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| SaveError::Truncated)?)) }
+    fn u64(&mut self) -> Result<u64, SaveError> { Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| SaveError::Truncated)?)) }
+    fn i32(&mut self) -> Result<i32, SaveError> { Ok(i32::from_le_bytes(self.take(4)?.try_into().map_err(|_| SaveError::Truncated)?)) }
+    fn i64(&mut self) -> Result<i64, SaveError> { Ok(i64::from_le_bytes(self.take(8)?.try_into().map_err(|_| SaveError::Truncated)?)) }
+    fn f32(&mut self) -> Result<f32, SaveError> { Ok(f32::from_bits(self.u32()?)) }
+    fn f64(&mut self) -> Result<f64, SaveError> { Ok(f64::from_bits(self.u64()?)) }
+    fn vec3(&mut self) -> Result<Vec3, SaveError> { Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?)) }
+    fn count(&mut self, maximum: usize) -> Result<usize, SaveError> {
+        let count = self.u32()? as usize;
+        if count > maximum { return Err(SaveError::InvalidData); }
+        Ok(count)
+    }
+    fn string(&mut self, maximum: usize) -> Result<String, SaveError> {
+        let len = self.u32()? as usize;
+        if len > maximum { return Err(SaveError::InvalidData); }
+        let bytes = self.take(len)?;
+        let value = core::str::from_utf8(bytes).map_err(|_| SaveError::InvalidData)?;
+        Ok(value.to_owned())
+    }
+    fn is_empty(&self) -> bool { self.offset == self.bytes.len() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::{CommandTable, ImmediateOperandEvaluator};
+    use crate::world::{WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefKind, WorldRefs};
+
+    const PLAYER_ID: u32 = 0x14;
+    const REF_ID: u32 = 0x0100_1000;
+    const ACTOR_ID: u32 = 0x0100_1001;
+    const QUEST_ID: u32 = 0x0100_2000;
+    const GLOBAL_ID: u32 = 0x0100_3000;
+    const SCRIPT_REF_ID: u32 = 0x0100_4000;
+    const FACTION_ID: u32 = 0x0100_5000;
+
+    fn empty_ct1() -> Vec<u8> {
+        let mut bytes = b"CT1\0".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes
+    }
+
+    fn make_game<'ct1, 'hooks>(
+        ct1: &'ct1 [u8],
+        evaluator: &'hooks mut ImmediateOperandEvaluator,
+    ) -> GameState<'ct1, 'hooks> {
+        let table = CommandTable::parse(ct1).unwrap();
+        GameState::new(table, PLAYER_ID, evaluator)
+    }
+
+    fn install_base_world(game: &mut GameState<'_, '_>) {
+        let reference = WorldRefEntry::from_record(
+            REF_ID, 0x0100_1100, 10, 20, [1.0, 2.0, 3.0], 0,
+            WorldRefKind::Reference, false,
+        ).unwrap();
+        let actor = WorldRefEntry::from_record(
+            ACTOR_ID, 0x0100_1200, 10, 20, [4.0, 5.0, 6.0], 0,
+            WorldRefKind::PlacedNpc, false,
+        ).unwrap();
+        game.world.refs = WorldRefs::new(vec![reference, actor], Vec::new()).unwrap();
+        let world_quest = WorldQuestEntry::new(QUEST_ID, false, &[10, 20], &[100, 200]).unwrap();
+        game.world.quests = WorldQuests::new(vec![world_quest]).unwrap();
+    }
+
+    fn patch_checksum(bytes: &mut [u8]) {
+        let split = bytes.len() - 4;
+        let checksum = crc32(&bytes[..split]);
+        bytes[split..].copy_from_slice(&checksum.to_le_bytes());
+    }
+
+    #[test]
+    fn save_round_trip_restores_quests_globals_inventory_and_world_ledger() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        source.register_reference(PLAYER_ID, PLAYER_ID, 10, Vec3::new(7.0, 8.0, 9.0));
+        assert!(source.register_quest_definition(QUEST_ID, &[10, 20], &[100, 200]));
+        source.register_reference(REF_ID, 0x0100_1100, 10, Vec3::new(1.0, 2.0, 3.0));
+        source.register_reference(ACTOR_ID, 0x0100_1200, 10, Vec3::new(4.0, 5.0, 6.0));
+        {
+            let player = source.reference_mut(PLAYER_ID).unwrap();
+            assert!(player.inventory.add_item(0x0100_9000, 3, 1.25, 50));
+            assert!(player.inventory.mark_ref_picked_up(0x0100_9001));
+        }
+        {
+            let container = source.reference_mut(REF_ID).unwrap();
+            assert!(container.inventory.add_item(0x0100_9002, 2, 0.5, 12));
+        }
+        source.world.refs.set_disabled(REF_ID, true);
+        source.world.refs.set_position(REF_ID, [11.0, 12.0, 13.0]);
+        source.world.refs.set_parent(REF_ID, 30, 40);
+        source.world.refs.set_dead(ACTOR_ID, true);
+        source.world.quests.set_stage(QUEST_ID, 10);
+        source.world.quests.set_stage(QUEST_ID, 20);
+        source.world.quests.set_objective_displayed(QUEST_ID, 100, true);
+        source.world.quests.set_objective_completed(QUEST_ID, 100, true);
+
+        let state = source.quests.get_or_create(QUEST_ID).unwrap();
+        state.set_stage(10);
+        state.set_stage(20);
+        state.completed = true;
+        state.set_objective_displayed(100, true);
+        state.set_objective_completed(100, true);
+        state.set_var(2, 3.5);
+        source.quests.active_quest = QUEST_ID;
+        source.globals[0] = GlobalValue { form_id: GLOBAL_ID, value: 42.25, used: true };
+        source.script_variables[0] = ScriptVariable {
+            form_id: SCRIPT_REF_ID, variable_id: 7, value: 9.5, used: true,
+        };
+        assert!(source.factions.set_actor_faction_rank(0x0100_1200, ACTOR_ID, FACTION_ID, -1));
+        source.player_xp = 1234;
+        source.tick(12.5).unwrap();
+        assert_eq!(source.begin_script_run(QUEST_ID), 12.5);
+        assert!(source.set_quest_processing_delay(QUEST_ID, 2.5));
+
+        let extra = SaveExtra {
+            player_position: Vec3::new(7.0, 8.0, 9.0),
+            player_rotation: Vec3::new(0.1, 0.2, 0.3),
+            current_cell_name: "GoodspringsSchoolhouse".to_owned(),
+            game_days: 4,
+            game_hours: 12.5,
+            player_name: "Courier".to_owned(),
+            player_level: 6,
+            play_time_seconds: 3600,
+        };
+        let mut bytes = Vec::new();
+        write_save(&source, &extra, &mut bytes);
+        assert!(bytes.len() < 16_384);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.register_quest_definition(QUEST_ID, &[10, 20], &[100, 200]));
+        let mut loaded_extra = SaveExtra::default();
+        read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
+
+        assert_eq!(loaded_extra, extra);
+        assert_eq!(target.player_cell_id, 10);
+        assert_eq!(target.player_position, extra.player_position);
+        assert_eq!(target.player_xp, 1234);
+        assert_eq!(target.save_game_time_seconds(), 12.5);
+        assert_eq!(
+            target.save_quest_runtime_clocks().collect::<Vec<_>>(),
+            vec![(QUEST_ID, 2.5, 12.5)],
+        );
+        let mut reencoded = Vec::new();
+        write_save(&target, &loaded_extra, &mut reencoded);
+        assert_eq!(bytes, reencoded);
+        let quest = target.quests.get(QUEST_ID).unwrap();
+        assert_eq!(quest.current_stage, 20);
+        assert!(quest.completed && quest.stage_reached(10) && quest.stage_reached(20));
+        assert!(quest.objectives[0].displayed && quest.objectives[0].completed);
+        assert_eq!(quest.get_var(2), 3.5);
+        assert_eq!(target.globals.iter().find(|row| row.used && row.form_id == GLOBAL_ID).unwrap().value, 42.25);
+        assert_eq!(target.script_variables.iter().find(|row| row.used && row.form_id == SCRIPT_REF_ID).unwrap().value, 9.5);
+        let player = target.reference(PLAYER_ID).unwrap();
+        assert_eq!(player.inventory.count_of(0x0100_9000), 3);
+        assert!(player.inventory.is_ref_picked_up(0x0100_9001));
+        assert_eq!(target.reference(REF_ID).unwrap().inventory.count_of(0x0100_9002), 2);
+        let moved = target.world.refs.get(REF_ID).unwrap();
+        assert!(moved.is_disabled());
+        assert_eq!(moved.position(), [11.0, 12.0, 13.0]);
+        assert_eq!(moved.cell_id(), 30);
+        assert_eq!(moved.worldspace_id(), 40);
+        assert!(target.world.refs.get(ACTOR_ID).unwrap().is_dead());
+        assert_eq!(target.factions.get_actor_faction_rank(ACTOR_ID, 0x0100_1200, FACTION_ID), -1);
+        let world_quest = target.world.quests.get(QUEST_ID).unwrap();
+        assert_eq!(world_quest.current_stage(), 20);
+        assert!(world_quest.stage_done(10) && world_quest.stage_done(20));
+        assert!(world_quest.objective_displayed(100) && world_quest.objective_completed(100));
+    }
+
+    #[test]
+    fn corrupt_or_truncated_save_does_not_mutate_game_or_extra() {
+        let ct1 = empty_ct1();
+        let mut eval = ImmediateOperandEvaluator;
+        let mut game = make_game(&ct1, &mut eval);
+        install_base_world(&mut game);
+        game.register_reference(PLAYER_ID, PLAYER_ID, 1, Vec3::new(1.0, 2.0, 3.0));
+        let extra = SaveExtra::default();
+        let mut valid = Vec::new();
+        write_save(&game, &extra, &mut valid);
+        let mut before = Vec::new();
+        write_save(&game, &extra, &mut before);
+
+        let mut truncated = valid.clone();
+        truncated.pop();
+        let mut out_extra = SaveExtra { player_name: "unchanged".to_owned(), ..SaveExtra::default() };
+        let old_extra = out_extra.clone();
+        assert!(read_save(&truncated, &mut game, &mut out_extra).is_err());
+        let mut after = Vec::new();
+        write_save(&game, &extra, &mut after);
+        assert_eq!(before, after);
+        assert_eq!(out_extra, old_extra);
+
+        let mut corrupt = valid;
+        let edit_at = 30.min(corrupt.len() - 5);
+        corrupt[edit_at] ^= 0x40;
+        assert!(read_save(&corrupt, &mut game, &mut out_extra).is_err());
+        let mut after_corrupt = Vec::new();
+        write_save(&game, &extra, &mut after_corrupt);
+        assert_eq!(before, after_corrupt);
+        assert_eq!(out_extra, old_extra);
+    }
+
+    #[test]
+    fn version_mismatch_does_not_mutate_game_or_extra() {
+        let ct1 = empty_ct1();
+        let mut eval = ImmediateOperandEvaluator;
+        let mut game = make_game(&ct1, &mut eval);
+        install_base_world(&mut game);
+        let original_extra = SaveExtra::default();
+        let mut bytes = Vec::new();
+        write_save(&game, &original_extra, &mut bytes);
+        bytes[8..10].copy_from_slice(&99u16.to_le_bytes());
+        patch_checksum(&mut bytes);
+
+        let mut before = Vec::new();
+        write_save(&game, &original_extra, &mut before);
+        let mut output_extra = SaveExtra { player_name: "do not overwrite".to_owned(), ..SaveExtra::default() };
+        let prior_extra = output_extra.clone();
+        assert_eq!(read_save(&bytes, &mut game, &mut output_extra), Err(SaveError::VersionMismatch(99)));
+        let mut after = Vec::new();
+        write_save(&game, &original_extra, &mut after);
+        assert_eq!(before, after);
+        assert_eq!(output_extra, prior_extra);
+    }
+}

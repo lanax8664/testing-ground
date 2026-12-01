@@ -1,0 +1,736 @@
+//! ACT1 actor instances plus allocation-free package-driven movement.
+//!
+//! Requires the Part 1 `PackageTable::details` and
+//! `PackageTable::active_package_for_ref` API and the Part 2 ACT1 v1 sidecar.
+//! This step intentionally supports only reference-backed package selectors
+//! and the Near Current / Near Editor Location PLDT selectors. Unresolved
+//! linked-reference, object-type, and cell-marker selectors leave the actor
+//! stationary instead of fabricating a destination.
+
+use cells::{Cell, Gl, GpuChunk};
+use game::conditions::World;
+use game::nav::NavMesh;
+use game::packages::{PackageDetails, PackageLocation, PackageTable};
+use core::fmt::Write;
+use std::fs;
+use std::path::Path;
+
+const ACT1_MAGIC: &[u8; 4] = b"ACT1";
+const ACT1_VERSION: u16 = 1;
+const ACT1_HEADER: usize = 40;
+const ACT1_ACTOR_STRIDE: usize = 64;
+const ACT1_SHAPE_STRIDE: usize = 12;
+const ACT1_VERTEX_STRIDE: usize = 36;
+const MAX_PATH: usize = 128;
+const ACTOR_WALK_SPEED: f32 = 70.0;
+const PLAYER_REF_ID: u32 = 0x0000_0014;
+const TALK_HEIGHT: f32 = 90.0;
+const MAX_TALK_BIND_DISTANCE2: f32 = 160.0 * 160.0;
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    let b = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn f32_at(bytes: &[u8], at: usize) -> Option<f32> {
+    u32_at(bytes, at).map(f32::from_bits)
+}
+fn checked_end(at: usize, count: usize, stride: usize) -> Option<usize> {
+    at.checked_add(count.checked_mul(stride)?)
+}
+fn read_string<'a>(
+    bytes: &'a [u8],
+    strings_at: usize,
+    strings_len: usize,
+    offset: u32,
+    len: u32,
+) -> Option<&'a str> {
+    let off = offset as usize;
+    let len = len as usize;
+    if off.checked_add(len)? > strings_len {
+        return None;
+    }
+    let start = strings_at.checked_add(off)?;
+    std::str::from_utf8(bytes.get(start..start.checked_add(len)?)?).ok()
+}
+
+struct ActorFile<'a> {
+    bytes: &'a [u8],
+    actor_count: usize,
+    shape_count: usize,
+    vertex_count: usize,
+    actor_at: usize,
+    shape_at: usize,
+    vertex_at: usize,
+    strings_at: usize,
+    strings_len: usize,
+}
+#[derive(Clone, Copy)]
+struct ActorRow<'a> {
+    reference_form_id: u32,
+    base_form_id: u32,
+    position: [f32; 3],
+    rotation: [f32; 3],
+    first_shape: usize,
+    shape_count: usize,
+    base_edid: &'a str,
+    name: &'a str,
+    skeleton_path: &'a str,
+}
+#[derive(Clone, Copy)]
+struct ShapeRow {
+    material_id: u32,
+    first_vertex: usize,
+    vertex_count: usize,
+}
+impl<'a> ActorFile<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        if bytes.len() < ACT1_HEADER {
+            return Err("ACT1 header truncated");
+        }
+        if bytes.get(0..4) != Some(ACT1_MAGIC.as_slice()) {
+            return Err("bad ACT1 magic");
+        }
+        if u16_at(bytes, 4) != Some(ACT1_VERSION) {
+            return Err("unsupported ACT1 version");
+        }
+        if u16_at(bytes, 6).map(usize::from) != Some(ACT1_HEADER) {
+            return Err("bad ACT1 header size");
+        }
+        let actor_count = u32_at(bytes, 8).ok_or("ACT1 actor count missing")? as usize;
+        let shape_count = u32_at(bytes, 12).ok_or("ACT1 shape count missing")? as usize;
+        let vertex_count = u32_at(bytes, 16).ok_or("ACT1 vertex count missing")? as usize;
+        let actor_at = u32_at(bytes, 20).ok_or("ACT1 actor offset missing")? as usize;
+        let shape_at = u32_at(bytes, 24).ok_or("ACT1 shape offset missing")? as usize;
+        let vertex_at = u32_at(bytes, 28).ok_or("ACT1 vertex offset missing")? as usize;
+        let strings_at = u32_at(bytes, 32).ok_or("ACT1 string offset missing")? as usize;
+        let strings_len = u32_at(bytes, 36).ok_or("ACT1 string length missing")? as usize;
+        let actor_end = checked_end(actor_at, actor_count, ACT1_ACTOR_STRIDE)
+            .ok_or("ACT1 actor table size overflow")?;
+        let shape_end = checked_end(shape_at, shape_count, ACT1_SHAPE_STRIDE)
+            .ok_or("ACT1 shape table size overflow")?;
+        let vertex_end = checked_end(vertex_at, vertex_count, ACT1_VERTEX_STRIDE)
+            .ok_or("ACT1 vertex table size overflow")?;
+        let strings_end = strings_at.checked_add(strings_len).ok_or("ACT1 string pool overflow")?;
+        if actor_at != ACT1_HEADER || shape_at != actor_end || vertex_at != shape_end
+            || strings_at != vertex_end || strings_end != bytes.len()
+        {
+            return Err("ACT1 section offsets or file length are inconsistent");
+        }
+        let file = Self {
+            bytes,
+            actor_count,
+            shape_count,
+            vertex_count,
+            actor_at,
+            shape_at,
+            vertex_at,
+            strings_at,
+            strings_len,
+        };
+        for i in 0..actor_count {
+            let row = file.actor(i).ok_or("ACT1 actor row or string span invalid")?;
+            if row.first_shape.checked_add(row.shape_count).filter(|&n| n <= shape_count).is_none() {
+                return Err("ACT1 actor shape span out of bounds");
+            }
+            if row.position.iter().chain(row.rotation.iter()).any(|v| !v.is_finite()) {
+                return Err("ACT1 actor has non-finite transform");
+            }
+        }
+        for i in 0..shape_count {
+            let shape = file.shape(i).ok_or("ACT1 shape row truncated")?;
+            if shape.first_vertex.checked_add(shape.vertex_count).filter(|&n| n <= vertex_count).is_none() {
+                return Err("ACT1 shape vertex span out of bounds");
+            }
+            if shape.vertex_count % 3 != 0 {
+                return Err("ACT1 shape vertex count is not triangular");
+            }
+        }
+        Ok(file)
+    }
+    fn actor(&self, index: usize) -> Option<ActorRow<'a>> {
+        if index >= self.actor_count { return None; }
+        let at = self.actor_at.checked_add(index.checked_mul(ACT1_ACTOR_STRIDE)?)?;
+        let position = [f32_at(self.bytes, at + 8)?, f32_at(self.bytes, at + 12)?, f32_at(self.bytes, at + 16)?];
+        let rotation = [f32_at(self.bytes, at + 20)?, f32_at(self.bytes, at + 24)?, f32_at(self.bytes, at + 28)?];
+        Some(ActorRow {
+            reference_form_id: u32_at(self.bytes, at)?,
+            base_form_id: u32_at(self.bytes, at + 4)?,
+            position,
+            rotation,
+            first_shape: u32_at(self.bytes, at + 32)? as usize,
+            shape_count: u32_at(self.bytes, at + 36)? as usize,
+            base_edid: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 40)?, u32_at(self.bytes, at + 44)?)?,
+            name: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 48)?, u32_at(self.bytes, at + 52)?)?,
+            skeleton_path: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 56)?, u32_at(self.bytes, at + 60)?)?,
+        })
+    }
+    fn shape(&self, index: usize) -> Option<ShapeRow> {
+        if index >= self.shape_count { return None; }
+        let at = self.shape_at.checked_add(index.checked_mul(ACT1_SHAPE_STRIDE)?)?;
+        Some(ShapeRow {
+            material_id: u32_at(self.bytes, at)?,
+            first_vertex: u32_at(self.bytes, at + 4)? as usize,
+            vertex_count: u32_at(self.bytes, at + 8)? as usize,
+        })
+    }
+    fn vertex_bytes(&self, first: usize, count: usize) -> Option<&'a [u8]> {
+        if first.checked_add(count)? > self.vertex_count { return None; }
+        let start = self.vertex_at.checked_add(first.checked_mul(ACT1_VERTEX_STRIDE)?)?;
+        let end = start.checked_add(count.checked_mul(ACT1_VERTEX_STRIDE)?)?;
+        self.bytes.get(start..end)
+    }
+}
+
+pub struct ActorMesh {
+    pub gpu: GpuChunk,
+}
+pub struct ActorState {
+    pub reference_form_id: u32,
+    pub base_form_id: u32,
+    pub base_edid: String,
+    pub display_name: String,
+    pub skeleton_path: String,
+    pub position: [f32; 3],
+    pub initial_position: [f32; 3],
+    /// Original Euler angles are retained; only Z is changed while walking.
+    pub rotation: [f32; 3],
+    pub meshes: Vec<ActorMesh>,
+    path: [[f32; 3]; MAX_PATH],
+    path_len: usize,
+    path_at: usize,
+    active_package: u32,
+    package_type: u8,
+    repath_timer: f32,
+    pause_timer: f32,
+    rng: u32,
+    talk_bound: bool,
+    logged_choice: bool,
+    logged_default: bool,
+}
+impl ActorState {
+    pub fn model_matrix(&self) -> [f32; 16] {
+        // Match fnv-bake's default --euler xyz: Rx(-x) * Ry(-y) * Rz(-z).
+        let (x, y, z) = (-self.rotation[0], -self.rotation[1], -self.rotation[2]);
+        let (cx, sx) = (x.cos(), x.sin());
+        let (cy, sy) = (y.cos(), y.sin());
+        let (cz, sz) = (z.cos(), z.sin());
+        let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+        let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+        let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+            let mut out = [[0.0f32; 3]; 3];
+            for r in 0..3 { for c in 0..3 {
+                out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+            }}
+            out
+        };
+        let r = mul(mul(rx, ry), rz);
+        let mut m = [0.0f32; 16];
+        for row in 0..3 { for col in 0..3 { m[col * 4 + row] = r[row][col]; }}
+        m[15] = 1.0;
+        m[12] = self.position[0];
+        m[13] = self.position[1];
+        m[14] = self.position[2];
+        m
+    }
+}
+
+struct StackLog {
+    bytes: [u8; 256],
+    len: usize,
+}
+impl StackLog {
+    fn new() -> Self { Self { bytes: [0; 256], len: 0 } }
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("") }
+}
+impl core::fmt::Write for StackLog {
+    fn write_str(&mut self, value: &str) -> core::fmt::Result {
+        let room = self.bytes.len().saturating_sub(self.len);
+        let mut count = room.min(value.len());
+        while !value.is_char_boundary(count) { count -= 1; }
+        self.bytes[self.len..self.len + count].copy_from_slice(&value.as_bytes()[..count]);
+        self.len += count;
+        Ok(())
+    }
+}
+fn log_default_choice(ref_id: u32, edid: &str) {
+    let mut line = StackLog::new();
+    let _ = write!(&mut line, "npc {ref_id:08X} {edid}: default/no active package, path=0");
+    super::log_line(line.as_str());
+}
+fn log_package_choice(ref_id: u32, edid: &str, package_id: u32, package_type: u8, path_len: usize) {
+    let mut line = StackLog::new();
+    let _ = write!(&mut line, "npc {ref_id:08X} {edid}: package {package_id:08X} type={package_type} path={path_len} waypoints");
+    super::log_line(line.as_str());
+}
+pub struct ActorSet {
+    pub(super) actors: Vec<ActorState>,
+}
+impl ActorSet {
+    pub fn empty() -> Self { Self { actors: Vec::new() } }
+    pub fn load(gl: &mut dyn Gl, cell: &Cell, data_dir: &str) -> Result<Self, String> {
+        let path = Path::new(data_dir).join(format!("{}.act1", cell.name));
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::empty()),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let file = ActorFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut actors = Vec::with_capacity(file.actor_count);
+        for ai in 0..file.actor_count {
+            let row = file.actor(ai).ok_or_else(|| format!("{}: actor {ai} truncated", path.display()))?;
+            let mut meshes = Vec::new();
+            for si in row.first_shape..row.first_shape + row.shape_count {
+                let shape = file.shape(si).ok_or_else(|| format!("{}: shape {si} truncated", path.display()))?;
+                if shape.vertex_count == 0 || shape.material_id as usize >= cell.materials.len() { continue; }
+                let mut first = 0usize;
+                while first < shape.vertex_count {
+                    // GLES2 indices are u16. Keep triangle boundaries and split only at load time.
+                    let mut count = (shape.vertex_count - first).min(65_532);
+                    count -= count % 3;
+                    if count == 0 { break; }
+                    let raw = file.vertex_bytes(shape.first_vertex + first, count)
+                        .ok_or_else(|| format!("{}: vertex span for shape {si} invalid", path.display()))?;
+                    let gpu = upload_mesh(gl, shape.material_id, raw, count)?;
+                    meshes.push(ActorMesh { gpu });
+                    first += count;
+                }
+            }
+            let seed = row.reference_form_id ^ 0x9E37_79B9;
+            actors.push(ActorState {
+                reference_form_id: row.reference_form_id,
+                base_form_id: row.base_form_id,
+                base_edid: row.base_edid.to_string(),
+                display_name: row.name.to_string(),
+                skeleton_path: row.skeleton_path.to_string(),
+                position: row.position,
+                initial_position: row.position,
+                rotation: row.rotation,
+                meshes,
+                path: [[0.0; 3]; MAX_PATH],
+                path_len: 0,
+                path_at: 0,
+                active_package: 0,
+                package_type: 0xFF,
+                repath_timer: 0.0,
+                pause_timer: 0.0,
+                rng: if seed == 0 { 1 } else { seed },
+                talk_bound: false,
+                logged_choice: false,
+                logged_default: false,
+            });
+        }
+        super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
+        Ok(Self { actors })
+    }
+    pub fn unload(&mut self, gl: &mut dyn Gl) {
+        for actor in &mut self.actors {
+            for mesh in &actor.meshes {
+                gl.delete_buffer(mesh.gpu.vbo);
+                gl.delete_buffer(mesh.gpu.ibo);
+            }
+            actor.meshes.clear();
+        }
+        self.actors.clear();
+    }
+    pub(super) fn bind_talk_targets(&mut self, targets: &mut [super::NpcTarget]) {
+        for actor in &mut self.actors { actor.talk_bound = false; }
+        for target in targets {
+            target.actor_index = None;
+            target.form_id = 0;
+            let feet = [target.pos[0], target.pos[1], target.pos[2] - TALK_HEIGHT];
+            let mut best: Option<(usize, f32)> = None;
+            for (index, actor) in self.actors.iter().enumerate() {
+                if actor.talk_bound || !actor.base_edid.eq_ignore_ascii_case(&target.name) { continue; }
+                let dx = actor.position[0] - feet[0];
+                let dy = actor.position[1] - feet[1];
+                let dz = actor.position[2] - feet[2];
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 <= MAX_TALK_BIND_DISTANCE2 && best.map_or(true, |(_, old)| d2 < old) {
+                    best = Some((index, d2));
+                }
+            }
+            if let Some((index, _)) = best {
+                self.actors[index].talk_bound = true;
+                target.actor_index = Some(index);
+                target.form_id = self.actors[index].reference_form_id;
+            }
+        }
+    }
+    pub(super) fn update_talk_targets(&self, targets: &mut [super::NpcTarget]) {
+        for target in targets {
+            if let Some(actor) = target.actor_index.and_then(|i| self.actors.get(i)) {
+                target.pos = [actor.position[0], actor.position[1], actor.position[2] + TALK_HEIGHT];
+            }
+        }
+    }
+    pub fn update(
+        &mut self,
+        nav: Option<&NavMesh>,
+        packages: Option<&PackageTable<'_>>,
+        world: &dyn World,
+        items: &[super::PlacedItem],
+        player_position: [f32; 3],
+        dt: f32,
+        game_hour: f32,
+        day_of_week: u8,
+    ) {
+        let (Some(nav), Some(packages)) = (nav, packages) else { return };
+        for i in 0..self.actors.len() {
+            let (base_form_id, ref_id) = (self.actors[i].base_form_id, self.actors[i].reference_form_id);
+            let selected = packages.active_package_for_ref(base_form_id, ref_id, game_hour, day_of_week, world);
+            let package_id = selected.map_or(0, |p| p.form_id);
+            let package_type = selected.map_or(0xFF, |p| p.package_type);
+            let changed = self.actors[i].active_package != package_id;
+            if changed {
+                let actor = &mut self.actors[i];
+                actor.active_package = package_id;
+                actor.package_type = package_type;
+                actor.path_len = 0;
+                actor.path_at = 0;
+                actor.pause_timer = 0.0;
+                actor.repath_timer = 0.0;
+            }
+            if package_id == 0 {
+                if !self.actors[i].logged_default {
+                    log_default_choice(ref_id, &self.actors[i].base_edid);
+                    self.actors[i].logged_default = true;
+                }
+                continue;
+            }
+            let Some(details) = packages.details(package_id) else { continue };
+            let sandbox = details.package_type == 12 || details.package_type == 5;
+            {
+                let actor = &mut self.actors[i];
+                actor.repath_timer = (actor.repath_timer - dt).max(0.0);
+                if actor.pause_timer > 0.0 {
+                    actor.pause_timer = (actor.pause_timer - dt).max(0.0);
+                    continue;
+                }
+                if actor.path_at < actor.path_len {
+                    move_actor(actor, dt);
+                    if actor.path_at >= actor.path_len {
+                        actor.path_len = 0;
+                        actor.path_at = 0;
+                        if sandbox {
+                            let pause = 0.8 + random_unit(&mut actor.rng) * 2.7;
+                            actor.pause_timer = pause;
+                        } else {
+                            actor.repath_timer = 1.5;
+                        }
+                    }
+                    continue;
+                }
+            }
+            if self.actors[i].repath_timer > 0.0 { continue; }
+            let mut planned = 0usize;
+            if sandbox {
+                let center_and_radius = wander_origin(details.location1, details.location2, i, &self.actors, items, player_position);
+                if let Some((center, radius)) = center_and_radius {
+                    let actor = &mut self.actors[i];
+                    for _ in 0..10 {
+                        let angle = random_unit(&mut actor.rng) * core::f32::consts::TAU;
+                        let distance = random_unit(&mut actor.rng).sqrt() * radius;
+                        let goal = [center[0] + angle.cos() * distance, center[1] + angle.sin() * distance, center[2]];
+                        if let Some(n) = nav.find_path(actor.position, goal, &mut actor.path) {
+                            actor.path_len = n;
+                            actor.path_at = 0;
+                            planned = n;
+                            if n > 0 { break; }
+                        }
+                    }
+                }
+            } else {
+                let goal = package_goal(details, i, &self.actors, items, player_position);
+                if let Some(goal) = goal {
+                    let actor = &mut self.actors[i];
+                    if let Some(n) = nav.find_path(actor.position, goal, &mut actor.path) {
+                        actor.path_len = n;
+                        actor.path_at = 0;
+                        planned = n;
+                    }
+                }
+            }
+            self.actors[i].repath_timer = if planned == 0 { 2.0 } else { 0.0 };
+            if !self.actors[i].logged_choice {
+                log_package_choice(ref_id, &self.actors[i].base_edid, package_id, details.package_type, planned);
+                self.actors[i].logged_choice = true;
+            }
+        }
+    }
+}
+
+fn upload_mesh(
+    gl: &mut dyn Gl,
+    material_id: u32,
+    raw_vertices: &[u8],
+    vertex_count: usize,
+) -> Result<GpuChunk, String> {
+    if raw_vertices.len() != vertex_count * ACT1_VERTEX_STRIDE || vertex_count > 65_532 {
+        return Err("ACT1 mesh upload span is invalid".into());
+    }
+    let mut vertices = Vec::with_capacity(vertex_count * 24);
+    let mut indices = Vec::with_capacity(vertex_count * 2);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for i in 0..vertex_count {
+        let at = i * ACT1_VERTEX_STRIDE;
+        for axis in 0..3 {
+            let p = f32_at(raw_vertices, at + axis * 4).ok_or("ACT1 vertex position truncated")?;
+            if !p.is_finite() { return Err("ACT1 vertex contains non-finite position".into()); }
+            min[axis] = min[axis].min(p);
+            max[axis] = max[axis].max(p);
+            vertices.extend_from_slice(&p.to_le_bytes());
+        }
+        // ACT1 vertex layout: position[3], normal[3], UV[2], RGBA[4].
+        vertices.extend_from_slice(&raw_vertices[at + 24..at + 32]);
+        vertices.extend_from_slice(&raw_vertices[at + 32..at + 36]);
+        indices.extend_from_slice(&(i as u16).to_le_bytes());
+    }
+    let vbo = gl.gen_buffer();
+    let ibo = gl.gen_buffer();
+    gl.buffer_data(false, vbo, &vertices);
+    gl.buffer_data(true, ibo, &indices);
+    Ok(GpuChunk {
+        vbo,
+        ibo,
+        index_count: vertex_count as i32,
+        material: material_id,
+        aabb_min: min,
+        aabb_max: max,
+        lod1_offset: 0,
+        lod1_count: 0,
+        size_class: vpak::CLASS_NONE,
+        flags: 0,
+        far_group: vpak::FAR_NONE,
+        group_center: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
+        lod_state: std::cell::Cell::new(0),
+    })
+}
+
+fn resolve_reference(
+    form_id: u32,
+    actors: &[ActorState],
+    items: &[super::PlacedItem],
+    player_position: [f32; 3],
+) -> Option<[f32; 3]> {
+    if form_id == PLAYER_REF_ID { return Some(player_position); }
+    if let Some(actor) = actors.iter().find(|a| a.reference_form_id == form_id) {
+        return Some(actor.position);
+    }
+    items.iter().find(|item| item.form_id == form_id).map(|item| item.pos)
+}
+fn location_center(
+    location: PackageLocation,
+    actor_index: usize,
+    actors: &[ActorState],
+    items: &[super::PlacedItem],
+    player_position: [f32; 3],
+) -> Option<[f32; 3]> {
+    let actor = actors.get(actor_index)?;
+    match location.kind {
+        0 => resolve_reference(location.value, actors, items, player_position),
+        2 => Some(actor.position),
+        3 => Some(actor.initial_position),
+        _ => None,
+    }
+}
+fn wander_origin(
+    first: PackageLocation,
+    second: PackageLocation,
+    actor_index: usize,
+    actors: &[ActorState],
+    items: &[super::PlacedItem],
+    player_position: [f32; 3],
+) -> Option<([f32; 3], f32)> {
+    for location in [first, second] {
+        let radius = location.radius.max(0) as f32;
+        if radius > 0.0 {
+            if let Some(center) = location_center(location, actor_index, actors, items, player_position) {
+                return Some((center, radius));
+            }
+        }
+    }
+    None
+}
+fn package_goal(
+    details: PackageDetails,
+    actor_index: usize,
+    actors: &[ActorState],
+    items: &[super::PlacedItem],
+    player_position: [f32; 3],
+) -> Option<[f32; 3]> {
+    for target in [details.target1, details.target2] {
+        // PTDT type 0 is a specific reference. Other PTDT selectors need
+        // linked-reference / object-type data not present in the Vita sidecars.
+        if target.kind == 0 && target.value != 0 {
+            if let Some(position) = resolve_reference(target.value, actors, items, player_position) {
+                return Some(position);
+            }
+        }
+    }
+    location_center(details.location1, actor_index, actors, items, player_position)
+        .or_else(|| location_center(details.location2, actor_index, actors, items, player_position))
+}
+fn random_unit(state: &mut u32) -> f32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = if x == 0 { 0xA341_316C } else { x };
+    (*state as f64 / u32::MAX as f64) as f32
+}
+fn move_actor(actor: &mut ActorState, dt: f32) {
+    let mut budget = ACTOR_WALK_SPEED * dt.max(0.0);
+    while budget > 0.0 && actor.path_at < actor.path_len {
+        let goal = actor.path[actor.path_at];
+        let dx = goal[0] - actor.position[0];
+        let dy = goal[1] - actor.position[1];
+        let dz = goal[2] - actor.position[2];
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        if distance <= 1.0e-3 {
+            actor.position = goal;
+            actor.path_at += 1;
+            continue;
+        }
+        let step = budget.min(distance);
+        let scale = step / distance;
+        actor.position[0] += dx * scale;
+        actor.position[1] += dy * scale;
+        actor.position[2] += dz * scale;
+        if dx * dx + dy * dy > 1.0e-5 {
+            // Gamebryo character meshes face local +Y. The baker's xyz
+            // transform negates stored Z, so this maps local +Y to the path.
+            let heading = dy.atan2(dx);
+            actor.rotation[2] = core::f32::consts::FRAC_PI_2 - heading;
+        }
+        budget -= step;
+        if step >= distance { actor.path_at += 1; } else { break; }
+    }
+}
+
+pub fn load_navmesh(data_dir: &str, cell_name: &str) -> Option<NavMesh> {
+    let path = Path::new(data_dir).join(format!("{cell_name}.nav"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            super::log_line(&format!("nav {} unavailable: {error}", path.display()));
+            return None;
+        }
+    };
+    match NavMesh::parse(&bytes) {
+        Ok(nav) => {
+            super::log_line(&format!("nav {}: {} triangles", cell_name, nav.triangle_count()));
+            Some(nav)
+        }
+        Err(error) => {
+            super::log_line(&format!("nav {} invalid: {error}", cell_name));
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
+    fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+    fn put_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to_le_bytes()); }
+
+    fn hand_built_act1() -> Vec<u8> {
+        let strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif";
+        let strings_at = ACT1_HEADER + ACT1_ACTOR_STRIDE + ACT1_SHAPE_STRIDE + 3 * ACT1_VERTEX_STRIDE;
+        let mut out = Vec::new();
+        out.extend_from_slice(ACT1_MAGIC);
+        put_u16(&mut out, ACT1_VERSION);
+        put_u16(&mut out, ACT1_HEADER as u16);
+        put_u32(&mut out, 1);
+        put_u32(&mut out, 1);
+        put_u32(&mut out, 3);
+        put_u32(&mut out, ACT1_HEADER as u32);
+        put_u32(&mut out, (ACT1_HEADER + ACT1_ACTOR_STRIDE) as u32);
+        put_u32(&mut out, (ACT1_HEADER + ACT1_ACTOR_STRIDE + ACT1_SHAPE_STRIDE) as u32);
+        put_u32(&mut out, strings_at as u32);
+        put_u32(&mut out, strings.len() as u32);
+        // Actor row: ref/base IDs, transform, one shape, then three string spans.
+        put_u32(&mut out, 0x0100_1234);
+        put_u32(&mut out, 0x000A_1234);
+        for v in [10.0, 20.0, 30.0, 0.0, 0.0, 0.25] { put_f32(&mut out, v); }
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 1);
+        put_u32(&mut out, 0); put_u32(&mut out, 13);
+        put_u32(&mut out, 13); put_u32(&mut out, 12);
+        put_u32(&mut out, 25); put_u32(&mut out, (strings.len() - 25) as u32);
+        put_u32(&mut out, 0); put_u32(&mut out, 0); put_u32(&mut out, 3);
+        for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for v in p { put_f32(&mut out, v); }
+            for v in [0.0, 0.0, 1.0] { put_f32(&mut out, v); }
+            for v in [0.0, 0.0] { put_f32(&mut out, v); }
+            out.extend_from_slice(&[255, 255, 255, 255]);
+        }
+        out.extend_from_slice(strings);
+        out
+    }
+
+    #[test]
+    fn parses_hand_built_actor_shape_and_optional_strings() {
+        let bytes = hand_built_act1();
+        let file = ActorFile::parse(&bytes).unwrap();
+        let actor = file.actor(0).unwrap();
+        assert_eq!(actor.reference_form_id, 0x0100_1234);
+        assert_eq!(actor.base_form_id, 0x000A_1234);
+        assert_eq!(actor.position, [10.0, 20.0, 30.0]);
+        assert_eq!(actor.base_edid, "GSSunnySmiles");
+        assert_eq!(actor.name, "Sunny Smiles");
+        assert_eq!(actor.skeleton_path, "meshes\\characters\\_male\\skeleton.nif");
+        let shape = file.shape(0).unwrap();
+        assert_eq!(shape.material_id, 0);
+        assert_eq!(shape.vertex_count, 3);
+        assert_eq!(file.vertex_bytes(0, 3).unwrap().len(), 3 * ACT1_VERTEX_STRIDE);
+    }
+
+    #[test]
+    fn rejects_truncated_actor_instance_tables() {
+        let mut bytes = hand_built_act1();
+        bytes.pop();
+        assert!(ActorFile::parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn model_matrix_turns_local_positive_y_toward_positive_x() {
+        let actor = ActorState {
+            reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
+            skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
+            rotation: [0.0, 0.0, core::f32::consts::FRAC_PI_2], meshes: Vec::new(),
+            path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, active_package: 0,
+            package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, rng: 1,
+            talk_bound: false, logged_choice: false, logged_default: false,
+        };
+        let m = actor.model_matrix();
+        // With the baked negative-angle xyz convention, local +Y rotates to +X.
+        assert!((m[4] - 1.0).abs() < 1.0e-5);
+        assert!(m[5].abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn walk_step_is_70_units_per_second_and_faces_path() {
+        let mut actor = ActorState {
+            reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
+            skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
+            rotation: [0.0; 3], meshes: Vec::new(), path: [[0.0; 3]; MAX_PATH],
+            path_len: 1, path_at: 0, active_package: 0, package_type: 0xFF,
+            repath_timer: 0.0, pause_timer: 0.0, rng: 1, talk_bound: false,
+            logged_choice: false, logged_default: false,
+        };
+        actor.path[0] = [70.0, 0.0, 0.0];
+        move_actor(&mut actor, 0.1);
+        assert!((actor.position[0] - 7.0).abs() < 1.0e-5);
+        assert!(actor.position[1].abs() < 1.0e-5);
+        assert!((actor.rotation[2] - core::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
+    }
+}

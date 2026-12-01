@@ -109,7 +109,15 @@ impl FactionTable {
 
     pub const fn relation_count(&self) -> usize { self.relation_count }
     pub const fn rank_entry_count(&self) -> usize { self.rank_count }
-
+    /// Runtime rows only; includes -1 membership-removal overrides.
+    pub(crate) fn runtime_rank_overrides(
+        &self,
+    ) -> impl Iterator<Item = (u32, u32, i32)> + '_ {
+        self.ranks[..self.rank_count]
+            .iter()
+            .filter(|entry| entry.used && entry.runtime)
+            .map(|entry| (entry.actor_id, entry.faction_id, entry.rank))
+    }
     /// Add one FACT XNAM (exactly 12 bytes).
     ///
     /// Duplicate `(faction, target)` pairs replace the earlier authored entry,

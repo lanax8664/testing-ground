@@ -4,13 +4,15 @@
 //! dependency: it only knows the engine's compact script, form, global and
 //! faction data. The reader borrows the pack bytes; it does not copy the pack.
 //!
-//! QPK1 v3 layout (all little-endian):
-//! - 80-byte header: the v2 counts/offsets/length plus INFO count and index offset;
+//! QPK1 v4 layout (all little-endian):
+//! - 108-byte header: the v3 fields plus named-GLOB, REPU, and embedded GMS1 offsets;
 //! - the v2 quest, global, metadata, faction, NPC and world tables;
 //! - 28-byte INFO index rows (INFO/DIAL/QUST FormIDs plus Begin/End blob spans);
+//! - FormID-sorted editor-ID keyed GLOB rows, REPU rows, a shared name pool,
+//!   and a complete GMS1 GMST blob;
 //! - variable quest and INFO script blobs. Script blobs preserve SCHR, SCDA,
 //!   ordered SCRO/SCRV references, and raw SLSD/SCVR local pairs.
-//! The reader also accepts v2's 72-byte header, which has no INFO section.
+//! The reader also accepts v3's 80-byte header and v2's 72-byte header.
 //!
 //! Runtime execution mirrors fnv-bake's questrun path: one fresh GameState per
 //! quest, same frame count, SetStage for each declared stage, same pinned
@@ -41,11 +43,12 @@ const PLAYER_REF_ID: u32 = 0x0000_0014;
 const FIRST_COMMAND_OPCODE: u16 = 0x1000;
 const COMMAND_SLOTS: usize = 0x280;
 const FIXED_DT_SECONDS: f32 = 1.0 / 60.0;
-
 const QPK_VERSION_V2: u16 = 2;
-const QPK_VERSION: u16 = 3;
+const QPK_VERSION_V3: u16 = 3;
+const QPK_VERSION: u16 = 4;
 const QPK_V2_HEADER_SIZE: usize = 72;
-const QPK_HEADER_SIZE: usize = 80;
+const QPK_V3_HEADER_SIZE: usize = 80;
+const QPK_HEADER_SIZE: usize = 108;
 const QUEST_INDEX_SIZE: usize = 16;
 const GLOBAL_SIZE: usize = 12;
 const METADATA_SIZE: usize = 16;
@@ -54,7 +57,10 @@ const NPC_SIZE: usize = 12;
 const WORLD_REF_SIZE: usize = 32;
 const WORLD_CELL_SIZE: usize = 16;
 const INFO_INDEX_SIZE: usize = 28;
-
+const NAMED_GLOBAL_SIZE: usize = 12;
+const REPUTATION_SIZE: usize = 16;
+const GMS1_HEADER_SIZE: usize = 16;
+const GMS1_ENTRY_SIZE: usize = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QpackError {
     Truncated,
@@ -70,6 +76,7 @@ pub enum QpackError {
     InvalidReferenceKind(u8),
     InvalidMetadataFlags(u8),
     InvalidUtf8,
+    InvalidGmstData,
     TooManyRecords,
     InvalidWriterInput,
 }
@@ -90,6 +97,7 @@ impl fmt::Display for QpackError {
             Self::InvalidReferenceKind(v) => write!(f, "invalid QPK1 script-reference kind {v}"),
             Self::InvalidMetadataFlags(v) => write!(f, "invalid QPK1 form-metadata flags 0x{v:02X}"),
             Self::InvalidUtf8 => f.write_str("QPK1 text field is not UTF-8"),
+            Self::InvalidGmstData => f.write_str("invalid embedded GMS1 GameSettings table"),
             Self::TooManyRecords => f.write_str("QPK1 record count exceeds u32"),
             Self::InvalidWriterInput => f.write_str("invalid QPK1 writer input"),
         }
@@ -125,6 +133,13 @@ fn slice_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 fn push_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
 #[inline]
 fn push_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+#[inline]
+fn write_u32(out: &mut [u8], at: usize, value: u32) -> Result<(), QpackError> {
+    let target = out.get_mut(at..at.checked_add(4).ok_or(QpackError::OffsetOverflow)?)
+        .ok_or(QpackError::Truncated)?;
+    target.copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
 #[inline]
 fn push_u64(out: &mut Vec<u8>, value: u64) { out.extend_from_slice(&value.to_le_bytes()); }
 
@@ -221,6 +236,14 @@ pub struct QpackInfo {
     pub end_script: Option<QpackScript>,
 }
 
+/// One REPU record, kept in its native DATA float representation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QpackReputation {
+    pub form_id: u32,
+    pub editor_id: String,
+    pub data: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct QpackWriter {
     quests: Vec<QpackQuest>,
@@ -231,6 +254,9 @@ pub struct QpackWriter {
     npcs: Vec<(u32, [u8; 8])>,
     world_refs: Vec<WorldRefEntry>,
     world_cells: Vec<WorldCellEntry>,
+    named_globals: Vec<(u32, String)>,
+    reputations: Vec<QpackReputation>,
+    gmst_blob: Vec<u8>,
 }
 
 impl QpackWriter {
@@ -266,6 +292,37 @@ impl QpackWriter {
     pub fn add_global(&mut self, form_id: u32, value: f64) -> Result<(), QpackError> {
         if form_id == 0 { return Err(QpackError::InvalidWriterInput); }
         self.globals.push((form_id, value));
+        Ok(())
+    }
+    /// Attach the editor ID for a GLOB already added with `add_global`.
+    pub fn add_global_editor_id(&mut self, form_id: u32, editor_id: impl Into<String>) -> Result<(), QpackError> {
+        let editor_id = editor_id.into();
+        if form_id == 0 || editor_id.is_empty() || editor_id.len() > u16::MAX as usize {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        self.named_globals.push((form_id, editor_id));
+        Ok(())
+    }
+    /// Add one FalloutNV REPU record. DATA is the record's float32 value.
+    pub fn add_reputation(
+        &mut self,
+        form_id: u32,
+        editor_id: impl Into<String>,
+        data: f32,
+    ) -> Result<(), QpackError> {
+        let editor_id = editor_id.into();
+        if form_id == 0 || editor_id.is_empty() || editor_id.len() > u16::MAX as usize {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        self.reputations.push(QpackReputation { form_id, editor_id, data });
+        Ok(())
+    }
+    /// Embed the complete GMS1 table produced by fnv-bake's GMST merger.
+    /// An empty slice means that this writer intentionally carries no GMSTs.
+    pub fn set_gmst_blob(&mut self, bytes: &[u8]) -> Result<(), QpackError> {
+        if !bytes.is_empty() { validate_gms1(bytes)?; }
+        self.gmst_blob.clear();
+        self.gmst_blob.extend_from_slice(bytes);
         Ok(())
     }
 
@@ -310,10 +367,9 @@ impl QpackWriter {
         self.world_cells.push(entry);
         Ok(())
     }
-
     /// Encode the complete portable pack. Tables with ID keys are sorted so
     /// the zero-copy reader can use binary search and validate monotonic spans.
-    pub fn finish(mut self) -> Result<Vec<u8>, QpackError> {
+    fn finish_v3(&mut self) -> Result<Vec<u8>, QpackError> {
         self.globals.sort_by_key(|entry| entry.0);
         self.metadata.sort_by_key(|entry| entry.form_id);
         self.infos.sort_by_key(|entry| entry.info_id);
@@ -337,8 +393,7 @@ impl QpackWriter {
         { return Err(QpackError::InvalidWriterInput); }
         let world_ref_count = u32_len(self.world_refs.len())?;
         let world_cell_count = u32_len(self.world_cells.len())?;
-
-        let quest_index_at = QPK_HEADER_SIZE;
+        let quest_index_at = QPK_V3_HEADER_SIZE;
         let globals_at = quest_index_at.checked_add(self.quests.len().checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let metadata_at = globals_at.checked_add(self.globals.len().checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let facts_at = metadata_at.checked_add(self.metadata.len().checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
@@ -387,8 +442,8 @@ impl QpackWriter {
         let total_len = blobs_at.checked_add(blobs.len()).and_then(|v| v.checked_add(info_blobs.len())).ok_or(QpackError::OffsetOverflow)?;
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(b"QPK1");
-        push_u16(&mut out, QPK_VERSION);
-        push_u16(&mut out, QPK_HEADER_SIZE as u16);
+        push_u16(&mut out, QPK_VERSION_V3);
+        push_u16(&mut out, QPK_V3_HEADER_SIZE as u16);
         for count in [quest_count, global_count, metadata_count, fact_count, npc_count, world_ref_count, world_cell_count] { push_u32(&mut out, count); }
         for offset in [quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at, blobs_at] { push_u32(&mut out, u32_len(offset)?); }
         push_u32(&mut out, u32_len(total_len)?);
@@ -451,6 +506,175 @@ impl QpackWriter {
         if out.len() != total_len { return Err(QpackError::LengthMismatch); }
         Ok(out)
     }
+
+    /// Encode QPK v4 by inserting the new runtime tables after the INFO index
+    /// and before the existing QUST/INFO blobs. Existing v3 offsets are moved
+    /// mechanically; the v3 serializer above remains the single source of
+    /// truth for the legacy tables and script encodings.
+    pub fn finish(mut self) -> Result<Vec<u8>, QpackError> {
+        self.named_globals.sort_by_key(|entry| entry.0);
+        self.reputations.sort_by_key(|entry| entry.form_id);
+        if self.named_globals.windows(2).any(|w| w[0].0 == w[1].0)
+            || self.reputations.windows(2).any(|w| w[0].form_id == w[1].form_id)
+        {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        for (id, _) in &self.named_globals {
+            if !self.globals.iter().any(|entry| entry.0 == *id) {
+                return Err(QpackError::InvalidWriterInput);
+            }
+        }
+
+        let v3 = self.finish_v3()?;
+        let info_count = read_u32(&v3, 72).ok_or(QpackError::Truncated)? as usize;
+        let info_index_v3 = read_u32(&v3, 76).ok_or(QpackError::Truncated)? as usize;
+        let blobs_v3 = read_u32(&v3, 64).ok_or(QpackError::Truncated)? as usize;
+        if blobs_v3 != info_index_v3.checked_add(info_count.checked_mul(INFO_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)? {
+            return Err(QpackError::BadHeader);
+        }
+
+        let named_global_count = u32_len(self.named_globals.len())?;
+        let reputation_count = u32_len(self.reputations.len())?;
+        let named_globals_at = blobs_v3.checked_add(QPK_HEADER_SIZE - QPK_V3_HEADER_SIZE).ok_or(QpackError::OffsetOverflow)?;
+        let reputations_at = named_globals_at.checked_add(self.named_globals.len().checked_mul(NAMED_GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let name_pool_at = reputations_at.checked_add(self.reputations.len().checked_mul(REPUTATION_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+
+        let mut name_pool = Vec::new();
+        let mut named_rows = Vec::with_capacity(self.named_globals.len() * NAMED_GLOBAL_SIZE);
+        for (form_id, editor_id) in &self.named_globals {
+            let name_at = name_pool_at.checked_add(name_pool.len()).ok_or(QpackError::OffsetOverflow)?;
+            push_u32(&mut named_rows, *form_id);
+            push_u32(&mut named_rows, u32_len(name_at)?);
+            push_u16(&mut named_rows, u16::try_from(editor_id.len()).map_err(|_| QpackError::InvalidWriterInput)?);
+            push_u16(&mut named_rows, 0);
+            name_pool.extend_from_slice(editor_id.as_bytes());
+        }
+        let mut reputation_rows = Vec::with_capacity(self.reputations.len() * REPUTATION_SIZE);
+        for entry in &self.reputations {
+            let name_at = name_pool_at.checked_add(name_pool.len()).ok_or(QpackError::OffsetOverflow)?;
+            push_u32(&mut reputation_rows, entry.form_id);
+            push_u32(&mut reputation_rows, entry.data.to_bits());
+            push_u32(&mut reputation_rows, u32_len(name_at)?);
+            push_u16(&mut reputation_rows, u16::try_from(entry.editor_id.len()).map_err(|_| QpackError::InvalidWriterInput)?);
+            push_u16(&mut reputation_rows, 0);
+            name_pool.extend_from_slice(entry.editor_id.as_bytes());
+        }
+        let gmst_at = name_pool_at.checked_add(name_pool.len()).ok_or(QpackError::OffsetOverflow)?;
+        let gmst_len = self.gmst_blob.len();
+        let new_blobs_at = gmst_at.checked_add(gmst_len).ok_or(QpackError::OffsetOverflow)?;
+        let extension_len = new_blobs_at.checked_sub(named_globals_at).ok_or(QpackError::OffsetOverflow)?;
+        let shift = (QPK_HEADER_SIZE - QPK_V3_HEADER_SIZE).checked_add(extension_len).ok_or(QpackError::OffsetOverflow)?;
+        let total_len = v3.len().checked_add(shift).ok_or(QpackError::OffsetOverflow)?;
+
+        let mut extension = Vec::with_capacity(extension_len);
+        extension.extend_from_slice(&named_rows);
+        extension.extend_from_slice(&reputation_rows);
+        extension.extend_from_slice(&name_pool);
+        extension.extend_from_slice(&self.gmst_blob);
+        if extension.len() != extension_len { return Err(QpackError::LengthMismatch); }
+
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(&v3[..QPK_V3_HEADER_SIZE]);
+        out[4..6].copy_from_slice(&QPK_VERSION.to_le_bytes());
+        out[6..8].copy_from_slice(&(QPK_HEADER_SIZE as u16).to_le_bytes());
+        for at in [36usize, 40, 44, 48, 52, 56, 60] {
+            let old = read_u32(&v3, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(QPK_HEADER_SIZE - QPK_V3_HEADER_SIZE).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        write_u32(&mut out, 64, u32_len(new_blobs_at)?)?;
+        write_u32(&mut out, 68, u32_len(total_len)?)?;
+        write_u32(&mut out, 72, u32_len(info_count)?)?;
+        write_u32(&mut out, 76, u32_len(info_index_v3 + QPK_HEADER_SIZE - QPK_V3_HEADER_SIZE)?)?;
+        push_u32(&mut out, named_global_count);
+        push_u32(&mut out, u32_len(named_globals_at)?);
+        push_u32(&mut out, reputation_count);
+        push_u32(&mut out, u32_len(reputations_at)?);
+        push_u32(&mut out, u32_len(name_pool_at)?);
+        push_u32(&mut out, u32_len(gmst_at)?);
+        push_u32(&mut out, u32_len(gmst_len)?);
+        out.extend_from_slice(&v3[QPK_V3_HEADER_SIZE..blobs_v3]);
+        out.extend_from_slice(&extension);
+        out.extend_from_slice(&v3[blobs_v3..]);
+        if out.len() != total_len { return Err(QpackError::LengthMismatch); }
+
+        // Absolute offsets embedded in the legacy rows move with the inserted
+        // header and extension. Cell-name strings move only with the header.
+        let quest_count = read_u32(&out, 8).ok_or(QpackError::Truncated)? as usize;
+        let quest_index_at = read_u32(&out, 36).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..quest_count {
+            let at = quest_index_at + index * QUEST_INDEX_SIZE + 4;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        let world_cell_count = read_u32(&out, 32).ok_or(QpackError::Truncated)? as usize;
+        let world_cells_at = read_u32(&out, 60).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..world_cell_count {
+            let at = world_cells_at + index * WORLD_CELL_SIZE + 12;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(QPK_HEADER_SIZE - QPK_V3_HEADER_SIZE).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        let info_index_at = read_u32(&out, 76).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..info_count {
+            let row = info_index_at + index * INFO_INDEX_SIZE;
+            for field in [12usize, 20] {
+                let at = row + field;
+                let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+                if old != 0 {
+                    write_u32(&mut out, at, u32_len(old.checked_add(shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn cmp_ascii_case_insensitive(left: &str, right: &str) -> core::cmp::Ordering {
+    left.bytes().map(|b| b.to_ascii_lowercase())
+        .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
+}
+
+/// Validate the embedded GMS1 blob using the same fixed-width format emitted
+/// by tools/fnv-bake/src/gmst.rs. This keeps the Vita reader independent of the
+/// PC-side `esm` dependency and does not allocate.
+fn validate_gms1(bytes: &[u8]) -> Result<(), QpackError> {
+    if bytes.len() < GMS1_HEADER_SIZE || bytes.get(..4) != Some(&b"GMS1"[..])
+        || read_u16(bytes, 4) != Some(1) || read_u16(bytes, 6) != Some(GMS1_ENTRY_SIZE as u16)
+    { return Err(QpackError::InvalidGmstData); }
+    let count = read_u32(bytes, 8).ok_or(QpackError::InvalidGmstData)? as usize;
+    let pool_len = read_u32(bytes, 12).ok_or(QpackError::InvalidGmstData)? as usize;
+    let pool_at = GMS1_HEADER_SIZE.checked_add(count.checked_mul(GMS1_ENTRY_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+    if pool_at.checked_add(pool_len).ok_or(QpackError::OffsetOverflow)? != bytes.len() {
+        return Err(QpackError::InvalidGmstData);
+    }
+    let pool = slice_at(bytes, pool_at, pool_len).ok_or(QpackError::InvalidGmstData)?;
+    let mut previous: Option<&str> = None;
+    for index in 0..count {
+        let at = GMS1_HEADER_SIZE + index * GMS1_ENTRY_SIZE;
+        let name_at = read_u32(bytes, at).ok_or(QpackError::InvalidGmstData)? as usize;
+        let name_len = read_u32(bytes, at + 4).ok_or(QpackError::InvalidGmstData)? as usize;
+        let kind = *bytes.get(at + 8).ok_or(QpackError::InvalidGmstData)?;
+        if bytes.get(at + 9..at + 12) != Some(&[0, 0, 0][..]) { return Err(QpackError::InvalidGmstData); }
+        let value_a = read_u32(bytes, at + 12).ok_or(QpackError::InvalidGmstData)? as usize;
+        let value_b = read_u32(bytes, at + 16).ok_or(QpackError::InvalidGmstData)? as usize;
+        let name_bytes = slice_at(pool, name_at, name_len).ok_or(QpackError::InvalidGmstData)?;
+        if name_bytes.is_empty() { return Err(QpackError::InvalidGmstData); }
+        let name = std::str::from_utf8(name_bytes).map_err(|_| QpackError::InvalidUtf8)?;
+        let expected_kind = match name.as_bytes()[0].to_ascii_lowercase() {
+            b's' => 1, b'f' => 2, b'i' => 3, b'b' => 4, _ => 5,
+        };
+        if kind != expected_kind || !matches!(kind, 1..=5) { return Err(QpackError::InvalidGmstData); }
+        if previous.is_some_and(|prior| cmp_ascii_case_insensitive(prior, name) == core::cmp::Ordering::Greater) {
+            return Err(QpackError::InvalidGmstData);
+        }
+        previous = Some(name);
+        if kind == 1 {
+            let value = slice_at(pool, value_a, value_b).ok_or(QpackError::InvalidGmstData)?;
+            std::str::from_utf8(value).map_err(|_| QpackError::InvalidUtf8)?;
+        } else if value_b != 0 {
+            return Err(QpackError::InvalidGmstData);
+        }
+    }
+    Ok(())
 }
 
 fn encode_script_blob(script: &QpackScript, out: &mut Vec<u8>) -> Result<(), QpackError> {
@@ -520,6 +744,7 @@ fn encode_quest_blob(quest: &QpackQuest) -> Result<Vec<u8>, QpackError> {
 #[derive(Debug, Clone, Copy)]
 pub struct Qpack<'a> {
     bytes: &'a [u8],
+    version: u16,
     quest_count: usize,
     global_count: usize,
     metadata_count: usize,
@@ -536,6 +761,13 @@ pub struct Qpack<'a> {
     world_cells_at: usize,
     info_count: usize,
     info_index_at: usize,
+    named_global_count: usize,
+    named_globals_at: usize,
+    reputation_count: usize,
+    reputations_at: usize,
+    name_pool_at: usize,
+    gmst_at: usize,
+    gmst_len: usize,
     #[allow(dead_code)] // validated in parse; kept for future direct blob access
     blobs_at: usize,
 }
@@ -547,26 +779,39 @@ impl<'a> Qpack<'a> {
         let version = read_u16(bytes, 4).ok_or(QpackError::Truncated)?;
         let header_size = match version {
             QPK_VERSION_V2 => QPK_V2_HEADER_SIZE,
+            QPK_VERSION_V3 => QPK_V3_HEADER_SIZE,
             QPK_VERSION => QPK_HEADER_SIZE,
             other => return Err(QpackError::UnsupportedVersion(other)),
         };
         if read_u16(bytes, 6) != Some(header_size as u16) || bytes.len() < header_size {
             return Err(QpackError::BadHeader);
         }
-        // The first 72 bytes retain the QPK v2 header fields. v3 appends
-        // INFO count and INFO-index offset, preserving the old table ordering.
+        // The first 72 bytes retain the QPK v2 fields; v3 adds INFO metadata;
+        // v4 adds named GLOBs, REPU and GMS1 after the INFO index.
         let counts = [8usize, 12, 16, 20, 24, 28, 32].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let offsets = [36usize, 40, 44, 48, 52, 56, 60, 64].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let total_len = read_u32(bytes, 68).ok_or(QpackError::Truncated)? as usize;
         if total_len != bytes.len() { return Err(QpackError::LengthMismatch); }
         let [quest_count, global_count, metadata_count, fact_count, npc_count, world_ref_count, world_cell_count] = counts;
         let [quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at, blobs_at] = offsets;
-        let (info_count, info_index_at) = if version == QPK_VERSION {
+        let (info_count, info_index_at) = if version >= QPK_VERSION_V3 {
             (read_u32(bytes, 72).ok_or(QpackError::Truncated)? as usize,
              read_u32(bytes, 76).ok_or(QpackError::Truncated)? as usize)
         } else {
             (0, blobs_at)
         };
+        let (named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len) =
+            if version == QPK_VERSION {
+                (
+                    read_u32(bytes, 80).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 84).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 88).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 92).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 96).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 100).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 104).ok_or(QpackError::Truncated)? as usize,
+                )
+            } else { (0, 0, 0, 0, 0, 0, 0) };
         let expected_globals = quest_index_at.checked_add(quest_count.checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_metadata = globals_at.checked_add(global_count.checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_facts = metadata_at.checked_add(metadata_count.checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
@@ -574,11 +819,21 @@ impl<'a> Qpack<'a> {
         let expected_world_refs = npcs_at.checked_add(npc_count.checked_mul(NPC_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_world_cells = world_refs_at.checked_add(world_ref_count.checked_mul(WORLD_REF_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let cell_names_at = world_cells_at.checked_add(world_cell_count.checked_mul(WORLD_CELL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
-        let expected_blobs = info_index_at.checked_add(info_count.checked_mul(INFO_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
-        let info_layout_valid = if version == QPK_VERSION {
-            blobs_at == expected_blobs // c-143: cell names lie between cell rows and the INFO index (validate_world_tables checks names end == info_index_at)
-        } else {
-            info_index_at == blobs_at && info_count == 0
+        let expected_info_end = info_index_at.checked_add(info_count.checked_mul(INFO_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+        let info_layout_valid = match version {
+            QPK_VERSION_V2 => info_index_at == blobs_at && info_count == 0,
+            QPK_VERSION_V3 => blobs_at == expected_info_end,
+            QPK_VERSION => {
+                let expected_reputations = named_globals_at.checked_add(named_global_count.checked_mul(NAMED_GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_pool = reputations_at.checked_add(reputation_count.checked_mul(REPUTATION_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_blobs = gmst_at.checked_add(gmst_len).ok_or(QpackError::OffsetOverflow)?;
+                named_globals_at == expected_info_end
+                    && reputations_at == expected_reputations
+                    && name_pool_at == expected_pool
+                    && blobs_at == expected_blobs
+                    && gmst_at >= name_pool_at
+            }
+            _ => false,
         };
         if quest_index_at != header_size || globals_at != expected_globals
             || metadata_at != expected_metadata || facts_at != expected_facts
@@ -586,9 +841,10 @@ impl<'a> Qpack<'a> {
             || world_cells_at != expected_world_cells || !info_layout_valid
             || cell_names_at > info_index_at || blobs_at > total_len
         { return Err(QpackError::BadHeader); }
-        let pack = Self { bytes, quest_count, global_count, metadata_count, fact_count, npc_count,
+        let pack = Self { bytes, version, quest_count, global_count, metadata_count, fact_count, npc_count,
             world_ref_count, world_cell_count, info_count,
             quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at,
+            named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len,
             info_index_at, blobs_at };
         pack.validate_fixed_tables()?;
         let mut previous_end = blobs_at;
@@ -720,6 +976,7 @@ impl<'a> Qpack<'a> {
 
     fn validate_fixed_tables(&self) -> Result<(), QpackError> {
         self.validate_world_tables()?;
+        if self.version == QPK_VERSION { self.validate_v4_tables()?; }
         let mut previous = 0u32;
         for index in 0..self.global_count {
             let at = self.globals_at + index * GLOBAL_SIZE;
@@ -787,6 +1044,121 @@ impl<'a> Qpack<'a> {
         let at = self.globals_at + index * GLOBAL_SIZE;
         Some((read_u32(self.bytes, at)?, f64::from_bits(read_u64(self.bytes, at + 4)?)))
     }
+    pub const fn version(&self) -> u16 { self.version }
+    /// Editor ID for one named global, in FormID-sorted order.
+    pub fn global_editor_id_at(&self, index: usize) -> Option<(u32, &'a str)> {
+        if index >= self.named_global_count { return None; }
+        let at = self.named_globals_at + index * NAMED_GLOBAL_SIZE;
+        let id = read_u32(self.bytes, at)?;
+        let name_at = read_u32(self.bytes, at + 4)? as usize;
+        let name_len = read_u16(self.bytes, at + 8)? as usize;
+        let name = std::str::from_utf8(slice_at(self.bytes, name_at, name_len)?).ok()?;
+        Some((id, name))
+    }
+    pub const fn named_global_count(&self) -> usize { self.named_global_count }
+    pub fn global_by_editor_id(&self, editor_id: &str) -> Option<(u32, f64)> {
+        for index in 0..self.named_global_count {
+            let (id, name) = self.global_editor_id_at(index)?;
+            if name.eq_ignore_ascii_case(editor_id) {
+                let mut low = 0usize;
+                let mut high = self.global_count;
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    let (found, value) = self.global_at(mid)?;
+                    match found.cmp(&id) {
+                        core::cmp::Ordering::Less => low = mid + 1,
+                        core::cmp::Ordering::Greater => high = mid,
+                        core::cmp::Ordering::Equal => return Some((id, value)),
+                    }
+                }
+                return None;
+            }
+        }
+        None
+    }
+    pub const fn reputation_count(&self) -> usize { self.reputation_count }
+    pub fn reputation_at(&self, index: usize) -> Option<QpackReputationView<'a>> {
+        if index >= self.reputation_count { return None; }
+        let at = self.reputations_at + index * REPUTATION_SIZE;
+        let form_id = read_u32(self.bytes, at)?;
+        let data = f32::from_bits(read_u32(self.bytes, at + 4)?);
+        let name_at = read_u32(self.bytes, at + 8)? as usize;
+        let name_len = read_u16(self.bytes, at + 12)? as usize;
+        let editor_id = std::str::from_utf8(slice_at(self.bytes, name_at, name_len)?).ok()?;
+        Some(QpackReputationView { form_id, editor_id, data })
+    }
+    pub fn reputation_by_form_id(&self, form_id: u32) -> Option<QpackReputationView<'a>> {
+        let mut low = 0usize;
+        let mut high = self.reputation_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let value = self.reputation_at(mid)?;
+            match value.form_id.cmp(&form_id) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => return Some(value),
+            }
+        }
+        None
+    }
+    pub fn reputation_by_editor_id(&self, editor_id: &str) -> Option<QpackReputationView<'a>> {
+        (0..self.reputation_count).filter_map(|index| self.reputation_at(index))
+            .find(|entry| entry.editor_id.eq_ignore_ascii_case(editor_id))
+    }
+    pub fn gmst_string(&self, name: &str) -> Option<&'a str> {
+        let (kind, value_a, value_b) = self.find_gmst(name)?;
+        if kind != 1 { return None; }
+        let pool_at = self.gmst_at + GMS1_HEADER_SIZE + self.gmst_count().checked_mul(GMS1_ENTRY_SIZE)?;
+        std::str::from_utf8(slice_at(self.bytes, pool_at + value_a as usize, value_b as usize)?).ok()
+    }
+    pub fn gmst_f32(&self, name: &str) -> Option<f32> {
+        let (kind, value_a, _) = self.find_gmst(name)?;
+        (kind == 2).then(|| f32::from_bits(value_a))
+    }
+    pub fn gmst_i32(&self, name: &str) -> Option<i32> {
+        let (kind, value_a, _) = self.find_gmst(name)?;
+        (kind == 3).then_some(value_a as i32)
+    }
+    pub fn gmst_bool_u32(&self, name: &str) -> Option<u32> {
+        let (kind, value_a, _) = self.find_gmst(name)?;
+        (kind == 4).then_some(value_a)
+    }
+    pub fn gmst_raw_u32(&self, name: &str) -> Option<u32> {
+        let (kind, value_a, _) = self.find_gmst(name)?;
+        (kind == 5).then_some(value_a)
+    }
+    fn gmst_count(&self) -> usize {
+        if self.gmst_len == 0 { 0 } else { read_u32(self.bytes, self.gmst_at + 8).unwrap_or(0) as usize }
+    }
+    fn find_gmst(&self, name: &str) -> Option<(u8, u32, u32)> {
+        if self.gmst_len == 0 { return None; }
+        let count = self.gmst_count();
+        let pool_at = self.gmst_at.checked_add(GMS1_HEADER_SIZE)?.checked_add(count.checked_mul(GMS1_ENTRY_SIZE)?)?;
+        let mut low = 0usize;
+        let mut high = count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = self.gmst_at + GMS1_HEADER_SIZE + mid * GMS1_ENTRY_SIZE;
+            let offset = read_u32(self.bytes, at)? as usize;
+            let len = read_u32(self.bytes, at + 4)? as usize;
+            let candidate = std::str::from_utf8(slice_at(self.bytes, pool_at + offset, len)?).ok()?;
+            match cmp_ascii_case_insensitive(candidate, name) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => {
+                    return Some((
+                        *self.bytes.get(at + 8)?,
+                        read_u32(self.bytes, at + 12)?,
+                        read_u32(self.bytes, at + 16)?,
+                    ));
+                }
+            }
+        }
+        None
+    }
+    pub fn gmst_blob(&self) -> Option<&'a [u8]> {
+        (self.gmst_len != 0).then(|| slice_at(self.bytes, self.gmst_at, self.gmst_len)).flatten()
+    }
 
     pub fn form_metadata(&self, form_id: u32) -> Option<FormMetadata> {
         let mut lo = 0usize;
@@ -828,6 +1200,49 @@ impl<'a> Qpack<'a> {
         if index >= self.npc_count { return None; }
         let at = self.npcs_at + index * NPC_SIZE;
         Some((read_u32(self.bytes, at)?, slice_at(self.bytes, at + 4, 8)?))
+    }
+    fn validate_v4_tables(&self) -> Result<(), QpackError> {
+        let mut previous = 0u32;
+        let mut next_name = self.name_pool_at;
+        for index in 0..self.named_global_count {
+            let at = self.named_globals_at + index * NAMED_GLOBAL_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let name_at = read_u32(self.bytes, at + 4).ok_or(QpackError::Truncated)? as usize;
+            let name_len = read_u16(self.bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            if id == 0 || (index != 0 && id <= previous) || name_at != next_name
+                || read_u16(self.bytes, at + 10) != Some(0)
+            { return Err(QpackError::BadHeader); }
+            let bytes = slice_at(self.bytes, name_at, name_len).ok_or(QpackError::BadHeader)?;
+            if bytes.is_empty() { return Err(QpackError::BadHeader); }
+            std::str::from_utf8(bytes).map_err(|_| QpackError::InvalidUtf8)?;
+            if !(0..self.global_count).any(|g| self.global_at(g).is_some_and(|(form_id, _)| form_id == id)) {
+                return Err(QpackError::BadHeader);
+            }
+            next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
+            previous = id;
+        }
+        previous = 0;
+        for index in 0..self.reputation_count {
+            let at = self.reputations_at + index * REPUTATION_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let _data = read_u32(self.bytes, at + 4).ok_or(QpackError::Truncated)?;
+            let name_at = read_u32(self.bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            let name_len = read_u16(self.bytes, at + 12).ok_or(QpackError::Truncated)? as usize;
+            if id == 0 || (index != 0 && id <= previous) || name_at != next_name
+                || read_u16(self.bytes, at + 14) != Some(0)
+            { return Err(QpackError::BadHeader); }
+            let bytes = slice_at(self.bytes, name_at, name_len).ok_or(QpackError::BadHeader)?;
+            if bytes.is_empty() { return Err(QpackError::BadHeader); }
+            std::str::from_utf8(bytes).map_err(|_| QpackError::InvalidUtf8)?;
+            next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
+            previous = id;
+        }
+        if next_name != self.gmst_at { return Err(QpackError::BadHeader); }
+        if self.gmst_len != 0 {
+            let gmst = slice_at(self.bytes, self.gmst_at, self.gmst_len).ok_or(QpackError::InvalidGmstData)?;
+            validate_gms1(gmst)?;
+        }
+        Ok(())
     }
 }
 
@@ -1963,10 +2378,10 @@ mod tests {
         begin.locals.push(QpackLocal::new(slsd, b"fCounter\0".to_vec()));
         let end = QpackScript::new(info_id, vec![4, 5], vec![0x1e, 0, 0, 0]);
         writer.add_info(info_id, 0x0100_2222, 0x0100_3333, Some(begin), Some(end)).unwrap();
-
         let bytes = writer.finish().unwrap();
-        assert_eq!(read_u16(&bytes, 4), Some(3));
+        assert_eq!(read_u16(&bytes, 4), Some(4));
         let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.version(), QPK_VERSION);
         assert_eq!(pack.info_count(), 1);
         let info = pack.info_scripts(info_id).unwrap();
         assert_eq!(info.info_id, info_id);
@@ -1979,11 +2394,17 @@ mod tests {
         assert_eq!(begin.local_count(), 1);
         assert_eq!(info.end_script().unwrap().code(), [0x1e, 0, 0, 0]);
         assert!(pack.info_scripts(0x0100_9999).is_none());
-
+        let mut v3_info_writer = QpackWriter::new();
+        v3_info_writer.add_info(0x0100_8888, 0x0100_2222, 0x0100_3333,
+            Some(QpackScript::new(0x0100_8888, vec![1], vec![0x11, 0, 0, 0])), None).unwrap();
+        let v3_info_bytes = v3_info_writer.finish_v3().unwrap();
+        let v3_info = Qpack::parse(&v3_info_bytes).unwrap();
+        assert_eq!(v3_info.version(), QPK_VERSION_V3);
+        assert_eq!(v3_info.info_count(), 1);
         // Convert a v3 pack with a real QUST row back to the byte-exact v2 layout.
         let mut legacy_writer = QpackWriter::new();
         legacy_writer.add_quest(QpackQuest::new(0x0100_0001, "LegacyQuest")).unwrap();
-        let v3 = legacy_writer.finish().unwrap();
+        let v3 = legacy_writer.finish_v3().unwrap();
         let mut v2 = v3[..QPK_V2_HEADER_SIZE].to_vec();
         v2[4..6].copy_from_slice(&QPK_VERSION_V2.to_le_bytes());
         v2[6..8].copy_from_slice(&(QPK_V2_HEADER_SIZE as u16).to_le_bytes());
@@ -1993,7 +2414,7 @@ mod tests {
         }
         let old_len = read_u32(&v2, 68).unwrap();
         v2[68..72].copy_from_slice(&old_len.saturating_sub(8).to_le_bytes());
-        let mut legacy_tail = v3[QPK_HEADER_SIZE..].to_vec();
+        let mut legacy_tail = v3[QPK_V3_HEADER_SIZE..].to_vec();
         let old_quest_blob_at = read_u32(&legacy_tail, 4).unwrap();
         legacy_tail[4..8].copy_from_slice(&old_quest_blob_at.saturating_sub(8).to_le_bytes());
         v2.extend_from_slice(&legacy_tail);
@@ -2062,4 +2483,74 @@ mod tests {
         game.tick(0.24).unwrap();
         game.tick(0.02).unwrap();
     }
+
+    fn tiny_gms1() -> Vec<u8> {
+        // Hand-built GMS1 records: f32, i32, and string, sorted by EDID.
+        let entries = [
+            ("fReputationBumpMinor", 2u8, 0.25f32.to_bits()),
+            ("iGameDay", 3u8, 4u32),
+            ("sAccept", 1u8, 0u32),
+        ];
+        let mut records = Vec::new();
+        let mut pool = Vec::new();
+        for (name, kind, value_a) in entries {
+            let name_at = u32_len(pool.len()).unwrap();
+            pool.extend_from_slice(name.as_bytes());
+            let name_len = u32_len(name.len()).unwrap();
+            let (value_a, value_b) = if kind == 1 {
+                let offset = u32_len(pool.len()).unwrap();
+                pool.extend_from_slice(b"Accept");
+                (offset, 6u32)
+            } else {
+                (value_a, 0u32)
+            };
+            push_u32(&mut records, name_at);
+            push_u32(&mut records, name_len);
+            records.push(kind);
+            records.extend_from_slice(&[0, 0, 0]);
+            push_u32(&mut records, value_a);
+            push_u32(&mut records, value_b);
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GMS1");
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, GMS1_ENTRY_SIZE as u16);
+        push_u32(&mut bytes, entries.len() as u32);
+        push_u32(&mut bytes, pool.len() as u32);
+        bytes.extend_from_slice(&records);
+        bytes.extend_from_slice(&pool);
+        bytes
+    }
+
+    #[test]
+    fn qpk_v4_round_trips_named_globals_repu_and_gmst() {
+        let mut writer = QpackWriter::new();
+        writer.add_global(0x0100_0010, 8.0).unwrap();
+        writer.add_global_editor_id(0x0100_0010, "GameHour").unwrap();
+        writer.add_reputation(0x0100_0020, "RepGood", 0.75).unwrap();
+        let gmst = tiny_gms1();
+        writer.set_gmst_blob(&gmst).unwrap();
+
+        let bytes = writer.finish().unwrap();
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.version(), QPK_VERSION);
+        assert_eq!(pack.global_editor_id_at(0), Some((0x0100_0010, "GameHour")));
+        assert_eq!(pack.global_by_editor_id("gamehour"), Some((0x0100_0010, 8.0)));
+        let reputation = pack.reputation_by_form_id(0x0100_0020).unwrap();
+        assert_eq!(reputation.editor_id, "RepGood");
+        assert_eq!(reputation.data, 0.75);
+        assert_eq!(pack.reputation_by_editor_id("repgood").unwrap().form_id, 0x0100_0020);
+        assert_eq!(pack.gmst_string("SACCEPT"), Some("Accept"));
+        assert_eq!(pack.gmst_f32("freputationbumpminor"), Some(0.25));
+        assert_eq!(pack.gmst_i32("IGAMEDAY"), Some(4));
+        assert_eq!(pack.gmst_f32("fMissing"), None);
+    }
+
+}
+/// One borrowed REPU row from the v4 pack.
+#[derive(Debug, Clone, Copy)]
+pub struct QpackReputationView<'a> {
+    pub form_id: u32,
+    pub editor_id: &'a str,
+    pub data: f32,
 }

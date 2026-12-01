@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, HashMap};
 
 pub struct ActorBake {
     pub form_id: FormId,
+    /// ACHR's NAME target; used to select the NPC_'s package list at runtime.
+    pub base_form_id: u32,
     pub base_edid: String,
     pub name: String,
     pub pos: [f32; 3],
@@ -251,6 +253,7 @@ pub fn bake_actors_where(
         if all_tris.is_empty() { continue; }
         actors.push(ActorBake {
             form_id: rec.header.form_id,
+            base_form_id: base_fid.0,
             base_edid,
             name,
             pos,

@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 game = { path = "../../crates/game" }
 vpak = { path = "../../crates/vpak" }
+physics = { path = "../../crates/physics" }
 vitagl-sys = "0.1.3"
 collide = { path = "../../crates/collide" }
 cells = { path = "../../crates/cells" }

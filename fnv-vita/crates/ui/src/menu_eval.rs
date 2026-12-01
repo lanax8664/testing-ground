@@ -563,11 +563,10 @@ impl MenuInstance {
 
     /// Number of fixed-point passes used by the most recent evaluation.
     pub fn passes(&self) -> usize { self.passes }
-
     /// Whether the most recent evaluation reached a stable value map.
     pub fn converged(&self) -> bool { self.converged }
 
-    fn into_evaluation(self) -> MenuEvaluation {
+    pub fn into_evaluation(self) -> MenuEvaluation {
         MenuEvaluation {
             source_path: self.source_path,
             screen_width: self.screen_width,

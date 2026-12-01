@@ -3,6 +3,7 @@
 use crate::cell::{euler_matrix, load_cell, LightInstance};
 use crate::dxt::{decode_mip0_rgba, strip_mips};
 use crate::glb;
+use crate::physics_scan::{DynamicBodyInfo, PhysicsShape};
 use bsa::Archive;
 use esm::Plugin;
 use nif::scene::{material, parse_mesh, parse_scene, world_meshes, world_shapes, Transform};
@@ -12,6 +13,131 @@ use std::fs;
 use std::path::Path;
 use vpak::assets::{AssetStore, AssetWriter};
 use vpak::{fnv1a_hash, f16_from_f32, ChunkEntry, MaterialEntry, Pak, PakWriter};
+
+struct DynBakeMesh {
+    material: u32,
+    vertices: Vec<u8>,
+    indices: Vec<u8>,
+    aabb_min: [f32; 3],
+    aabb_max: [f32; 3],
+}
+
+struct DynBakeBody {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    mass: f32,
+    shape: Option<PhysicsShape>,
+    meshes: Vec<DynBakeMesh>,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+}
+
+fn mat3_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let (x, y, z, w);
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        w = 0.25 * s;
+        x = (m[2][1] - m[1][2]) / s;
+        y = (m[0][2] - m[2][0]) / s;
+        z = (m[1][0] - m[0][1]) / s;
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).max(0.0).sqrt() * 2.0;
+        w = (m[2][1] - m[1][2]) / s;
+        x = 0.25 * s;
+        y = (m[0][1] + m[1][0]) / s;
+        z = (m[0][2] + m[2][0]) / s;
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).max(0.0).sqrt() * 2.0;
+        w = (m[0][2] - m[2][0]) / s;
+        x = (m[0][1] + m[1][0]) / s;
+        y = 0.25 * s;
+        z = (m[1][2] + m[2][1]) / s;
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).max(0.0).sqrt() * 2.0;
+        w = (m[1][0] - m[0][1]) / s;
+        x = (m[0][2] + m[2][0]) / s;
+        y = (m[1][2] + m[2][1]) / s;
+        z = 0.25 * s;
+    }
+    let len = (x*x + y*y + z*z + w*w).sqrt().max(1.0e-8);
+    [x / len, y / len, z / len, w / len]
+}
+
+fn scaled_shape(shape: PhysicsShape, scale: f32) -> PhysicsShape {
+    let s = scale.abs().max(0.001);
+    match shape {
+        PhysicsShape::Sphere { radius } => PhysicsShape::Sphere { radius: radius * s },
+        PhysicsShape::Box { half_extents } => PhysicsShape::Box {
+            half_extents: half_extents.map(|v| v * s),
+        },
+        PhysicsShape::Hull { vertices } => PhysicsShape::Hull {
+            vertices: vertices.into_iter().map(|v| [v[0] * scale, v[1] * scale, v[2] * scale]).collect(),
+        },
+    }
+}
+
+fn flush_dyn_mesh(
+    body: &mut DynBakeBody,
+    material: u32,
+    vertices: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+    bounds_min: &mut [f32; 3],
+    bounds_max: &mut [f32; 3],
+) {
+    if indices.is_empty() { return; }
+    body.meshes.push(DynBakeMesh {
+        material,
+        vertices: std::mem::take(vertices),
+        indices: std::mem::take(indices),
+        aabb_min: *bounds_min,
+        aabb_max: *bounds_max,
+    });
+    *bounds_min = [f32::INFINITY; 3];
+    *bounds_max = [f32::NEG_INFINITY; 3];
+}
+
+fn push_dyn_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
+fn push_dyn_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to_le_bytes()); }
+
+fn write_dyn_sidecar(path: &Path, bodies: &[DynBakeBody]) -> Result<(), String> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"FDYN");
+    push_dyn_u32(&mut out, 1);
+    push_dyn_u32(&mut out, bodies.len() as u32);
+    for body in bodies {
+        for value in body.position { push_dyn_f32(&mut out, value); }
+        for value in body.rotation { push_dyn_f32(&mut out, value); }
+        push_dyn_f32(&mut out, body.mass.max(0.01));
+        match body.shape.as_ref().ok_or_else(|| "dynamic body has no supported/fallback shape".to_string())? {
+            PhysicsShape::Sphere { radius } => {
+                push_dyn_u32(&mut out, 0);
+                push_dyn_f32(&mut out, *radius);
+            }
+            PhysicsShape::Box { half_extents } => {
+                push_dyn_u32(&mut out, 1);
+                for value in half_extents { push_dyn_f32(&mut out, *value); }
+            }
+            PhysicsShape::Hull { vertices } => {
+                if vertices.len() < 4 || vertices.len() > 64 { return Err("dynamic hull vertex count outside 4..=64".into()); }
+                push_dyn_u32(&mut out, 2);
+                push_dyn_u32(&mut out, vertices.len() as u32);
+                for vertex in vertices { for value in vertex { push_dyn_f32(&mut out, *value); } }
+            }
+        }
+        push_dyn_u32(&mut out, body.meshes.len() as u32);
+        for mesh in &body.meshes {
+            push_dyn_u32(&mut out, mesh.material);
+            push_dyn_u32(&mut out, (mesh.vertices.len() / 24) as u32);
+            push_dyn_u32(&mut out, (mesh.indices.len() / 2) as u32);
+            for value in mesh.aabb_min { push_dyn_f32(&mut out, value); }
+            for value in mesh.aabb_max { push_dyn_f32(&mut out, value); }
+            out.extend_from_slice(&mesh.vertices);
+            out.extend_from_slice(&mesh.indices);
+        }
+    }
+    fs::write(path, out).map_err(|e| format!("writing {}: {e}", path.display()))
+}
 
 pub struct ArchiveSet {
     pub archives: Vec<(String, Archive)>,
@@ -350,7 +476,12 @@ pub fn run_bake(
     // Exteriors only (interiors keep full detail: class 255). FNV_LOD=off disables the whole LOD bake.
     let lod_on = ext.is_some() && std::env::var("FNV_LOD").as_deref() != Ok("off");
     let lod_list = std::env::var("FNV_LOD_LIST").as_deref() == Ok("1");
-    let mut jobs: Vec<(usize, String, bool, u8, u16)> = Vec::new(); // (ref, mesh, far, class, group)
+    // Physics is enabled by default for the new sidecar; FNV_PHYS=0 preserves
+    // the historical all-static bake byte-for-byte apart from stale sidecar removal.
+    let physics_enabled = std::env::var("FNV_PHYS").as_deref() != Ok("0");
+    let mut physics_cache: BTreeMap<String, Option<DynamicBodyInfo>> = BTreeMap::new();
+    let mut dynamic_bodies: Vec<DynBakeBody> = Vec::new();
+    let mut jobs: Vec<(usize, String, bool, u8, u16, Option<DynamicBodyInfo>)> = Vec::new();
     let mut next_group: u16 = 0;
     let mut lod_stats = [0usize; 6]; // refs per class S M L XL, far jobs, XL without _lod
     for (ref_i, ri) in cell.refs.iter().enumerate() {
@@ -360,7 +491,23 @@ pub fn run_bake(
             Some(rep) => { mpath = norm_mesh(rep); swap_replaced += 1; }
             None => {}
         }
-        if !lod_on { jobs.push((ref_i, mpath, false, vpak::CLASS_NONE, vpak::FAR_NONE)); continue; }
+        let dynamic_info = if physics_enabled {
+            if let Some(cached) = physics_cache.get(&mpath) {
+                cached.clone()
+            } else {
+                let info = match crate::physics_scan::dynamic_body_for_model(&meshes_bsa, &mpath) {
+                    Ok(info) => info,
+                    Err(error) => { eprintln!("PHYS-SCAN {}: {error}", mpath); None }
+                };
+                physics_cache.insert(mpath.clone(), info.clone());
+                info
+            }
+        } else { None };
+        if let Some(info) = dynamic_info.clone() {
+            jobs.push((ref_i, mpath, false, vpak::CLASS_NONE, vpak::FAR_NONE, Some(info)));
+            continue;
+        }
+        if !lod_on { jobs.push((ref_i, mpath, false, vpak::CLASS_NONE, vpak::FAR_NONE, None)); continue; }
         let r = ref_radius(&meshes_bsa, &mpath, ri.scale);
         let class = if r < 40.0 { 0 } else if r < 150.0 { 1 } else if r < 400.0 { 2 } else { 3 };
         lod_stats[class as usize] += 1;
@@ -371,12 +518,12 @@ pub fn run_bake(
             let mut far_job = "none";
             if has_lod && next_group < 0xFFFE {
                 group = next_group; next_group += 1; lod_stats[4] += 1;
-                jobs.push((ref_i, lod_path.clone(), true, class, group));
+                jobs.push((ref_i, lod_path.clone(), true, class, group, None));
                 far_job = "lod";
             } else if !has_lod && next_group < 0xFFFE {
                 // No artist-made LOD: reuse the original full mesh in the far range.
                 group = next_group; next_group += 1; lod_stats[5] += 1;
-                jobs.push((ref_i, mpath.clone(), true, class, group));
+                jobs.push((ref_i, mpath.clone(), true, class, group, None));
                 far_job = "full";
             }
             if lod_list {
@@ -387,9 +534,9 @@ pub fn run_bake(
                 );
             }
         }
-        jobs.push((ref_i, mpath, false, class, group));
+        jobs.push((ref_i, mpath, false, class, group, None));
     }
-    for (ref_i, mpath, job_far, job_class, job_group) in jobs {
+    for (ref_i, mpath, job_far, job_class, job_group, job_dynamic) in jobs {
         let ri = &cell.refs[ref_i];
         let Some((nbytes, _)) = meshes_bsa.read(&mpath) else {
             eprintln!("MISSING mesh {mpath} (ref {:08X})", ri.form_id.0);
@@ -455,7 +602,15 @@ pub fn run_bake(
             rotation: rot,
             scale: ri.scale,
         };
-
+        let mut dynamic_instance = job_dynamic.map(|info| DynBakeBody {
+            position: ri.pos,
+            rotation: mat3_to_quat(rot),
+            mass: info.mass,
+            shape: info.shape.map(|shape| scaled_shape(shape, ri.scale)),
+            meshes: Vec::new(),
+            bounds_min: [f32::INFINITY; 3],
+            bounds_max: [f32::NEG_INFINITY; 3],
+        });
         if let Ok(p) = std::env::var("FNV_COLCHECK") {
             if mpath.to_lowercase().contains(&p) {
                 // colcheck consumes the legacy transform-only shape list.
@@ -531,7 +686,47 @@ pub fn run_bake(
                 alpha_ref,
             };
             let mat_id = mat_id_for(&mut mat_map, &mut mat_list, mkey);
-
+            if let Some(body) = dynamic_instance.as_mut() {
+                // Dynamic vertex positions remain model-local; the sidecar's
+                // transform is applied on the Vita. Lighting is baked at the
+                // placed reference location to reuse the existing material path.
+                let mut vertices = Vec::new();
+                let mut indices = Vec::new();
+                let mut batch_min = [f32::INFINITY; 3];
+                let mut batch_max = [f32::NEG_INFINITY; 3];
+                for tri in &mesh.triangles {
+                    if tri.iter().any(|&index| index as usize >= mesh.positions.len()) { continue; }
+                    if indices.len() / 2 + 3 > u16::MAX as usize {
+                        flush_dyn_mesh(body, mat_id, &mut vertices, &mut indices, &mut batch_min, &mut batch_max);
+                    }
+                    for &vertex_index in tri {
+                        let vi = vertex_index as usize;
+                        if vi >= mesh.positions.len() { continue; }
+                        let p = mesh.positions[vi];
+                        let n = mesh.normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]);
+                        let uv = mesh.uvs.get(vi).copied().unwrap_or([0.0; 2]);
+                        let vc = mesh.colors.get(vi).copied().unwrap_or([1.0; 4]);
+                        let world_pos = ref_xf.transform_point(p);
+                        let world_nrm = ref_xf.transform_normal(n);
+                        let color = bake_lighting(world_pos, world_nrm, vc, ambient, directional, &cell.lights);
+                        let local = [p[0] * ri.scale, p[1] * ri.scale, p[2] * ri.scale];
+                        let local_index = (vertices.len() / 24) as u16;
+                        for axis in 0..3 {
+                            push_dyn_f32(&mut vertices, local[axis]);
+                            batch_min[axis] = batch_min[axis].min(local[axis]);
+                            batch_max[axis] = batch_max[axis].max(local[axis]);
+                            body.bounds_min[axis] = body.bounds_min[axis].min(local[axis]);
+                            body.bounds_max[axis] = body.bounds_max[axis].max(local[axis]);
+                        }
+                        for value in uv { push_dyn_f32(&mut vertices, value); }
+                        vertices.extend_from_slice(&color);
+                        indices.extend_from_slice(&local_index.to_le_bytes());
+                    }
+                }
+                flush_dyn_mesh(body, mat_id, &mut vertices, &mut indices, &mut batch_min, &mut batch_max);
+                mesh_count += 1;
+                continue;
+            }
             // c-053: LOD1 per shape (meshopt, class policy: S/M/L no border lock err 16 ratio 0.35; XL lock err 4 ratio 0.5).
             // Emit LOD0 ∪ LOD1 with membership bits; far jobs and unclassed refs emit their triangles as both.
             let canon = |t: [u32; 3]| { let m = if t[0] <= t[1] && t[0] <= t[2] { 0 } else if t[1] <= t[2] { 1 } else { 2 }; [t[m], t[(m + 1) % 3], t[(m + 2) % 3]] };
@@ -597,9 +792,25 @@ pub fn run_bake(
             }
             mesh_count += 1;
         }
+        if let Some(mut body) = dynamic_instance {
+            if body.meshes.is_empty() {
+                eprintln!("PHYS-SKIP {:08X} {}: no renderable shape", ri.form_id.0, mpath);
+                continue;
+            }
+            if body.shape.is_none() {
+                let half = [
+                    ((body.bounds_max[0] - body.bounds_min[0]) * 0.5).max(0.05),
+                    ((body.bounds_max[1] - body.bounds_min[1]) * 0.5).max(0.05),
+                    ((body.bounds_max[2] - body.bounds_min[2]) * 0.5).max(0.05),
+                ];
+                body.shape = Some(PhysicsShape::Box { half_extents: half });
+                eprintln!("PHYS-APPROX {:08X} {}: unsupported Havok shape, using model AABB", ri.form_id.0, mpath);
+            }
+            dynamic_bodies.push(body);
+        }
     }
     eprintln!("skinned static shapes: {skinned_static_shapes} (tris {skinned_static_tris})");
-
+    eprintln!("dynamic physics instances: {}", dynamic_bodies.len());
     if std::env::var("FNV_TILTED").is_ok() { for r in &cell.refs { if r.rot[0].abs() > 0.01 || r.rot[1].abs() > 0.01 { eprintln!("TILT {:08X} rot=[{:.3},{:.3},{:.3}] pos=[{:.0},{:.0},{:.0}] {}", r.form_id.0, r.rot[0], r.rot[1], r.rot[2], r.pos[0], r.pos[1], r.pos[2], r.modl); } } }
     if std::env::var("FNV_TILT_FIT").is_ok() {
         let flat = |m: &str| { let m = m.to_lowercase(); ["sign", "poster", "mirror", "painting"].iter().any(|w| m.contains(w)) };
@@ -649,7 +860,9 @@ pub fn run_bake(
         add_density(&mut density, &diffuse, &bv);
         all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
     }
-
+    // c-067 / 54-D: actor geometry is written to ACT1, not merged into static chunks.
+    // Materials remain in this cell's VPAK so ACT1's material indices share one table.
+    let mut actor_instances = Vec::new();
     // c-067 (round 23 BIG-1): placed NPCs (ACHR) in bind pose, one material per skinned shape (its diffuse),
     // no LOD class (always drawn near), excluded from collision/occluders. FNV_ACTORS=0 disables.
     if std::env::var("FNV_ACTORS").as_deref() != Ok("0") {
@@ -662,9 +875,11 @@ pub fn run_bake(
         match found {
             Ok(actors) => {
                 let mut n_tris = 0usize;
+                let mut instances = Vec::with_capacity(actors.len());
                 for a in &actors {
                     let xf = Transform { translation: a.pos, rotation: euler_matrix(a.rot, euler), scale: 1.0 };
                     let origin = xf.transform_point([0.0; 3]);
+                    let mut instance_shapes = Vec::new();
                     for (si, (tex, verts)) in a.shapes.iter().enumerate() {
                         let diffuse = if tex.is_empty() { String::new() } else { norm_tex(tex) };
                         // c-171: NPC parts use their NIF material like statics (was flags 0 = solid: hair, brows and
@@ -682,6 +897,7 @@ pub fn run_bake(
                             None => (0, 0),
                         };
                         let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags, alpha_ref });
+                        let mut instance_vertices = Vec::with_capacity(verts.len());
                         for tri in verts.chunks_exact(3) {
                             let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
                             for k in 0..3 {
@@ -689,13 +905,35 @@ pub fn run_bake(
                                 let q = xf.transform_point(tri[k].1);
                                 let n = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
                                 bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &cell.lights) };
+                                instance_vertices.push(crate::actor_instances::ActorVertex {
+                                    position: tri[k].0,
+                                    normal: tri[k].1,
+                                    uv: tri[k].2,
+                                    color: bv[k].color,
+                                });
                             }
                             add_density(&mut density, &diffuse, &bv);
-                            all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: a.pos, actor: true });
                             n_tris += 1;
                         }
+                        if !instance_vertices.is_empty() {
+                            instance_shapes.push(crate::actor_instances::ActorShape {
+                                material_id: mat_id,
+                                vertices: instance_vertices,
+                            });
+                        }
                     }
+                    instances.push(crate::actor_instances::ActorInstance {
+                        reference_form_id: a.form_id.0,
+                        base_form_id: a.base_form_id,
+                        position: a.pos,
+                        rotation: a.rot,
+                        base_edid: a.base_edid.clone(),
+                        name: a.name.clone(),
+                        skeleton_path: a.skeleton_path.clone(),
+                        shapes: instance_shapes,
+                    });
                 }
+                actor_instances = instances;
                 eprintln!("actors: {} NPCs, {n_tris} tris", actors.len());
                 // c-076: <cell>.npcs = "BASE_EDID x y z" per actor (feet position) for the runtime look-at / dialogue lookup
                 let npcs: String = actors.iter().map(|a| format!("{} {} {} {}\n", a.base_edid, a.pos[0], a.pos[1], a.pos[2])).collect();
@@ -741,7 +979,10 @@ pub fn run_bake(
             Err(e) => eprintln!("actors: skipped ({e})"),
         }
     }
-
+    // Always replace the sidecar, including an empty ACT1 when FNV_ACTORS=0 or
+    // no ACHRs could be baked, so a previous cell bake cannot leave stale actors.
+    let actor_bytes = crate::actor_instances::encode(&actor_instances)?;
+    fs::write(out.join(format!("{editor_id}.act1")), actor_bytes).map_err(|e| e.to_string())?;
     if let Ok(pat) = std::env::var("FNV_GROUND") { // c-030: ref geometry vs LAND height under it (roads should sit on the terrain)
         let tz = |x: f32, y: f32| -> Option<f32> { for t in &terrain { let [a, b, c] = t.pos; let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]); if d.abs() < 1e-6 { continue; }
             let l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d; let l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d; let l3 = 1.0 - l1 - l2;
@@ -969,7 +1210,16 @@ pub fn run_bake(
     let pak_bytes = writer.build();
     let pak_path = out.join(format!("{editor_id}.vpak"));
     fs::write(&pak_path, &pak_bytes).map_err(|e| e.to_string())?;
-
+    let dyn_path = out.join(format!("{editor_id}.dyn"));
+    if physics_enabled {
+        if dynamic_bodies.is_empty() {
+            let _ = fs::remove_file(&dyn_path);
+        } else {
+            write_dyn_sidecar(&dyn_path, &dynamic_bodies)?;
+        }
+    } else {
+        let _ = fs::remove_file(&dyn_path);
+    }
     // glb
     let glb_path = out.join(format!("{editor_id}.glb"));
     glb::write_glb(&pak_bytes, &glb_path)?;

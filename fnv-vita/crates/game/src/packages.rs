@@ -41,7 +41,33 @@ pub struct PackageRef {
     pub fallout_flags: u16,
     pub type_flags: u16,
 }
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackageLocation {
+    /// PLDT/PLD2 location selector (the original enum value).
+    pub kind: u32,
+    /// FormID or selector-specific value from the record.
+    pub value: u32,
+    /// Original radius field, in game units.
+    pub radius: i32,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackageTarget {
+    /// PTDT/PTD2 target selector (the original enum value).
+    pub kind: i32,
+    /// FormID or selector-specific value from the record.
+    pub value: u32,
+    pub count_or_distance: i32,
+    pub unknown: f32,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackageDetails {
+    pub form_id: u32,
+    pub package_type: u8,
+    pub location1: PackageLocation,
+    pub location2: PackageLocation,
+    pub target1: PackageTarget,
+    pub target2: PackageTarget,
+}
 /// Validated, borrowed PKG1 view. No table or per-frame heap allocation.
 #[allow(dead_code)] // c-184: fields used by the runtime selection follow-up (52-A2)
 pub struct PackageTable<'a> {
@@ -67,6 +93,9 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 }
 fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
     u32_at(bytes, at).map(|v| v as i32)
+}
+fn f32_at(bytes: &[u8], at: usize) -> Option<f32> {
+    u32_at(bytes, at).map(f32::from_bits)
 }
 fn range_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
@@ -190,7 +219,51 @@ impl<'a> PackageTable<'a> {
             type_flags: u16_at(self.bytes, at + 12)?,
         })
     }
-
+    /// Return the four original PACK location/target structures for a FormID.
+    /// PKG1 v1 has stored these fields since its first version; this is a
+    /// zero-copy view and does not require changing the on-disk format.
+    pub fn details(&self, package_form_id: u32) -> Option<PackageDetails> {
+        let mut lo = 0usize;
+        let mut hi = self.package_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let at = self.package_at + mid * PACKAGE_SIZE;
+            let id = u32_at(self.bytes, at)?;
+            match id.cmp(&package_form_id) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => {
+                    return Some(PackageDetails {
+                        form_id: id,
+                        package_type: *self.bytes.get(at + 4)?,
+                        location1: PackageLocation {
+                            kind: u32_at(self.bytes, at + 28)?,
+                            value: u32_at(self.bytes, at + 32)?,
+                            radius: i32_at(self.bytes, at + 36)?,
+                        },
+                        location2: PackageLocation {
+                            kind: u32_at(self.bytes, at + 40)?,
+                            value: u32_at(self.bytes, at + 44)?,
+                            radius: i32_at(self.bytes, at + 48)?,
+                        },
+                        target1: PackageTarget {
+                            kind: i32_at(self.bytes, at + 52)?,
+                            value: u32_at(self.bytes, at + 56)?,
+                            count_or_distance: i32_at(self.bytes, at + 60)?,
+                            unknown: f32_at(self.bytes, at + 64)?,
+                        },
+                        target2: PackageTarget {
+                            kind: i32_at(self.bytes, at + 68)?,
+                            value: u32_at(self.bytes, at + 72)?,
+                            count_or_distance: i32_at(self.bytes, at + 76)?,
+                            unknown: f32_at(self.bytes, at + 80)?,
+                        },
+                    });
+                }
+            }
+        }
+        None
+    }
     fn npc_row(&self, npc: u32) -> Option<(usize, usize)> {
         let mut lo = 0usize;
         let mut hi = self.npc_count;
@@ -245,6 +318,20 @@ impl<'a> PackageTable<'a> {
         day_of_week: u8,
         world: &dyn World,
     ) -> Option<PackageRef> {
+        self.active_package_for_ref(npc, npc, game_hour, day_of_week, world)
+    }
+    /// As `active_package`, but separates the NPC base FormID used to look up
+    /// its PKID list from the placed actor reference used as the CTDA subject.
+    /// This matters for ACHR instances: package lists belong to NPC_, while
+    /// actor conditions run on the placed reference.
+    pub fn active_package_for_ref(
+        &self,
+        npc: u32,
+        subject_ref: u32,
+        game_hour: f32,
+        day_of_week: u8,
+        world: &dyn World,
+    ) -> Option<PackageRef> {
         let (start, count) = self.npc_row(npc)?;
         for list_index in 0..count {
             let package_index = u32_at(self.bytes, self.npc_packages_at + (start + list_index) * 4)? as usize;
@@ -265,7 +352,7 @@ impl<'a> PackageTable<'a> {
                 rows[row_index].copy_from_slice(source);
             }
             let mut diagnostics = EvalDiagnostics::default();
-            if !eval_conditions(world, &rows[..ctda_count], npc, PLAYER_REF_ID, target_id, &mut diagnostics) {
+            if !eval_conditions(world, &rows[..ctda_count], subject_ref, PLAYER_REF_ID, target_id, &mut diagnostics) {
                 continue;
             }
             return self.package_ref(package_index);
@@ -386,5 +473,40 @@ mod tests {
         let table = PackageTable::parse(&bytes).unwrap();
         let world = TestWorld { actor_value: 0.0 };
         assert!(table.active_package(0x999, 12.0, 1, &world).is_none());
+    }
+    #[test]
+    fn details_reads_both_locations_and_targets_from_pkg1_v1() {
+        let mut bytes = test_pkg1((-1, -1, 0, 0, 24), None);
+        let at = HEADER_SIZE;
+        put_u32(&mut bytes, at + 28, 3);
+        put_u32(&mut bytes, at + 32, 0x1234_5678);
+        put_i32(&mut bytes, at + 36, 640);
+        put_u32(&mut bytes, at + 40, 2);
+        put_u32(&mut bytes, at + 44, 0x8765_4321);
+        put_i32(&mut bytes, at + 48, 96);
+        put_i32(&mut bytes, at + 52, 0);
+        put_u32(&mut bytes, at + 56, 0x0102_0304);
+        put_i32(&mut bytes, at + 60, 7);
+        bytes[at + 64..at + 68].copy_from_slice(&2.5f32.to_le_bytes());
+        put_i32(&mut bytes, at + 68, 3);
+        put_u32(&mut bytes, at + 72, 0xAABB_CCDD);
+        put_i32(&mut bytes, at + 76, 11);
+        bytes[at + 80..at + 84].copy_from_slice(&4.25f32.to_le_bytes());
+
+        let table = PackageTable::parse(&bytes).unwrap();
+        let details = table.details(0x100).unwrap();
+        assert_eq!(details.form_id, 0x100);
+        assert_eq!(details.package_type, 12);
+        assert_eq!(details.location1, PackageLocation { kind: 3, value: 0x1234_5678, radius: 640 });
+        assert_eq!(details.location2, PackageLocation { kind: 2, value: 0x8765_4321, radius: 96 });
+        assert_eq!(details.target1.kind, 0);
+        assert_eq!(details.target1.value, 0x0102_0304);
+        assert_eq!(details.target1.count_or_distance, 7);
+        assert_eq!(details.target1.unknown, 2.5);
+        assert_eq!(details.target2.kind, 3);
+        assert_eq!(details.target2.value, 0xAABB_CCDD);
+        assert_eq!(details.target2.count_or_distance, 11);
+        assert_eq!(details.target2.unknown, 4.25);
+        assert!(table.details(0x999).is_none());
     }
 }

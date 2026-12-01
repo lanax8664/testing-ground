@@ -488,6 +488,7 @@ pub struct WorldQuestEntry {
     quest_id: u32,
     current_stage: u16,
     running: bool,
+    initially_running: bool,
     /// Value of GECK GetQuestCompleted: true for either complete or failed.
     completed: bool,
     stages: Vec<WorldStageState>,
@@ -526,17 +527,75 @@ impl WorldQuestEntry {
         Some(Self {
             quest_id,
             current_stage: 0,
+            initially_running,
             running: initially_running,
             completed: false,
             stages: stage_rows,
             objectives: objective_rows,
         })
     }
-
     pub const fn quest_id(&self) -> u32 { self.quest_id }
     pub const fn current_stage(&self) -> u16 { self.current_stage }
     pub const fn is_running(&self) -> bool { self.running }
     pub const fn is_completed(&self) -> bool { self.completed }
+
+    pub(crate) const fn initially_running(&self) -> bool { self.initially_running }
+
+    pub(crate) fn stage_states(&self) -> impl Iterator<Item = (u16, bool)> + '_ {
+        self.stages.iter().map(|row| (row.id, row.done))
+    }
+
+    pub(crate) fn objective_states(&self) -> impl Iterator<Item = (u32, bool, bool)> + '_ {
+        self.objectives.iter().map(|row| (row.id, row.displayed, row.completed))
+    }
+
+    /// Replaces runtime state after validating every referenced authored ID.
+    pub(crate) fn restore_runtime_state(
+        &mut self,
+        current_stage: u16,
+        running: bool,
+        completed: bool,
+        stages: &[(u16, bool)],
+        objectives: &[(u32, bool, bool)],
+    ) -> bool {
+        if current_stage != 0
+            && self.stages.binary_search_by_key(&current_stage, |row| row.id).is_err()
+        {
+            return false;
+        }
+        for (index, (stage, _)) in stages.iter().enumerate() {
+            if self.stages.binary_search_by_key(stage, |row| row.id).is_err()
+                || stages[..index].iter().any(|(old, _)| old == stage)
+            {
+                return false;
+            }
+        }
+        for (index, (objective, _, _)) in objectives.iter().enumerate() {
+            if self.objectives.binary_search_by_key(objective, |row| row.id).is_err()
+                || objectives[..index].iter().any(|(old, _, _)| old == objective)
+            {
+                return false;
+            }
+        }
+        for row in &mut self.stages { row.done = false; }
+        for row in &mut self.objectives {
+            row.displayed = false;
+            row.completed = false;
+        }
+        for (stage, done) in stages {
+            let index = self.stages.binary_search_by_key(stage, |row| row.id).unwrap();
+            self.stages[index].done = *done;
+        }
+        for (objective, displayed, completed) in objectives {
+            let index = self.objectives.binary_search_by_key(objective, |row| row.id).unwrap();
+            self.objectives[index].displayed = *displayed;
+            self.objectives[index].completed = *completed;
+        }
+        self.current_stage = current_stage;
+        self.running = running;
+        self.completed = completed;
+        true
+    }
 
     pub fn stage_done(&self, stage: u16) -> bool {
         self.stages.binary_search_by_key(&stage, |row| row.id)

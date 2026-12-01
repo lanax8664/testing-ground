@@ -9,6 +9,8 @@ mod translucent;
 mod hud; // c-164 (50-C): game fonts + HUD textures
 mod hud_menu;
 mod ui;
+mod phys; // c-199 (55-B2): dynamic objects simulated with crates/physics
+mod npc_runtime;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -22,6 +24,7 @@ use game::conditions::World as GameWorld;
 use game::dialogue::{DialogueHooks, DialogueSession, DialogueTable};
 use game::inventory::Inventory;
 use game::quests::QuestLog;
+use game::packages::PackageTable;
 use cells::{Cell, Gl};
 
 // ---------------------------------------------------------------------------
@@ -521,6 +524,7 @@ struct NpcTarget {
     form_id: u32,
     pos: [f32; 3],
     name: String,
+    actor_index: Option<usize>,
 }
 
 /// c-076: `<cell>.npcs` ("BASE_EDID x y z" per line) → current-cell talk targets.
@@ -536,7 +540,7 @@ fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
             log_line(&format!("npc {}: no dialogue", f[0]));
             continue;
         }
-        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], name: f[0].to_string() });
+        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], name: f[0].to_string(), actor_index: None });
     }
     out
 }
@@ -821,6 +825,10 @@ fn real_main() {
     let mut gl = VitaGl;
     let mut cell_idx = 0usize;
     let Some(mut cell) = load(&mut gl, CELL_CYCLE[cell_idx]) else { return };
+    let mut physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |m| log_line(m)) {
+        Ok(scene) => scene,
+        Err(error) => { log_line(&format!("physics load failed: {error}")); None }
+    };
     set_clear_for(&cell.name);
     let (amin, amax) = cell.aabb;
     let center = [(amin[0] + amax[0]) * 0.5, (amin[1] + amax[1]) * 0.5, (amin[2] + amax[2]) * 0.5];
@@ -1053,6 +1061,20 @@ fn real_main() {
     let mut inventory = Inventory::new();
     let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
     let mut cell_npcs: Vec<NpcTarget> = Vec::new();
+    // Keep PKG1's backing bytes alive: PackageTable is a validated zero-copy view.
+    let packages_bytes = match fs::read(Path::new(DATA_DIR).join("packages.pk1")) {
+        Ok(bytes) => bytes,
+        Err(error) => { log_line(&format!("packages.pk1: {error}")); Vec::new() }
+    };
+    let package_table = match PackageTable::parse(&packages_bytes) {
+        Ok(table) => { log_line(&format!("packages.pk1: loaded {} NPCs / {} packages", table.npc_count(), table.package_count())); Some(table) }
+        Err(error) => { log_line(&format!("packages.pk1 unavailable: {error}")); None }
+    };
+    let mut actor_set = match npc_runtime::ActorSet::load(&mut gl, &cell, DATA_DIR) {
+        Ok(actors) => actors,
+        Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
+    };
+    let mut navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
     let mut dialogue_cache = DialogueCache::new();
     let mut active_dialogue_idx: Option<usize> = None;
     let mut dlg_session = DialogueSession::new();
@@ -1084,6 +1106,7 @@ fn real_main() {
     let mut voice_key: (Option<usize>, usize) = (None, 0);
     let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
     cell_npcs = load_cell_npcs(&cell.name); // c-076
+    actor_set.bind_talk_targets(&mut cell_npcs);
     let mut npc_key: Option<(i32, i32)> = None; // c-162
 
     // v7: analog sticks report nothing until analog sampling is enabled (v1–v6 never did this)
@@ -1188,12 +1211,23 @@ fn real_main() {
         }
         if let Some((dest, place)) = travel {
             let old_name = cell.name.clone();
+            if let Some(scene) = physics.as_mut() { scene.unload(&mut gl); } // c-199 (55-B2)
+            actor_set.unload(&mut gl);
             let loaded = switch(&mut gl, cell, &dest).or_else(|| {
                 log_line(&format!("falling back to {old_name}"));
                 load(&mut gl, &old_name)
             });
             let Some(c) = loaded else { log_line("FATAL: cannot reload any cell"); break };
             cell = c;
+            physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |m| log_line(m)) {
+                Ok(scene) => scene,
+                Err(error) => { log_line(&format!("physics load failed: {error}")); None }
+            };
+            actor_set = match npc_runtime::ActorSet::load(&mut gl, &cell, DATA_DIR) {
+                Ok(actors) => actors,
+                Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
+            };
+            navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
             set_clear_for(&cell.name);
             sync_stream(&mut gl, &mut stream, &cell.name);
             cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
@@ -1201,6 +1235,7 @@ fn real_main() {
             active_dialogue_idx = None;
             ui_mode = UiMode::None;
             cell_npcs = load_cell_npcs(&cell.name); // c-076
+            actor_set.bind_talk_targets(&mut cell_npcs);
             npc_key = None; // c-162: re-evaluate the outdoor ring after a door
             if let Some(i) = CELL_CYCLE.iter().position(|n| *n == cell.name) { cell_idx = i; }
             feet = match place {
@@ -1226,6 +1261,9 @@ fn real_main() {
         // v6: real frame time (v1–v5 used a fixed 1/30 s at 60 fps = double speed), clamped for hitches
         let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
         last_frame = Instant::now();
+        if let Some(scene) = physics.as_mut() {
+            scene.step(dt, &mut |m: &str| log_line(m));
+        }
         if let Some(state) = quest_game.as_mut() {
             let tick_started = Instant::now();
             if let Err(error) = state.tick(f64::from(dt)) {
@@ -1248,6 +1286,12 @@ fn real_main() {
                 log_line(&format!("quest-runtime: slow tick {}us", elapsed.as_micros()));
                 quest_tick_slow_log = Instant::now();
             }
+        }
+        {
+            let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+            let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+            // Until the game clock is wired in, use 08:00 on weekday index 0 (Sunday).
+            actor_set.update(navmesh.as_ref(), package_table.as_ref(), &world, &cell_items, feet, dt, 8.0, 0);
         }
         let move_speed = 400.0 * dt;
         let look_speed = 2.0 * dt;
@@ -1303,11 +1347,13 @@ fn real_main() {
                 for dy in -1..=1 { for dx in -1..=1 {
                     cell_npcs.extend(load_cell_npcs(&format!("WastelandNV_{}_{}", here.0 + dx, here.1 + dy)));
                 } }
+                actor_set.bind_talk_targets(&mut cell_npcs);
                 log_line(&format!("npcs: {} talk targets around cell {},{}", cell_npcs.len(), here.0, here.1));
             }
         } else if ext_key(&cell.name).is_none() {
             npc_key = None;
         }
+        actor_set.update_talk_targets(&mut cell_npcs);
         let look_target = if ui_mode == UiMode::None { find_look_target(&cam, &cell_items, &cell_npcs) } else { None };
 
         if ui_mode == UiMode::Dialogue {
@@ -1454,11 +1500,15 @@ fn real_main() {
                     vz -= GRAVITY * dt;
                 }
                 let t_move = Instant::now();
+                let old_feet = feet;
                 let r = w.move_capsule_scratch(&capsule, feet, [dx, dy, vz * dt], on_ground, &move_params, &mut scratch);
                 move_us_acc += t_move.elapsed().as_secs_f32() * 1.0e6;
                 if r.pos.iter().all(|c| c.is_finite()) {
                     feet = r.pos;
                     on_ground = r.on_ground;
+                }
+                if let Some(scene) = physics.as_mut() {
+                    scene.bump_player(old_feet, feet, dt, capsule.radius, capsule.height);
                 }
                 cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
             }
@@ -1622,6 +1672,19 @@ fn real_main() {
             draw(dc, ch, mat, false, range);
         }
         opaque_q.clear();
+        // Dynamic meshes share the cell's material/texture table and vertex layout,
+        // but their model matrix comes from the physics world every frame.
+        if let Some(scene) = physics.as_ref() {
+            for (transform, chunk) in scene.drawables() {
+                let Some(mat) = cell.materials.get(chunk.material as usize) else { continue };
+                if mat.flags & 32 != 0 { continue; }
+                let model = phys::model_matrix(transform);
+                let dyn_mvp = mat4_mul(&mvp, &model);
+                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); }
+                draw(&cell, chunk, mat, false, (0, chunk.index_count));
+            }
+        }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
         translucent.sort_back_to_front(cam.pos);
         for it in translucent.as_slice() {
             let Some(dc) = dcells[it.cell_slot as usize] else { continue };
@@ -1630,6 +1693,28 @@ fn real_main() {
             let Some(range) = lod_pick(ch, cam.pos) else { continue };
             draw(dc, ch, mat, true, range);
         }
+        // Actor ACT1 vertices are local-space; update only the matrix as each actor walks.
+        for actor in &actor_set.actors {
+            let model = actor.model_matrix();
+            let actor_mvp = mat4_mul(&mvp, &model);
+            unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); }
+            for mesh in &actor.meshes {
+                let Some(mat) = cell.materials.get(mesh.gpu.material as usize) else { continue };
+                draw(&cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
+            }
+        }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
+        if let Some(scene) = physics.as_ref() {
+            for (transform, chunk) in scene.drawables() {
+                let Some(mat) = cell.materials.get(chunk.material as usize) else { continue };
+                if mat.flags & 32 == 0 { continue; }
+                let model = phys::model_matrix(transform);
+                let dyn_mvp = mat4_mul(&mvp, &model);
+                unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); }
+                draw(&cell, chunk, mat, true, (0, chunk.index_count));
+            }
+        }
+        unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); }
         unsafe { glDepthMask(1); glDisable(GL_BLEND); }
         translucent_drawn_acc += translucent.len() as u32;
         fog_culled_acc += fog_culled;

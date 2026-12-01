@@ -17,7 +17,7 @@
 
 use crate::bake::{norm_mesh, ArchiveSet};
 use esm::{FourCC, FormId, Plugin, RecordEntry};
-use nif::{block_bytes, Nif};
+use nif::{block_bytes, parse_header, Nif};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -57,6 +57,21 @@ impl BodyClass {
     }
 }
 
+/// Supported runtime proxy data extracted from a Havok shape tree.
+/// Wrapper transforms and compound-child offsets are not yet represented.
+#[derive(Clone, Debug)]
+pub enum PhysicsShape {
+    Sphere { radius: f32 },
+    Box { half_extents: [f32; 3] },
+    Hull { vertices: Vec<[f32; 3]> },
+}
+
+#[derive(Clone, Debug)]
+pub struct DynamicBodyInfo {
+    pub mass: f32,
+    pub shape: Option<PhysicsShape>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct ShapeSummary {
     /// Number of unique shape blocks of each type in this body's shape tree.
@@ -66,6 +81,7 @@ struct ShapeSummary {
     has_unknown: bool,
     convex_hull_vertices: Vec<u32>,
     box_half_extents: Option<[f32; 3]>,
+    runtime_shape: Option<PhysicsShape>,
 }
 
 #[derive(Clone, Debug)]
@@ -293,14 +309,22 @@ fn walk_shape(
                 (read_f32(block, 16), read_f32(block, 20), read_f32(block, 24))
             {
                 summary.box_half_extents = Some([x, y, z]);
+                if summary.runtime_shape.is_none() && x.is_finite() && y.is_finite() && z.is_finite() {
+                    summary.runtime_shape = Some(PhysicsShape::Box { half_extents: [x, y, z] });
+                }
             } else {
                 summary.has_unknown = true;
             }
         }
         "bhkSphereShape" => {
             summary.is_primitive = true;
-            if read_f32(block, 4).is_none() {
-                summary.has_unknown = true;
+            match read_f32(block, 4) {
+                Some(radius) if radius.is_finite() && radius > 0.0 => {
+                    if summary.runtime_shape.is_none() {
+                        summary.runtime_shape = Some(PhysicsShape::Sphere { radius });
+                    }
+                }
+                _ => summary.has_unknown = true,
             }
         }
         "bhkCylinderShape" => {
@@ -320,6 +344,18 @@ fn walk_shape(
             match read_u32(block, 32) {
                 Some(count) if count <= 16_384 && 36usize.saturating_add(count as usize * 16) <= block.len() => {
                     summary.convex_hull_vertices.push(count);
+                    if summary.runtime_shape.is_none() && (4..=64).contains(&(count as usize)) {
+                        let mut vertices = Vec::with_capacity(count as usize);
+                        let mut valid = true;
+                        for i in 0..count as usize {
+                            let at = 36 + i * 16;
+                            match (read_f32(block, at), read_f32(block, at + 4), read_f32(block, at + 8)) {
+                                (Some(x), Some(y), Some(z)) if x.is_finite() && y.is_finite() && z.is_finite() => vertices.push([x, y, z]),
+                                _ => { valid = false; break; }
+                            }
+                        }
+                        if valid { summary.runtime_shape = Some(PhysicsShape::Hull { vertices }); }
+                    }
                 }
                 _ => summary.has_unknown = true,
             }
@@ -418,6 +454,24 @@ fn parse_havok_bodies(nif: &Nif, bytes: &[u8]) -> Result<Vec<BodySummary>, Strin
         });
     }
     Ok(bodies)
+}
+
+/// Find the first dynamic Havok body for a placed model. The scan path and the
+/// bake path share the exact same NIF/Havok readers and body classifier.
+pub fn dynamic_body_for_model(
+    archives: &ArchiveSet,
+    model_path: &str,
+) -> Result<Option<DynamicBodyInfo>, String> {
+    let path = norm_mesh(model_path);
+    let Some((bytes, _)) = archives.read(&path) else { return Ok(None) };
+    let nif = parse_header(&bytes).map_err(|e| format!("parsing physics NIF {path}: {e:?}"))?;
+    let bodies = parse_havok_bodies(&nif, &bytes)?;
+    Ok(bodies.into_iter()
+        .find(|body| body.class == BodyClass::Dynamic)
+        .map(|body| DynamicBodyInfo {
+            mass: body.mass,
+            shape: body.shape.runtime_shape,
+        }))
 }
 
 fn mass_bucket(mass: f32) -> usize {

@@ -34,6 +34,13 @@ fn parse(answer: &str) -> Vec<Hunk> {
             path = Some(p.strip_prefix("b/").unwrap_or(p).to_string());
             continue;
         }
+        // c-199: git file headers end the current hunk; they were read as context lines before
+        // (made every last hunk of a file fail when the next file's `diff --git` header followed)
+        if line.starts_with("diff --git ") || line.starts_with("index ") || line.starts_with("new file mode")
+            || line.starts_with("deleted file mode") || line.starts_with("similarity index") || line.starts_with("rename ") {
+            flush(&mut cur, &mut hunks);
+            continue;
+        }
         if line.starts_with("--- ") && cur.is_none() { continue; }
         if line.starts_with("--- a/") || line.starts_with("--- /dev/null") { flush(&mut cur, &mut hunks); continue; }
         let Some(p) = path.clone() else { continue };

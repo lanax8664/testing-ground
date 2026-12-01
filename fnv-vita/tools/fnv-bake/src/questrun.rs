@@ -449,6 +449,51 @@ fn read_globals(plugin: &Plugin) -> Result<Vec<(u32, f64)>, String> {
     Ok(values)
 }
 
+/// GLOB EDIDs accompany the existing FormID/value rows in QPK v4. Keep the
+/// selection predicate identical to `read_globals` so both tables cover the
+/// same records.
+fn read_global_editor_ids(plugin: &Plugin) -> Result<Vec<(u32, String)>, String> {
+    let mut values = Vec::new();
+    for entry in plugin.records_of_type(tag(*b"GLOB")) {
+        let record = plugin.record(&entry).map_err(|e| format!("reading GLOB record: {e}"))?;
+        if find_subrecord(&record, *b"FLTV").or_else(|| find_subrecord(&record, *b"DATA")).is_none() {
+            continue;
+        }
+        let form_id = record.header.form_id.0;
+        let editor_id = record.editor_id()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| format!("GLOB {form_id:08X}: missing or empty EDID"))?;
+        values.push((form_id, editor_id));
+    }
+    values.sort_by_key(|entry| entry.0);
+    if values.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err("FalloutNV.esm contains duplicate GLOB FormIDs".to_owned());
+    }
+    Ok(values)
+}
+
+/// Merge the optional Fallout 3 executable layer, GECK defaults overlay, and
+/// FalloutNV.esm in the explicitly requested order: exe < TSV < ESM.
+fn build_qpk_gmst_blob(data_dir: &Path, plugin: &Plugin) -> Result<(Vec<u8>, crate::gmst::GmstCounts), String> {
+    let exe_layer = match data_dir.parent().map(|root| root.join("Fallout3.exe")) {
+        Some(path) if path.is_file() => {
+            let bytes = fs::read(&path).map_err(|e| format!("reading optional {}: {e}", path.display()))?;
+            crate::gmst::read_exe_defaults(&bytes)
+                .map_err(|e| format!("decoding optional {} GameSettings: {e}", path.display()))?
+        }
+        _ => crate::gmst::GmstTable::default(),
+    };
+    let defaults_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/fnv_gmst_defaults.tsv");
+    let defaults_text = fs::read_to_string(&defaults_path)
+        .map_err(|e| format!("reading required GECK GMST defaults {}: {e}", defaults_path.display()))?;
+    let tsv_layer = crate::gmst::read_defaults_tsv(&defaults_text)
+        .map_err(|e| format!("parsing {}: {e}", defaults_path.display()))?;
+    let esm_layer = crate::gmst::read_gmst(plugin)?;
+    let merged = crate::gmst::merge(&[exe_layer, tsv_layer, esm_layer]);
+    let counts = merged.counts();
+    Ok((crate::gmst::encode_gms1(&merged), counts))
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct FactionLoadStats {
     fact_records: usize,
@@ -1186,12 +1231,34 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let esm_path = data_dir.join("FalloutNV.esm");
     let plugin = Plugin::open(&esm_path).map_err(|e| format!("opening {}: {e}", esm_path.display()))?;
     let globals = read_globals(&plugin)?;
+    let global_editor_ids = read_global_editor_ids(&plugin)?;
+    let (gmst_blob, gmst_counts) = build_qpk_gmst_blob(data_dir, &plugin)?;
     let quests = load_quest_records(&plugin, None, None)?;
     let infos = load_info_result_scripts(&plugin)?;
     let metadata = build_metadata_for_quests(&plugin, &quests, &infos, &globals);
     let mut writer = QpackWriter::new();
+    writer.set_gmst_blob(&gmst_blob).map_err(|e| format!("QPK GMST: {e}"))?;
     for (id, value) in &globals {
         writer.add_global(*id, *value).map_err(|e| format!("QPK global: {e}"))?;
+    }
+    for (id, editor_id) in &global_editor_ids {
+        writer.add_global_editor_id(*id, editor_id.clone())
+            .map_err(|e| format!("QPK GLOB EDID {id:08X}: {e}"))?;
+    }
+    let mut reputation_count = 0usize;
+    for entry in plugin.records_of_type(tag(*b"REPU")) {
+        let record = plugin.record(&entry).map_err(|e| format!("reading REPU record: {e}"))?;
+        let form_id = record.header.form_id.0;
+        let editor_id = record.editor_id()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| format!("REPU {form_id:08X}: missing or empty EDID"))?;
+        let data = find_subrecord(&record, *b"DATA")
+            .ok_or_else(|| format!("REPU {form_id:08X}: missing DATA"))?;
+        let value = f32_at(&data.data, 0)
+            .ok_or_else(|| format!("REPU {form_id:08X}: DATA shorter than float32"))?;
+        writer.add_reputation(form_id, editor_id, value)
+            .map_err(|e| format!("QPK REPU {form_id:08X}: {e}"))?;
+        reputation_count += 1;
     }
     for entry in metadata.values() {
         writer.add_form_metadata(*entry).map_err(|e| format!("QPK metadata: {e}"))?;
@@ -1265,12 +1332,16 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     }
     eprintln!("qpack world: refs={world_ref_count} cells={world_cell_count}");
     let bytes = writer.finish().map_err(|e| format!("encoding QPK1: {e}"))?;
+    eprintln!("qpack v4 runtime data: named_GLOBs={} REPU={} GMST={} (s={} f={} i={} b={} raw={})",
+        global_editor_ids.len(), reputation_count, gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw,
+        gmst_counts.strings, gmst_counts.floats, gmst_counts.ints, gmst_counts.bools, gmst_counts.raw);
     fs::create_dir_all(out_dir).map_err(|e| format!("creating {}: {e}", out_dir.display()))?;
     let path = out_dir.join("quests.qpk");
     fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok(format!(
-        "Wrote {}: quests={} INFO_scripts={} INFO_bytes_added={} globals={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} bytes={}",
-        path.display(), quests.len(), infos.len(), info_bytes_added, globals.len(), metadata.len(), bytes.len()
+        "Wrote {} (QPK v4): quests={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} bytes={}",
+        path.display(), quests.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
+        gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw, metadata.len(), bytes.len()
     ))
 }
 

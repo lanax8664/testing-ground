@@ -380,7 +380,24 @@ fn read_script_commands(pe: &Pe32<'_>, table_va: u32, count: usize) -> Result<Ve
     mark_custom_parsers(&mut commands);
     Ok(commands)
 }
-
+fn validate_complete_script_commands(commands: &[Command]) -> Result<(), String> {
+    if commands.len() != SCRIPT_COMMAND_COUNT {
+        return Err(format!(
+            "incomplete vanilla script-command table: found {} of {} slots",
+            commands.len(), SCRIPT_COMMAND_COUNT
+        ));
+    }
+    for (index, command) in commands.iter().enumerate() {
+        let expected_opcode = FIRST_SCRIPT_OPCODE + index as u32;
+        if command.opcode != expected_opcode {
+            return Err(format!(
+                "incomplete vanilla script-command table: slot {index} is 0x{:04X}, expected 0x{expected_opcode:04X}",
+                command.opcode
+            ));
+        }
+    }
+    Ok(())
+}
 fn verify_target_build(pe: &Pe32<'_>, file_size: u64) -> Result<(), String> {
     if pe.timestamp != EXPECTED_PE_TIMESTAMP {
         return Err(format!(
@@ -533,9 +550,9 @@ pub fn run(data: &Path, out: &Path) -> Result<(), String> {
 
     let commands = read_script_commands(&pe, SCRIPT_COMMANDS_VA, SCRIPT_COMMAND_COUNT)
         .map_err(|e| format!("script command table at 0x{SCRIPT_COMMANDS_VA:08X}: {e}"))?;
+    validate_complete_script_commands(&commands)?;
     let default_parser = default_parse_va(&commands);
     print_parser_histogram(&commands, default_parser);
-
     let txt = write_text(&commands);
     let binary = encode_ct1(&commands)?;
     fs::create_dir_all(out).map_err(|e| format!("could not create {}: {e}", out.display()))?;
@@ -568,7 +585,54 @@ mod tests {
         bytes[at..at + value.len()].copy_from_slice(value.as_bytes());
         bytes[at + value.len()] = 0;
     }
-
+    #[test]
+    fn ct1_encoder_keeps_all_640_vanilla_opcode_slots() {
+        const IDENTITIES: [(u32, &str); 5] = [
+            (0x101F, "GetButtonPressed"),
+            (0x1232, "IsImageSpaceActive"),
+            (0x125C, "GetCasinoWinningsLevel"),
+            (0x1260, "IsPlayerInRegion"),
+            (0x126F, "IsDLCInstalled"),
+        ];
+        let commands: Vec<Command> = (0..SCRIPT_COMMAND_COUNT)
+            .map(|index| {
+                let opcode = FIRST_SCRIPT_OPCODE + index as u32;
+                let long_name = IDENTITIES.iter()
+                    .find(|(wanted, _)| *wanted == opcode)
+                    .map(|(_, name)| (*name).to_owned())
+                    .unwrap_or_else(|| format!("Synthetic{opcode:04X}"));
+                Command {
+                    opcode,
+                    long_name,
+                    short_name: String::new(),
+                    needs_ref: 0,
+                    params: Vec::new(),
+                    is_condition: false,
+                    parse_va: 0,
+                    custom_parse: false,
+                    flags: 0,
+                }
+            })
+            .collect();
+        assert!(validate_complete_script_commands(&commands).is_ok());
+        assert!(validate_complete_script_commands(&commands[..commands.len() - 1]).is_err());
+        let bytes = encode_ct1(&commands).unwrap();
+        assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]) as usize, SCRIPT_COMMAND_COUNT);
+        for index in 0..SCRIPT_COMMAND_COUNT {
+            let at = 16 + index * 28;
+            let opcode = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!(opcode, FIRST_SCRIPT_OPCODE + index as u32);
+        }
+        let strings_at = 16 + SCRIPT_COMMAND_COUNT * 28;
+        for &(opcode, expected_name) in &IDENTITIES {
+            let index = (opcode - FIRST_SCRIPT_OPCODE) as usize;
+            let at = 16 + index * 28;
+            let offset = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            let start = strings_at + offset;
+            let len = bytes[start..].iter().position(|byte| *byte == 0).unwrap();
+            assert_eq!(&bytes[start..start + len], expected_name.as_bytes());
+        }
+    }
     // Minimal 32-bit PE fixture: .text at RVA 0x1000, .rdata at RVA
     // 0x00D80000 and .data at RVA 0x00D90000. The latter therefore contains
     // the real table VA (ImageBase 0x400000 + RVA 0x00D90910).

@@ -24,7 +24,8 @@ pub type Contact = ([f32; 3], f32, [f32; 3]);
 /// c-036: reusable per-mover buffers; create once, pass to `move_capsule_scratch` every frame.
 #[derive(Default)]
 pub struct Scratch { pub cand: Vec<u32>, pub contacts: Vec<Contact> }
-impl Scratch { pub fn new() -> Self { Self::default() } }
+// c-199: pre-sized so walking never allocates (real house walk peaks at 2048 candidates / 256 contacts)
+impl Scratch { pub fn new() -> Self { Self { cand: Vec::with_capacity(4096), contacts: Vec::with_capacity(512) } } }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Capsule { pub radius: f32, pub height: f32 }
@@ -100,6 +101,7 @@ impl World {
         World{bb:aabbs(&tris),tris,cell:c,origin,w,h,starts,ids}
     }
     pub fn tri_count(&self)->usize{self.tris.len()}
+    pub fn triangles(&self)->&[CollTri]{&self.tris} // c-199 (55-B2)
     pub fn to_bytes(&self)->Vec<u8>{
         let mut b=Vec::new();
         b.extend_from_slice(b"VCOL"); put_u32(&mut b,1); put_u32(&mut b,self.tris.len() as u32);

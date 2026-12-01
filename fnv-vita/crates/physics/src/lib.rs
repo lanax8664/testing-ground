@@ -448,9 +448,14 @@ impl World {
     pub fn transform(&self, id: BodyId) -> Option<Transform> {
         self.bodies.get(id.0).map(|b| b.transform)
     }
-
+    /// Explicitly control the sleep state for newly loaded save/cell bodies.
+    pub fn set_body_awake(&mut self, id: BodyId, awake: bool) {
+        if let Some(body) = self.bodies.get_mut(id.0) {
+            if awake { body.wake(); } else { body.sleep(); }
+        }
+        if awake { self.enforce_awake_cap(); }
+    }
     pub fn awake_count(&self) -> usize { self.bodies.iter().filter(|b| b.awake).count() }
-
     pub fn set_substeps(&mut self, substeps: usize) { self.substeps = substeps.clamp(1, 8); }
     pub fn set_max_awake(&mut self, max_awake: usize) {
         self.max_awake = max_awake;

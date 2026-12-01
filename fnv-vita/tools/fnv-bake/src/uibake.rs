@@ -132,7 +132,77 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     let b = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
+fn parse_items_icon_paths(bytes: &[u8]) -> Result<Vec<String>, String> {
+    const HEADER: usize = 16;
+    const ENTRY: usize = 32;
+    const MAX_ITEMS: usize = 32_768;
+    if bytes.len() < HEADER || bytes.get(..4) != Some(&b"IT1\0"[..]) {
+        return Err("items.it1: invalid or truncated header".to_owned());
+    }
+    let version = read_u32(bytes, 4).ok_or("items.it1: missing version")?;
+    if version != 1 {
+        return Err(format!("items.it1: unsupported version {version}"));
+    }
+    let count = read_u32(bytes, 8).ok_or("items.it1: missing item count")? as usize;
+    let pool_len = read_u32(bytes, 12).ok_or("items.it1: missing string-pool length")? as usize;
+    if count > MAX_ITEMS {
+        return Err(format!("items.it1: item count {count} exceeds {MAX_ITEMS}"));
+    }
+    let entries_len = count.checked_mul(ENTRY)
+        .ok_or("items.it1: entry array size overflow")?;
+    let pool_start = HEADER.checked_add(entries_len)
+        .ok_or("items.it1: string-pool offset overflow")?;
+    let expected_len = pool_start.checked_add(pool_len)
+        .ok_or("items.it1: total size overflow")?;
+    if expected_len != bytes.len() {
+        return Err(format!("items.it1: length mismatch (expected {expected_len}, got {})", bytes.len()));
+    }
 
+    let pool = &bytes[pool_start..];
+    let mut paths = BTreeSet::new();
+    for index in 0..count {
+        let row = HEADER + index * ENTRY;
+        let icon_offset = read_u32(bytes, row + 24)
+            .ok_or_else(|| format!("items.it1: entry {index} has no icon offset"))? as usize;
+        let icon_len = read_u32(bytes, row + 28)
+            .ok_or_else(|| format!("items.it1: entry {index} has no icon length"))? as usize;
+        if icon_len == 0 { continue; }
+        let icon_end = icon_offset.checked_add(icon_len)
+            .ok_or_else(|| format!("items.it1: entry {index} icon range overflow"))?;
+        let icon_bytes = pool.get(icon_offset..icon_end)
+            .ok_or_else(|| format!("items.it1: entry {index} icon range exceeds string pool"))?;
+        let icon = std::str::from_utf8(icon_bytes)
+            .map_err(|_| format!("items.it1: entry {index} icon path is not UTF-8"))?;
+        if let Some(path) = texture_path(icon) {
+            paths.insert(path);
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+fn append_inventory_icon_cache(evaluation: &mut MenuEvaluation, icon_paths: &[String]) {
+    for (index, path) in icon_paths.iter().enumerate() {
+        let mut tile = menu_eval::EvaluatedTile::default();
+        tile.path = format!("__InventoryIconCache__/ICON_{index:05}");
+        tile.name = Some(format!("InventoryIconCache{index:05}"));
+        tile.kind = "image".to_owned();
+        tile.filename = Some(MenuValue::Text(path.clone()));
+        tile.visible = Some(MenuValue::Number(0.0));
+        evaluation.tiles.push(tile);
+    }
+}
+
+fn load_items_icon_paths(data_dir: &Path, out_dir: &Path) -> Result<Option<(String, Vec<String>)>, String> {
+    for path in [out_dir.join("items.it1"), data_dir.join("items.it1")] {
+        match fs::read(&path) {
+            Ok(bytes) => return parse_items_icon_paths(&bytes)
+                .map(|icons| Some((path.display().to_string(), icons))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+    Ok(None)
+}
 fn decode_dds(path: &str, bytes: &[u8]) -> Result<BakedTexture, String> {
     if bytes.len() < 128 || bytes.get(0..4) != Some(&b"DDS "[..]) {
         return Err(format!("{path}: missing or truncated DDS header"));
@@ -623,12 +693,21 @@ where
 /// Bake `<menu path>` to `<out>/ui/<menu-file-stem>.vui`.
 pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<String, String> {
     if menu_path.trim().is_empty() { return Err("ui-bake requires a menu XML path, e.g. menus\\main\\hud_main_menu.xml".to_owned()); }
+    let canonical_menu_path = if menu_path.replace('/', "\\").eq_ignore_ascii_case("menus\\inventory_menu.xml") {
+        ui::inventory_driver::INVENTORY_MENU_FILE.to_owned()
+    } else {
+        menu_path.replace('/', "\\")
+    };
+    let menu_path = canonical_menu_path.as_str();
     let archives = ArchiveSet::open(data_dir, &[
         "Update.bsa", "Fallout - Misc.bsa", "Fallout - Textures.bsa", "Fallout - Textures2.bsa", // c-152: interface DDS live in Textures2
     ])?;
     let mut menu_xml_sources = MenuXmlSources::default();
-    let evaluation = menu_eval::evaluate_menu_960x544(
+    let is_inventory_menu = menu_path.eq_ignore_ascii_case(ui::inventory_driver::INVENTORY_MENU_FILE);
+    let mut menu_instance = menu_eval::MenuInstance::load(
         menu_path,
+        960.0,
+        544.0,
         |path| {
             let result = archives.read(path);
             record_menu_xml_read(
@@ -640,6 +719,63 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         },
         &menu_eval::EmptyMenuEnvironment,
     )?;
+    let mut inventory_warnings = Vec::new();
+    let mut inventory_probe = false;
+    let mut inventory_probe_roots = Vec::new();
+    if is_inventory_menu {
+        let (layout, mut warnings) = ui::inventory_driver::create_inventory_menu(&mut menu_instance)?;
+        inventory_warnings.append(&mut warnings);
+        inventory_probe = std::env::var("FNV_INV").map_or(false, |value| value == "1");
+        if inventory_probe {
+            inventory_probe_roots.extend(layout.row_roots.iter().take(3).copied());
+            let samples = vec![
+                ui::inventory_driver::InventoryEntry {
+                    name: "10mm Pistol".to_owned(), count: 1, weight: 2.5, value: 50,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                },
+                ui::inventory_driver::InventoryEntry {
+                    name: "Service Rifle".to_owned(), count: 1, weight: 6.0, value: 120,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                },
+                ui::inventory_driver::InventoryEntry {
+                    name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 40,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                },
+            ];
+            ui::inventory_driver::update_inventory_menu(
+                &mut menu_instance, &samples, &layout, 0,
+                ui::inventory_driver::InventoryTab::Weapons,
+            );
+        } else {
+            ui::inventory_driver::update_inventory_menu(
+                &mut menu_instance, &[], &layout, 0,
+                ui::inventory_driver::InventoryTab::Weapons,
+            );
+        }
+    }
+    let _ = menu_instance.evaluate(&menu_eval::EmptyMenuEnvironment);
+    let mut evaluation = menu_instance.into_evaluation();
+    if is_inventory_menu {
+        match load_items_icon_paths(data_dir, out_dir) {
+            Ok(Some((source, icons))) => {
+                eprintln!("inventory icon cache: {} unique icon paths from {source}", icons.len());
+                append_inventory_icon_cache(&mut evaluation, &icons);
+            }
+            Ok(None) => inventory_warnings.push("items.it1 was not found; dynamic item icons will not be present in VUI1".to_owned()),
+            Err(error) => inventory_warnings.push(format!("could not read item icon paths: {error}")),
+        }
+    }
+    if inventory_probe {
+        for (name, root) in ["10mm Pistol", "Service Rifle", "9mm Pistol"]
+            .into_iter().zip(inventory_probe_roots.iter().copied())
+        {
+            if let Some(tile) = evaluation.tiles.get(root) {
+                let (x, y) = ui::inventory_driver::inventory_tile_position(&evaluation.tiles, root);
+                let visible = tile.visible.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0);
+                eprintln!("FNV_INV item={name:?} tile={root} path={} position=({x:.1},{y:.1}) visible={visible:.0}", tile.path);
+            }
+        }
+    }
     let (extra_traits, extra_warnings) = collect_menu_extras(menu_path, |path| {
         let result = archives.read(path);
         record_menu_xml_read(
@@ -652,7 +788,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
     let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui(&evaluation, &extra_traits, |path| archives.read(path).map(|v| v.0))?;
     warnings.extend(extra_warnings);
-
+    warnings.extend(inventory_warnings);
     let normalized_menu = menu_path.replace('\\', "/");
     let stem = Path::new(&normalized_menu)
         .file_stem().and_then(|s| s.to_str()).ok_or("menu path has no file name")?;
@@ -673,7 +809,35 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-
+    #[test]
+    fn items_it1_icon_paths_are_extracted_and_normalized_for_the_vui_cache() {
+        let name = b"Test Item";
+        let icon = b"Interface\\Icons\\TestItem.dds";
+        let mut pool = Vec::new();
+        pool.extend_from_slice(name);
+        let icon_offset = pool.len() as u32;
+        pool.extend_from_slice(icon);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"IT1\0");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&(pool.len() as u32).to_le_bytes());
+        let mut entry = [0u8; 32];
+        entry[0..4].copy_from_slice(&0x0100_0001u32.to_le_bytes());
+        entry[4] = 11; // WEAP
+        entry[8..12].copy_from_slice(&25i32.to_le_bytes());
+        entry[12..16].copy_from_slice(&2.5f32.to_le_bytes());
+        entry[16..20].copy_from_slice(&0u32.to_le_bytes());
+        entry[20..24].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        entry[24..28].copy_from_slice(&icon_offset.to_le_bytes());
+        entry[28..32].copy_from_slice(&(icon.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&entry);
+        bytes.extend_from_slice(&pool);
+        assert_eq!(
+            parse_items_icon_paths(&bytes).unwrap(),
+            vec!["textures\\interface\\icons\\testitem.dds".to_owned()],
+        );
+    }
     fn test_dds_rgba_4x4() -> Vec<u8> {
         let mut bytes = vec![0u8; 128 + 4 * 4 * 4];
         bytes[0..4].copy_from_slice(b"DDS ");

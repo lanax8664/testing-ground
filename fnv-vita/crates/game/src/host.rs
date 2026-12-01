@@ -1122,9 +1122,84 @@ fn mark_quest_stopped(&mut self, quest_id: u32) -> Result<(), VmError> {
     self.stopped_quest_count += 1;
     Ok(())
 }
-
 pub fn quest_is_stopped(&self, quest_id: u32) -> bool {
     self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id).is_ok()
+}
+
+pub(crate) fn save_game_time_seconds(&self) -> f64 {
+    self.game_time_seconds
+}
+
+pub(crate) fn save_stopped_quest_ids(&self) -> &[u32] {
+    &self.stopped_quests[..self.stopped_quest_count]
+}
+
+pub(crate) fn save_quest_runtime_clocks(
+    &self,
+) -> impl Iterator<Item = (u32, f64, f64)> + '_ {
+    self.quest_runtimes[..self.quest_runtime_count]
+        .iter()
+        .map(|runtime| (
+            runtime.quest_id,
+            runtime.processing_delay,
+            runtime.last_script_run_seconds,
+        ))
+}
+
+pub(crate) fn can_restore_timing(
+    &self,
+    stopped_quests: &[u32],
+    clocks: &[(u32, f64, f64)],
+    game_time_seconds: f64,
+) -> bool {
+    if !game_time_seconds.is_finite()
+        || game_time_seconds < 0.0
+        || stopped_quests.len() > self.stopped_quests.len()
+        || stopped_quests.iter().any(|id| *id == 0)
+        || stopped_quests.windows(2).any(|pair| pair[0] >= pair[1])
+        || clocks.len() > self.quest_runtime_count
+    {
+        return false;
+    }
+    for (index, (quest_id, _delay, last_run)) in clocks.iter().enumerate() {
+        if *quest_id == 0
+            || !last_run.is_finite()
+            || *last_run < 0.0
+            || *last_run > game_time_seconds
+            || self.quest_runtimes[..self.quest_runtime_count]
+                .binary_search_by_key(quest_id, |runtime| runtime.quest_id)
+                .is_err()
+            || clocks[..index].iter().any(|row| row.0 == *quest_id)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn restore_timing(
+    &mut self,
+    stopped_quests: &[u32],
+    clocks: &[(u32, f64, f64)],
+    game_time_seconds: f64,
+) {
+    debug_assert!(self.can_restore_timing(stopped_quests, clocks, game_time_seconds));
+    self.game_time_seconds = game_time_seconds;
+    self.active_script_elapsed_seconds = 0.0;
+    self.stopped_quests.fill(0);
+    self.stopped_quests[..stopped_quests.len()].copy_from_slice(stopped_quests);
+    self.stopped_quest_count = stopped_quests.len();
+    for runtime in &mut self.quest_runtimes[..self.quest_runtime_count] {
+        runtime.processing_delay = 5.0;
+        runtime.last_script_run_seconds = 0.0;
+    }
+    for (quest_id, delay, last_run) in clocks {
+        let index = self.quest_runtimes[..self.quest_runtime_count]
+            .binary_search_by_key(quest_id, |runtime| runtime.quest_id)
+            .expect("restore timing preflight checked quest IDs");
+        self.quest_runtimes[index].processing_delay = *delay;
+        self.quest_runtimes[index].last_script_run_seconds = *last_run;
+    }
 }
 
 fn queue_say_request(&mut self, request: SayRequest) -> Result<(), VmError> {
@@ -2224,9 +2299,9 @@ impl crate::expr::ExprFunctions for GameState<'_, '_> {
         })
     }
     fn is_known_function(&self, func_id: u16) -> bool {
-        self.command_table.lookup(func_id)
-            .map(|command| command.is_condition)
-            .unwrap_or(false)
+        // Opcode presence and expression support are separate facts.
+        // call maps unsupported commands to FunctionNotImplemented.
+        self.command_table.lookup(func_id).is_some()
     }
     fn log_unknown_function_once(&mut self, func_id: u16) {
         self.log_once(func_id, HostLogKind::UnknownCommand);
