@@ -743,12 +743,28 @@ fn extract_actor_part_geometry(
             for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }
             // c-157: unskinned head parts (hair, eyebrows, beards, eyes, hats) hang on the head bone in the original
             if bone_local {
-                let head_bones = posed_bone_transforms.unwrap_or(bone_transforms);
-                if let Some(bone) = head_bones.get("Bip01 Head") {
-                    // c-162: position only; the bone's rotation turned eyes/hair 90° (eyes stacked vertically)
-                    let head = nif::scene::Transform { translation: bone.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bone.scale };
+                if let Some(bind) = bone_transforms.get("Bip01 Head") {
+                    // c-162: placed with the REST head bone's position only (correct for the rest pose)
+                    let head = nif::scene::Transform { translation: bind.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bind.scale };
                     for position in &mut mesh.positions { *position = head.transform_point(*position); }
                     for normal in &mut mesh.normals { *normal = head.transform_normal(*normal); }
+                    // c-196: then follow the head bone's rest→idle change (turn + move) so hair/brows/beards stay on the
+                    // posed head: v' = Posed · Bind⁻¹ · v (position-only placement alone left them behind the tilted head)
+                    if let Some(posed) = posed_bone_transforms.and_then(|m| m.get("Bip01 Head")) {
+                        let r = &bind.rotation;
+                        let inv_rot = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
+                        let inv_s = if bind.scale.abs() > 1e-6 { 1.0 / bind.scale } else { 1.0 };
+                        let t = bind.translation;
+                        let it = [
+                            -(inv_rot[0][0] * t[0] + inv_rot[0][1] * t[1] + inv_rot[0][2] * t[2]) * inv_s,
+                            -(inv_rot[1][0] * t[0] + inv_rot[1][1] * t[1] + inv_rot[1][2] * t[2]) * inv_s,
+                            -(inv_rot[2][0] * t[0] + inv_rot[2][1] * t[1] + inv_rot[2][2] * t[2]) * inv_s,
+                        ];
+                        let bind_inv = nif::scene::Transform { translation: it, rotation: inv_rot, scale: inv_s };
+                        let delta = posed.mul(&bind_inv);
+                        for position in &mut mesh.positions { *position = delta.transform_point(*position); }
+                        for normal in &mut mesh.normals { *normal = delta.transform_normal(*normal); }
+                    }
                 }
             }
             mesh

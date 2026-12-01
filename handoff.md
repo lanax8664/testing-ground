@@ -53,6 +53,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Helpers usually can't compile; expect 1–4 small fixes per file (wrong esm constants, lifetimes, associated-fn calls, missing derives).
 
 ## 8. Gotchas
+- **Way back (owner 2026-12-01): snapshot before every batch** — `tar --exclude=target -czf ../fnv-vita-snapshots/src_<time>_<label>.tgz fnv-vita scripts`; plus every published mirror commit (../fnv-vita-mirror, `git show <commit>:fnv-vita/<file>`). merge3.sh (3-way merge of a helper patch onto its base commit) has guards: verified commit, no empty files, nothing written unless the patch fully applies to the base.
 - **Steam FalloutNV.exe: .text is encrypted (SteamStub; 1 function prologue in 12 MB). .rdata strings are readable (used for 50-B string addresses), code tables are not.** GMST defaults (only 648 GMSTs are in the ESM, e.g. sStatsXP/sAccept are exe-only) therefore need another source: owner decision pending (c-164). Never circumvent the DRM.
 - The build script used to print BUILD OK on failures — now fixed; still check the vpk timestamp.
 - The baker's mod overlay (`mods-test/`) and swap list are picked up automatically; bakes from the wrong cwd once dropped them silently (fixed).
