@@ -2,9 +2,9 @@
 //! std + vpak + vitagl-sys + hand-declared SceCtrl / SceSysmem stubs.
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
-
 use vitagl_sys as _; // links libvitaGL + deps via its build script
 mod audio;
+mod sfx_runtime;
 mod translucent;
 mod hud; // c-164 (50-C): game fonts + HUD textures
 mod hud_menu;
@@ -265,7 +265,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -1362,6 +1362,30 @@ fn real_main() {
     };
     let mut inventory_menu_reported = false;
     let (voice, voice_msg) = audio::Audio::start(); log_line(&voice_msg); // c-083
+    voice.set_listener(cam.pos, cam.yaw);
+    let sfx_index_path = Path::new(DATA_DIR).join("sfx").join("index.bin");
+    let mut sfx_runtime = match sfx_runtime::SfxRuntime::load(&sfx_index_path) {
+        Ok(runtime) => {
+            log_line(&format!("sfx: loaded SFXI v{} with {} entries", runtime.version(), runtime.entry_count()));
+            runtime
+        }
+        Err(error) => {
+            log_line(&format!("sfx: index unavailable: {error}"));
+            sfx_runtime::SfxRuntime::empty()
+        }
+    };
+    sfx_runtime.begin_frame(&voice);
+    if let Some(started) = sfx_runtime.touch_cell(&voice, &cell.name, save_extra.game_hours) {
+        log_line(&format!("sfx: {started} placed sounds started in {}", cell.name));
+    }
+    if let Some(streamed) = stream.as_ref() {
+        for streamed_cell in streamed.cells() {
+            if let Some(started) = sfx_runtime.touch_cell(&voice, &streamed_cell.name, save_extra.game_hours) {
+                log_line(&format!("sfx: {started} placed sounds started in {}", streamed_cell.name));
+            }
+        }
+    }
+    sfx_runtime.end_frame(&voice);
     let mut voice_key: (Option<usize>, usize) = (None, 0);
     let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
     cell_npcs = load_cell_npcs(&cell.name); // c-076
@@ -1978,10 +2002,25 @@ fn real_main() {
             cam.pos[2] += move_speed;
         }
         prev_buttons = buttons;
+        // Listener state is read by the mixer for the next output grain.
+        voice.set_listener(cam.pos, cam.yaw);
         if let Some(s) = stream.as_mut() {
             s.update(&mut gl, feet, cells::stream::StreamBudget { max_chunks: 8, max_textures: 4 }, &mut |m: &str| log_line(m));
         }
-
+        // Include the current cell and every resident streamed exterior cell.
+        // begin/touch/end uses fixed slot state; allocations occur only on cell entry.
+        sfx_runtime.begin_frame(&voice);
+        if let Some(started) = sfx_runtime.touch_cell(&voice, &cell.name, save_extra.game_hours) {
+            log_line(&format!("sfx: {started} placed sounds started in {}", cell.name));
+        }
+        if let Some(streamed) = stream.as_ref() {
+            for streamed_cell in streamed.cells() {
+                if let Some(started) = sfx_runtime.touch_cell(&voice, &streamed_cell.name, save_extra.game_hours) {
+                    log_line(&format!("sfx: {started} placed sounds started in {}", streamed_cell.name));
+                }
+            }
+        }
+        sfx_runtime.end_frame(&voice);
         // draw
         unsafe {
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -2137,12 +2176,17 @@ fn real_main() {
             draw(dc, ch, mat, true, range);
         }
         // Actor ACT1 vertices are local-space; update only the matrix as each actor walks.
+        let act1_debug = std::env::var_os("FNV_ACT1_DEBUG").is_some();
         for actor in &actor_set.actors {
             let model = actor.model_matrix();
             let actor_mvp = mat4_mul(&mvp, &model);
             unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
-            for mesh in &actor.meshes {
+            for (mesh_index, mesh) in actor.meshes.iter().enumerate() {
                 let Some(mat) = cell.materials.get(mesh.gpu.material as usize) else { continue };
+                if act1_debug && !mesh.bounds_logged.get() {
+                    npc_runtime::log_act1_mesh_draw(actor, mesh_index, mesh, &model);
+                    mesh.bounds_logged.set(true);
+                }
                 draw(&cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
             }
         }
@@ -2170,8 +2214,29 @@ fn real_main() {
             .and_then(|state| state.reference(0x0000_0014))
             .map(|reference| hud_menu::hud_inputs_from_actor_values(&reference.actor_value_layers))
             .or_else(|| hud_menu.as_ref().map(hud_menu::HudMenu::player_inputs));
+        // Door positions are the only current-cell world markers exposed by
+        // the baked cell sidecar. Quest-target positions and map-marker
+        // discovery state are not yet present in the game data API.
+        let mut compass_markers = [hud_menu::HudMarker::default(); 10];
+        let mut compass_marker_count = 0usize;
+        for door in cell.doors.iter().take(compass_markers.len()) {
+            compass_markers[compass_marker_count] = hud_menu::HudMarker {
+                position: door.pos,
+                kind: hud_menu::HudMarkerKind::Landmark,
+                discovered: true,
+            };
+            compass_marker_count += 1;
+        }
+        let hud_frame = hud_menu::HudFrame {
+            camera_yaw: cam.yaw,
+            player_pos: feet,
+            markers: &compass_markers[..compass_marker_count],
+            messages: &[],
+            landmark_range_squared: None,
+            hud_opacity: 1.0,
+        };
         if let (Some(menu), Some(renderer), Some(inputs)) = (hud_menu.as_mut(), hud.as_mut(), hud_inputs) {
-            let stats = menu.frame(renderer, &inputs);
+            let stats = menu.frame_with_context(renderer, &inputs, &hud_frame);
             if !hud_menu_reported {
                 log_line(&format!(
                     "hud menu: {} visible tiles drawn, {} image textures missing",
@@ -2271,7 +2336,7 @@ fn real_main() {
             break;
         }
     }
-
+    sfx_runtime.stop_all(&voice);
     log_line("=== vita-house exit ===");
 }
 

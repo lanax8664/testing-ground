@@ -14,7 +14,8 @@ use game::actor_values::{
 };
 use game::qpack::Qpack;
 use ui::gmst::{GmstMenuEnvironment, GmstView};
-use ui::hud_driver::{create_hud, update_hud, HudEnv, HudInputs};
+pub use ui::hud_driver::{HudFrame, HudMarker, HudMarkerKind};
+use ui::hud_driver::{create_hud, update_hud, update_hud_frame, HudEnv, HudInputs};
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
 use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
 use game::inventory::Inventory;
@@ -72,7 +73,32 @@ pub struct HudDrawStats {
     pub tiles_drawn: usize,
     pub textures_missing: usize,
 }
-
+struct HudCompassCache {
+    camera_yaw: f32,
+    player_pos: [f32; 3],
+    markers: Vec<HudMarker>,
+    landmark_range_squared: Option<f32>,
+    hud_opacity: f32,
+}
+impl HudCompassCache {
+    fn matches(&self, frame: &HudFrame<'_>) -> bool {
+        let markers = &frame.markers[..frame.markers.len().min(MAX_COMPASS_INPUTS)];
+        self.camera_yaw == frame.camera_yaw
+            && self.player_pos == frame.player_pos
+            && self.markers.as_slice() == markers
+            && self.landmark_range_squared == frame.landmark_range_squared
+            && self.hud_opacity == frame.hud_opacity
+    }
+    fn update(&mut self, frame: &HudFrame<'_>) {
+        self.camera_yaw = frame.camera_yaw;
+        self.player_pos = frame.player_pos;
+        self.markers.clear();
+        self.markers.extend(frame.markers.iter().copied().take(MAX_COMPASS_INPUTS));
+        self.landmark_range_squared = frame.landmark_range_squared;
+        self.hud_opacity = frame.hud_opacity;
+    }
+}
+const MAX_COMPASS_INPUTS: usize = ui::hud_driver::COMPASS_MARKER_SLOTS * 2;
 pub struct HudMenu {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
@@ -80,6 +106,7 @@ pub struct HudMenu {
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
     last_inputs: Option<HudInputs>,
+    last_compass: Option<HudCompassCache>,
     textures_missing: usize,
     player_actor_values: ActorValueLayers, // c-207 (60-D)
     /// First five distinct missing names, retained so later input changes do
@@ -134,6 +161,7 @@ impl HudMenu {
                 texture_indices: Vec::new(),
                 text_values: Vec::new(),
                 last_inputs: None,
+                last_compass: None,
                 textures_missing: 0,
                 player_actor_values, // c-207
                 missing_texture_names: Vec::with_capacity(5),
@@ -146,9 +174,41 @@ impl HudMenu {
     /// every frame; the expensive XML trait fold and cache rebuild happen only
     /// when the supplied inputs differ from the previous frame.
     pub fn frame(&mut self, renderer: &mut Hud, inputs: &HudInputs) -> HudDrawStats {
+        let frame = HudFrame {
+            camera_yaw: 0.0,
+            player_pos: [0.0; 3],
+            markers: &[],
+            messages: &[],
+            landmark_range_squared: None,
+            hud_opacity: 1.0,
+        };
+        self.frame_with_context(renderer, inputs, &frame)
+    }
+    pub fn frame_with_context(
+        &mut self,
+        renderer: &mut Hud,
+        inputs: &HudInputs,
+        frame: &HudFrame<'_>,
+    ) -> HudDrawStats {
         update_hud(&mut self.menu, inputs);
-        if self.last_inputs != Some(*inputs) {
+        update_hud_frame(&mut self.menu, frame);
+        let compass_changed = self.last_compass.as_ref().map_or(true, |last| !last.matches(frame));
+        if self.last_inputs != Some(*inputs) || compass_changed {
             self.re_evaluate(renderer, *inputs);
+            match self.last_compass.as_mut() {
+                Some(last) => last.update(frame),
+                None => {
+                    let mut cache = HudCompassCache {
+                        camera_yaw: frame.camera_yaw,
+                        player_pos: frame.player_pos,
+                        markers: Vec::with_capacity(MAX_COMPASS_INPUTS),
+                        landmark_range_squared: frame.landmark_range_squared,
+                        hud_opacity: frame.hud_opacity,
+                    };
+                    cache.update(frame);
+                    self.last_compass = Some(cache);
+                }
+            }
         }
         self.draw(renderer)
     }

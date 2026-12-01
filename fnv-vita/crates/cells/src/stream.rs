@@ -16,8 +16,7 @@ const MAX_CELLS: usize = MAX_WANTED_CELLS + 1;
 const MISSING_CACHE: usize = 64;
 const CELL_UNITS: f32 = 4096.0;
 const MAX_RESIDENT_CPU_BYTES: usize = 24 * 1024 * 1024;
-const UPLOAD_BUDGET: Duration = Duration::from_millis(3);
-
+pub const UPLOAD_BUDGET: Duration = Duration::from_millis(3);
 #[cfg(target_os = "vita")]
 #[link(name = "SceKernelThreadMgr_stub")] // c-139: VitaSDK stub name (was SceThreadmgr_stub: link error)
 extern "C" {
@@ -120,10 +119,10 @@ pub struct CpuCell {
     pub world: collide::World,
     pub spawn: Option<[f32; 3]>,
     pub doors: Vec<Door>,
+    pub actor_data: Vec<u8>,
     estimated_bytes: usize,
     retained_estimated_bytes: usize,
 }
-
 /// Implement with Pak::parse and the existing .doors/.spawn decoders.
 /// All returned data must own its bytes; no borrowed pack slice may escape.
 pub trait PackDecoder: Send + Sync + 'static {
@@ -207,6 +206,7 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
     let vcol = read_sidecar(dir, &base, "vcol", false)?;
     let doors_b = read_sidecar(dir, &base, "doors", true)?;
     let spawn_b = read_sidecar(dir, &base, "spawn", true)?;
+    let actor_data = read_sidecar(dir, &base, "act1", true)?;
     let render = decoder.decode_vpak(&vpak)?;
     let world = collide::World::from_bytes(&vcol).map_err(|e| format!("vcol: {e}"))?;
     let doors = decoder.decode_doors(&doors_b)?;
@@ -232,6 +232,7 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
     let retained_estimated_bytes = material_bytes
         .saturating_add(vcol.len().saturating_mul(4))
         .saturating_add(door_bytes)
+        .saturating_add(actor_data.capacity())
         .saturating_add(render.chunks.capacity().saturating_mul(std::mem::size_of::<GpuChunk>()))
         .saturating_add(render.textures.capacity().saturating_mul(std::mem::size_of::<u32>()));
 
@@ -241,11 +242,11 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
         .saturating_add(mesh_bytes)
         .saturating_add(retained_estimated_bytes)
         .saturating_add(doors_b.len())
+        .saturating_add(actor_data.len())
         .saturating_add(spawn_b.len());
 
-    Ok(CpuCell { render, world, doors, spawn, estimated_bytes, retained_estimated_bytes })
+    Ok(CpuCell { render, world, doors, spawn, actor_data, estimated_bytes, retained_estimated_bytes })
 }
-
 fn cell_distance_sq(p: [f32; 3], key: Key) -> f32 {
     let min_x = key.gx as f32 * CELL_UNITS;
     let min_y = key.gy as f32 * CELL_UNITS;
@@ -477,15 +478,15 @@ impl ExteriorStreamer {
         }
     }
     fn upload(&mut self, gl: &mut dyn Gl, budget: StreamBudget,
-              log: &mut dyn FnMut(&str)) {
+              log: &mut dyn FnMut(&str)) -> Duration {
         let upload_started = Instant::now();
         let mut tex_left = budget.max_textures;
         let mut chunk_left = budget.max_chunks;
         for s in &mut self.slots {
-            if upload_started.elapsed() >= UPLOAD_BUDGET { return; }
+            if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
             let Some(p) = s.partial.as_mut() else { continue; };
             while tex_left > 0 && p.texture_at < p.cpu.render.textures.len() {
-                if upload_started.elapsed() >= UPLOAD_BUDGET { return; }
+                if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
                 let t = &p.cpu.render.textures[p.texture_at];
                 let id = gl.gen_texture();
                 let result = match t {
@@ -501,7 +502,7 @@ impl ExteriorStreamer {
             }
             if s.failed { continue; }
             while chunk_left > 0 && p.chunk_at < p.cpu.render.chunks.len() {
-                if upload_started.elapsed() >= UPLOAD_BUDGET { return; }
+                if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
                 let c = &p.cpu.render.chunks[p.chunk_at];
                 let vbo = gl.gen_buffer();
                 let ibo = gl.gen_buffer();
@@ -525,11 +526,13 @@ impl ExteriorStreamer {
                 s.ready = Some(Cell {
                     name, textures: p.textures, materials: p.cpu.render.materials,
                     chunks: p.chunks, world: Some(p.cpu.world), spawn: p.cpu.spawn,
-                    doors: p.cpu.doors, aabb: p.cpu.render.aabb,
+                    doors: p.cpu.doors, actor_data: p.cpu.actor_data,
+                    aabb: p.cpu.render.aabb,
                 });
                 log("exterior cell GPU-ready");
             }
         }
+        upload_started.elapsed()
     }
 
     fn cleanup_failed(&mut self, gl: &mut dyn Gl) {
@@ -560,15 +563,16 @@ impl ExteriorStreamer {
 
     /// Main-thread call once per frame. No GL call occurs on the worker.
     pub fn update(&mut self, gl: &mut dyn Gl, player: [f32; 3],
-                  budget: StreamBudget, log: &mut dyn FnMut(&str)) {
+                  budget: StreamBudget, log: &mut dyn FnMut(&str)) -> Duration {
         self.frame = self.frame.wrapping_add(1);
         self.make_wanted(player);
         self.drain_worker(log);
         self.retire_unwanted(player);
         self.collect_retired(gl);
         self.schedule_one(log);
-        self.upload(gl, budget, log);
+        let upload_elapsed = self.upload(gl, budget, log);
         self.cleanup_failed(gl);
+        upload_elapsed
     }
     /// c-036: the app already holds this grid cell (entered by a door); never load it here.
     pub fn set_exclude(&mut self, gx_gy: Option<(i32, i32)>) { self.exclude = gx_gy.map(|(gx, gy)| Key { gx, gy }); }
@@ -585,7 +589,14 @@ impl ExteriorStreamer {
         self.slots.iter().filter(|s| s.retire_at.is_none())
             .filter_map(|s| s.ready.as_ref())
     }
-
+    /// Ready cells retained for the GC grace period, including cells marked for retirement.
+    pub fn resident_cells(&self) -> impl Iterator<Item = &Cell> {
+        self.slots.iter().filter_map(|s| s.ready.as_ref())
+    }
+    /// Mutable access used to transfer ACT1 bytes into deferred upload jobs.
+    pub fn resident_cells_mut(&mut self) -> impl Iterator<Item = &mut Cell> {
+        self.slots.iter_mut().filter_map(|s| s.ready.as_mut())
+    }
     /// Door's concrete fields were not supplied; reuse the project's exact hit
     /// predicate instead of guessing its geometry representation.
     pub fn door_hit_by<F>(&self, feet: [f32; 3], mut hit: F) -> Option<&Door>

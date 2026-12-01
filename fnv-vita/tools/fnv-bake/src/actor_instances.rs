@@ -1,12 +1,13 @@
 //! ACT1: per-cell actor-instance geometry, separate from static VPAK chunks.
 //!
-//! ACT1 v1, little-endian:
+//! ACT1 v2, little-endian:
 //! - 40-byte header: magic/version/header size, actor/shape/vertex counts,
 //!   then absolute offsets for actor, shape, vertex, and string-pool sections.
 //! - 64-byte actor row: placed ACHR FormID, base NPC_ FormID, world position,
 //!   source Euler rotation, shape span, and three (relative string offset, len)
 //!   pairs for base EDID, display name, and skeleton path.
-//! - 12-byte shape row: VPAK material index, first vertex, vertex count.
+//! - 20-byte shape row: VPAK material index, first vertex, vertex count, and
+//!   source NIF path (relative string-pool offset and byte length).
 //! - 36-byte vertex row: local position (3*f32), local normal (3*f32), UV
 //!   (2*f32), and baked initial-position RGBA (4*u8).
 //! - Strings are UTF-8 bytes concatenated without terminators; offsets in actor
@@ -18,10 +19,10 @@
 //! geometry out of VPAK chunks and collision generation.
 
 const MAGIC: &[u8; 4] = b"ACT1";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HEADER_SIZE: usize = 40;
 const ACTOR_SIZE: usize = 64;
-const SHAPE_SIZE: usize = 12;
+const SHAPE_SIZE: usize = 20;
 const VERTEX_SIZE: usize = 36;
 
 #[derive(Clone, Debug)]
@@ -35,6 +36,7 @@ pub struct ActorVertex {
 #[derive(Clone, Debug)]
 pub struct ActorShape {
     pub material_id: u32,
+    pub source_path: String,
     pub vertices: Vec<ActorVertex>,
 }
 
@@ -154,12 +156,14 @@ pub fn encode(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
         push_u32(&mut actor_table, name_len);
         push_u32(&mut actor_table, skeleton_at);
         push_u32(&mut actor_table, skeleton_len);
-
         for shape in &actor.shapes {
+            let (source_at, source_len) = append_string(&mut string_pool, &shape.source_path)?;
             let shape_vertex_count = u32_len(shape.vertices.len(), "shape vertex count")?;
             push_u32(&mut shape_table, shape.material_id);
             push_u32(&mut shape_table, next_vertex);
             push_u32(&mut shape_table, shape_vertex_count);
+            push_u32(&mut shape_table, source_at);
+            push_u32(&mut shape_table, source_len);
             next_shape = next_shape
                 .checked_add(1)
                 .ok_or_else(|| "ACT1 shape index overflow".to_string())?;
@@ -265,6 +269,9 @@ impl<'a> ActorFile<'a> {
             if shape_vertices % 3 != 0 || first_vertex.checked_add(shape_vertices).filter(|end| *end <= vertex_count).is_none() {
                 return Err("ACT1 shape vertex span is invalid");
             }
+            if file.shape_source_path(i).is_none() {
+                return Err("ACT1 shape source path is invalid");
+            }
         }
         Ok(file)
     }
@@ -296,7 +303,15 @@ impl<'a> ActorFile<'a> {
         let row = self.shape_at + index * SHAPE_SIZE;
         Some((u32_at(self.bytes, row)?, u32_at(self.bytes, row + 4)?, u32_at(self.bytes, row + 8)?))
     }
-
+    pub fn shape_source_path(&self, index: usize) -> Option<&'a str> {
+        if index >= self.shape_count { return None; }
+        let row = self.shape_at + index * SHAPE_SIZE;
+        let offset = u32_at(self.bytes, row + 12)? as usize;
+        let len = u32_at(self.bytes, row + 16)? as usize;
+        if offset.checked_add(len)? > self.strings_len { return None; }
+        let start = self.strings_at.checked_add(offset)?;
+        std::str::from_utf8(self.bytes.get(start..start.checked_add(len)?)?).ok()
+    }
     pub fn vertex(&self, index: usize) -> Option<ActorVertex> {
         if index >= self.vertex_count { return None; }
         let row = self.vertex_at + index * VERTEX_SIZE;
@@ -316,9 +331,12 @@ mod tests {
     fn put_u16(bytes: &mut [u8], at: usize, value: u16) { bytes[at..at + 2].copy_from_slice(&value.to_le_bytes()); }
     fn put_u32(bytes: &mut [u8], at: usize, value: u32) { bytes[at..at + 4].copy_from_slice(&value.to_le_bytes()); }
     fn put_f32(bytes: &mut [u8], at: usize, value: f32) { put_u32(bytes, at, value.to_bits()); }
-
     fn hand_built_actor_file() -> Vec<u8> {
-        let strings = b"DocMitchellDoc Mitchellcharacters\\_male\\skeleton.nif";
+        let mut strings = b"DocMitchellDoc Mitchellcharacters\\_male\\skeleton.nif".to_vec();
+        let actor_strings_len = strings.len();
+        let source_path = b"characters\\head\\mouthhuman.nif";
+        let source_path_at = strings.len() as u32;
+        strings.extend_from_slice(source_path);
         let actor_at = HEADER_SIZE;
         let shape_at = actor_at + ACTOR_SIZE;
         let vertex_at = shape_at + SHAPE_SIZE;
@@ -348,11 +366,12 @@ mod tests {
         put_u32(&mut bytes, actor_at + 48, 11);
         put_u32(&mut bytes, actor_at + 52, 12);
         put_u32(&mut bytes, actor_at + 56, 23);
-        put_u32(&mut bytes, actor_at + 60, (strings.len() - 23) as u32);
-
+        put_u32(&mut bytes, actor_at + 60, (actor_strings_len - 23) as u32);
         put_u32(&mut bytes, shape_at, 7);
         put_u32(&mut bytes, shape_at + 4, 0);
         put_u32(&mut bytes, shape_at + 8, 3);
+        put_u32(&mut bytes, shape_at + 12, source_path_at);
+        put_u32(&mut bytes, shape_at + 16, source_path.len() as u32);
         for i in 0..3 {
             let row = vertex_at + i * VERTEX_SIZE;
             put_f32(&mut bytes, row, i as f32);
@@ -365,7 +384,7 @@ mod tests {
             put_f32(&mut bytes, row + 28, 1.0);
             bytes[row + 32..row + 36].copy_from_slice(&[200, 190, 180, 255]);
         }
-        bytes[strings_at..].copy_from_slice(strings);
+        bytes[strings_at..].copy_from_slice(&strings);
         bytes
     }
 
@@ -377,6 +396,7 @@ mod tests {
         assert_eq!(file.actor_form_ids(0), Some((0x000A_1234, 0x0001_2345)));
         assert_eq!(file.actor_strings(0), Some(("DocMitchell", "Doc Mitchell", "characters\\_male\\skeleton.nif")));
         assert_eq!(file.shape(0), Some((7, 0, 3)));
+        assert_eq!(file.shape_source_path(0), Some("characters\\head\\mouthhuman.nif"));
         let first = file.vertex(0).unwrap();
         assert_eq!(first.position, [0.0, 1.0, 2.0]);
         assert_eq!(first.normal, [0.0, 0.0, 1.0]);
@@ -398,6 +418,7 @@ mod tests {
             skeleton_path: "characters\\_male\\skeleton.nif".to_string(),
             shapes: vec![ActorShape {
                 material_id: 4,
+                source_path: "characters\\head\\mouthhuman.nif".to_string(),
                 vertices: (0..3).map(|i| ActorVertex {
                     position: [i as f32, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -407,6 +428,8 @@ mod tests {
             }],
         };
         let bytes = encode(&[actor]).unwrap();
-        assert_eq!(ActorFile::parse(&bytes).unwrap().counts(), (1, 1, 3));
+        let file = ActorFile::parse(&bytes).unwrap();
+        assert_eq!(file.counts(), (1, 1, 3));
+        assert_eq!(file.shape_source_path(0), Some("characters\\head\\mouthhuman.nif"));
     }
 }

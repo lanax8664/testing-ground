@@ -4,7 +4,12 @@
 //! QPK/ESM; only world/reference overlays and quest runtime state are recorded.
 //! Global values and script-variable slots are written in full because the
 //! current GameState does not retain their authored baseline values.
-
+//! v1 stores flat actor values. v2 retains that payload and appends, per
+//! reference, a sparse `u16` layer count followed by `{u16 index, f32 base,
+//! f32 permanent, f32 temporary, f32 damage}` rows. Rows are omitted when
+//! all modifier layers are zero and the base equals the flat saved value;
+//! unlisted values rebuild as base-only. v1 also rebuilds base-only layers.
+use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
 use crate::factions::FactionTable;
 use crate::host::{
     GameReferenceState, GameState, GlobalValue, ScriptVariable, Vec3, MAX_ACTOR_VALUES,
@@ -16,9 +21,8 @@ use crate::quests::{
 };
 use crate::world::WorldState;
 use core::fmt;
-
 const MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -99,6 +103,7 @@ struct ReferenceSave {
     slots: Vec<InvSlot>,
     picked_refs: Vec<u32>,
     actor_values: Vec<(u16, f32)>,
+    actor_value_layers: ActorValueLayers,
 }
 
 #[derive(Debug)]
@@ -138,12 +143,19 @@ struct ParsedSave {
     stopped_quests: Vec<u32>,
     runtime_clocks: Vec<(u32, f64, f64)>,
 }
-
 /// Encode the currently tracked runtime state. The output vector is replaced.
 pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>) {
+    write_save_version(game, extra, out, VERSION);
+}
+fn write_save_version(
+    game: &GameState<'_, '_>,
+    extra: &SaveExtra,
+    out: &mut Vec<u8>,
+    version: u16,
+) {
     out.clear();
     out.extend_from_slice(MAGIC);
-    put_u16(out, VERSION);
+    put_u16(out, version);
     put_u16(out, 0); // reserved flags
     put_u32(out, game.player_cell_id);
     put_vec3(out, extra.player_position);
@@ -238,7 +250,13 @@ pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>
         let default_pos = authored.map(|value| value.position()).unwrap_or([0.0; 3]);
         let default_base = authored.map(|value| value.base_form_id()).unwrap_or(reference.form_id);
         let has_inventory = reference.inventory.slot_count != 0 || reference.inventory.picked_count != 0;
-        let has_actor_values = reference.actor_values.iter().any(|value| *value != 0.0);
+        let has_actor_layers = (0..ACTOR_VALUE_COUNT).any(|index| {
+            actor_value_layer_needs_save(
+                &reference.actor_value_layers, index, reference.actor_values[index],
+            )
+        });
+        let has_actor_values = reference.actor_values.iter().any(|value| *value != 0.0)
+            || has_actor_layers;
         let has_local_state = reference.disabled != default_disabled
             || reference.dead != default_dead
             || reference.cell_id != default_cell
@@ -260,6 +278,7 @@ pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>
             slots,
             picked_refs,
             actor_values,
+            actor_value_layers: reference.actor_value_layers,
         })
     }).collect();
     put_u32(out, reference_rows.len() as u32);
@@ -279,9 +298,30 @@ pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>
         put_u16(out, row.picked_refs.len() as u16);
         for id in row.picked_refs { put_u32(out, id); }
         put_u16(out, row.actor_values.len() as u16);
-        for (index, value) in row.actor_values {
-            put_u16(out, index);
-            put_f32(out, value);
+        for (index, value) in &row.actor_values {
+            put_u16(out, *index);
+            put_f32(out, *value);
+        }
+        if version >= 2 {
+            let (base, permanent, temporary, damage) = row.actor_value_layers.layer_arrays();
+            let needs_save = |index: usize| {
+                let flat_value = row.actor_values.iter()
+                    .find(|(saved_index, _)| usize::from(*saved_index) == index)
+                    .map(|(_, value)| *value)
+                    .unwrap_or(0.0);
+                actor_value_layer_needs_save(&row.actor_value_layers, index, flat_value)
+            };
+            let layer_count = (0..ACTOR_VALUE_COUNT).filter(|index| needs_save(*index)).count();
+            put_u16(out, layer_count as u16);
+            for index in 0..ACTOR_VALUE_COUNT {
+                if needs_save(index) {
+                    put_u16(out, index as u16);
+                    put_f32(out, base[index]);
+                    put_f32(out, permanent[index]);
+                    put_f32(out, temporary[index]);
+                    put_f32(out, damage[index]);
+                }
+            }
         }
     }
 
@@ -358,9 +398,10 @@ pub fn read_save(
     let mut cursor = Cursor::new(&bytes[..data_len]);
     if cursor.take(8)? != MAGIC { return Err(SaveError::BadMagic); }
     let version = cursor.u16()?;
-    if version != VERSION { return Err(SaveError::VersionMismatch(version)); }
+    if version != 1 && version != VERSION {
+        return Err(SaveError::VersionMismatch(version));
+    }
     if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
-
     let player_cell_id = cursor.u32()?;
     let player_position = cursor.vec3()?;
     let player_rotation = cursor.vec3()?;
@@ -543,6 +584,38 @@ pub fn read_save(
             }
             actor_values.push((index, value));
         }
+        let mut layer_base = [0.0; ACTOR_VALUE_COUNT];
+        for (index, value) in &actor_values {
+            let index = usize::from(*index);
+            if index < ACTOR_VALUE_COUNT { layer_base[index] = *value; }
+        }
+        let actor_value_layers = if version >= 2 {
+            let layer_count = cursor.u16()? as usize;
+            if layer_count > ACTOR_VALUE_COUNT { return Err(SaveError::InvalidData); }
+            let mut permanent = [0.0; ACTOR_VALUE_COUNT];
+            let mut temporary = [0.0; ACTOR_VALUE_COUNT];
+            let mut damage = [0.0; ACTOR_VALUE_COUNT];
+            let mut seen = [false; ACTOR_VALUE_COUNT];
+            for _ in 0..layer_count {
+                let index = cursor.u16()? as usize;
+                let base_value = cursor.f32()?;
+                let permanent_value = cursor.f32()?;
+                let temporary_value = cursor.f32()?;
+                let damage_value = cursor.f32()?;
+                if index >= ACTOR_VALUE_COUNT || seen[index] {
+                    return Err(SaveError::InvalidData);
+                }
+                seen[index] = true;
+                layer_base[index] = base_value;
+                permanent[index] = permanent_value;
+                temporary[index] = temporary_value;
+                damage[index] = damage_value;
+            }
+            ActorValueLayers::from_layer_arrays(layer_base, permanent, temporary, damage)
+                .ok_or(SaveError::InvalidData)?
+        } else {
+            ActorValueLayers::from_base_values(&layer_base)
+        };
         references.push(ReferenceSave {
             form_id,
             base_form_id,
@@ -553,9 +626,9 @@ pub fn read_save(
             slots,
             picked_refs,
             actor_values,
+            actor_value_layers,
         });
     }
-
     let world_quest_count = cursor.count(MAX_WORLD_QUEST_ROWS)?;
     let mut world_quests = Vec::with_capacity(world_quest_count);
     for _ in 0..world_quest_count {
@@ -748,7 +821,7 @@ fn copy_reference(source: &GameReferenceState) -> GameReferenceState {
         cell_id: source.cell_id,
         inventory: copy_inventory(&source.inventory),
         actor_values: source.actor_values,
-        actor_value_layers: source.actor_value_layers, // c-207: copied along (not yet in the save format)
+        actor_value_layers: source.actor_value_layers, // c-207: v2 persists all modified layers
     }
 }
 
@@ -782,9 +855,16 @@ fn insert_reference(
     for (index, value) in &row.actor_values {
         reference.actor_values[usize::from(*index)] = *value;
     }
+    reference.actor_value_layers = row.actor_value_layers;
     Ok(())
 }
-
+fn actor_value_layer_needs_save(layers: &ActorValueLayers, index: usize, flat_value: f32) -> bool {
+    let (base, permanent, temporary, damage) = layers.layer_arrays();
+    permanent[index] != 0.0
+        || temporary[index] != 0.0
+        || damage[index] != 0.0
+        || base[index] != flat_value
+}
 fn finite_vec3(value: Vec3) -> bool {
     value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
 }
@@ -857,6 +937,7 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actor_values::{AV_FIRST_SPECIAL, AV_HEALTH};
     use crate::params::{CommandTable, ImmediateOperandEvaluator};
     use crate::world::{WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefKind, WorldRefs};
 
@@ -1062,5 +1143,105 @@ mod tests {
         write_save(&game, &original_extra, &mut after);
         assert_eq!(before, after);
         assert_eq!(output_extra, prior_extra);
+    }
+
+    fn install_actor_value_base(game: &mut GameState<'_, '_>) {
+        game.register_reference(PLAYER_ID, PLAYER_ID, 10, Vec3::new(7.0, 8.0, 9.0));
+        let mut values = [0.0; ACTOR_VALUE_COUNT];
+        values[AV_FIRST_SPECIAL] = 5.0;
+        values[AV_HEALTH] = 100.0;
+        assert!(game.install_actor_base_values(PLAYER_ID, PLAYER_ID, &values));
+    }
+
+    fn apply_actor_value_changes(game: &mut GameState<'_, '_>) {
+        let actor = game.reference_mut(PLAYER_ID).unwrap();
+        assert!(actor.actor_value_layers.mod_actor_value(AV_FIRST_SPECIAL, 2.5));
+        assert!(actor.actor_value_layers.damage_actor_value(AV_HEALTH, 30.0));
+        actor.actor_values[AV_FIRST_SPECIAL] = actor.actor_value_layers
+            .current_value(AV_FIRST_SPECIAL).unwrap();
+        actor.actor_values[AV_HEALTH] = actor.actor_value_layers
+            .current_value(AV_HEALTH).unwrap();
+    }
+
+    #[test]
+    fn version_two_round_trips_every_actor_value_layer() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        install_actor_value_base(&mut source);
+        apply_actor_value_changes(&mut source);
+        let expected_layers = source.reference(PLAYER_ID).unwrap().actor_value_layers;
+        let extra = SaveExtra::default();
+        let mut bytes = Vec::new();
+        write_save(&source, &extra, &mut bytes);
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 2);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        install_actor_value_base(&mut target);
+        let mut loaded_extra = SaveExtra::default();
+        read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
+
+        let loaded = target.reference(PLAYER_ID).unwrap();
+        assert_eq!(loaded.actor_value_layers, expected_layers);
+        assert_eq!(loaded.actor_value_layers.current_value(AV_HEALTH), Some(70.0));
+        assert_eq!(loaded.actor_value_layers.current_value(AV_FIRST_SPECIAL), Some(7.5));
+        assert_eq!(loaded.actor_values[AV_HEALTH], 70.0);
+        assert_eq!(loaded.actor_values[AV_FIRST_SPECIAL], 7.5);
+        assert_eq!(loaded.actor_value_layers.permanent_modifier(AV_FIRST_SPECIAL), Some(2.5));
+        assert_eq!(loaded.actor_value_layers.damage_modifier(AV_HEALTH), Some(-30.0));
+    }
+
+    #[test]
+    fn version_one_flat_values_still_load_as_base_only_layers() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        install_actor_value_base(&mut source);
+        apply_actor_value_changes(&mut source);
+        let extra = SaveExtra::default();
+        let mut bytes = Vec::new();
+        write_save_version(&source, &extra, &mut bytes, 1);
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 1);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        install_actor_value_base(&mut target);
+        let mut loaded_extra = SaveExtra::default();
+        read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
+        let loaded = target.reference(PLAYER_ID).unwrap();
+        assert_eq!(loaded.actor_value_layers.current_value(AV_HEALTH), Some(70.0));
+        assert_eq!(loaded.actor_value_layers.current_value(AV_FIRST_SPECIAL), Some(7.5));
+        assert_eq!(loaded.actor_value_layers.permanent_modifier(AV_FIRST_SPECIAL), Some(0.0));
+        assert_eq!(loaded.actor_value_layers.damage_modifier(AV_HEALTH), Some(0.0));
+    }
+
+    #[test]
+    fn truncated_version_two_save_returns_error_without_mutation() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        install_actor_value_base(&mut source);
+        apply_actor_value_changes(&mut source);
+        let mut bytes = Vec::new();
+        write_save(&source, &SaveExtra::default(), &mut bytes);
+        let mut truncated = bytes[..bytes.len() - 7].to_vec();
+        truncated.extend_from_slice(&0u32.to_le_bytes());
+        patch_checksum(&mut truncated);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        install_actor_value_base(&mut target);
+        let mut extra = SaveExtra { player_name: "unchanged".to_owned(), ..SaveExtra::default() };
+        let old_extra = extra.clone();
+        assert_eq!(read_save(&truncated, &mut target, &mut extra), Err(SaveError::Truncated));
+        assert_eq!(extra, old_extra);
+        assert_eq!(target.reference(PLAYER_ID).unwrap().actor_value_layers.current_value(AV_HEALTH), Some(100.0));
     }
 }

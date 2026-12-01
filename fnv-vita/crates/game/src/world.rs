@@ -646,6 +646,18 @@ impl WorldQuestEntry {
         self.objectives[index].completed = completed;
         true
     }
+    /// Complete only objectives that are currently displayed in the Pip-Boy.
+    pub fn complete_all_displayed_objectives(&mut self) -> usize {
+        let mut changed = 0usize;
+        for objective in &mut self.objectives {
+            if objective.displayed && !objective.completed {
+                objective.completed = true;
+                changed += 1;
+            }
+        }
+        if changed != 0 { self.running = true; }
+        changed
+    }
 }
 
 /// Sorted registry of every QUST. Unknown quests use the vanilla-style zero / false
@@ -727,23 +739,83 @@ impl WorldQuests {
     pub fn set_objective_completed(&mut self, quest_id: u32, objective: u32, completed: bool) -> bool {
         self.get_mut(quest_id).map(|q| q.set_objective_completed(objective, completed)).unwrap_or(false)
     }
+    pub fn complete_all_displayed_objectives(&mut self, quest_id: u32) -> usize {
+        self.get_mut(quest_id).map(WorldQuestEntry::complete_all_displayed_objectives).unwrap_or(0)
+    }
 }
-
 /// Combined data attached to GameState. Both registries are loaded once from
 /// QPK2; only the runtime bits/stage/objective state mutate during execution.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorldState {
     pub refs: WorldRefs,
     pub quests: WorldQuests,
+    pub effects: WorldCommandLedger,
+}
+
+/// Semantic kinds stored in the world-command ledger. `form_id` is the note,
+/// marker, actor, or player key appropriate to the effect kind.
+pub mod world_effect {
+    pub const NOTE_OWNED: u16 = 1;
+    pub const MAP_MARKER: u16 = 2;
+    pub const UNLOCKED: u16 = 3;
+    pub const FAST_TRAVEL: u16 = 4;
+    pub const RESTRAINED: u16 = 5;
+}
+pub const WORLD_COMMAND_LEDGER_CAPACITY: usize = 4096;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldCommandState {
+    pub kind: u16,
+    pub form_id: u32,
+    pub value: i32,
+    pub aux1: i32,
+    pub aux2: i32,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorldCommandLedger {
+    entries: Vec<WorldCommandState>,
+}
+impl Default for WorldCommandLedger {
+    fn default() -> Self {
+        Self { entries: Vec::with_capacity(WORLD_COMMAND_LEDGER_CAPACITY) }
+    }
+}
+impl Clone for WorldCommandLedger {
+    fn clone(&self) -> Self {
+        let mut entries = Vec::with_capacity(WORLD_COMMAND_LEDGER_CAPACITY);
+        entries.extend_from_slice(&self.entries);
+        Self { entries }
+    }
+}
+impl WorldCommandLedger {
+    pub fn get(&self, kind: u16, form_id: u32) -> Option<WorldCommandState> {
+        self.entries
+            .binary_search_by_key(&(kind, form_id), |row| (row.kind, row.form_id))
+            .ok()
+            .and_then(|index| self.entries.get(index).copied())
+    }
+    /// Insert or replace a keyed effect without allocating during script execution.
+    pub fn set(&mut self, kind: u16, form_id: u32, value: i32, aux1: i32, aux2: i32) -> bool {
+        match self.entries.binary_search_by_key(&(kind, form_id), |row| (row.kind, row.form_id)) {
+            Ok(index) => self.entries[index] = WorldCommandState { kind, form_id, value, aux1, aux2 },
+            Err(index) => {
+                if self.entries.len() >= WORLD_COMMAND_LEDGER_CAPACITY { return false; }
+                self.entries.insert(index, WorldCommandState { kind, form_id, value, aux1, aux2 });
+            }
+        }
+        true
+    }
+    pub fn len(&self) -> usize { self.entries.len() }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 }
 
 impl WorldState {
-    pub fn new(refs: WorldRefs, quests: WorldQuests) -> Self { Self { refs, quests } }
-
+    pub fn new(refs: WorldRefs, quests: WorldQuests) -> Self {
+        Self { refs, quests, effects: WorldCommandLedger::default() }
+    }
     /// Fresh per-quest state sharing immutable world data but resetting ref
     /// mutations and cloning the quest runtime state.
     pub fn fresh_clone(&self) -> Self {
-        Self { refs: self.refs.fresh_clone(), quests: self.quests.clone() }
+        Self { refs: self.refs.fresh_clone(), quests: self.quests.clone(), effects: self.effects.clone() }
     }
 }
 
@@ -769,7 +841,29 @@ impl std::error::Error for WorldError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[test]
+    fn command_ledger_updates_existing_keys_and_preserves_distinct_effects() {
+        let mut ledger = WorldCommandLedger::default();
+        assert!(ledger.set(world_effect::MAP_MARKER, 0x100, 1, 0, 0));
+        assert!(ledger.set(world_effect::FAST_TRAVEL, 0x14, 0, 1, 1));
+        assert!(ledger.set(world_effect::MAP_MARKER, 0x100, 1, 1, 0));
+        assert_eq!(ledger.len(), 2);
+        assert_eq!(ledger.get(world_effect::MAP_MARKER, 0x100).unwrap().aux1, 1);
+        assert_eq!(ledger.get(world_effect::FAST_TRAVEL, 0x14).unwrap().value, 0);
+        assert!(ledger.get(world_effect::UNLOCKED, 0x100).is_none());
+    }
+    #[test]
+    fn complete_all_objectives_only_completes_visible_objectives() {
+        let quest = WorldQuestEntry::new(0x100, false, &[], &[10, 20, 30]).unwrap();
+        let mut quests = WorldQuests::new(vec![quest]).unwrap();
+        assert!(quests.set_objective_displayed(0x100, 10, true));
+        assert!(quests.set_objective_displayed(0x100, 20, false));
+        assert_eq!(quests.complete_all_displayed_objectives(0x100), 1);
+        assert!(quests.objective_completed(0x100, 10));
+        assert!(!quests.objective_completed(0x100, 20));
+        assert!(!quests.objective_completed(0x100, 30));
+        assert!(quests.is_running(0x100));
+    }
     fn reference(id: u32, cell: u32, worldspace: u32, kind: WorldRefKind) -> WorldRefEntry {
         let mut bytes = [0u8; WORLD_REF_ENTRY_BYTES];
         bytes[0..4].copy_from_slice(&id.to_le_bytes());

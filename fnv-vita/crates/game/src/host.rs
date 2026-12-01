@@ -49,8 +49,7 @@ use crate::vm::{
     CommandCall, CommandRegistry, ExpressionCommandCall, RegistryError,
     ScriptHost, ScriptReference, VmError,
 };
-use crate::world::{WorldRefView, WorldState};
-
+use crate::world::{world_effect, WorldRefView, WorldState};
 pub const MAX_GAME_REFERENCES: usize = 128;
 pub const MAX_FORMS: usize = 512;
 pub const MAX_GLOBALS: usize = 256;
@@ -132,12 +131,19 @@ pub const OP_DISABLE: u16 = 0x1022;
 pub const OP_GET_DISABLED: u16 = 0x1023;
 pub const OP_PLACE_AT_ME: u16 = 0x1025;
 pub const OP_PLAY_SOUND: u16 = 0x1026;
+pub const OP_GET_DETECTED: u16 = 0x102d;
 pub const OP_GET_DEAD: u16 = 0x102e;
 pub const OP_GET_ITEM_COUNT: u16 = 0x102f;
 pub const OP_SET_STAGE: u16 = 0x1039;
 pub const OP_GET_STAGE: u16 = 0x103a;
 pub const OP_GET_QUEST_RUNNING: u16 = 0x1038;
 pub const OP_GET_IN_CELL: u16 = 0x1043;
+pub const OP_SHOW_MAP: u16 = 0x1055;
+pub const OP_UNLOCK: u16 = 0x1073;
+pub const OP_SET_RESTRAINED: u16 = 0x10f3;
+pub const OP_ENABLE_FAST_TRAVEL: u16 = 0x1111;
+pub const OP_GET_HAS_NOTE: u16 = 0x117e;
+pub const OP_COMPLETE_ALL_OBJECTIVES: u16 = 0x11ad;
 pub const OP_GET_IN_WORLDSPACE: u16 = 0x1136;
 pub const OP_GET_QUEST_COMPLETED: u16 = 0x1222;
 pub const OP_GET_IS_ID: u16 = 0x1048;
@@ -161,6 +167,13 @@ pub const OP_GET_OBJECTIVE_DISPLAYED: u16 = 0x11a5;
 pub const OP_SET_REPUTATION: u16 = 0x1238;
 pub const OP_ADD_REPUTATION: u16 = 0x1239;
 pub const OP_GET_REPUTATION_THRESHOLD: u16 = 0x123f;
+pub const OP_GET_TALKED_TO_PC: u16 = 0x1032;
+pub const OP_IS_IN_COMBAT: u16 = 0x1121;
+pub const OP_ADD_SPECIAL_POINTS: u16 = 0x1219;
+pub const OP_IS_IMAGE_SPACE_ACTIVE: u16 = 0x1232;
+pub const OP_IS_HARDCORE: u16 = 0x124a;
+pub const OP_GET_CASINO_WINNINGS_LEVEL: u16 = 0x125c;
+pub const OP_IS_PLAYER_IN_REGION: u16 = 0x1260;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
 const FORM_TYPE_QUEST: u8 = 0x19;
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
@@ -1469,7 +1482,28 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         }
         Ok(())
     }
-
+    fn complete_all_objectives(&mut self, quest_id: u32) -> Result<(), VmError> {
+        // Vanilla completes objectives already displayed in the Pip-Boy; hidden
+        // objectives remain untouched (GECK Wiki: CompleteAllObjectives).
+        let mut pending = [0u32; MAX_OBJECTIVES_PER_QUEST];
+        let mut pending_count = 0usize;
+        if let Some(quest) = self.quests.get(quest_id) {
+            for objective in &quest.objectives[..quest.objective_count] {
+                if objective.displayed
+                    && !objective.completed
+                    && self.definition_allows_objective(quest_id, objective.objective_id)
+                {
+                    pending[pending_count] = objective.objective_id;
+                    pending_count += 1;
+                }
+            }
+        }
+        for objective_id in &pending[..pending_count] {
+            self.set_objective_completed(quest_id, *objective_id, true)?;
+        }
+        self.world.quests.complete_all_displayed_objectives(quest_id);
+        Ok(())
+    }
     fn set_script_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> Result<(), VmError> {
         if form_id == 0 { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1120\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
         let index = self.script_variables
@@ -1783,6 +1817,22 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                     .unwrap_or(0);
                 Ok(f64::from(count))
             }
+            OP_GET_HAS_NOTE => {
+                let note_id = param_form(&params, 0)?;
+                // AddNote/RemoveNote will write this same ownership key when
+                // their host commands are implemented. An absent note is false.
+                let has_note = self.world.effects
+                    .get(world_effect::NOTE_OWNED, note_id)
+                    .map_or(false, |state| state.value != 0);
+                Ok(if has_note { 1.0 } else { 0.0 })
+            }
+            OP_GET_DETECTED => {
+                let _detected_target = param_form(&params, 0)?;
+                let _calling_actor = target.ok_or(VmError::MissingCommandReference)?;
+                // The detection subsystem is not present yet. Vanilla returns
+                // false when the calling actor has not detected the target.
+                Ok(0.0)
+            }
 0x11E1 => { // GetPlayerName
     self.queue_menu_request(MenuRequest::PlayerName);
     Ok(0.0)
@@ -1875,6 +1925,52 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                     })
                 }).unwrap_or(false);
                 Ok(if value { 1.0 } else { 0.0 })
+            }
+            OP_IS_IN_COMBAT => {
+                let actor_id = target.ok_or(VmError::MissingCommandReference)?;
+                let in_combat = self.world.effects
+                    .get(OP_IS_IN_COMBAT, actor_id)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if in_combat { 1.0 } else { 0.0 })
+            }
+            OP_GET_TALKED_TO_PC => {
+                let actor_id = target.ok_or(VmError::MissingCommandReference)?;
+                let talked_to_player = self.world.effects
+                    .get(OP_GET_TALKED_TO_PC, actor_id)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if talked_to_player { 1.0 } else { 0.0 })
+            }
+            OP_IS_HARDCORE => {
+                let _calling_reference = target.ok_or(VmError::MissingCommandReference)?;
+                let enabled = self.world.effects
+                    .get(OP_IS_HARDCORE, self.player_reference_id)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if enabled { 1.0 } else { 0.0 })
+            }
+            OP_IS_IMAGE_SPACE_ACTIVE => {
+                let modifier_id = param_form(&params, 0)?;
+                let active = self.world.effects
+                    .get(OP_IS_IMAGE_SPACE_ACTIVE, modifier_id)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if active { 1.0 } else { 0.0 })
+            }
+            OP_GET_CASINO_WINNINGS_LEVEL => {
+                let casino_id = param_form(&params, 0)?;
+                let level = self.world.effects
+                    .get(OP_GET_CASINO_WINNINGS_LEVEL, casino_id)
+                    .map_or(0, |state| state.value)
+                    .clamp(0, 4);
+                Ok(f64::from(level))
+            }
+            OP_IS_PLAYER_IN_REGION => {
+                let region_id = param_form(&params, 0)?;
+                let in_exterior = self.world.refs.cell(self.player_cell_id)
+                    .map(|cell| !cell.is_interior())
+                    .unwrap_or(false);
+                let in_region = in_exterior && self.world.effects
+                    .get(OP_IS_PLAYER_IN_REGION, region_id)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if in_region { 1.0 } else { 0.0 })
             }
             _ => {
                 self.log_once(call.opcode, HostLogKind::UnknownCommand);
@@ -2073,6 +2169,73 @@ impl ScriptHost for GameState<'_, '_> {
                 let completed = optional_i32(&params, 2, 1)? != 0;
                 self.set_objective_completed(quest, objective, completed)
             }
+            OP_COMPLETE_ALL_OBJECTIVES => {
+                let quest = param_form(&params, 0)?;
+                self.complete_all_objectives(quest)
+            }
+            OP_SHOW_MAP => {
+                let marker = param_form(&params, 0)?;
+                let can_travel = optional_i32(&params, 1, 0)? != 0;
+                let can_travel = can_travel || self.world.effects
+                    .get(world_effect::MAP_MARKER, marker)
+                    .map_or(false, |state| state.aux1 != 0);
+                if self.world.effects.set(
+                    world_effect::MAP_MARKER,
+                    marker,
+                    1,
+                    can_travel as i32,
+                    0,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_UNLOCK => {
+                // FNV's CT1 record includes an integer argument; the vanilla
+                // GECK Unlock behavior does not assign that value a meaning.
+                let _legacy_unlock_arg = optional_i32(&params, 0, 0)?;
+                let target = Self::target_form_id(call.target)?;
+                if self.world.effects.set(world_effect::UNLOCKED, target, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ENABLE_FAST_TRAVEL => {
+                let can_travel = param_i32(&params, 0)? != 0;
+                let requested_wait = param_i32(&params, 1)? != 0;
+                let keep_on_cell_change = param_i32(&params, 2)? != 0;
+                // The executable forces canWait on whenever fast travel is on.
+                let can_wait = can_travel || requested_wait;
+                // Once keepOnCellChange is set, later calls (including a clear)
+                // are ignored, as documented by the GECK examples.
+                let persistent = self.world.effects
+                    .get(world_effect::FAST_TRAVEL, self.player_reference_id)
+                    .map_or(false, |state| state.aux2 != 0);
+                if persistent {
+                    Ok(())
+                } else if self.world.effects.set(
+                    world_effect::FAST_TRAVEL,
+                    self.player_reference_id,
+                    can_travel as i32,
+                    can_wait as i32,
+                    keep_on_cell_change as i32,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_RESTRAINED => {
+                let target = Self::target_form_id(call.target)?;
+                let restrained = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(world_effect::RESTRAINED, target, restrained as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
             OP_ENABLE | OP_DISABLE => {
                 let target = Self::target_form_id(call.target)?;
                 self.set_enabled(target, call.opcode == OP_ENABLE)
@@ -2216,6 +2379,23 @@ impl ScriptHost for GameState<'_, '_> {
             0x1225 => { self.auto_display_objectives = param_i32(&params, 0)? != 0; Ok(()) } // AutoDisplayObjectives
             0x1268 => { self.queue_menu_request(MenuRequest::Traits); Ok(()) } // ShowTraitMenu
             0x1218 => { let points = param_i32(&params, 0)?; self.queue_menu_request(MenuRequest::Special { points }); Ok(()) } // SetSPECIALPoints
+            OP_ADD_SPECIAL_POINTS => {
+                let added = param_i32(&params, 0)?;
+                let current = self.world.effects
+                    .get(OP_ADD_SPECIAL_POINTS, self.player_reference_id)
+                    .map_or(0, |state| state.value);
+                if !self.world.effects.set(
+                    OP_ADD_SPECIAL_POINTS,
+                    self.player_reference_id,
+                    current.wrapping_add(added),
+                    0,
+                    0,
+                ) {
+                    return Err(VmError::HostRejected);
+                }
+                self.queue_menu_request(MenuRequest::Special { points: added });
+                Ok(())
+            }
             OP_SET_STAGE => {
                 let quest = param_form(&params, 0)?;
                 // TESQuest::SetStageDone takes an unsigned byte. Preserve the
@@ -2562,7 +2742,7 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_DISABLE
             | OP_EVALUATE_PACKAGE
             | OP_SET_STAGE
-            | 0x121A | 0x1225 | 0x1268 | 0x1218 // c-097
+            | 0x121A | 0x1225 | 0x1268 | 0x1218 | OP_ADD_SPECIAL_POINTS // c-097
 | 0x1034 // SayTo
 | 0x1037 // StopQuest
 | 0x105C // Look
@@ -2593,6 +2773,11 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_REWARD_XP
             | OP_SET_ENEMY
             | OP_START_COMBAT
+            | OP_COMPLETE_ALL_OBJECTIVES
+            | OP_SHOW_MAP
+            | OP_UNLOCK
+            | OP_ENABLE_FAST_TRAVEL
+            | OP_SET_RESTRAINED
             | OP_KILL_ACTOR
             | OP_RESURRECT_ACTOR
             | OP_PLACE_AT_ME
@@ -2650,11 +2835,18 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 4 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 11 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
+            (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
+            (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
+            (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
+            (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
+            (OP_ENABLE_FAST_TRAVEL as u32, "EnableFastTravel", false, false, &[(0x01, 0), (0x01, 0), (0x01, 0)]),
+            (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
+            (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
         ];
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
@@ -2704,7 +2896,174 @@ mod tests {
         out.push(b'r');
         put_u16(out, index);
     }
+    fn run_statement(
+        game: &mut GameState<'_, '_>,
+        opcode: u16,
+        name: &'static str,
+        payload: &[u8],
+        target: Option<ScriptReference>,
+        references: &[ScriptReference],
+        locals: &mut ScriptLocals,
+    ) -> Result<(), VmError> {
+        let mut call = CommandCall {
+            opcode,
+            name,
+            payload,
+            params: crate::vm::CommandParameterReader::new(payload),
+            target,
+            script_form_id: 0x0100_9000,
+            line_number: 0,
+            references,
+            locals,
+        };
+        ScriptHost::execute_command(game, &mut call)
+    }
+    #[test]
+    fn first_seven_commands_use_the_documented_parameters_and_world_ledger() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let quest_id = 0x0100_2000;
+        let marker_id = 0x0100_3333;
+        let actor_id = 0x0100_4444;
+        let note_id = 0x0100_5555;
+        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
+        quest_form.has_script = true;
+        let player_form = FormMetadata::new(PLAYER_FORM_ID, 0x3b);
+        let mut marker_form = FormMetadata::new(marker_id, 0x3d);
+        marker_form.has_script = true;
+        let actor_form = FormMetadata::new(actor_id, 0x3b);
+        for metadata in [
+            quest_form,
+            player_form,
+            marker_form,
+            actor_form,
+            FormMetadata::new(note_id, 0x31),
+        ] {
+            assert!(game.register_form(metadata));
+        }
+        assert!(game.register_reference(PLAYER_FORM_ID, PLAYER_FORM_ID, 1, Vec3::default()));
+        assert!(game.register_reference(marker_id, marker_id, 1, Vec3::default()));
+        assert!(game.register_reference(actor_id, actor_id, 1, Vec3::default()));
+        assert!(game.register_quest_definition(quest_id, &[], &[10, 20]));
+        game.set_objective_displayed(quest_id, 10, true).unwrap();
+        game.set_objective_displayed(quest_id, 20, false).unwrap();
 
+        let references = [
+            ScriptReference::from_scro(quest_id),
+            ScriptReference::from_scro(PLAYER_FORM_ID),
+            ScriptReference::from_scro(marker_id),
+            ScriptReference::from_scro(actor_id),
+            ScriptReference::from_scro(note_id),
+        ];
+        let mut locals = ScriptLocals::new();
+
+        let mut complete = Vec::new();
+        put_u16(&mut complete, 1);
+        ref_param(&mut complete, 1);
+        run_statement(&mut game, OP_COMPLETE_ALL_OBJECTIVES, "CompleteAllObjectives", &complete, None, &references, &mut locals).unwrap();
+        let quest = game.quests.get(quest_id).unwrap();
+        assert!(quest.objectives[0].completed);
+        assert!(!quest.objectives[1].completed);
+
+        let mut show_map = Vec::new();
+        put_u16(&mut show_map, 2);
+        ref_param(&mut show_map, 3);
+        numeric(&mut show_map, 1);
+        run_statement(&mut game, OP_SHOW_MAP, "ShowMap", &show_map, None, &references, &mut locals).unwrap();
+        let map = game.world.effects.get(world_effect::MAP_MARKER, marker_id).unwrap();
+        assert_eq!((map.value, map.aux1), (1, 1));
+
+        let mut show_map_again = Vec::new();
+        put_u16(&mut show_map_again, 1);
+        ref_param(&mut show_map_again, 3);
+        run_statement(&mut game, OP_SHOW_MAP, "ShowMap", &show_map_again, None, &references, &mut locals).unwrap();
+        let map = game.world.effects.get(world_effect::MAP_MARKER, marker_id).unwrap();
+        assert_eq!((map.value, map.aux1), (1, 1));
+
+        let mut unlock_args = Vec::new();
+        put_u16(&mut unlock_args, 1);
+        numeric(&mut unlock_args, 0);
+        run_statement(&mut game, OP_UNLOCK, "UnLock", &unlock_args, Some(references[3]), &references, &mut locals).unwrap();
+        assert_eq!(game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap().value, 1);
+
+        let mut fast_travel = Vec::new();
+        put_u16(&mut fast_travel, 3);
+        numeric(&mut fast_travel, 1);
+        numeric(&mut fast_travel, 0);
+        numeric(&mut fast_travel, 0);
+        run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &fast_travel, None, &references, &mut locals).unwrap();
+        let travel = game.world.effects.get(world_effect::FAST_TRAVEL, PLAYER_FORM_ID).unwrap();
+        assert_eq!((travel.value, travel.aux1, travel.aux2), (1, 1, 0));
+
+        let mut persist_fast_travel = Vec::new();
+        put_u16(&mut persist_fast_travel, 3);
+        numeric(&mut persist_fast_travel, 0);
+        numeric(&mut persist_fast_travel, 0);
+        numeric(&mut persist_fast_travel, 1);
+        run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &persist_fast_travel, None, &references, &mut locals).unwrap();
+
+        let mut ignored_fast_travel = Vec::new();
+        put_u16(&mut ignored_fast_travel, 3);
+        numeric(&mut ignored_fast_travel, 0);
+        numeric(&mut ignored_fast_travel, 0);
+        numeric(&mut ignored_fast_travel, 0);
+        run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &ignored_fast_travel, None, &references, &mut locals).unwrap();
+        let travel = game.world.effects.get(world_effect::FAST_TRAVEL, PLAYER_FORM_ID).unwrap();
+        assert_eq!((travel.value, travel.aux1, travel.aux2), (0, 0, 1));
+
+        let mut restrained = Vec::new();
+        put_u16(&mut restrained, 1);
+        numeric(&mut restrained, 1);
+        run_statement(&mut game, OP_SET_RESTRAINED, "SetRestrained", &restrained, Some(references[3]), &references, &mut locals).unwrap();
+        assert_eq!(game.world.effects.get(world_effect::RESTRAINED, actor_id).unwrap().value, 1);
+
+        let mut has_note = Vec::new();
+        put_u16(&mut has_note, 1);
+        ref_param(&mut has_note, 5);
+        let mut has_note_call = ExpressionCommandCall {
+            opcode: OP_GET_HAS_NOTE,
+            name: "GetHasNote",
+            payload: &has_note,
+            params: crate::vm::CommandParameterReader::new(&has_note),
+            target: None,
+            script_form_id: 0x0100_9000,
+            line_number: 0,
+            references: &references,
+            locals: &locals,
+        };
+        assert_eq!(game.expression_value(&mut has_note_call).unwrap(), 0.0);
+        assert!(game.world.effects.set(world_effect::NOTE_OWNED, note_id, 1, 0, 0));
+        let mut has_note_call = ExpressionCommandCall {
+            opcode: OP_GET_HAS_NOTE,
+            name: "GetHasNote",
+            payload: &has_note,
+            params: crate::vm::CommandParameterReader::new(&has_note),
+            target: None,
+            script_form_id: 0x0100_9000,
+            line_number: 0,
+            references: &references,
+            locals: &locals,
+        };
+        assert_eq!(game.expression_value(&mut has_note_call).unwrap(), 1.0);
+
+        let mut detected = Vec::new();
+        put_u16(&mut detected, 1);
+        ref_param(&mut detected, 2);
+        let mut detected_call = ExpressionCommandCall {
+            opcode: OP_GET_DETECTED,
+            name: "GetDetected",
+            payload: &detected,
+            params: crate::vm::CommandParameterReader::new(&detected),
+            target: Some(references[3]),
+            script_form_id: 0x0100_9000,
+            line_number: 0,
+            references: &references,
+            locals: &locals,
+        };
+        assert_eq!(game.expression_value(&mut detected_call).unwrap(), 0.0);
+    }
     #[test]
     fn compiled_quest_script_sets_stage_adds_item_and_branches_on_get_stage() {
         let ct1 = synthetic_ct1();
@@ -2957,5 +3316,162 @@ mod tests {
         assert!(event.head_track);
         assert!(!event.allow_movement);
         assert!(game.pop_message().is_none());
+    }
+
+    fn slice3_ct1() -> Vec<u8> {
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 7] = [
+            (OP_GET_TALKED_TO_PC as u32, "GetTalkedToPC", true, true, &[]),
+            (OP_IS_IN_COMBAT as u32, "IsInCombat", true, true, &[]),
+            (OP_ADD_SPECIAL_POINTS as u32, "AddSPECIALPoints", false, false, &[(0x01, 0)]),
+            (OP_IS_IMAGE_SPACE_ACTIVE as u32, "IsImageSpaceActive", false, true, &[(0x3d, 0)]),
+            (OP_IS_HARDCORE as u32, "IsHardcore", true, true, &[]),
+            (OP_GET_CASINO_WINNINGS_LEVEL as u32, "GetCasinoWinningsLevel", false, true, &[(0x3d, 0)]),
+            (OP_IS_PLAYER_IN_REGION as u32, "IsPlayerInRegion", false, true, &[(0x3d, 0)]),
+        ];
+        let command_count = specs.len() as u16;
+        let mut strings = Vec::new();
+        let mut command_records = Vec::new();
+        let mut param_records: Vec<(u32, u32, u32)> = Vec::new();
+        for (opcode, name, needs_ref, condition, params) in specs {
+            let mut temp = Vec::new();
+            let mut all = Vec::new();
+            add_command(&mut temp, &mut strings, opcode, name, needs_ref, condition, params, &mut all);
+            let first = param_records.len() as u32;
+            for ((type_name_offset, type_id), (_, optional)) in all.iter().zip(params.iter()) {
+                param_records.push((*type_name_offset, *type_id, *optional));
+            }
+            temp[16..20].copy_from_slice(&first.to_le_bytes());
+            command_records.extend_from_slice(&temp);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"CT1\0");
+        put_u16(&mut out, crate::params::CT1_VERSION);
+        put_u16(&mut out, command_count);
+        put_u32(&mut out, param_records.len() as u32);
+        put_u32(&mut out, strings.len() as u32);
+        out.extend_from_slice(&command_records);
+        for (name_offset, type_id, optional) in param_records {
+            put_u32(&mut out, name_offset);
+            put_u32(&mut out, type_id);
+            put_u32(&mut out, optional);
+        }
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    fn eval_slice3(
+        game: &mut GameState<'_, '_>,
+        opcode: u16,
+        payload: &[u8],
+        target: Option<ScriptReference>,
+        references: &[ScriptReference],
+    ) -> Result<f64, VmError> {
+        let locals = ScriptLocals::new();
+        let mut call = ExpressionCommandCall {
+            opcode,
+            name: "Slice3Test",
+            payload,
+            params: crate::vm::CommandParameterReader::new(payload),
+            target,
+            script_form_id: 0x0100_9000,
+            line_number: 1,
+            references,
+            locals: &locals,
+        };
+        game.expression_value(&mut call)
+    }
+
+    fn run_add_special(game: &mut GameState<'_, '_>, points: i32) -> Result<(), VmError> {
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        numeric(&mut payload, points);
+        let mut locals = ScriptLocals::new();
+        let mut call = CommandCall {
+            opcode: OP_ADD_SPECIAL_POINTS,
+            name: "AddSPECIALPoints",
+            payload: &payload,
+            params: crate::vm::CommandParameterReader::new(&payload),
+            target: None,
+            script_form_id: 0x0100_9001,
+            line_number: 1,
+            references: &[],
+            locals: &mut locals,
+        };
+        ScriptHost::execute_command(game, &mut call)
+    }
+
+    fn one_ref_payload() -> Vec<u8> {
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        ref_param(&mut payload, 1);
+        payload
+    }
+
+    #[test]
+    fn remaining_expression_commands_read_world_state_and_vanilla_defaults() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_1000;
+        let image_space_modifier_id = 0x0100_2000;
+        let casino_id = 0x0100_3000;
+        let region_id = 0x0100_4000;
+        for form_id in [image_space_modifier_id, casino_id, region_id] {
+            assert!(game.register_form(FormMetadata::new(form_id, 0x2a)));
+        }
+        let actor = ScriptReference::from_scro(actor_id);
+        let player = ScriptReference::from_scro(PLAYER_FORM_ID);
+        let image_refs = [ScriptReference::from_scro(image_space_modifier_id)];
+        let casino_refs = [ScriptReference::from_scro(casino_id)];
+        let region_refs = [ScriptReference::from_scro(region_id)];
+        let empty: &[u8] = &[];
+        let form_payload = one_ref_payload();
+
+        assert_eq!(eval_slice3(&mut game, OP_IS_IN_COMBAT, empty, Some(actor), &[]).unwrap(), 0.0);
+        assert_eq!(eval_slice3(&mut game, OP_GET_TALKED_TO_PC, empty, Some(actor), &[]).unwrap(), 0.0);
+        assert_eq!(eval_slice3(&mut game, OP_IS_HARDCORE, empty, Some(player), &[]).unwrap(), 0.0);
+        assert_eq!(eval_slice3(&mut game, OP_IS_IMAGE_SPACE_ACTIVE, &form_payload, None, &image_refs).unwrap(), 0.0);
+        assert_eq!(eval_slice3(&mut game, OP_GET_CASINO_WINNINGS_LEVEL, &form_payload, None, &casino_refs).unwrap(), 0.0);
+
+        assert!(game.world.effects.set(OP_IS_IN_COMBAT, actor_id, 1, 0, 0));
+        assert!(game.world.effects.set(OP_GET_TALKED_TO_PC, actor_id, 1, 0, 0));
+        assert!(game.world.effects.set(OP_IS_HARDCORE, PLAYER_FORM_ID, 1, 0, 0));
+        assert!(game.world.effects.set(OP_IS_IMAGE_SPACE_ACTIVE, image_space_modifier_id, 1, 0, 0));
+        assert!(game.world.effects.set(OP_GET_CASINO_WINNINGS_LEVEL, casino_id, 4, 0, 0));
+        assert_eq!(eval_slice3(&mut game, OP_IS_IN_COMBAT, empty, Some(actor), &[]).unwrap(), 1.0);
+        assert_eq!(eval_slice3(&mut game, OP_GET_TALKED_TO_PC, empty, Some(actor), &[]).unwrap(), 1.0);
+        assert_eq!(eval_slice3(&mut game, OP_IS_HARDCORE, empty, Some(player), &[]).unwrap(), 1.0);
+        assert_eq!(eval_slice3(&mut game, OP_IS_IMAGE_SPACE_ACTIVE, &form_payload, None, &image_refs).unwrap(), 1.0);
+        assert_eq!(eval_slice3(&mut game, OP_GET_CASINO_WINNINGS_LEVEL, &form_payload, None, &casino_refs).unwrap(), 4.0);
+
+        game.world.refs = crate::world::WorldRefs::new(
+            Vec::new(),
+            vec![
+                crate::world::WorldCellEntry::new(0x1000, 0x500, false, false, "WastelandNV").unwrap(),
+                crate::world::WorldCellEntry::new(0x1001, 0, true, false, "GoodspringsSchoolhouse").unwrap(),
+            ],
+        ).unwrap();
+        assert!(game.world.effects.set(OP_IS_PLAYER_IN_REGION, region_id, 1, 0, 0));
+        game.player_cell_id = 0x1000;
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_IN_REGION, &form_payload, None, &region_refs).unwrap(), 1.0);
+        game.player_cell_id = 0x1001;
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_IN_REGION, &form_payload, None, &region_refs).unwrap(), 0.0);
+        game.player_cell_id = 0x1002;
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_IN_REGION, &form_payload, None, &region_refs).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn add_special_points_accumulates_and_queues_each_requested_delta() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        run_add_special(&mut game, 5).unwrap();
+        assert_eq!(game.world.effects.get(OP_ADD_SPECIAL_POINTS, PLAYER_FORM_ID).unwrap().value, 5);
+        assert_eq!(game.pop_menu_request(), Some(MenuRequest::Special { points: 5 }));
+        run_add_special(&mut game, 3).unwrap();
+        assert_eq!(game.world.effects.get(OP_ADD_SPECIAL_POINTS, PLAYER_FORM_ID).unwrap().value, 8);
+        assert_eq!(game.pop_menu_request(), Some(MenuRequest::Special { points: 3 }));
     }
 }

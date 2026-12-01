@@ -14,12 +14,13 @@ use game::packages::{PackageDetails, PackageLocation, PackageTable};
 use core::fmt::Write;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const ACT1_MAGIC: &[u8; 4] = b"ACT1";
-const ACT1_VERSION: u16 = 1;
+const ACT1_VERSION: u16 = 2;
 const ACT1_HEADER: usize = 40;
 const ACT1_ACTOR_STRIDE: usize = 64;
-const ACT1_SHAPE_STRIDE: usize = 12;
+const ACT1_SHAPE_STRIDE: usize = 20;
 const ACT1_VERTEX_STRIDE: usize = 36;
 const MAX_PATH: usize = 128;
 const ACTOR_WALK_SPEED: f32 = 70.0;
@@ -86,10 +87,11 @@ struct ActorRow<'a> {
     skeleton_path: &'a str,
 }
 #[derive(Clone, Copy)]
-struct ShapeRow {
+struct ShapeRow<'a> {
     material_id: u32,
     first_vertex: usize,
     vertex_count: usize,
+    source_path: &'a str,
 }
 impl<'a> ActorFile<'a> {
     fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
@@ -153,6 +155,9 @@ impl<'a> ActorFile<'a> {
             if shape.vertex_count % 3 != 0 {
                 return Err("ACT1 shape vertex count is not triangular");
             }
+            if shape.source_path.is_empty() {
+                return Err("ACT1 shape source path is empty");
+            }
         }
         Ok(file)
     }
@@ -173,13 +178,14 @@ impl<'a> ActorFile<'a> {
             skeleton_path: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 56)?, u32_at(self.bytes, at + 60)?)?,
         })
     }
-    fn shape(&self, index: usize) -> Option<ShapeRow> {
+    fn shape(&self, index: usize) -> Option<ShapeRow<'a>> {
         if index >= self.shape_count { return None; }
         let at = self.shape_at.checked_add(index.checked_mul(ACT1_SHAPE_STRIDE)?)?;
         Some(ShapeRow {
             material_id: u32_at(self.bytes, at)?,
             first_vertex: u32_at(self.bytes, at + 4)? as usize,
             vertex_count: u32_at(self.bytes, at + 8)? as usize,
+            source_path: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 12)?, u32_at(self.bytes, at + 16)?)?,
         })
     }
     fn vertex_bytes(&self, first: usize, count: usize) -> Option<&'a [u8]> {
@@ -188,14 +194,40 @@ impl<'a> ActorFile<'a> {
         let end = start.checked_add(count.checked_mul(ACT1_VERTEX_STRIDE)?)?;
         self.bytes.get(start..end)
     }
+    fn layout(&self) -> ActorFileLayout {
+        ActorFileLayout {
+            actor_count: self.actor_count, shape_count: self.shape_count,
+            vertex_count: self.vertex_count, actor_at: self.actor_at,
+            shape_at: self.shape_at, vertex_at: self.vertex_at,
+            strings_at: self.strings_at, strings_len: self.strings_len,
+        }
+    }
 }
-
+#[derive(Clone, Copy)]
+struct ActorFileLayout {
+    actor_count: usize, shape_count: usize, vertex_count: usize,
+    actor_at: usize, shape_at: usize, vertex_at: usize,
+    strings_at: usize, strings_len: usize,
+}
+impl ActorFileLayout {
+    fn view<'a>(self, bytes: &'a [u8]) -> ActorFile<'a> {
+        ActorFile {
+            bytes, actor_count: self.actor_count, shape_count: self.shape_count,
+            vertex_count: self.vertex_count, actor_at: self.actor_at,
+            shape_at: self.shape_at, vertex_at: self.vertex_at,
+            strings_at: self.strings_at, strings_len: self.strings_len,
+        }
+    }
+}
 pub struct ActorMesh {
     pub gpu: GpuChunk,
+    pub source_path: String,
+    pub(super) bounds_logged: std::cell::Cell<bool>,
 }
 pub struct ActorState {
     pub reference_form_id: u32,
     pub base_form_id: u32,
+    pub owner_cell: String,
     pub base_edid: String,
     pub display_name: String,
     pub skeleton_path: String,
@@ -254,7 +286,34 @@ impl ActorState {
         m
     }
 }
-
+fn transform_bounds(model: &[f32; 16], min: [f32; 3], max: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let mut out_min = [f32::INFINITY; 3];
+    let mut out_max = [f32::NEG_INFINITY; 3];
+    for mask in 0..8 {
+        let p = [
+            if mask & 1 == 0 { min[0] } else { max[0] },
+            if mask & 2 == 0 { min[1] } else { max[1] },
+            if mask & 4 == 0 { min[2] } else { max[2] },
+        ];
+        let q = [
+            model[0] * p[0] + model[4] * p[1] + model[8] * p[2] + model[12],
+            model[1] * p[0] + model[5] * p[1] + model[9] * p[2] + model[13],
+            model[2] * p[0] + model[6] * p[1] + model[10] * p[2] + model[14],
+        ];
+        for axis in 0..3 {
+            out_min[axis] = out_min[axis].min(q[axis]);
+            out_max[axis] = out_max[axis].max(q[axis]);
+        }
+    }
+    (out_min, out_max)
+}
+pub(super) fn log_act1_mesh_draw(actor: &ActorState, mesh_index: usize, mesh: &ActorMesh, model: &[f32; 16]) {
+    let (draw_min, draw_max) = transform_bounds(model, mesh.gpu.aabb_min, mesh.gpu.aabb_max);
+    super::log_line(&format!(
+        "ACT1-DRAW ref={:08X} base={:08X} mesh={mesh_index} source={} per_mesh=identity actor_model={model:?} stored_bounds={:?}..{:?} drawn_actor_world_bounds={draw_min:?}..{draw_max:?}",
+        actor.reference_form_id, actor.base_form_id, mesh.source_path, mesh.gpu.aabb_min, mesh.gpu.aabb_max,
+    ));
+}
 struct StackLog {
     bytes: [u8; 256],
     len: usize,
@@ -291,14 +350,42 @@ fn log_dialogue_trigger(ref_id: u32, edid: &str, package_id: u32, topic_id: u32,
 }
 pub struct ActorSet {
     pub(super) actors: Vec<ActorState>,
+    loaded_cells: Vec<String>,
+    navmeshes: Vec<(String, Option<NavMesh>)>,
+    pending: Vec<PendingActorCell>,
 }
+struct PendingActorCell {
+    cell_name: String,
+    bytes: Vec<u8>,
+    layout: ActorFileLayout,
+    actor_at: usize,
+    shape_at: usize,
+    vertex_at: usize,
+    material_count: usize,
+}
+const MAX_ACTOR_UPLOAD_VERTICES: usize = 65_532;
 impl ActorSet {
-    pub fn empty() -> Self { Self { actors: Vec::new() } }
+    pub fn empty() -> Self {
+        Self {
+            actors: Vec::new(), loaded_cells: Vec::with_capacity(6),
+            navmeshes: Vec::with_capacity(6), pending: Vec::with_capacity(6),
+        }
+    }
+    fn for_cell(cell: &Cell, data_dir: &str, actors: Vec<ActorState>) -> Self {
+        let mut set = Self::empty();
+        set.actors = actors;
+        set.loaded_cells.push(cell.name.clone());
+        set.navmeshes.push((cell.name.clone(), load_navmesh(data_dir, &cell.name)));
+        set
+    }
     pub fn load(gl: &mut dyn Gl, cell: &Cell, data_dir: &str) -> Result<Self, String> {
         let path = Path::new(data_dir).join(format!("{}.act1", cell.name));
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::empty()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
+                return Ok(Self::for_cell(cell, data_dir, Vec::new()));
+            }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -318,7 +405,11 @@ impl ActorSet {
                     let raw = file.vertex_bytes(shape.first_vertex + first, count)
                         .ok_or_else(|| format!("{}: vertex span for shape {si} invalid", path.display()))?;
                     let gpu = upload_mesh(gl, shape.material_id, raw, count)?;
-                    meshes.push(ActorMesh { gpu });
+                    meshes.push(ActorMesh {
+                        gpu,
+                        source_path: shape.source_path.to_string(),
+                        bounds_logged: std::cell::Cell::new(false),
+                    });
                     first += count;
                 }
             }
@@ -326,6 +417,7 @@ impl ActorSet {
             actors.push(ActorState {
                 reference_form_id: row.reference_form_id,
                 base_form_id: row.base_form_id,
+                owner_cell: cell.name.clone(),
                 base_edid: row.base_edid.to_string(),
                 display_name: row.name.to_string(),
                 skeleton_path: row.skeleton_path.to_string(),
@@ -352,17 +444,220 @@ impl ActorSet {
             });
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
-        Ok(Self { actors })
+        Ok(Self::for_cell(cell, data_dir, actors))
     }
     pub fn unload(&mut self, gl: &mut dyn Gl) {
-        for actor in &mut self.actors {
-            for mesh in &actor.meshes {
+        while let Some(cell_name) = self.loaded_cells.pop() {
+            self.unload_cell_payload(gl, &cell_name);
+        }
+        for actor in self.actors.drain(..) {
+            for mesh in actor.meshes {
                 gl.delete_buffer(mesh.gpu.vbo);
                 gl.delete_buffer(mesh.gpu.ibo);
             }
-            actor.meshes.clear();
         }
-        self.actors.clear();
+        self.pending.clear();
+        self.navmeshes.clear();
+    }
+    fn queue_actor_bytes(
+        &mut self,
+        cell_name: &str,
+        material_count: usize,
+        data_dir: &str,
+        bytes: Vec<u8>,
+    ) -> Result<usize, String> {
+        let file = ActorFile::parse(&bytes).map_err(|e| format!("{cell_name}.act1: {e}"))?;
+        let actor_count = file.actor_count;
+        self.actors.reserve(actor_count);
+        for ai in 0..actor_count {
+            let row = file.actor(ai).ok_or_else(|| format!("{cell_name}.act1: actor {ai} truncated"))?;
+            let mesh_capacity: usize = (row.first_shape..row.first_shape + row.shape_count)
+                .filter_map(|shape_index| file.shape(shape_index))
+                .filter(|shape| shape.vertex_count != 0 && (shape.material_id as usize) < material_count)
+                .map(|shape| (shape.vertex_count - 1) / MAX_ACTOR_UPLOAD_VERTICES + 1)
+                .sum();
+            let seed = row.reference_form_id ^ 0x9E37_79B9;
+            self.actors.push(ActorState {
+                reference_form_id: row.reference_form_id,
+                base_form_id: row.base_form_id,
+                owner_cell: cell_name.to_string(),
+                base_edid: row.base_edid.to_string(),
+                display_name: row.name.to_string(),
+                skeleton_path: row.skeleton_path.to_string(),
+                position: row.position,
+                initial_position: row.position,
+                rotation: row.rotation,
+                meshes: Vec::with_capacity(mesh_capacity),
+                path: [[0.0; 3]; MAX_PATH],
+                path_len: 0,
+                path_at: 0,
+                active_package: 0,
+                package_type: 0xFF,
+                repath_timer: 0.0,
+                pause_timer: 0.0,
+                sandbox_start_done: false,
+                path_to_sandbox_start: false,
+                rng: if seed == 0 { 1 } else { seed },
+                talk_bound: false,
+                logged_choice: false,
+                logged_default: false,
+                forced_dialogue_topic: None,
+                dialogue_request: None,
+                dialogue_started: false,
+            });
+        }
+        let first_shape = if actor_count == 0 { 0 } else { file.actor(0).map_or(0, |row| row.first_shape) };
+        let layout = file.layout();
+        drop(file);
+        if actor_count != 0 {
+            self.navmeshes.push((cell_name.to_string(), load_navmesh(data_dir, cell_name)));
+            self.pending.push(PendingActorCell {
+                cell_name: cell_name.to_string(), bytes, layout,
+                actor_at: 0, shape_at: first_shape, vertex_at: 0,
+                material_count,
+            });
+        }
+        super::log_line(&format!("actors: loaded {actor_count} ACT1 actors for {cell_name}"));
+        Ok(actor_count)
+    }
+    /// Add streamed actors while preserving one global index for dialogue/talk targets.
+    pub fn sync_cells(
+        &mut self,
+        gl: &mut dyn Gl,
+        main_cell: &Cell,
+        stream: Option<&mut cells::stream::ExteriorStreamer>,
+        data_dir: &str,
+    ) -> bool {
+        let mut keep: [Option<&str>; 6] = [None; 6];
+        keep[0] = Some(main_cell.name.as_str());
+        let mut keep_count = 1usize;
+        let mut changed = false;
+        if let Some(stream) = stream {
+            for cell in stream.resident_cells_mut() {
+                if keep_count == keep.len()
+                    || keep[..keep_count].iter().flatten().any(|name| *name == cell.name.as_str())
+                {
+                    continue;
+                }
+                keep[keep_count] = Some(cell.name.as_str());
+                keep_count += 1;
+                if self.loaded_cells.iter().any(|name| name == &cell.name) { continue; }
+                self.loaded_cells.push(cell.name.clone());
+                let actor_data = std::mem::take(&mut cell.actor_data);
+                if actor_data.is_empty() {
+                    super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
+                } else if let Err(error) = self.queue_actor_bytes(
+                    &cell.name, cell.materials.len(), data_dir, actor_data,
+                ) {
+                    super::log_line(&format!("actor runtime {}: {error}", cell.name));
+                }
+                changed = true;
+            }
+        }
+        let mut i = 0usize;
+        while i < self.loaded_cells.len() {
+            if keep[..keep_count].iter().flatten()
+                .any(|name| *name == self.loaded_cells[i].as_str())
+            {
+                i += 1;
+            } else {
+                let cell_name = self.loaded_cells.remove(i);
+                self.unload_cell_payload(gl, &cell_name);
+                changed = true;
+            }
+        }
+        changed
+    }
+    /// Upload actor meshes from the same per-frame budget as the streamed cell pack.
+    pub fn upload_pending(&mut self, gl: &mut dyn Gl, budget: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        let mut i = 0usize;
+        while i < self.pending.len() {
+            if started.elapsed() >= budget { break; }
+            let mut complete = false;
+            {
+                let job = &mut self.pending[i];
+                let file = job.layout.view(&job.bytes);
+                while job.actor_at < file.actor_count && started.elapsed() < budget {
+                    let row = file.actor(job.actor_at)
+                        .ok_or_else(|| format!("{}: actor {} truncated", job.cell_name, job.actor_at))?;
+                    let shape_end = row.first_shape + row.shape_count;
+                    if job.shape_at < row.first_shape {
+                        job.shape_at = row.first_shape;
+                        job.vertex_at = 0;
+                    }
+                    if job.shape_at >= shape_end {
+                        job.actor_at += 1;
+                        job.vertex_at = 0;
+                        if job.actor_at < file.actor_count {
+                            job.shape_at = file.actor(job.actor_at)
+                                .ok_or_else(|| format!("{}: actor {} truncated", job.cell_name, job.actor_at))?
+                                .first_shape;
+                        }
+                        continue;
+                    }
+                    let shape = file.shape(job.shape_at)
+                        .ok_or_else(|| format!("{}: shape {} truncated", job.cell_name, job.shape_at))?;
+                    if shape.vertex_count == 0
+                        || shape.material_id as usize >= job.material_count
+                        || job.vertex_at >= shape.vertex_count
+                    {
+                        job.shape_at += 1;
+                        job.vertex_at = 0;
+                        continue;
+                    }
+                    let mut count = (shape.vertex_count - job.vertex_at).min(MAX_ACTOR_UPLOAD_VERTICES);
+                    count -= count % 3;
+                    if count == 0 {
+                        job.shape_at += 1;
+                        job.vertex_at = 0;
+                        continue;
+                    }
+                    let raw = file.vertex_bytes(shape.first_vertex + job.vertex_at, count)
+                        .ok_or_else(|| format!("{}: vertex span for shape {} invalid", job.cell_name, job.shape_at))?;
+                    let gpu = upload_mesh(gl, shape.material_id, raw, count)?;
+                    let actor_ref = row.reference_form_id;
+                    let Some(actor) = self.actors.iter_mut().find(|actor| {
+                        actor.owner_cell == job.cell_name && actor.reference_form_id == actor_ref
+                    }) else {
+                        return Err(format!("{}: actor {actor_ref:08X} disappeared during upload", job.cell_name));
+                    };
+                    actor.meshes.push(ActorMesh { gpu, source_path: shape.source_path.to_string(), bounds_logged: std::cell::Cell::new(false) }); // c-213: 62A fields + 61B2 deferred upload
+                    job.vertex_at += count;
+                    if job.vertex_at >= shape.vertex_count {
+                        job.shape_at += 1;
+                        job.vertex_at = 0;
+                    }
+                }
+                complete = job.actor_at >= file.actor_count;
+            }
+            if complete {
+                let finished = self.pending.remove(i);
+                super::log_line(&format!("actors: GPU-ready for {}", finished.cell_name));
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+    fn unload_cell_payload(&mut self, gl: &mut dyn Gl, cell_name: &str) {
+        let mut removed = 0usize;
+        let mut i = 0usize;
+        while i < self.actors.len() {
+            if self.actors[i].owner_cell == cell_name {
+                let actor = self.actors.remove(i);
+                for mesh in actor.meshes {
+                    gl.delete_buffer(mesh.gpu.vbo);
+                    gl.delete_buffer(mesh.gpu.ibo);
+                }
+                removed += 1;
+            } else {
+                i += 1;
+            }
+        }
+        self.pending.retain(|job| job.cell_name != cell_name);
+        self.navmeshes.retain(|(name, _)| name != cell_name);
+        super::log_line(&format!("actors: unloaded {removed} ACT1 actors for {cell_name}"));
     }
     pub(super) fn request_conversation(
         &mut self,
@@ -827,7 +1122,11 @@ mod tests {
     }
 
     fn hand_built_act1() -> Vec<u8> {
-        let strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif";
+        let mut strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif".to_vec();
+        let actor_strings_len = strings.len();
+        let source_path = b"characters\\head\\mouthhuman.nif";
+        let source_path_at = strings.len() as u32;
+        strings.extend_from_slice(source_path);
         let strings_at = ACT1_HEADER + ACT1_ACTOR_STRIDE + ACT1_SHAPE_STRIDE + 3 * ACT1_VERTEX_STRIDE;
         let mut out = Vec::new();
         out.extend_from_slice(ACT1_MAGIC);
@@ -849,15 +1148,17 @@ mod tests {
         put_u32(&mut out, 1);
         put_u32(&mut out, 0); put_u32(&mut out, 13);
         put_u32(&mut out, 13); put_u32(&mut out, 12);
-        put_u32(&mut out, 25); put_u32(&mut out, (strings.len() - 25) as u32);
+        put_u32(&mut out, 25); put_u32(&mut out, (actor_strings_len - 25) as u32);
         put_u32(&mut out, 0); put_u32(&mut out, 0); put_u32(&mut out, 3);
+        put_u32(&mut out, source_path_at);
+        put_u32(&mut out, source_path.len() as u32);
         for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
             for v in p { put_f32(&mut out, v); }
             for v in [0.0, 0.0, 1.0] { put_f32(&mut out, v); }
             for v in [0.0, 0.0] { put_f32(&mut out, v); }
             out.extend_from_slice(&[255, 255, 255, 255]);
         }
-        out.extend_from_slice(strings);
+        out.extend_from_slice(&strings);
         out
     }
 
@@ -873,6 +1174,7 @@ mod tests {
         assert_eq!(actor.name, "Sunny Smiles");
         assert_eq!(actor.skeleton_path, "meshes\\characters\\_male\\skeleton.nif");
         let shape = file.shape(0).unwrap();
+        assert_eq!(shape.source_path, "characters\\head\\mouthhuman.nif");
         assert_eq!(shape.material_id, 0);
         assert_eq!(shape.vertex_count, 3);
         assert_eq!(file.vertex_bytes(0, 3).unwrap().len(), 3 * ACT1_VERTEX_STRIDE);
@@ -884,7 +1186,19 @@ mod tests {
         bytes.pop();
         assert!(ActorFile::parse(&bytes).is_err());
     }
-
+    #[test]
+    fn debug_bounds_apply_actor_model_once() {
+        let mut model = [0.0f32; 16];
+        model[1] = 1.0;
+        model[4] = -1.0;
+        model[10] = 1.0;
+        model[12] = 10.0;
+        model[13] = 20.0;
+        model[15] = 1.0;
+        let (lo, hi) = transform_bounds(&model, [0.0, 0.0, 0.0], [1.0, 2.0, 0.0]);
+        assert_eq!(lo, [8.0, 20.0, 0.0]);
+        assert_eq!(hi, [10.0, 21.0, 0.0]);
+    }
     #[test]
     fn model_matrix_turns_local_positive_y_toward_positive_x() {
         let actor = ActorState {

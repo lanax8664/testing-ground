@@ -886,7 +886,20 @@ pub fn run_bake(
                     let xf = Transform { translation: a.pos, rotation: euler_matrix(a.rot, euler), scale: 1.0 };
                     let origin = xf.transform_point([0.0; 3]);
                     let mut instance_shapes = Vec::new();
-                    for (si, (tex, verts)) in a.shapes.iter().enumerate() {
+                    for (si, (source_path, tex, verts)) in a.shapes.iter().enumerate() {
+                        if std::env::var_os("FNV_ACT1_DEBUG").is_some() {
+                            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                            for vertex in verts {
+                                for axis in 0..3 {
+                                    lo[axis] = lo[axis].min(vertex.0[axis]);
+                                    hi[axis] = hi[axis].max(vertex.0[axis]);
+                                }
+                            }
+                            eprintln!(
+                                "ACT1-WRITE ref={:08X} base={:08X} shape={si} source={source_path} per_mesh=identity actor_xf={xf:?} actor_xf_applied_to_saved_vertices=no stored_bounds={lo:?}..{hi:?}",
+                                a.form_id.0, a.base_form_id,
+                            );
+                        }
                         let diffuse = if tex.is_empty() { String::new() } else { norm_tex(tex) };
                         // c-171: NPC parts use their NIF material like statics (was flags 0 = solid: hair, brows and
                         // beards drew as blocks). Same classification: alpha test/blend bits + the texture's own alpha.
@@ -924,6 +937,7 @@ pub fn run_bake(
                         if !instance_vertices.is_empty() {
                             instance_shapes.push(crate::actor_instances::ActorShape {
                                 material_id: mat_id,
+                                source_path: source_path.clone(),
                                 vertices: instance_vertices,
                             });
                         }

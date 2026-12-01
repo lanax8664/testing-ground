@@ -2582,7 +2582,9 @@ mod real_data_install {
         let mut evaluator = crate::operands::ScriptOperandEvaluator;
         let mut game = crate::host::GameState::with_capacity(table, 0x14, &mut evaluator, crate::host::GameCapacity::whole_game());
         super::install_quest_runtime(&mut game, &pack, &runner).expect("install_quest_runtime on the real QPK");
-        for _ in 0..60 { let _ = game.tick(1.0 / 30.0); }
-        println!("real QPK: {} quests installed, 60 ticks ran", pack.quest_count());
+        // c-212: per-tick cost over 20 s of game time (the Vita showed 1.6 s ticks)
+        let (mut worst, mut total, mut slow) = (0u128, 0u128, 0u32);
+        for _ in 0..600 { let t = std::time::Instant::now(); let _ = game.tick(1.0 / 30.0); let us = t.elapsed().as_micros(); worst = worst.max(us); total += us; if us > 4000 { slow += 1; } }
+        println!("real QPK: {} quests installed; 600 ticks: total {} ms, worst {} us, {} ticks > 4 ms", pack.quest_count(), total / 1000, worst, slow);
     }
 }

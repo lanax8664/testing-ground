@@ -375,7 +375,6 @@ impl Audio {
     pub fn stop_voice(&self) {
         self.shared.lock().unwrap().channels[0].stop();
     }
-
     /// Play a one-shot SFX. `pos = None` → 2D (no attenuation/pan).
     /// Returns the SFX slot (0..NUM_SFX) so the caller can stop it later.
     pub fn play_sfx(
@@ -386,12 +385,34 @@ impl Audio {
         max_dist: f32,
         priority: u8,
     ) -> Option<usize> {
+        self.play_sfx_mode(path, pos, min_dist, max_dist, priority, false)
+    }
+    /// Play a looping placed emitter. The slot is stopped when its cell unloads.
+    pub fn play_sfx_looping(
+        &self,
+        path: &str,
+        pos: Option<[f32; 3]>,
+        min_dist: f32,
+        max_dist: f32,
+        priority: u8,
+    ) -> Option<usize> {
+        self.play_sfx_mode(path, pos, min_dist, max_dist, priority, true)
+    }
+    fn play_sfx_mode(
+        &self,
+        path: &str,
+        pos: Option<[f32; 3]>,
+        min_dist: f32,
+        max_dist: f32,
+        priority: u8,
+        looping: bool,
+    ) -> Option<usize> {
         let clip = load_clip(path)?;
         let mut st = self.shared.lock().unwrap();
         let slot = st.alloc_sfx();
         let age = st.next_age();
         let ch = &mut st.channels[1 + slot];
-        ch.set_clip(clip, 1.0, false, age);
+        ch.set_clip(clip, 1.0, looping, age);
         ch.priority = priority;
         match pos {
             Some(p) => { ch.spatial = true; ch.pos3d = p; ch.min_dist = min_dist; ch.max_dist = max_dist; }
@@ -399,12 +420,22 @@ impl Audio {
         }
         Some(slot)
     }
-
     pub fn stop_sfx(&self, slot: usize) {
         if slot >= NUM_SFX { return; }
         self.shared.lock().unwrap().channels[1 + slot].stop();
     }
-
+    /// Current occupied SFX slots. One mutex acquisition lets the runtime reap
+    /// completed one-shots without allocating or probing the six channels separately.
+    pub fn sfx_active_mask(&self) -> u8 {
+        let st = self.shared.lock().unwrap();
+        let mut mask = 0u8;
+        for slot in 0..NUM_SFX {
+            if st.channels[1 + slot].active {
+                mask |= 1u8 << slot;
+            }
+        }
+        mask
+    }
     /// Play music on the dedicated music channel. VPC2 is stereo; VPC1 is
     /// accepted and upmixed to dual-mono by the mixer.
     pub fn play_music(&self, path: &str, looping: bool) -> bool {

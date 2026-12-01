@@ -312,8 +312,41 @@ impl ActorValueLayers {
         Self { base: *values, ..Self::empty() }
     }
 
-    pub fn base_value(&self, index: usize) -> Option<f32> { self.base.get(index).copied() }
+    /// Borrow all four actor-value layers in serialization order.
+    pub fn layer_arrays(
+        &self,
+    ) -> (
+        &[f32; ACTOR_VALUE_COUNT],
+        &[f32; ACTOR_VALUE_COUNT],
+        &[f32; ACTOR_VALUE_COUNT],
+        &[f32; ACTOR_VALUE_COUNT],
+    ) {
+        (&self.base, &self.permanent, &self.temporary, &self.damage)
+    }
 
+    /// Rebuild layers from a save payload. Invalid/non-finite values and a
+    /// positive damage pool are rejected before the state is installed.
+    pub fn from_layer_arrays(
+        base: [f32; ACTOR_VALUE_COUNT],
+        permanent: [f32; ACTOR_VALUE_COUNT],
+        temporary: [f32; ACTOR_VALUE_COUNT],
+        damage: [f32; ACTOR_VALUE_COUNT],
+    ) -> Option<Self> {
+        for index in 0..ACTOR_VALUE_COUNT {
+            if !base[index].is_finite()
+                || !permanent[index].is_finite()
+                || !temporary[index].is_finite()
+                || !damage[index].is_finite()
+                || damage[index] > 0.0
+                || !(base[index] + permanent[index] + temporary[index] + damage[index]).is_finite()
+            {
+                return None;
+            }
+        }
+        Some(Self { base, permanent, temporary, damage })
+    }
+
+    pub fn base_value(&self, index: usize) -> Option<f32> { self.base.get(index).copied() }
     pub fn permanent_modifier(&self, index: usize) -> Option<f32> {
         self.permanent.get(index).copied()
     }

@@ -34,6 +34,7 @@ How we build large ports/engines with one lead model (Claude Code, in the repo) 
 - **Design decisions are the lead's job.** A good MISSING report (missing API, data the format doesn't carry) is answered with an explicit decision ("approved: add exactly this accessor / bump the format to v4 with these tables"), not by re-sending the same request.
 - **One in, one out.** New requests only after an answer has been **verified**; follow-ups for failed answers are fine. Never pile up more open requests than helpers available. Extra ready work waits in `llm2llm/current/queue/`.
 - `llm2llm/current/STATUS.md` always lists exactly what to send next and to whom; sent requests move to `sent/`.
+- **Fixed rounds (owner, 2026-12-01): the code is frozen while helpers work.** One round = owner tests build N → reports → lead fixes minor bugs → publishes **one** commit → sends a batch (≈ one request per free helper, all pinned to that commit) → waits for **all** answers (continuation parts included) → integrates + verifies → builds N+1 → owner tests. The lead never changes the code between publishing the batch and integrating it; fixes found meanwhile wait for the integration step. Otherwise helpers code against an outdated base.
 
 ## 3. Answers (helper → lead)
 

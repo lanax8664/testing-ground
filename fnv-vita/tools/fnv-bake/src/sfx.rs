@@ -17,15 +17,18 @@ const SIG_SOUN: FourCC = FourCC::new(b"SOUN");
 const SIG_SNDD: FourCC = FourCC::new(b"SNDD");
 const SIG_SNDX: FourCC = FourCC::new(b"SNDX");
 const SIG_RNAM: FourCC = FourCC::new(b"RNAM");
+const SIG_HNAM: FourCC = FourCC::new(b"HNAM");
 const SIG_FNAM: FourCC = FourCC::new(b"FNAM");
 const SIG_SCRI: FourCC = FourCC::new(b"SCRI");
 const SIG_SNAM: FourCC = FourCC::new(b"SNAM");
 const SIG_XNAM: FourCC = FourCC::new(b"XNAM");
 const SIG_NAME: FourCC = FourCC::new(b"NAME");
-
+const SIG_DATA: FourCC = FourCC::new(b"DATA");
+const SIG_XCLC: FourCC = FourCC::new(b"XCLC");
 pub const SFX_INDEX_MAGIC: &[u8; 4] = b"SFXI";
-pub const SFX_INDEX_VERSION: u32 = 1;
+pub const SFX_INDEX_VERSION: u32 = 2;
 pub const SFX_INDEX_RECORD_BYTES: usize = 24;
+pub const SFX_INDEX_V2_FIXED_BYTES: usize = 49;
 
 // ---------------------------------------------------------------------------
 // Inlined sound.rs helpers (30-E2)
@@ -44,6 +47,7 @@ pub struct SounData {
     pub stop_time: u8,
     pub start_time: u8,
     pub random_chance: Option<u8>,
+    pub priority: u8,
     pub is_folder: bool,
 }
 
@@ -57,8 +61,8 @@ impl SounData {
     }
 
     pub fn is_looping(&self) -> bool {
-        // FNV SNDD/SNDX flag bit 0x0008 is commonly Loop (unverified across all flags).
-        (self.flags & 0x0008) != 0
+        // fopdoc SNDD/SNDX flags: 0x10 = Loop; 0x08 = Random Location.
+        (self.flags & 0x0010) != 0
     }
 
     pub fn from_record(rec: &Record) -> Option<Self> {
@@ -101,6 +105,9 @@ impl SounData {
         }
         if let Some(r) = rec.get(SIG_RNAM) {
             d.random_chance = r.data.first().copied();
+        }
+        if let Some(h) = rec.get(SIG_HNAM) {
+            d.priority = read_u32_le(&h.data, 0).unwrap_or(0).min(u8::MAX as u32) as u8;
         }
         Some(d)
     }
@@ -393,6 +400,136 @@ fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
         None
     }
 }
+fn read_f32_le(b: &[u8], off: usize) -> Option<f32> {
+    if off + 4 <= b.len() {
+        let value = f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+        value.is_finite().then_some(value)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PlacedSoundRef {
+    ref_form_id: u32,
+    cell_form_id: u32,
+    cell_name: String,
+    pos: [f32; 3],
+}
+
+/// Build the same cell key that `cells::load_cell` receives. Interior cells
+/// use their CELL EDID; exterior cells use `<WRLD EDID>_<XCLC x>_<XCLC y>`,
+/// matching `bake-world` output names and the streamed-cell pack names.
+fn collect_runtime_cell_names(plugin: &Plugin) -> BTreeMap<u32, String> {
+    let mut names = BTreeMap::new();
+    for entry in plugin.records().iter().filter(|entry| entry.header.kind == sig::CELL) {
+        let Ok(rec) = plugin.record(entry) else { continue };
+        let cell_name = if let Some(xclc) = rec.get(SIG_XCLC) {
+            if xclc.data.len() < 8 { continue; }
+            let Some(world_id) = entry.world else { continue };
+            let Some(world_entry) = plugin.get(world_id) else { continue };
+            let Ok(world_rec) = plugin.record(world_entry) else { continue };
+            let world_edid = world_rec.editor_id().unwrap_or_default();
+            if world_edid.is_empty() { continue; }
+            let grid_x = i32::from_le_bytes([xclc.data[0], xclc.data[1], xclc.data[2], xclc.data[3]]);
+            let grid_y = i32::from_le_bytes([xclc.data[4], xclc.data[5], xclc.data[6], xclc.data[7]]);
+            format!("{world_edid}_{grid_x}_{grid_y}")
+        } else {
+            rec.editor_id().unwrap_or_default()
+        };
+        if !cell_name.is_empty() {
+            names.insert(entry.header.form_id.0, cell_name);
+        }
+    }
+    names
+}
+
+/// Builds SOUN → placed reference rows using the parser's explicit CELL
+/// ownership links, avoiding assumptions about flattened record ordering.
+fn collect_placed_sound_refs(plugin: &Plugin) -> BTreeMap<u32, Vec<PlacedSoundRef>> {
+    let cell_names = collect_runtime_cell_names(plugin);
+    let mut out: BTreeMap<u32, Vec<PlacedSoundRef>> = BTreeMap::new();
+
+    for entry in plugin.records().iter() {
+        let kind = entry.header.kind;
+        if kind != sig::REFR && kind != sig::ACHR && kind != sig::ACRE {
+            continue;
+        }
+        let Some(cell_id) = entry.cell else { continue };
+        let Some(cell_name) = cell_names.get(&cell_id.0) else { continue };
+        let Ok(ref_rec) = plugin.record(entry) else { continue };
+        let Some(data) = ref_rec.get(SIG_DATA) else { continue };
+        let Some(pos) = (|| {
+            Some([
+                read_f32_le(&data.data, 0)?,
+                read_f32_le(&data.data, 4)?,
+                read_f32_le(&data.data, 8)?,
+            ])
+        })() else { continue };
+        let Some(base_form_id) = ref_rec.get(SIG_NAME).and_then(|sub| read_u32_le(&sub.data, 0)) else {
+            continue;
+        };
+        let Some(base_entry) = plugin.get(FormId(base_form_id)) else { continue };
+        let Ok(base_rec) = plugin.record(base_entry) else { continue };
+        let mut linked = BTreeSet::new();
+        for tag in [SIG_SNAM, SIG_SCRI] {
+            if let Some(sub) = base_rec.get(tag) {
+                if let Some(sound_form_id) = read_u32_le(&sub.data, 0) {
+                    if sound_form_id != 0 && linked.insert(sound_form_id) {
+                        out.entry(sound_form_id).or_default().push(PlacedSoundRef {
+                            ref_form_id: ref_rec.header.form_id.0,
+                            cell_form_id: cell_id.0,
+                            cell_name: cell_name.clone(),
+                            pos,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Appends one fixed SFXI v2 row followed by the UTF-8 runtime cell key.
+/// Returns false rather than emitting a row that the runtime cannot resolve.
+fn append_v2_index_record(
+    out: &mut Vec<u8>,
+    soun: &SounData,
+    file_count: u32,
+    placed: &PlacedSoundRef,
+) -> bool {
+    let name = placed.cell_name.as_bytes();
+    if name.is_empty()
+        || name.len() > u8::MAX as usize
+        || placed.cell_form_id == 0
+        || file_count == 0
+        || !soun.min_dist().is_finite()
+        || !soun.max_dist().is_finite()
+        || placed.pos.iter().any(|component| !component.is_finite())
+    {
+        return false;
+    }
+    out.extend_from_slice(&soun.form_id.to_le_bytes());
+    out.extend_from_slice(&file_count.to_le_bytes());
+    out.extend_from_slice(&soun.flags.to_le_bytes());
+    out.extend_from_slice(&soun.min_dist().to_le_bytes());
+    out.extend_from_slice(&soun.max_dist().to_le_bytes());
+    out.extend_from_slice(&soun.static_attenuation.to_le_bytes());
+    out.push(u8::from(soun.is_looping()));
+    out.push(0);
+    out.extend_from_slice(&placed.ref_form_id.to_le_bytes());
+    out.extend_from_slice(&placed.cell_form_id.to_le_bytes());
+    for component in placed.pos {
+        out.extend_from_slice(&component.to_le_bytes());
+    }
+    out.push(soun.random_chance.unwrap_or(u8::MAX));
+    out.push(soun.stop_time);
+    out.push(soun.start_time);
+    out.push(soun.priority);
+    out.push(name.len() as u8);
+    out.extend_from_slice(name);
+    true
+}
 
 /// Collects SOUN form_ids referenced by a target CELL's ambient subrecord (`XNAM` — unverified
 /// offset/layout) and child placed references (`REFR`/`ACHR`/`ACRE` -> base object -> `SNAM`/`SCRI`).
@@ -487,7 +624,8 @@ pub fn bake_sfx(
 
     let mut report = SfxBakeReport::default();
     let mut index_records: Vec<u8> = Vec::new();
-
+    let placed_by_soun = collect_placed_sound_refs(plugin);
+    let mut index_record_count = 0u32;
     for entry in plugin.records_of_type(SIG_SOUN) {
         let Ok(rec) = plugin.record(entry) else {
             record_failure(&mut report, "record_read_error");
@@ -524,9 +662,8 @@ pub fn bake_sfx(
             record_failure(&mut report, "archive_file_not_found");
             continue;
         }
-
         let mut written_for_soun: u32 = 0;
-        for (k, vpath) in resolved_files.iter().enumerate() {
+        for vpath in resolved_files.iter() {
             let Some(raw_bytes) = arch.read(vpath) else {
                 record_failure(&mut report, "archive_read_none");
                 continue;
@@ -545,7 +682,7 @@ pub fn bake_sfx(
                     continue;
                 }
             };
-            let out_name = format!("{:08x}_{}.pcm", soun.form_id, k);
+            let out_name = format!("{:08x}_{}.pcm", soun.form_id, written_for_soun);
             let out_path = sfx_dir.join(&out_name);
             if fs::write(&out_path, &encoded).is_err() {
                 record_failure(&mut report, "disk_write_error");
@@ -555,26 +692,21 @@ pub fn bake_sfx(
             report.total_bytes += encoded.len();
             written_for_soun += 1;
         }
-
         if written_for_soun > 0 {
             report.baked_soun_records += 1;
-            let mut rec_buf = [0u8; SFX_INDEX_RECORD_BYTES];
-            rec_buf[0..4].copy_from_slice(&soun.form_id.to_le_bytes());
-            rec_buf[4..8].copy_from_slice(&written_for_soun.to_le_bytes());
-            rec_buf[8..12].copy_from_slice(&soun.flags.to_le_bytes());
-            rec_buf[12..16].copy_from_slice(&soun.min_dist().to_le_bytes());
-            rec_buf[16..20].copy_from_slice(&soun.max_dist().to_le_bytes());
-            rec_buf[20..22].copy_from_slice(&soun.static_attenuation.to_le_bytes());
-            rec_buf[22] = u8::from(soun.is_looping());
-            rec_buf[23] = 0;
-            index_records.extend_from_slice(&rec_buf);
+            if let Some(placements) = placed_by_soun.get(&soun.form_id) {
+                for placed in placements {
+                    if append_v2_index_record(&mut index_records, &soun, written_for_soun, placed) {
+                        index_record_count = index_record_count.saturating_add(1);
+                    }
+                }
+            }
         }
     }
-
     let mut index_blob = Vec::with_capacity(12 + index_records.len());
     index_blob.extend_from_slice(SFX_INDEX_MAGIC);
     index_blob.extend_from_slice(&SFX_INDEX_VERSION.to_le_bytes());
-    index_blob.extend_from_slice(&(report.baked_soun_records as u32).to_le_bytes());
+    index_blob.extend_from_slice(&index_record_count.to_le_bytes());
     index_blob.extend_from_slice(&index_records);
     report.total_bytes += index_blob.len();
 
@@ -608,7 +740,8 @@ pub fn run_subcommand(
         .map_err(|e| format!("open {} failed: {e}", esm_path.display()))?;
     let arch = ArchiveSet::open(data_dir, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?;
     let edid_filter = parse_env_filter();
-    let form_id_filter = parse_cell_arg(args).map(|c| collect_cell_soun_ids(&plugin, &c));
+    // c-213: `--cell A,B,C` bakes the union (one index for all listed cells; interiors match by EDID)
+    let form_id_filter = parse_cell_arg(args).map(|c| c.split(',').flat_map(|name| collect_cell_soun_ids(&plugin, name)).collect::<BTreeSet<u32>>());
 
     let _ = bake_sfx(
         &plugin,
@@ -758,6 +891,14 @@ mod tests {
         assert!(c.contains(&"sound\\fx\\test.wav".to_string()));
         assert!(c.contains(&"sound\\fx\\test.ogg".to_string()));
         assert!(c.contains(&"sound\\fx\\test.mp3".to_string()));
+    }
+    #[test]
+    fn soun_loop_flag_is_distinct_from_random_location() {
+        let mut sound = SounData::default();
+        sound.flags = 0x0008;
+        assert!(!sound.is_looping());
+        sound.flags = 0x0010;
+        assert!(sound.is_looping());
     }
 }
 

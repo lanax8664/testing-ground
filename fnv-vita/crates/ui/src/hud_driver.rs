@@ -34,7 +34,45 @@ const HIT_POINTS_PATH: &str = "HUDMainMenu/HitPoints";
 const ACTION_POINTS_METER_PATH: &str = "HUDMainMenu/ActionPoints/meter";
 const HIT_POINTS_METER_PATH: &str = "HUDMainMenu/HitPoints/meter";
 const VATS_BAR_TEXTURE: &str = "Interface\\VATS\\vats_bar.dds";
+// c-211 (63A part 1): marker textures from menus/prefabs/hudtemplates.xml (template_compass_icon_marker / _quest);
+// only one landmark texture exists there, discovered and undiscovered markers share it
+const COMPASS_LANDMARK_TEXTURE: &str = "Interface\\HUD\\glow_hud_compass_landmark.dds";
+const COMPASS_DISCOVERED_TEXTURE: &str = COMPASS_LANDMARK_TEXTURE;
+const COMPASS_OBJECTIVE_TEXTURE: &str = "Interface\\HUD\\glow_hud_compass_objective_marker.dds";
+const COMPASS_WINDOW_PATH: &str = "HUDMainMenu/HitPoints/compass_window";
+const COMPASS_LANDMARK_PATHS: [&str; COMPASS_MARKER_SLOTS] = [
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_00",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_01",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_02",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_03",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_04",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_05",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_06",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_07",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_08",
+    "HUDMainMenu/HitPoints/compass_window/compass_landmark_group/compass_marker_09",
+];
+const COMPASS_QUEST_PATHS: [&str; COMPASS_MARKER_SLOTS] = [
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_00",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_01",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_02",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_03",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_04",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_05",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_06",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_07",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_08",
+    "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_quest_09",
+];
+const COMPASS_PLAYER_MARKER_PATH: &str = "HUDMainMenu/HitPoints/compass_window/compass_quest_group/compass_player_marker";
 
+const COMPASS_HALF_ANGLE_DEGREES: f32 = 70.0; // HUDMainMenu::Create stores 0x46 at +0x218.
+const COMPASS_FULL_TURN_DEGREES: f32 = 360.0;
+const COMPASS_STRIP_DEGREES: f32 = 360.0; // STRIP_DEGREES at 0x01073608; vanilla value not runtime-read yet.
+const COMPASS_STRIP_SHIFT: f32 = 0.5; // STRIP_SHIFT at 0x01070c80; vanilla value not runtime-read yet.
+const COMPASS_INNER_SHARE: f32 = 0.5; // INNER_SHARE at 0x010217d8; vanilla value not runtime-read yet.
+const COMPASS_ANGLE_SCALE: f32 = 1.0; // ANGLE_SCALE at 0x010734f8; vanilla value not runtime-read yet.
+const COMPASS_MAX_ALPHA: f32 = 255.0;
 /// Values read by `HUDMainMenu::UpdateActorValue` for actor values 0x0c/0x10.
 ///
 /// `action_points_player_vcall_22c` is the raw result of the player vcall
@@ -48,6 +86,48 @@ pub struct HudInputs {
     pub action_points_max: f32,
     pub action_points_player_vcall_22c: u32,
 }
+
+/// Maximum number of vanilla compass map-marker and quest-target tiles.
+pub const COMPASS_MARKER_SLOTS: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudMarkerKind {
+    /// A world-map marker. The original hides it outside the compass strip.
+    Landmark,
+    /// An active quest target. The original clamps it to the compass strip edge.
+    QuestTarget,
+}
+
+impl Default for HudMarkerKind {
+    fn default() -> Self { Self::Landmark }
+}
+
+/// A world-space marker eligible for one of the fixed compass icon slots.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HudMarker {
+    pub position: [f32; 3],
+    pub kind: HudMarkerKind,
+    /// Mirrors the original marker's travel/discovered state.
+    pub discovered: bool,
+}
+
+/// Per-frame inputs consumed by the compass part of HUDMainMenu::DoIdle.
+/// `camera_yaw` substitutes for the actor + process heading pair until the
+/// gameplay camera exposes those two original heading values separately.
+#[derive(Debug, Clone, Copy)]
+pub struct HudFrame<'a> {
+    pub camera_yaw: f32,
+    pub player_pos: [f32; 3],
+    pub markers: &'a [HudMarker],
+    /// Reserved for the message/subtitle pass in Request 63-A part 2.
+    pub messages: &'a [&'a str],
+    /// Optional squared world-unit range for map landmarks. `None` leaves the
+    /// range unconstrained until the game setting is supplied by the caller.
+    pub landmark_range_squared: Option<f32>,
+    /// HUD opacity multiplier from the Interface setting (1.0 is opaque).
+    pub hud_opacity: f32,
+}
+
 /// Engine-side dimensions consumed by `HUDMainMenu::Create`.
 ///
 /// `screen_w` and `screen_h` are the renderer target dimensions used by
@@ -168,15 +248,34 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
     set_number(menu, hp_text, "x", 0x35 as f64, &mut warnings);
     set_number(menu, hp_text, "y", 8.0, &mut warnings);
     set_number(menu, hp_text, "brightness", 0xff as f64, &mut warnings);
-
     let compass_window = add_template(menu, HIT_POINTS_PATH, "template_compass_window", &mut warnings);
+    let compass_width_raw = compass_window.and_then(|index| {
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment);
+        evaluated.get(index)
+            .and_then(|tile| tile.width.as_ref())
+            .and_then(MenuValue::as_number)
+    });
+    let compass_width = compass_width_raw
+        .map(|width| f64::from(x87_round_to_i32(width / 2.0).wrapping_sub(0x23).max(1)))
+        .unwrap_or_else(|| {
+            warnings.push("compass display width could not be read from compass_window; using screen-width fallback".to_owned());
+            screen.map(|(width, _)| f64::from((width / 2 - 0x23).max(1))).unwrap_or(1.0)
+        });
+    if let Some(index) = compass_window {
+        let _ = menu.set_trait_index(index, "_CompassWidth", MenuValue::Number(compass_width));
+    }
     let mut compass_groups = Vec::new();
     if let Some(parent_index) = compass_window {
-        for (y, depth) in [(0x1e, 4), (0x1e, 3), (10, 2)] {
-            let group = add_template_at_index(
+        for ((y, depth), group_name) in [
+            ((0x1e, 4), "compass_landmark_group"),
+            ((0x1e, 3), "compass_quest_group"),
+            ((10, 2), "compass_actor_group"),
+        ] {
+            let group = add_named_template_at_index(
                 menu,
                 parent_index,
                 "template_compass_icon_group",
+                group_name,
                 &mut warnings,
             );
             set_number(menu, group, "y", y as f64, &mut warnings);
@@ -184,16 +283,22 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
             compass_groups.push(group);
         }
     }
-
-    // create_hit_points' fixed compass children: 10 quest, one player, 10 markers.
-    // Group slots are kept as indices so the duplicate XML child names do not
-    // collapse onto the first compass_icon_group path.
+    // create_hit_points' fixed pools: 10 landmarks, 10 quest targets, one
+    // player marker. Stable alternate names make the runtime paths unique.
     if let Some(Some(marker_group)) = compass_groups.first() {
-        add_repeated_at_index(menu, *marker_group, "template_compass_icon_marker", 10, &mut warnings);
+        add_repeated_named_at_index(
+            menu, *marker_group, "template_compass_icon_marker", "compass_marker",
+            COMPASS_MARKER_SLOTS, &mut warnings,
+        );
     }
     if let Some(Some(quest_group)) = compass_groups.get(1) {
-        add_repeated_at_index(menu, *quest_group, "template_compass_icon_quest", 10, &mut warnings);
-        let _ = add_template_at_index(menu, *quest_group, "template_compass_icon_player", &mut warnings);
+        add_repeated_named_at_index(
+            menu, *quest_group, "template_compass_icon_quest", "compass_quest",
+            COMPASS_MARKER_SLOTS, &mut warnings,
+        );
+        let _ = add_named_template_at_index(
+            menu, *quest_group, "template_compass_icon_player", "compass_player_marker", &mut warnings,
+        );
     }
     if matches!(compass_groups.get(2), Some(Some(_))) {
         warnings.push(
@@ -205,7 +310,7 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         "ActionPoints label text from setting 0x011d4da4 remains unwritten (nv-rs passes it to 0x00403df0 but does not name its EditorID)".to_owned(),
     );
     warnings.push(
-        "compass display width, half-angle, and scene construction are not represented in MenuInstance; nv-rs stores compass fields at HUD offsets 0x210/0x214/0x218 and calls create_scene".to_owned(),
+        "compass marker tiles are created; the native NiAVObject strip from create_scene is not rendered by the tile-only Vita HUD".to_owned(),
     );
     warnings.push(
         "other Create sections are outside this HP/AP pass: create_radiation_enemy_quest, create_region_reticle_sneak_messages, create_info_subtitles, create_hotkeys_xp_breath_explosives, create_crippled_limbs, and create_ddt_and_hardcore".to_owned(),
@@ -396,6 +501,147 @@ pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
     update_meter(menu, HIT_POINTS_METER_PATH, ap_fraction, 0, minimum_images, 0);
 }
 
+/// Apply the compass part of HUDMainMenu::DoIdle to the retained tile tree.
+///
+/// `update_compass` writes the strip offset to an external NiAVObject, and
+/// writes `_Heading`, `_Distance`, `visible`, `alpha`, and `filename` on the
+/// icon tiles. The retained menu has no scene-object handle, so this stores
+/// the normalized strip value as `_StripOffset` for a future scene renderer.
+pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
+    let strip_offset = compass_strip_offset(frame.camera_yaw);
+    let _ = menu.set_trait(
+        COMPASS_WINDOW_PATH,
+        "_StripOffset",
+        MenuValue::Number(f64::from(strip_offset)),
+    );
+
+    let display_width = menu
+        .trait_value(COMPASS_WINDOW_PATH, "_CompassWidth")
+        .and_then(|value| value.as_number())
+        .unwrap_or(85.0) as f32;
+
+    // Reuse the same fixed pool tiles every frame; unused slots are hidden
+    // exactly as UpdateCompass does after exhausting each pool.
+    for path in COMPASS_LANDMARK_PATHS.iter().chain(COMPASS_QUEST_PATHS.iter()) {
+        let _ = menu.set_trait(path, "visible", MenuValue::Number(0.0));
+    }
+    let _ = menu.set_trait(COMPASS_PLAYER_MARKER_PATH, "visible", MenuValue::Number(0.0));
+
+    let max_alpha = frame.hud_opacity * COMPASS_MAX_ALPHA;
+    let mut landmark_slot = 0usize;
+    let mut quest_slot = 0usize;
+    for marker in frame.markers {
+        let dx = marker.position[0] - frame.player_pos[0];
+        let dy = marker.position[1] - frame.player_pos[1];
+        let dz = marker.position[2] - frame.player_pos[2];
+        let distance_squared = dx * dx + dy * dy + dz * dz;
+        if !distance_squared.is_finite() {
+            continue;
+        }
+        if marker.kind == HudMarkerKind::Landmark
+            && frame.landmark_range_squared.is_some_and(|range| range.is_finite() && distance_squared > range)
+        {
+            continue;
+        }
+
+        let (path, clamp_to_edge, texture) = match marker.kind {
+            HudMarkerKind::Landmark => {
+                let Some(path) = COMPASS_LANDMARK_PATHS.get(landmark_slot).copied() else { continue };
+                landmark_slot += 1;
+                (
+                    path,
+                    false,
+                    if marker.discovered { COMPASS_DISCOVERED_TEXTURE } else { COMPASS_LANDMARK_TEXTURE },
+                )
+            }
+            HudMarkerKind::QuestTarget => {
+                let Some(path) = COMPASS_QUEST_PATHS.get(quest_slot).copied() else { continue };
+                quest_slot += 1;
+                (path, true, COMPASS_OBJECTIVE_TEXTURE)
+            }
+        };
+        let Some(x) = compass_marker_x(
+            marker.position,
+            frame.player_pos,
+            frame.camera_yaw,
+            display_width,
+            COMPASS_HALF_ANGLE_DEGREES,
+            clamp_to_edge,
+        ) else {
+            continue;
+        };
+
+        let alpha = if marker.kind == HudMarkerKind::Landmark {
+            let inner_width = display_width * 2.0 * COMPASS_INNER_SHARE;
+            let outer_width = display_width * 2.0;
+            if x > inner_width {
+                ((outer_width - x) / (outer_width - inner_width) * max_alpha)
+                    .clamp(0.0, max_alpha.max(0.0))
+            } else {
+                max_alpha
+            }
+        } else {
+            max_alpha
+        };
+        let _ = menu.set_trait(path, "_Heading", MenuValue::Number(f64::from(x)));
+        let _ = menu.set_trait(path, "_Distance", MenuValue::Number(f64::from(distance_squared)));
+        let _ = menu.set_trait(path, "alpha", MenuValue::Number(f64::from(alpha)));
+        let _ = menu.set_trait(path, "filename", MenuValue::Text(texture.to_owned()));
+        let _ = menu.set_trait(path, "visible", MenuValue::Number(1.0));
+    }
+}
+
+/// Heading strip normalization from nv-rs `update_compass`: truncate whole
+/// turns, remap the remaining degrees through STRIP_DEGREES, subtract the
+/// strip shift, then wrap a negative offset by one.
+fn compass_strip_offset(camera_yaw: f32) -> f32 {
+    if !camera_yaw.is_finite() {
+        return 0.0;
+    }
+    let degrees = camera_yaw.to_degrees();
+    let turns = (degrees.abs() / COMPASS_FULL_TURN_DEGREES).trunc();
+    let offset_degrees = degrees - turns * COMPASS_FULL_TURN_DEGREES;
+    let normalized = offset_degrees / COMPASS_STRIP_DEGREES;
+    let offset = normalized - COMPASS_STRIP_SHIFT;
+    if offset < 0.0 { offset + 1.0 } else { offset }
+}
+
+/// The typed compass maps [-half,+half] linearly onto [0,2*HUD_WIDTH].
+/// Landmarks outside the strip are hidden; quest arrows are edge-clamped.
+fn compass_marker_x(
+    marker: [f32; 3],
+    player: [f32; 3],
+    camera_yaw: f32,
+    display_width: f32,
+    half_angle_degrees: f32,
+    clamp_to_edge: bool,
+) -> Option<f32> {
+    if !camera_yaw.is_finite() || !display_width.is_finite() || display_width <= 0.0
+        || !half_angle_degrees.is_finite() || half_angle_degrees <= 0.0
+    {
+        return None;
+    }
+    let dx = marker[0] - player[0];
+    let dy = marker[1] - player[1];
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let bearing = dy.atan2(dx);
+    let mut relative = bearing - camera_yaw;
+    if relative <= -std::f32::consts::PI {
+        relative += std::f32::consts::TAU;
+    } else if relative > std::f32::consts::PI {
+        relative -= std::f32::consts::TAU;
+    }
+    let mut angle_degrees = relative.to_degrees() * COMPASS_ANGLE_SCALE;
+    if clamp_to_edge {
+        angle_degrees = angle_degrees.clamp(-half_angle_degrees, half_angle_degrees);
+    } else if angle_degrees.abs() >= half_angle_degrees {
+        return None;
+    }
+    Some(((angle_degrees + half_angle_degrees) / (2.0 * half_angle_degrees)) * (2.0 * display_width))
+}
+
 fn add_template(
     menu: &mut MenuInstance,
     parent_path: &str,
@@ -411,13 +657,14 @@ fn add_template(
     }
 }
 
-fn add_template_at_index(
+fn add_named_template_at_index(
     menu: &mut MenuInstance,
     parent_index: usize,
     template_name: &str,
+    tile_name: &str,
     warnings: &mut Vec<String>,
 ) -> Option<usize> {
-    match menu.add_template_instance_at_index(parent_index, template_name, None) {
+    match menu.add_template_instance_at_index(parent_index, template_name, Some(tile_name)) {
         Ok(index) => Some(index),
         Err(error) => {
             warnings.push(format!("HUD template '{template_name}' under tile index {parent_index} skipped: {error}"));
@@ -425,16 +672,17 @@ fn add_template_at_index(
         }
     }
 }
-
-fn add_repeated_at_index(
+fn add_repeated_named_at_index(
     menu: &mut MenuInstance,
     parent_index: usize,
     template_name: &str,
+    tile_name_prefix: &str,
     count: usize,
     warnings: &mut Vec<String>,
 ) {
-    for _ in 0..count {
-        if add_template_at_index(menu, parent_index, template_name, warnings).is_none() {
+    for index in 0..count {
+        let tile_name = format!("{tile_name_prefix}_{index:02}");
+        if add_named_template_at_index(menu, parent_index, template_name, &tile_name, warnings).is_none() {
             break;
         }
     }
@@ -548,7 +796,7 @@ fn x87_round_to_i32(value: f64) -> i32 {
 
 #[cfg(test)]
 mod hud_driver_tests {
-    use super::{create_hud, update_hud, HudEnv, HudInputs};
+    use super::{compass_marker_x, compass_strip_offset, create_hud, update_hud, HudEnv, HudInputs};
     use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
 
     fn test_menu() -> MenuInstance {
@@ -633,5 +881,28 @@ mod hud_driver_tests {
         assert_eq!(menu.trait_value("HUDMainMenu/HitPoints", "x").and_then(|value| value.as_number()), Some(40.0));
         assert_eq!(menu.trait_value("HUDMainMenu/ActionPoints", "y").and_then(|value| value.as_number()), Some(900.0));
         assert_eq!(menu.trait_value("HUDMainMenu/HitPoints", "y").and_then(|value| value.as_number()), Some(900.0));
+    }
+
+    #[test]
+    fn compass_strip_offset_matches_four_cardinal_headings() {
+        let headings = [
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ];
+        let expected = [0.5, 0.75, 0.0, 0.25];
+        for (heading, expected) in headings.into_iter().zip(expected) {
+            assert!((compass_strip_offset(heading) - expected).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn compass_landmark_ahead_is_centered_and_behind_is_hidden() {
+        let player = [0.0, 0.0, 0.0];
+        let center = compass_marker_x([100.0, 0.0, 0.0], player, 0.0, 85.0, 70.0, false);
+        let behind = compass_marker_x([-100.0, 0.0, 0.0], player, 0.0, 85.0, 70.0, false);
+        assert_eq!(center, Some(85.0));
+        assert_eq!(behind, None);
     }
 }

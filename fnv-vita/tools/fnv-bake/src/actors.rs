@@ -24,8 +24,8 @@ pub struct ActorBake {
     pub rot: [f32; 3],
     pub skeleton_path: String,
     pub triangles: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 2])>,
-    /// Per-shape diffuse texture path and expanded (position, normal, UV) vertices.
-    pub shapes: Vec<(String, Vec<([f32; 3], [f32; 3], [f32; 2])>)>,
+    /// Per-shape source NIF path, diffuse texture path, and expanded local vertices.
+    pub shapes: Vec<(String, String, Vec<([f32; 3], [f32; 3], [f32; 2])>)>,
     /// c-171: the NIF material of each shape (same index as `shapes`): alpha test/blend for hair, brows, beards
     pub shape_materials: Vec<nif::scene::Material>,
 }
@@ -253,7 +253,7 @@ pub fn bake_actors_where(
                     eprintln!("PART {base_edid} {path} x {:.0}..{:.0} y {:.0}..{:.0} z {lo:.0}..{hi:.0} tex {texture}", x.0, x.1, y.0, y.1);
                 }
                 all_tris.extend(verts.iter().map(|v| (v.0, v.1, v.1, v.2)));
-                shapes.push((texture, verts));
+                shapes.push((path.clone(), texture, verts));
                 shape_materials.push(material);
             }
         }
@@ -760,7 +760,34 @@ fn build_bone_world_map_from_local_tracks(
     }
     output
 }
-
+fn trace_actor_positions(
+    part_path: &str,
+    shape_index: usize,
+    stage: &str,
+    transform: Option<nif::scene::Transform>,
+    positions: &[[f32; 3]],
+) {
+    if std::env::var_os("FNV_ACT1_DEBUG").is_none() { return; }
+    if positions.is_empty() {
+        eprintln!("ACT1-BAKE part={part_path} shape={shape_index} stage={stage} bounds=empty");
+        return;
+    }
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in positions {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(p[axis]);
+            hi[axis] = hi[axis].max(p[axis]);
+        }
+    }
+    match transform {
+        Some(value) => eprintln!(
+            "ACT1-BAKE part={part_path} shape={shape_index} stage={stage} transform={value:?} bounds={lo:?}..{hi:?}"
+        ),
+        None => eprintln!(
+            "ACT1-BAKE part={part_path} shape={shape_index} stage={stage} transform=none bounds={lo:?}..{hi:?}"
+        ),
+    }
+}
 fn extract_actor_part_geometry(
     nif: &nif::Nif,
     bytes: &[u8],
@@ -830,8 +857,10 @@ fn extract_actor_part_geometry(
             let Some((world, inherited_properties)) = static_world.get(&si) else { continue };
             properties = inherited_properties.clone();
             let Ok(mut mesh) = nif::scene::parse_mesh(nif, bytes, shape.data as usize) else { continue };
+            trace_actor_positions(part_path, si, "shape-local", None, &mesh.positions);
             for position in &mut mesh.positions { *position = world.transform_point(*position); }
             for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }
+            trace_actor_positions(part_path, si, "NIF-root+shape", Some(*world), &mesh.positions);
             // c-157: unskinned head parts (hair, eyebrows, beards, eyes, hats) hang on the head bone in the original
             let mut head_attached = false;
             if bone_local {
@@ -857,6 +886,7 @@ fn extract_actor_part_geometry(
                         let delta = posed.mul(&bind_inv);
                         for position in &mut mesh.positions { *position = delta.transform_point(*position); }
                         for normal in &mut mesh.normals { *normal = delta.transform_normal(*normal); }
+                        trace_actor_positions(part_path, si, "Bip01-Head-idle-delta", Some(delta), &mesh.positions);
                     }
                 }
             }
@@ -871,6 +901,10 @@ fn extract_actor_part_geometry(
             };
             mesh
         };
+        trace_actor_positions(part_path, si, "ACT1-serialized-space", None, &mesh.positions);
+        if std::env::var_os("FNV_ACT1_DEBUG").is_some() {
+            eprintln!("ACT1-BAKE part={part_path} shape={si} skinned={} placement={placement_path} per_mesh_transform=identity", shape.skin >= 0);
+        }
         if std::env::var_os("FNV_ACTOR_PARTS").is_some() {
             eprintln!("PART-PLACEMENT {part_path} shape={si} skinned={} path={placement_path}", shape.skin >= 0);
         }
