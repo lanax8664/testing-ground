@@ -14,6 +14,7 @@ const HEADER_SIZE: usize = 16;
 const ENTRY_SIZE: usize = 20;
 const VERSION: u16 = 1;
 const KIND_STRING: u8 = 1;
+const KIND_F32: u8 = 2; // c-209: as written by tools/fnv-bake/src/gmst.rs
 
 #[derive(Debug, Clone, Copy)]
 pub struct GmstView<'a> {
@@ -186,6 +187,13 @@ impl<'a> GmstView<'a> {
             return None;
         }
         self.pool_string(entry.value_a, entry.value_b).ok()
+    }
+
+    /// c-209: `f`-prefixed GameSetting as f32 (the QPK carries only part of the float GMSTs).
+    pub fn get_f32(&self, name: &str) -> Option<f32> {
+        let entry = self.find(name)?;
+        if entry.kind != KIND_F32 { return None; }
+        Some(f32::from_bits(entry.value_a))
     }
 
     pub fn len(&self) -> usize { self.entry_count }

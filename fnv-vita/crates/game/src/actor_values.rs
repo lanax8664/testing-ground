@@ -187,6 +187,12 @@ pub struct ActorValueSettings {
 
 impl ActorValueSettings {
     pub fn from_qpack(pack: &Qpack<'_>) -> Result<Self, ActorValueError> {
+        Self::from_lookup(&|name: &str| pack.gmst_f32(name))
+    }
+
+    /// c-209: settings from any GMST source (the app chains the QPK and gmst.gms1).
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<f32>) -> Result<Self, ActorValueError> {
+        let pack = lookup;
         let skill_names = [
             "fAVDSkillBarterBase", "fAVDSkillBigGunsBase", "fAVDSkillEnergyWeaponsBase",
             "fAVDSkillExplosivesBase", "fAVDSkillLockpickBase", "fAVDSkillMedicineBase",
@@ -218,8 +224,8 @@ impl ActorValueSettings {
     }
 }
 
-fn required_gmst(pack: &Qpack<'_>, name: &'static str) -> Result<f32, ActorValueError> {
-    let value = pack.gmst_f32(name).ok_or(ActorValueError::MissingGmst(name))?;
+fn required_gmst(lookup: &dyn Fn(&str) -> Option<f32>, name: &'static str) -> Result<f32, ActorValueError> {
+    let value = lookup(name).ok_or(ActorValueError::MissingGmst(name))?;
     if !value.is_finite() { return Err(ActorValueError::NonFiniteGmst(name)); }
     Ok(value)
 }

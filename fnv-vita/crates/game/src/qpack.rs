@@ -1944,7 +1944,7 @@ where
             objectives.push(quest.objective_at(objective_index).ok_or_else(|| format!("invalid QUST objective {objective_index}"))?);
         }
         if !game.register_quest_definition(quest.quest_id, &stages, &objectives) {
-            return Err(format!("quest definition/runtime capacity exhausted at {:08X}", quest.quest_id));
+            return Err(format!("quest definition/runtime capacity exhausted at {:08X} ({} stages, {} objectives)", quest.quest_id, stages.len(), objectives.len()));
         }
         if !game.set_quest_processing_delay(quest.quest_id, f64::from(quest.processing_delay)) {
             return Err(format!("invalid QUST processing delay for {:08X}", quest.quest_id));
@@ -2563,4 +2563,26 @@ pub struct QpackReputationView<'a> {
     pub form_id: u32,
     pub editor_id: &'a str,
     pub data: f32,
+}
+
+/// c-209: real-data gate for what the Vita does at start (install the whole QPK runtime + derive the Player's
+/// actor values). Run: FNV_BAKE=<logs/bake dir> cargo test -p game real_qpack -- --ignored --nocapture
+#[cfg(test)]
+mod real_data_install {
+    #[test]
+    #[ignore]
+    fn real_qpack_installs_like_the_vita() {
+        let Ok(dir) = std::env::var("FNV_BAKE") else { return };
+        let dir = std::path::Path::new(&dir);
+        let qpk = std::fs::read(dir.join("quests.qpk")).unwrap();
+        let ct1 = std::fs::read(dir.join("cmdtable.ct1")).unwrap();
+        let pack = super::Qpack::parse(&qpk).unwrap();
+        let table = crate::params::CommandTable::parse(&ct1).unwrap();
+        let runner = crate::params::CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = crate::operands::ScriptOperandEvaluator;
+        let mut game = crate::host::GameState::with_capacity(table, 0x14, &mut evaluator, crate::host::GameCapacity::whole_game());
+        super::install_quest_runtime(&mut game, &pack, &runner).expect("install_quest_runtime on the real QPK");
+        for _ in 0..60 { let _ = game.tick(1.0 / 30.0); }
+        println!("real QPK: {} quests installed, 60 ticks ran", pack.quest_count());
+    }
 }

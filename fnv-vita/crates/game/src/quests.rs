@@ -1,6 +1,6 @@
 pub const MAX_QUESTS: usize = 32;
 pub const MAX_STAGES_PER_QUEST: usize = 32;
-pub const MAX_OBJECTIVES_PER_QUEST: usize = 32;
+pub const MAX_OBJECTIVES_PER_QUEST: usize = 64; // c-209: real data has a quest with 35 objectives (00129D14)
 pub const MAX_QUEST_VARS: usize = 16;
 
 pub const QST_MAGIC: &[u8; 4] = b"QST1";
@@ -13,7 +13,7 @@ pub struct ObjectiveState {
     pub completed: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct QuestState {
     pub quest_id: u32,
     pub active: bool,
@@ -25,6 +25,8 @@ pub struct QuestState {
     pub objective_count: usize,
     pub vars: [f32; MAX_QUEST_VARS],
 }
+
+impl Default for QuestState { fn default() -> Self { Self::new(0) } } // c-209: arrays > 32 have no derived Default
 
 impl QuestState {
     pub const fn new(quest_id: u32) -> Self {

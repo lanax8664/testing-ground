@@ -153,7 +153,9 @@ impl ScriptLocals {
         if defs.len() > MAX_SCRIPT_LOCALS { return Err(VmError::TooManyLocals); }
         let mut out = Self::new();
         for d in defs {
-            if out.find_index(d.id).is_some() { return Err(VmError::DuplicateLocal); }
+            // c-209: real quest scripts declare a local id twice; the original's lookup finds the first entry,
+            // so the later duplicate is ignored (rejecting it stopped the whole quest runtime on the Vita)
+            if out.find_index(d.id).is_some() { continue; }
             out.entries[out.len] = ScriptLocal { id: d.id, value: d.initial_value, is_integer: d.is_integer, name: d.name, name_len: d.name_len };
             out.len += 1;
         }

@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Component, Path};
 use game::actor_values::{
-    derive_base_values_from_qpack, ActorBaseTable, ActorValueLayers,
+    ActorBaseTable, ActorValueLayers,
     AV_ACTION_POINTS, AV_HEALTH,
 };
 use game::qpack::Qpack;
@@ -44,8 +44,13 @@ pub fn load_player_actor_values(
         .map_err(|error| format!("{}: {error}", path.display()))?;
     let record = table.get(PLAYER_NPC_FORM_ID)
         .ok_or_else(|| "actors.av1 does not contain Player NPC_ FormID 00000007".to_owned())?;
-    let base_values = derive_base_values_from_qpack(&record, pack)
+    // c-209: the QPK carries only the float GMSTs the ESM overrides; the rest are defaults in gmst.gms1
+    let gms_bytes = fs::read(Path::new(data_dir).join("gmst.gms1")).unwrap_or_default();
+    let gms = ui::gmst::GmstView::parse(&gms_bytes).ok();
+    let lookup = |name: &str| pack.gmst_f32(name).or_else(|| gms.as_ref().and_then(|g| g.get_f32(name)));
+    let settings = game::actor_values::ActorValueSettings::from_lookup(&lookup)
         .map_err(|error| format!("Player actor values: {error}"))?;
+    let base_values = game::actor_values::derive_base_values(&record, &settings);
     Ok(ActorValueLayers::from_base_values(&base_values))
 }
 
