@@ -1796,10 +1796,16 @@ fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvir
         Some(MenuValue::Number(width))
     } else if name.eq_ignore_ascii_case("height") || name.eq_ignore_ascii_case("screenheight") {
         Some(MenuValue::Number(height))
+    } else if name.eq_ignore_ascii_case("cropx") || name.eq_ignore_ascii_case("cropy") {
+        // c-225: screen() cropx/cropy = the safe-zone margins (Fallout_default.ini [Interface] iSafeZoneX/Y and the
+        // ...Wide variants, all 15). Missing, they left DialogMenu's y expressions empty and the menu stuck at the top.
+        environment.screen_trait(name).or(Some(MenuValue::Number(DEFAULT_SAFE_ZONE)))
     } else {
         environment.screen_trait(name)
     }
 }
+/// Fallout_default.ini [Interface] iSafeZoneX = iSafeZoneY = iSafeZoneXWide = iSafeZoneYWide = 15.
+const DEFAULT_SAFE_ZONE: f64 = 15.0;
 
 fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
     match (left.as_number(), right.as_number()) {
@@ -2253,5 +2259,14 @@ mod tests {
         let result = eval(&files, "menus\\a.xml", &env);
         assert!(result.warnings.iter().any(|w| w.contains("cycle")));
         assert!(result.warnings.iter().any(|w| w.contains("unresolved AddTileFromTemplate")));
+    }
+}
+#[cfg(test)]
+mod safe_zone_tests {
+    use super::*;
+    #[test]
+    fn screen_crop_traits_default_to_the_ini_safe_zone() {
+        assert_eq!(screen_value("cropx", 960.0, 544.0, &EmptyMenuEnvironment), Some(MenuValue::Number(15.0)));
+        assert_eq!(screen_value("CropY", 960.0, 544.0, &EmptyMenuEnvironment), Some(MenuValue::Number(15.0)));
     }
 }
