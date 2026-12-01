@@ -1,8 +1,3 @@
-  # c-220 guard: the exported newlib heap size must be a 4-aligned u32 >= 64 MiB (a misplaced attribute once exported a pad array → abort before main)
-  local E=fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.elf A; A=$(arm-vita-eabi-nm "$E" | awk '/ _newlib_heap_size_user$/{print $1}')
-  local HV; HV=$(arm-vita-eabi-objdump -s --start-address=0x$A --stop-address=$(printf 0x%x $((0x$A+4))) "$E" | tail -1 | awk '{print $2}')
-  HV=$((0x${HV:6:2}${HV:4:2}${HV:2:2}${HV:0:2}))
-  if [ -z "$A" ] || [ $((0x$A % 4)) -ne 0 ] || [ "$HV" -lt $((64<<20)) ]; then echo "BUILD FAILED: _newlib_heap_size_user bad (addr=$A value=$HV)"; return 1; fi
 #!/usr/bin/env bash
 # vita_house.sh — build / deploy / fetch-log for the Vita house viewer (owner gate U-04). Run from repo root.
 #   bash scripts/vita_house.sh build            # bake the house + build dist/fnvhouse.vpk (VPK) — no Vita needed
@@ -19,6 +14,11 @@ do_build(){
   (cd fnv-vita && cargo build --release -q && ./target/release/fnv-bake bake >/dev/null && ./target/release/fnv-bake check "../$PAK" >/dev/null) \
     || { echo "bake/check failed"; return 1; }
   (cd fnv-vita/apps/vita-house && cargo vita build vpk --release > /tmp/vita_build_$$.log 2>&1); st=$?; grep -E '^(warning|error)|Building vpk' /tmp/vita_build_$$.log | cut -c1-120; rm -f /tmp/vita_build_$$.log; [ $st -eq 0 ] || { echo "BUILD FAILED (cargo vita exit $st) — dist/fnvhouse.vpk NOT updated"; return 1; }
+  # c-220 guard: the exported newlib heap size must be a 4-aligned u32 >= 64 MiB (a misplaced attribute once exported a pad array → abort before main)
+  local E=fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.elf A; A=$(arm-vita-eabi-nm "$E" | awk '/ _newlib_heap_size_user$/{print $1}')
+  local HV; HV=$(arm-vita-eabi-objdump -s --start-address=0x$A --stop-address=$(printf 0x%x $((0x$A+4))) "$E" | tail -1 | awk '{print $2}')
+  HV=$((0x${HV:6:2}${HV:4:2}${HV:2:2}${HV:0:2}))
+  if [ -z "$A" ] || [ $((0x$A % 4)) -ne 0 ] || [ "$HV" -lt $((64<<20)) ]; then echo "BUILD FAILED: _newlib_heap_size_user bad (addr=$A value=$HV)"; return 1; fi
   cp fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.vpk dist/fnvhouse.vpk || return 1
   sha256sum dist/fnvhouse.vpk "$PAK" | cut -c1-16,65-; echo "BUILD OK -> dist/fnvhouse.vpk + $PAK"
 }

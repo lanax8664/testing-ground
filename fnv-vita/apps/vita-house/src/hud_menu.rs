@@ -365,7 +365,7 @@ impl HudMenu {
     fn re_evaluate(&mut self, renderer: &Hud, inputs: HudInputs) {
         // The GMS1 bytes were fully validated in load(); parsing a borrowed view
         // here avoids a self-referential struct while keeping the table zero-copy.
-        let gmst = GmstView::parse(&self.gmst_bytes)
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful HUD load");
         let environment = GmstMenuEnvironment { gmst };
         self.menu.evaluate_incremental(&environment);
@@ -747,7 +747,7 @@ impl InventoryMenuView {
     }
 
     fn rebuild(&mut self, renderer: &mut Hud) {
-        let gmst = GmstView::parse(&self.gmst_bytes)
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful InventoryMenu load");
         // IconFile borrows the retained bytes. Rebuilds happen only after a
         // menu change, so the complete IIC1 index is not reparsed per frame.
@@ -1131,7 +1131,7 @@ impl DialogMenuView {
             .map_or(true, |last| !last.matches(view));
         if changed {
             dialog_driver::update_dialog_menu(&mut self.menu, &mut self.build, view)?;
-            let gmst = GmstView::parse(&self.gmst_bytes)
+            let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
                 .expect("GMS1 bytes changed after successful DialogMenu load");
             let environment = GmstMenuEnvironment { gmst };
             let next = self.menu.evaluate(&environment).to_vec();

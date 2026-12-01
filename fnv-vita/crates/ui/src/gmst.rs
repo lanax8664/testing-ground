@@ -70,7 +70,11 @@ fn compare_ascii_case_insensitive(left: &str, right: &str) -> Ordering {
 
 impl<'a> GmstView<'a> {
     /// Validate a complete GMS1 table without allocating or retaining pointers.
-    pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, String> { Self::parse_inner(bytes, false) }
+    /// c-222: header/size checks only, for bytes that already passed `parse` (the HUD re-parsed and re-validated
+    /// every entry on each re-evaluation: ~19 ms per frame on the Vita while turning).
+    pub fn parse_prevalidated(bytes: &'a [u8]) -> Result<Self, String> { Self::parse_inner(bytes, true) }
+    fn parse_inner(bytes: &'a [u8], skip_entry_checks: bool) -> Result<Self, String> {
         if bytes.len() < HEADER_SIZE {
             return Err(format!("GMS1 header is truncated: {} bytes", bytes.len()));
         }
@@ -107,6 +111,7 @@ impl<'a> GmstView<'a> {
         }
 
         let view = Self { bytes, pool_offset, pool_len, entry_count };
+        if skip_entry_checks { return Ok(view); }
         let mut previous_name: Option<&str> = None;
         for index in 0..entry_count {
             let entry = view.entry(index)?;

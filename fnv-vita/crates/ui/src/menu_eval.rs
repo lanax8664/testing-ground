@@ -239,6 +239,9 @@ pub struct MenuInstance {
     tiles: Vec<Tile>,
     main_root_index: usize,
     main_tile_count: usize,
+    // c-222: canonical path → first tile index (tile_index was a linear path compare: 458 µs/frame on PC for the compass, ~60 ms on the Vita)
+    path_index: std::collections::HashMap<String, usize>,
+    path_index_complete: bool,
     globals_root_index: Option<usize>,
     base_values: Vec<BTreeMap<String, MenuValue>>,
     runtime_values: Vec<BTreeMap<String, MenuValue>>,
@@ -335,7 +338,7 @@ impl MenuInstance {
         let dependents = build_tile_dependents(&tiles, main_root_index, globals_root_index);
         let empty_values = vec![BTreeMap::new(); tile_count];
         let runtime_values = vec![BTreeMap::new(); tiles.len()];
-        Ok(MenuInstance {
+        let mut instance = MenuInstance {
             source_path,
             screen_width: width,
             screen_height: height,
@@ -346,6 +349,8 @@ impl MenuInstance {
             base_values,
             runtime_values,
             templates,
+            path_index: std::collections::HashMap::new(),
+            path_index_complete: false,
             dependents,
             dirty_tiles: vec![false; tile_count],
             affected_tiles: vec![false; tile_count],
@@ -361,7 +366,9 @@ impl MenuInstance {
             warnings,
             passes: 0,
             converged: false,
-        })
+        };
+        instance.rebuild_path_index();
+        Ok(instance)
     }
 
     /// Write or replace a runtime trait on a tile. Paths are case-insensitive
@@ -482,6 +489,7 @@ impl MenuInstance {
             .collect();
         self.tiles[parent_index].children.extend(new_roots.iter().copied());
         self.main_tile_count += new_count;
+        self.rebuild_path_index();
         self.output_tiles.clear();
         let tile_count = self.tiles.len();
         self.dependents = build_tile_dependents(&self.tiles, self.main_root_index, self.globals_root_index);
@@ -503,7 +511,22 @@ impl MenuInstance {
 
     /// Resolve a full tile component path to its flattened tree index.
     pub fn tile_index(&self, path: &str) -> Option<usize> {
+        if self.path_index_complete {
+            if let Some(key) = canonical_tile_path(path) {
+                return self.path_index.get(&key).copied();
+            }
+        }
         self.tiles.iter().take(self.main_tile_count).position(|tile| paths_equal(&tile.path, path))
+    }
+    fn rebuild_path_index(&mut self) {
+        self.path_index.clear();
+        self.path_index_complete = true;
+        for (index, tile) in self.tiles.iter().take(self.main_tile_count).enumerate() {
+            match canonical_tile_path(&tile.path) {
+                Some(key) => { self.path_index.entry(key).or_insert(index); }
+                None => { self.path_index_complete = false; self.path_index.clear(); return; }
+            }
+        }
     }
 
     /// Re-evaluate the retained tree using the current runtime writes and the
@@ -914,6 +937,22 @@ fn trait_maps_equal(left: &BTreeMap<String, MenuValue>, right: &BTreeMap<String,
 }
 fn trait_map_value<'a>(map: &'a BTreeMap<String, MenuValue>, name: &str) -> Option<&'a MenuValue> {
     map.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+}
+/// Key equal for exactly the paths `paths_equal` treats as equal when neither has a `.`/`..` part (None then: callers fall back to the linear compare).
+fn canonical_tile_path(path: &str) -> Option<String> {
+    if path.split(|ch| ch == '/' || ch == '\\').any(|part| part == "." || part == "..") { return None; }
+    let trimmed = path.trim_start_matches(|ch| ch == '/' || ch == '\\');
+    let stripped = match trimmed.find(|ch| ch == '/' || ch == '\\') {
+        Some(sep) if trimmed[..sep].eq_ignore_ascii_case("data")
+            && trimmed[sep + 1..].split(|ch| ch == '/' || ch == '\\').any(|part| !part.is_empty()) => &trimmed[sep + 1..],
+        _ => trimmed,
+    };
+    let mut key = String::with_capacity(stripped.len());
+    for part in stripped.split(|ch| ch == '/' || ch == '\\').filter(|part| !part.is_empty()) {
+        if !key.is_empty() { key.push('/'); }
+        key.extend(part.chars().map(|ch| ch.to_ascii_lowercase()));
+    }
+    Some(key)
 }
 fn paths_equal(left: &str, right: &str) -> bool {
     let has_dot_component = |path: &str| {

@@ -36,13 +36,16 @@ fn hud_incremental_matches_full_and_is_fast() {
     let mut inc = load();
     let mut full = load();
     println!("tiles={}", inc.evaluated_tiles().len());
-    let (mut t_inc, mut t_full, mut evald) = (0u128, 0u128, 0usize);
+    let (mut t_inc, mut t_full, mut evald, mut t_upd, mut t_ev) = (0u128, 0u128, 0usize, 0u128, 0u128);
     let frames = 600;
     for f in 0..frames {
         let frame = HudFrame { camera_yaw: f as f32 * 0.01, player_pos: [0.0; 3], markers: &[], messages: &[], landmark_range_squared: None, hud_opacity: 1.0 };
         let s = Instant::now();
         update_hud_frame(&mut inc, &frame);
+        t_upd += s.elapsed().as_nanos();
+        let s2 = Instant::now();
         inc.evaluate_incremental(&env);
+        t_ev += s2.elapsed().as_nanos();
         t_inc += s.elapsed().as_micros();
         evald += inc.last_evaluated_tile_count();
         let s = Instant::now();
@@ -53,5 +56,6 @@ fn hud_incremental_matches_full_and_is_fast() {
             assert_eq!(snapshot(inc.evaluated_tiles()), snapshot(full.evaluated_tiles()), "frame {f}: incremental != full");
         }
     }
+    println!("split per frame: update_hud_frame={:.1} us evaluate_incremental={:.1} us", t_upd as f64 / frames as f64 / 1000.0, t_ev as f64 / frames as f64 / 1000.0);
     println!("per frame: incremental={:.3} ms ({:.1} tiles)  full={:.3} ms", t_inc as f64 / frames as f64 / 1000.0, evald as f64 / frames as f64, t_full as f64 / frames as f64 / 1000.0);
 }

@@ -128,6 +128,7 @@ pub struct PhysicsScene {
     accumulator: f32,
     log_elapsed: f32,
     step_ms: f32,
+    max_steps: usize,
 }
 
 pub fn load(
@@ -137,10 +138,14 @@ pub fn load(
     log: &mut dyn FnMut(&str),
 ) -> Result<Option<PhysicsScene>, String> {
     let root = Path::new(data_dir);
-    if root.join("physics_off").exists() {
-        log("physics disabled by physics_off");
+    // c-222 (owner): ux0:data/fnvhouse/physics.txt = 0 off, 1 on (default), 2 low budget (1 awake body, 1 step per frame)
+    let mode = fs::read_to_string(root.join("physics.txt")).ok().and_then(|s| s.trim().parse::<u8>().ok()).unwrap_or(1);
+    if mode == 0 || root.join("physics_off").exists() {
+        log("physics: OFF (physics.txt = 0 or physics_off)");
         return Ok(None);
     }
+    let low_budget = mode == 2;
+    if low_budget { log("physics: LOW budget (physics.txt = 2)"); }
     let path = root.join(format!("{}.dyn", cell.name));
     if !path.exists() { return Ok(None); }
     let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
@@ -153,6 +158,7 @@ pub fn load(
     // FNV's runtime coordinates are Z-up; override physics::World's Y-up default.
     world.set_gravity([0.0, 0.0, -9.81]);
     world.set_max_awake(6); // c-202: Vita budget (12 cost ~940 ms/s when nothing slept)
+    if low_budget { world.set_max_awake(1); }
     // c-202: game units (≈1.4 cm, gravity ≈ 687 u/s²): heavy feel, settles within ~0.3 s, sleeps quickly
     world.set_tuning(physics::Tuning { sleep_linear: 4.0, sleep_angular: 0.6, sleep_steps: 20, linear_damping: 2.5, angular_damping: 5.0 });
     let mut draws = Vec::new();
@@ -238,6 +244,7 @@ pub fn load(
         draws,
         contacts,
         accumulator: 0.0,
+        max_steps: if low_budget { 1 } else { MAX_CATCHUP_STEPS },
         log_elapsed: 0.0,
         step_ms: 0.0,
     }))
@@ -247,7 +254,7 @@ impl PhysicsScene {
         self.accumulator = (self.accumulator + dt.clamp(0.0, 0.1)).min(0.25);
         let started = Instant::now();
         let mut steps = 0usize;
-        while self.accumulator >= FIXED_DT && steps < MAX_CATCHUP_STEPS {
+        while self.accumulator >= FIXED_DT && steps < self.max_steps {
             // Still consume fixed time while every body sleeps. The world
             // itself has an O(1) idle return and performs no collider query.
             if self.world.awake_count() != 0 {
@@ -475,6 +482,7 @@ mod tests {
                 radius: 0.4,
             }],
             accumulator: 0.0,
+            max_steps: MAX_CATCHUP_STEPS,
             log_elapsed: 0.0,
             step_ms: 0.0,
         };
