@@ -677,6 +677,36 @@ impl QuestRuntimeState {
         Self { quest_id, processing_delay: 5.0, last_script_run_seconds: now }
     }
 }
+#[derive(Debug, Clone, Copy)]
+struct QuestScheduleEntry {
+    quest_id: u32,
+    next_due_seconds: f64,
+}
+impl QuestScheduleEntry {
+    const EMPTY: Self = Self { quest_id: 0, next_due_seconds: f64::INFINITY };
+}
+fn quest_next_due_seconds(last_run: f64, delay: f64) -> f64 {
+    if delay.is_nan() || delay == f64::INFINITY { return f64::INFINITY; }
+    if delay <= 0.0 { return last_run; }
+    let mut due = last_run + delay;
+    if !due.is_finite() { return f64::INFINITY; }
+    while due - last_run < delay {
+        due = f64::from_bits(due.to_bits() + 1);
+        if !due.is_finite() { return f64::INFINITY; }
+    }
+    // Find the first representable timestamp satisfying the VM's original
+    // subtraction-based comparison, including its rounding behaviour.
+    loop {
+        if due <= 0.0 { break; }
+        let previous = f64::from_bits(due.to_bits() - 1);
+        if previous >= last_run && previous - last_run >= delay {
+            due = previous;
+        } else {
+            break;
+        }
+    }
+    due
+}
 /// c-097: UI menus a script asked for (character creation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuRequest { TagSkills { total: i32, show_initial: bool }, Traits, Special { points: i32 }, Race, PlayerName }
@@ -704,6 +734,10 @@ pub struct GameState<'ct1, 'hooks> {
     quest_runtimes: Vec<QuestRuntimeState>,
     quest_runtime_count: usize,
     quest_tick_cursor: usize,
+    // Only active, non-stopped quests with timed scripts are retained here.
+    // Sorted by deadline then FormID; IDs remain stable when runtime slots shift.
+    quest_schedule: Vec<QuestScheduleEntry>,
+    quest_schedule_count: usize,
     clock: Clock,
     game_time_seconds: f64,
     active_script_elapsed_seconds: f64,
@@ -785,6 +819,8 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             quest_runtimes: vec![QuestRuntimeState::new(0, 0.0); cap.quest_runtimes],
             quest_runtime_count: 0,
             quest_tick_cursor: 0,
+            quest_schedule: vec![QuestScheduleEntry::EMPTY; cap.quest_runtimes],
+            quest_schedule_count: 0,
             clock: Clock::default(),
             game_time_seconds: 0.0,
             active_script_elapsed_seconds: 0.0,
@@ -833,11 +869,13 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
 
     pub fn set_stage_runner(&mut self, runner: &'hooks dyn StageScriptRunner) {
         self.stage_runner = Some(Rc::new(BorrowedStageScriptRunner(runner)));
+        self.rebuild_quest_schedule();
     }
 
     /// Install a runner whose storage is owned by the game state.
     pub fn set_stage_runner_owned(&mut self, runner: Rc<dyn StageScriptRunner + 'hooks>) {
         self.stage_runner = Some(runner);
+        self.rebuild_quest_schedule();
     }
 
     pub fn set_sound_sink(&mut self, sink: &'hooks mut dyn SoundSink) {
@@ -1034,6 +1072,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             self.quest_runtimes[runtime_index] = QuestRuntimeState::new(quest_id, self.game_time_seconds);
             self.quest_runtime_count += 1;
         }
+        self.refresh_quest_schedule(quest_id);
         true
     }
 
@@ -1080,6 +1119,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
             .binary_search_by_key(&quest_id, |entry| entry.quest_id) else { return false; };
         self.quest_runtimes[index].processing_delay = if seconds == 0.0 { 5.0 } else { seconds };
+        self.update_quest_schedule_due(quest_id);
         true
     }
 
@@ -1091,13 +1131,14 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         let now = self.game_time_seconds;
         let elapsed = (now - self.quest_runtimes[index].last_script_run_seconds).max(0.0);
         self.quest_runtimes[index].last_script_run_seconds = now;
+        self.update_quest_schedule_due(quest_id);
         elapsed
     }
-
     pub fn reset_quest_runtime_clock(&mut self, quest_id: u32) {
         if let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
             .binary_search_by_key(&quest_id, |entry| entry.quest_id) {
             self.quest_runtimes[index].last_script_run_seconds = self.game_time_seconds;
+            self.update_quest_schedule_due(quest_id);
         }
     }
     pub(crate) fn bind_clock_global(&mut self, form_id: u32, editor_id: &str) {
@@ -1150,19 +1191,20 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         self.clock.advance(&mut self.globals, seconds);
         let Some(runner) = self.stage_runner.clone() else { return Ok(()); };
         let runtime_count = self.quest_runtime_count;
-        if runtime_count == 0 { return Ok(()); }
+        if runtime_count == 0 || self.quest_schedule_count == 0 { return Ok(()); }
         let cursor = self.quest_tick_cursor % runtime_count;
         let tick_started = Instant::now();
         let mut scanned = 0usize;
         let mut ran = 0usize;
         while scanned < runtime_count && ran < MAX_QUEST_SCRIPTS_PER_TICK {
-            let index = (cursor + scanned) % runtime_count;
-            scanned += 1;
+            let Some((index, offset)) = self.next_due_quest_after(cursor, scanned, runtime_count) else {
+                // The old scheduler completed a full pass when no further
+                // script was due, leaving its round-robin cursor unchanged.
+                scanned = runtime_count;
+                break;
+            };
+            scanned = offset + 1;
             let runtime = self.quest_runtimes[index];
-            let active = self.quests.get(runtime.quest_id).map(|quest| quest.active).unwrap_or(false)
-                && !self.quest_is_stopped(runtime.quest_id);
-            if !active || !runner.has_quest_script(runtime.quest_id) { continue; }
-            if !(self.game_time_seconds - runtime.last_script_run_seconds >= runtime.processing_delay) { continue; }
             let previous_elapsed = self.active_script_elapsed_seconds;
             self.active_script_elapsed_seconds = self.begin_script_run(runtime.quest_id);
             let result = runner.run_quest_script(runtime.quest_id, self);
@@ -1176,7 +1218,6 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         self.quest_tick_cursor = (cursor + scanned) % runtime_count;
         Ok(())
     }
-
     pub fn quest(&self, quest_id: u32) -> Option<&QuestState> { self.quests.get(quest_id) }
 
     pub fn pop_message(&mut self) -> Option<MessageEvent> {
@@ -1280,7 +1321,10 @@ pub fn reference_runtime_state(&self, form_id: u32) -> Option<&ReferenceRuntimeS
 
 fn mark_quest_stopped(&mut self, quest_id: u32) -> Result<(), VmError> {
     let index = match self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
-        Ok(_) => return Ok(()),
+        Ok(_) => {
+            self.refresh_quest_schedule(quest_id);
+            return Ok(());
+        }
         Err(index) => index,
     };
     if self.stopped_quest_count >= self.stopped_quests.len() {
@@ -1289,10 +1333,124 @@ fn mark_quest_stopped(&mut self, quest_id: u32) -> Result<(), VmError> {
     self.stopped_quests[index..=self.stopped_quest_count].rotate_right(1);
     self.stopped_quests[index] = quest_id;
     self.stopped_quest_count += 1;
+    self.refresh_quest_schedule(quest_id);
     Ok(())
 }
 pub fn quest_is_stopped(&self, quest_id: u32) -> bool {
     self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id).is_ok()
+}
+
+fn rebuild_quest_schedule(&mut self) {
+    self.quest_schedule.fill(QuestScheduleEntry::EMPTY);
+    self.quest_schedule_count = 0;
+    let Some(runner) = self.stage_runner.clone() else { return; };
+    for runtime_index in 0..self.quest_runtime_count {
+        let runtime = self.quest_runtimes[runtime_index];
+        let active = self.quests.get(runtime.quest_id)
+            .map(|quest| quest.active)
+            .unwrap_or(false);
+        if active && !self.quest_is_stopped(runtime.quest_id)
+            && runner.has_quest_script(runtime.quest_id)
+        {
+            self.insert_quest_schedule_entry(QuestScheduleEntry {
+                quest_id: runtime.quest_id,
+                next_due_seconds: quest_next_due_seconds(
+                    runtime.last_script_run_seconds, runtime.processing_delay,
+                ),
+            });
+        }
+    }
+}
+
+fn refresh_quest_schedule(&mut self, quest_id: u32) {
+    let runtime_index = match self.quest_runtimes[..self.quest_runtime_count]
+        .binary_search_by_key(&quest_id, |runtime| runtime.quest_id)
+    {
+        Ok(index) => index,
+        Err(_) => return,
+    };
+    let runtime = self.quest_runtimes[runtime_index];
+    let should_schedule = self.quests.get(quest_id)
+        .map(|quest| quest.active)
+        .unwrap_or(false)
+        && !self.quest_is_stopped(quest_id)
+        && self.stage_runner.as_ref()
+            .map_or(false, |runner| runner.has_quest_script(quest_id));
+    if let Some(index) = self.quest_schedule[..self.quest_schedule_count]
+        .iter().position(|entry| entry.quest_id == quest_id)
+    {
+        self.quest_schedule[index..self.quest_schedule_count].rotate_left(1);
+        self.quest_schedule_count -= 1;
+        self.quest_schedule[self.quest_schedule_count] = QuestScheduleEntry::EMPTY;
+    }
+    if should_schedule {
+        self.insert_quest_schedule_entry(QuestScheduleEntry {
+            quest_id,
+            next_due_seconds: quest_next_due_seconds(
+                runtime.last_script_run_seconds, runtime.processing_delay,
+            ),
+        });
+    }
+}
+
+fn update_quest_schedule_due(&mut self, quest_id: u32) {
+    let Some(index) = self.quest_schedule[..self.quest_schedule_count]
+        .iter().position(|entry| entry.quest_id == quest_id) else { return; };
+    let Ok(runtime_index) = self.quest_runtimes[..self.quest_runtime_count]
+        .binary_search_by_key(&quest_id, |runtime| runtime.quest_id) else { return; };
+    let runtime = self.quest_runtimes[runtime_index];
+    self.quest_schedule[index..self.quest_schedule_count].rotate_left(1);
+    self.quest_schedule_count -= 1;
+    self.quest_schedule[self.quest_schedule_count] = QuestScheduleEntry::EMPTY;
+    self.insert_quest_schedule_entry(QuestScheduleEntry {
+        quest_id,
+        next_due_seconds: quest_next_due_seconds(
+            runtime.last_script_run_seconds, runtime.processing_delay,
+        ),
+    });
+}
+
+fn insert_quest_schedule_entry(&mut self, entry: QuestScheduleEntry) {
+    if self.quest_schedule_count >= self.quest_schedule.len() { return; }
+    let index = self.quest_schedule[..self.quest_schedule_count].partition_point(|current| {
+        current.next_due_seconds < entry.next_due_seconds
+            || (current.next_due_seconds == entry.next_due_seconds
+                && current.quest_id < entry.quest_id)
+    });
+    self.quest_schedule[index..=self.quest_schedule_count].rotate_right(1);
+    self.quest_schedule[index] = entry;
+    self.quest_schedule_count += 1;
+}
+
+fn next_due_quest_after(
+    &self,
+    cursor: usize,
+    scanned: usize,
+    runtime_count: usize,
+) -> Option<(usize, usize)> {
+    if self.quest_schedule_count == 0
+        || self.game_time_seconds < self.quest_schedule[0].next_due_seconds
+    {
+        return None;
+    }
+    let mut next: Option<(usize, usize)> = None;
+    for entry in &self.quest_schedule[..self.quest_schedule_count] {
+        if self.game_time_seconds < entry.next_due_seconds { break; }
+        let Ok(runtime_index) = self.quest_runtimes[..self.quest_runtime_count]
+            .binary_search_by_key(&entry.quest_id, |runtime| runtime.quest_id) else { continue; };
+        if runtime_index >= runtime_count { continue; }
+        let offset = (runtime_index + runtime_count - cursor) % runtime_count;
+        let runtime = self.quest_runtimes[runtime_index];
+        if offset < scanned
+            || !(self.game_time_seconds - runtime.last_script_run_seconds >= runtime.processing_delay)
+        {
+            continue;
+        }
+        if next.map_or(true, |(_, best_offset)| offset < best_offset) {
+            next = Some((runtime_index, offset));
+        }
+    }
+    next
 }
 
 pub(crate) fn save_game_time_seconds(&self) -> f64 {
@@ -1369,8 +1527,8 @@ pub(crate) fn restore_timing(
         self.quest_runtimes[index].processing_delay = *delay;
         self.quest_runtimes[index].last_script_run_seconds = *last_run;
     }
+    self.rebuild_quest_schedule();
 }
-
 fn queue_say_request(&mut self, request: SayRequest) -> Result<(), VmError> {
     if self.say_request_count >= MAX_SAY_REQUESTS {
         return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:914\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
@@ -1514,6 +1672,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         // define. Requiring the baked definition avoids inventing stages.
         if !self.definition_allows_stage(quest_id, stage) { return Ok(()); }
         if !self.quests.set_stage(quest_id, stage) { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1047\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        self.refresh_quest_schedule(quest_id);
         // The callback is shared (`&self`) rather than taken out of the host,
         // so a result script that calls SetStage can synchronously re-enter the
         // same runner, matching the engine's nested result-script behavior.
@@ -1534,6 +1693,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1065\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
         quest.set_objective_displayed(objective_id, displayed);
         if displayed { quest.active = true; }
+        if displayed { self.refresh_quest_schedule(quest_id); }
         if previous != displayed {
             self.queue_message(MessageEvent {
                 kind: MessageKind::ObjectiveDisplayed,
@@ -1565,6 +1725,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let Some(quest) = self.quests.get_or_create(quest_id) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1096\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
         quest.set_objective_completed(objective_id, completed);
         if completed { quest.active = true; }
+        if completed { self.refresh_quest_schedule(quest_id); }
         if previous != completed {
             self.queue_message(MessageEvent {
                 kind: MessageKind::ObjectiveCompleted,
@@ -2402,6 +2563,7 @@ impl ScriptHost for GameState<'_, '_> {
     let state = self.quests.get_or_create(quest_id).ok_or(VmError::HostRejected)?;
     state.active = true;
     self.reset_quest_runtime_clock(quest_id);
+    self.refresh_quest_schedule(quest_id);
     Ok(())
 }
 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA => Ok(()), // c-102: RemoveScriptPackage, AddAchievement, Autosave, Apply/RemoveImageSpaceModifier — accepted, no runtime effect yet (shortcut)
@@ -3760,6 +3922,25 @@ mod tests {
             if index == 0 { Err(VmError::HostRejected) } else { Ok(()) }
         }
     }
+    struct SparseQuestTickRunner {
+        quest_ids: [u32; 3],
+        calls: core::cell::Cell<[u16; 3]>,
+    }
+    impl StageScriptRunner for SparseQuestTickRunner {
+        fn run_stage_result(&self, _quest_form_id: u32, _stage: u16, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
+            Ok(())
+        }
+        fn has_quest_script(&self, quest_form_id: u32) -> bool {
+            self.quest_ids.contains(&quest_form_id)
+        }
+        fn run_quest_script(&self, quest_form_id: u32, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
+            let index = self.quest_ids.iter().position(|id| *id == quest_form_id).ok_or(VmError::HostRejected)?;
+            let mut calls = self.calls.get();
+            calls[index] = calls[index].saturating_add(1);
+            self.calls.set(calls);
+            Ok(())
+        }
+    }
     #[test]
     fn quest_tick_budget_is_fair_and_one_error_does_not_abort_other_quests() {
         let ct1 = synthetic_ct1();
@@ -3791,5 +3972,53 @@ mod tests {
         let error = game.pop_quest_script_error().expect("retained quest error");
         assert_eq!(error.quest_id, runner.quest_ids[0]);
         assert_eq!(error.error, VmError::HostRejected);
+    }
+    #[test]
+    fn quest_tick_uses_only_active_script_quests_and_drops_stopped_quests() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let quest_ids = [0x0100_8005u32, 0x0100_8000 + 200, 0x0100_8000 + 395];
+        let runner = SparseQuestTickRunner {
+            quest_ids,
+            calls: core::cell::Cell::new([0; 3]),
+        };
+        let mut game = GameState::with_capacity(table, PLAYER_FORM_ID, &mut evaluator, GameCapacity::whole_game());
+
+        for index in 0..400u32 {
+            let quest_id = 0x0100_8000 + index;
+            assert!(game.register_quest_definition(quest_id, &[], &[]));
+            assert!(game.quests.get_or_create(quest_id).is_some());
+        }
+        for quest_id in quest_ids {
+            game.quests.get_or_create(quest_id).unwrap().active = true;
+            assert!(game.set_quest_processing_delay(quest_id, 0.5));
+        }
+        game.set_stage_runner(&runner);
+        assert_eq!(game.quest_schedule_count, 3);
+
+        game.tick(0.25).unwrap();
+        game.tick(0.25).unwrap();
+        for _ in 0..8 { game.tick(0.0).unwrap(); }
+        assert_eq!(runner.calls.get(), [1, 1, 1]);
+
+        game.tick(0.25).unwrap();
+        game.tick(0.25).unwrap();
+        for _ in 0..8 { game.tick(0.0).unwrap(); }
+        assert_eq!(runner.calls.get(), [2, 2, 2]);
+
+        let clocks = [
+            (quest_ids[0], 0.5, 1.0),
+            (quest_ids[1], 0.5, 1.0),
+            (quest_ids[2], 0.5, 1.0),
+        ];
+        game.restore_timing(&[], &clocks, 1.0);
+        assert_eq!(game.quest_schedule_count, 3);
+
+        game.mark_quest_stopped(quest_ids[1]).unwrap();
+        assert_eq!(game.quest_schedule_count, 2);
+        game.tick(0.5).unwrap();
+        for _ in 0..8 { game.tick(0.0).unwrap(); }
+        assert_eq!(runner.calls.get(), [3, 2, 3]);
     }
 }

@@ -4,12 +4,16 @@
 //! dependency: it only knows the engine's compact script, form, global and
 //! faction data. The reader borrows the pack bytes; it does not copy the pack.
 //!
-//! QPK1 v4 layout (all little-endian):
-//! - 108-byte header: the v3 fields plus named-GLOB, REPU, and embedded GMS1 offsets;
+//! QPK1 v5 layout (all little-endian):
+//! - 132-byte header: the v4 header plus (108 count, 112 offset) for messages,
+//!   (116 count, 120 offset) for quest names, and (124 count, 128 offset) for objectives;
 //! - the v2 quest, global, metadata, faction, NPC and world tables;
 //! - 28-byte INFO index rows (INFO/DIAL/QUST FormIDs plus Begin/End blob spans);
 //! - FormID-sorted editor-ID keyed GLOB rows, REPU rows, a shared name pool,
-//!   and a complete GMS1 GMST blob;
+//!   and a complete GMS1 GMST blob. V5 appends message titles/text/icons, QUST FULL names and QOBJ NNAM
+//!   strings to that shared name pool, followed by 36-byte MESG rows sorted by
+//!   message FormID, 12-byte quest-name rows sorted by quest FormID, and 16-byte
+//!   objective rows sorted by (quest FormID, objective index). String offsets are absolute;
 //! - variable quest and INFO script blobs. Script blobs preserve SCHR, SCDA,
 //!   ordered SCRO/SCRV references, and raw SLSD/SCVR local pairs.
 //! The reader also accepts v3's 80-byte header and v2's 72-byte header.
@@ -47,9 +51,11 @@ const FIXED_DT_SECONDS: f32 = 1.0 / 60.0;
 const QPK_VERSION_V2: u16 = 2;
 const QPK_VERSION_V3: u16 = 3;
 const QPK_VERSION: u16 = 4;
+const QPK_VERSION_V5: u16 = 5;
 const QPK_V2_HEADER_SIZE: usize = 72;
 const QPK_V3_HEADER_SIZE: usize = 80;
 const QPK_HEADER_SIZE: usize = 108;
+const QPK_V5_HEADER_SIZE: usize = 132;
 const QUEST_INDEX_SIZE: usize = 16;
 const GLOBAL_SIZE: usize = 12;
 const METADATA_SIZE: usize = 16;
@@ -60,6 +66,9 @@ const WORLD_CELL_SIZE: usize = 16;
 const INFO_INDEX_SIZE: usize = 28;
 const NAMED_GLOBAL_SIZE: usize = 12;
 const REPUTATION_SIZE: usize = 16;
+const MESSAGE_SIZE: usize = 36;
+const QUEST_NAME_SIZE: usize = 12;
+const OBJECTIVE_TEXT_SIZE: usize = 16;
 const GMS1_HEADER_SIZE: usize = 16;
 const GMS1_ENTRY_SIZE: usize = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +89,7 @@ pub enum QpackError {
     InvalidGmstData,
     TooManyRecords,
     InvalidWriterInput,
+    DuplicateMessage(u32),
 }
 
 impl fmt::Display for QpackError {
@@ -101,6 +111,7 @@ impl fmt::Display for QpackError {
             Self::InvalidGmstData => f.write_str("invalid embedded GMS1 GameSettings table"),
             Self::TooManyRecords => f.write_str("QPK1 record count exceeds u32"),
             Self::InvalidWriterInput => f.write_str("invalid QPK1 writer input"),
+            Self::DuplicateMessage(id) => write!(f, "duplicate QPK1 message FormID {id:08X}"),
         }
     }
 }
@@ -244,7 +255,15 @@ pub struct QpackReputation {
     pub editor_id: String,
     pub data: f32,
 }
-
+#[derive(Debug, Clone)]
+struct QpackMessageOwned {
+    form_id: u32,
+    title: String,
+    text: String,
+    flags: u32,
+    display_time: u32,
+    icon_path: String,
+}
 #[derive(Debug, Default)]
 pub struct QpackWriter {
     quests: Vec<QpackQuest>,
@@ -258,6 +277,9 @@ pub struct QpackWriter {
     named_globals: Vec<(u32, String)>,
     reputations: Vec<QpackReputation>,
     gmst_blob: Vec<u8>,
+    messages: Vec<QpackMessageOwned>,
+    quest_names: Vec<(u32, String)>,
+    objective_texts: Vec<(u32, u32, String)>,
 }
 
 impl QpackWriter {
@@ -366,6 +388,58 @@ impl QpackWriter {
             return Err(QpackError::InvalidWriterInput);
         }
         self.world_cells.push(entry);
+        Ok(())
+    }
+    pub fn add_message(
+        &mut self,
+        form_id: u32,
+        title: &str,
+        text: &str,
+        flags: u32,
+        display_time: u32,
+        icon_path: &str,
+    ) -> Result<(), QpackError> {
+        if form_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        if self.messages.iter().any(|message| message.form_id == form_id) {
+            return Err(QpackError::DuplicateMessage(form_id));
+        }
+        self.messages.push(QpackMessageOwned {
+            form_id,
+            title: title.to_owned(),
+            text: text.to_owned(),
+            flags,
+            display_time,
+            icon_path: icon_path.to_owned(),
+        });
+        Ok(())
+    }
+    /// Set or replace a QUST FULL string. The last call for a FormID wins.
+    pub fn set_quest_name(&mut self, quest_id: u32, name: &str) -> Result<(), QpackError> {
+        if quest_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        if let Some((_, current)) = self.quest_names.iter_mut().find(|entry| entry.0 == quest_id) {
+            current.clear();
+            current.push_str(name);
+        } else {
+            self.quest_names.push((quest_id, name.to_owned()));
+        }
+        Ok(())
+    }
+    /// Add or replace one QOBJ NNAM string. The last call for a key wins.
+    pub fn add_objective_text(
+        &mut self,
+        quest_id: u32,
+        objective_index: u32,
+        text: &str,
+    ) -> Result<(), QpackError> {
+        if quest_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        if let Some((_, _, current)) = self.objective_texts.iter_mut()
+            .find(|entry| entry.0 == quest_id && entry.1 == objective_index)
+        {
+            current.clear();
+            current.push_str(text);
+        } else {
+            self.objective_texts.push((quest_id, objective_index, text.to_owned()));
+        }
         Ok(())
     }
     /// Encode the complete portable pack. Tables with ID keys are sorted so
@@ -513,6 +587,17 @@ impl QpackWriter {
     /// mechanically; the v3 serializer above remains the single source of
     /// truth for the legacy tables and script encodings.
     pub fn finish(mut self) -> Result<Vec<u8>, QpackError> {
+        let needs_v5 = !self.messages.is_empty()
+            || !self.quest_names.is_empty()
+            || !self.objective_texts.is_empty();
+        let v4 = self.finish_v4()?;
+        if !needs_v5 { return Ok(v4); }
+        self.messages.sort_by_key(|entry| entry.form_id);
+        self.quest_names.sort_by_key(|entry| entry.0);
+        self.objective_texts.sort_by_key(|entry| (entry.0, entry.1));
+        self.finish_v5(&v4)
+    }
+    fn finish_v4(&mut self) -> Result<Vec<u8>, QpackError> {
         self.named_globals.sort_by_key(|entry| entry.0);
         self.reputations.sort_by_key(|entry| entry.form_id);
         if self.named_globals.windows(2).any(|w| w[0].0 == w[1].0)
@@ -627,8 +712,130 @@ impl QpackWriter {
         }
         Ok(out)
     }
+    fn finish_v5(&self, v4: &[u8]) -> Result<Vec<u8>, QpackError> {
+        if self.messages.windows(2).any(|w| w[0].form_id == w[1].form_id)
+            || self.quest_names.windows(2).any(|w| w[0].0 == w[1].0)
+            || self.objective_texts.windows(2).any(|w| (w[0].0, w[0].1) == (w[1].0, w[1].1))
+        { return Err(QpackError::InvalidWriterInput); }
+        let old_gmst_at = read_u32(v4, 100).ok_or(QpackError::Truncated)? as usize;
+        let old_blobs_at = read_u32(v4, 64).ok_or(QpackError::Truncated)? as usize;
+        if old_gmst_at < QPK_HEADER_SIZE || old_gmst_at > old_blobs_at || old_blobs_at > v4.len() {
+            return Err(QpackError::BadHeader);
+        }
+        let header_shift = QPK_V5_HEADER_SIZE - QPK_HEADER_SIZE;
+        let pool_at = old_gmst_at.checked_add(header_shift).ok_or(QpackError::OffsetOverflow)?;
+        let mut pool = Vec::new();
+        let mut message_rows = Vec::with_capacity(self.messages.len().checked_mul(MESSAGE_SIZE).ok_or(QpackError::OffsetOverflow)?);
+        let mut quest_rows = Vec::with_capacity(self.quest_names.len().checked_mul(QUEST_NAME_SIZE).ok_or(QpackError::OffsetOverflow)?);
+        let mut objective_rows = Vec::with_capacity(self.objective_texts.len().checked_mul(OBJECTIVE_TEXT_SIZE).ok_or(QpackError::OffsetOverflow)?);
+        for entry in &self.messages {
+            let (title_at, title_len) = append_v5_text(&mut pool, pool_at, &entry.title)?;
+            let (text_at, text_len) = append_v5_text(&mut pool, pool_at, &entry.text)?;
+            let (icon_at, icon_len) = append_v5_text(&mut pool, pool_at, &entry.icon_path)?;
+            push_u32(&mut message_rows, entry.form_id);
+            push_u32(&mut message_rows, entry.flags);
+            push_u32(&mut message_rows, entry.display_time);
+            push_u32(&mut message_rows, title_at);
+            push_u32(&mut message_rows, title_len);
+            push_u32(&mut message_rows, text_at);
+            push_u32(&mut message_rows, text_len);
+            push_u32(&mut message_rows, icon_at);
+            push_u32(&mut message_rows, icon_len);
+        }
+        for (quest_id, name) in &self.quest_names {
+            let (name_at, name_len) = append_v5_text(&mut pool, pool_at, name)?;
+            push_u32(&mut quest_rows, *quest_id);
+            push_u32(&mut quest_rows, name_at);
+            push_u32(&mut quest_rows, name_len);
+        }
+        for (quest_id, objective_index, text) in &self.objective_texts {
+            let (text_at, text_len) = append_v5_text(&mut pool, pool_at, text)?;
+            push_u32(&mut objective_rows, *quest_id);
+            push_u32(&mut objective_rows, *objective_index);
+            push_u32(&mut objective_rows, text_at);
+            push_u32(&mut objective_rows, text_len);
+        }
+        let messages_at = pool_at.checked_add(pool.len()).ok_or(QpackError::OffsetOverflow)?;
+        let quest_names_at = messages_at.checked_add(message_rows.len()).ok_or(QpackError::OffsetOverflow)?;
+        let objective_texts_at = quest_names_at.checked_add(quest_rows.len()).ok_or(QpackError::OffsetOverflow)?;
+        let new_gmst_at = objective_texts_at.checked_add(objective_rows.len()).ok_or(QpackError::OffsetOverflow)?;
+        let extension_len = new_gmst_at.checked_sub(pool_at).ok_or(QpackError::OffsetOverflow)?;
+        let tail_shift = header_shift.checked_add(extension_len).ok_or(QpackError::OffsetOverflow)?;
+        let new_blobs_at = old_blobs_at.checked_add(tail_shift).ok_or(QpackError::OffsetOverflow)?;
+        let total_len = v4.len().checked_add(tail_shift).ok_or(QpackError::OffsetOverflow)?;
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(&v4[..QPK_HEADER_SIZE]);
+        push_u32(&mut out, u32_len(self.messages.len())?);
+        push_u32(&mut out, u32_len(messages_at)?);
+        push_u32(&mut out, u32_len(self.quest_names.len())?);
+        push_u32(&mut out, u32_len(quest_names_at)?);
+        push_u32(&mut out, u32_len(self.objective_texts.len())?);
+        push_u32(&mut out, u32_len(objective_texts_at)?);
+        out.extend_from_slice(&v4[QPK_HEADER_SIZE..old_gmst_at]);
+        out.extend_from_slice(&pool);
+        out.extend_from_slice(&message_rows);
+        out.extend_from_slice(&quest_rows);
+        out.extend_from_slice(&objective_rows);
+        out.extend_from_slice(&v4[old_gmst_at..]);
+        if out.len() != total_len { return Err(QpackError::LengthMismatch); }
+        out[4..6].copy_from_slice(&QPK_VERSION_V5.to_le_bytes());
+        out[6..8].copy_from_slice(&(QPK_V5_HEADER_SIZE as u16).to_le_bytes());
+        for at in [36usize, 40, 44, 48, 52, 56, 60, 76, 84, 92, 96] {
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(header_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        write_u32(&mut out, 64, u32_len(new_blobs_at)?)?;
+        write_u32(&mut out, 68, u32_len(total_len)?)?;
+        write_u32(&mut out, 100, u32_len(new_gmst_at)?)?;
+        let quest_count = read_u32(&out, 8).ok_or(QpackError::Truncated)? as usize;
+        let quest_index_at = read_u32(&out, 36).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..quest_count {
+            let at = quest_index_at + index * QUEST_INDEX_SIZE + 4;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(tail_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        let info_count = read_u32(&out, 72).ok_or(QpackError::Truncated)? as usize;
+        let info_index_at = read_u32(&out, 76).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..info_count {
+            let row = info_index_at + index * INFO_INDEX_SIZE;
+            for field in [12usize, 20] {
+                let at = row + field;
+                let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+                if old != 0 {
+                    write_u32(&mut out, at, u32_len(old.checked_add(tail_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+                }
+            }
+        }
+        let world_cell_count = read_u32(&out, 32).ok_or(QpackError::Truncated)? as usize;
+        let world_cells_at = read_u32(&out, 60).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..world_cell_count {
+            let at = world_cells_at + index * WORLD_CELL_SIZE + 12;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(header_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        let named_global_count = read_u32(&out, 80).ok_or(QpackError::Truncated)? as usize;
+        let named_globals_at = read_u32(&out, 84).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..named_global_count {
+            let at = named_globals_at + index * NAMED_GLOBAL_SIZE + 4;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(header_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        let reputation_count = read_u32(&out, 88).ok_or(QpackError::Truncated)? as usize;
+        let reputations_at = read_u32(&out, 92).ok_or(QpackError::Truncated)? as usize;
+        for index in 0..reputation_count {
+            let at = reputations_at + index * REPUTATION_SIZE + 8;
+            let old = read_u32(&out, at).ok_or(QpackError::Truncated)? as usize;
+            write_u32(&mut out, at, u32_len(old.checked_add(header_shift).ok_or(QpackError::OffsetOverflow)?)?)?;
+        }
+        Ok(out)
+    }
 }
-
+fn append_v5_text(pool: &mut Vec<u8>, pool_at: usize, text: &str) -> Result<(u32, u32), QpackError> {
+    let at = pool_at.checked_add(pool.len()).ok_or(QpackError::OffsetOverflow)?;
+    let len = text.len();
+    pool.extend_from_slice(text.as_bytes());
+    Ok((u32_len(at)?, u32_len(len)?))
+}
 fn cmp_ascii_case_insensitive(left: &str, right: &str) -> core::cmp::Ordering {
     left.bytes().map(|b| b.to_ascii_lowercase())
         .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
@@ -740,7 +947,15 @@ fn encode_quest_blob(quest: &QpackQuest) -> Result<Vec<u8>, QpackError> {
     out.extend_from_slice(&processing_delay.to_le_bytes());
     Ok(out)
 }
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QpackMessage<'a> {
+    pub form_id: u32,
+    pub title: &'a str,
+    pub text: &'a str,
+    pub flags: u32,
+    pub display_time: u32,
+    pub icon_path: &'a str,
+}
 /// Validated zero-copy view of the complete QPK1 file.
 #[derive(Debug, Clone, Copy)]
 pub struct Qpack<'a> {
@@ -769,6 +984,12 @@ pub struct Qpack<'a> {
     name_pool_at: usize,
     gmst_at: usize,
     gmst_len: usize,
+    message_count: usize,
+    messages_at: usize,
+    quest_name_count: usize,
+    quest_names_at: usize,
+    objective_text_count: usize,
+    objective_texts_at: usize,
     #[allow(dead_code)] // validated in parse; kept for future direct blob access
     blobs_at: usize,
 }
@@ -782,13 +1003,14 @@ impl<'a> Qpack<'a> {
             QPK_VERSION_V2 => QPK_V2_HEADER_SIZE,
             QPK_VERSION_V3 => QPK_V3_HEADER_SIZE,
             QPK_VERSION => QPK_HEADER_SIZE,
+            QPK_VERSION_V5 => QPK_V5_HEADER_SIZE,
             other => return Err(QpackError::UnsupportedVersion(other)),
         };
         if read_u16(bytes, 6) != Some(header_size as u16) || bytes.len() < header_size {
             return Err(QpackError::BadHeader);
         }
         // The first 72 bytes retain the QPK v2 fields; v3 adds INFO metadata;
-        // v4 adds named GLOBs, REPU and GMS1 after the INFO index.
+        // v4 adds named GLOBs/REPU/GMS1; v5 adds the three text-table spans.
         let counts = [8usize, 12, 16, 20, 24, 28, 32].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let offsets = [36usize, 40, 44, 48, 52, 56, 60, 64].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let total_len = read_u32(bytes, 68).ok_or(QpackError::Truncated)? as usize;
@@ -802,7 +1024,7 @@ impl<'a> Qpack<'a> {
             (0, blobs_at)
         };
         let (named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len) =
-            if version == QPK_VERSION {
+            if version == QPK_VERSION || version == QPK_VERSION_V5 {
                 (
                     read_u32(bytes, 80).ok_or(QpackError::Truncated)? as usize,
                     read_u32(bytes, 84).ok_or(QpackError::Truncated)? as usize,
@@ -813,6 +1035,17 @@ impl<'a> Qpack<'a> {
                     read_u32(bytes, 104).ok_or(QpackError::Truncated)? as usize,
                 )
             } else { (0, 0, 0, 0, 0, 0, 0) };
+        let (message_count, messages_at, quest_name_count, quest_names_at, objective_text_count, objective_texts_at) =
+            if version == QPK_VERSION_V5 {
+                (
+                    read_u32(bytes, 108).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 112).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 116).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 120).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 124).ok_or(QpackError::Truncated)? as usize,
+                    read_u32(bytes, 128).ok_or(QpackError::Truncated)? as usize,
+                )
+            } else { (0, 0, 0, 0, 0, 0) };
         let expected_globals = quest_index_at.checked_add(quest_count.checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_metadata = globals_at.checked_add(global_count.checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_facts = metadata_at.checked_add(metadata_count.checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
@@ -834,6 +1067,22 @@ impl<'a> Qpack<'a> {
                     && blobs_at == expected_blobs
                     && gmst_at >= name_pool_at
             }
+            QPK_VERSION_V5 => {
+                let expected_reputations = named_globals_at.checked_add(named_global_count.checked_mul(NAMED_GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_pool = reputations_at.checked_add(reputation_count.checked_mul(REPUTATION_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_messages = messages_at.checked_add(message_count.checked_mul(MESSAGE_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_quest_names = quest_names_at.checked_add(quest_name_count.checked_mul(QUEST_NAME_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_objectives = objective_texts_at.checked_add(objective_text_count.checked_mul(OBJECTIVE_TEXT_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
+                let expected_blobs = gmst_at.checked_add(gmst_len).ok_or(QpackError::OffsetOverflow)?;
+                named_globals_at == expected_info_end
+                    && reputations_at == expected_reputations
+                    && name_pool_at == expected_pool
+                    && messages_at >= name_pool_at
+                    && quest_names_at == expected_messages
+                    && objective_texts_at == expected_quest_names
+                    && gmst_at == expected_objectives
+                    && blobs_at == expected_blobs
+            }
             _ => false,
         };
         if quest_index_at != header_size || globals_at != expected_globals
@@ -846,6 +1095,7 @@ impl<'a> Qpack<'a> {
             world_ref_count, world_cell_count, info_count,
             quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at,
             named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len,
+            message_count, messages_at, quest_name_count, quest_names_at, objective_text_count, objective_texts_at,
             info_index_at, blobs_at };
         pack.validate_fixed_tables()?;
         let mut previous_end = blobs_at;
@@ -977,7 +1227,10 @@ impl<'a> Qpack<'a> {
 
     fn validate_fixed_tables(&self) -> Result<(), QpackError> {
         self.validate_world_tables()?;
-        if self.version == QPK_VERSION { self.validate_v4_tables()?; }
+        if self.version == QPK_VERSION || self.version == QPK_VERSION_V5 {
+            self.validate_v4_tables()?;
+        }
+        if self.version == QPK_VERSION_V5 { self.validate_v5_tables()?; }
         let mut previous = 0u32;
         for index in 0..self.global_count {
             let at = self.globals_at + index * GLOBAL_SIZE;
@@ -1044,6 +1297,77 @@ impl<'a> Qpack<'a> {
         if index >= self.global_count { return None; }
         let at = self.globals_at + index * GLOBAL_SIZE;
         Some((read_u32(self.bytes, at)?, f64::from_bits(read_u64(self.bytes, at + 4)?)))
+    }
+    pub const fn message_count(&self) -> usize { self.message_count }
+    pub const fn quest_name_count(&self) -> usize { self.quest_name_count }
+    pub const fn objective_text_count(&self) -> usize { self.objective_text_count }
+    pub fn message(&self, form_id: u32) -> Option<QpackMessage<'a>> {
+        let mut low = 0usize;
+        let mut high = self.message_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = self.messages_at + mid * MESSAGE_SIZE;
+            let found = read_u32(self.bytes, at)?;
+            match found.cmp(&form_id) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => {
+                    let string_at = |offset_at: usize, len_at: usize| -> Option<&'a str> {
+                        let start = read_u32(self.bytes, at + offset_at)? as usize;
+                        let len = read_u32(self.bytes, at + len_at)? as usize;
+                        std::str::from_utf8(slice_at(self.bytes, start, len)?).ok()
+                    };
+                    return Some(QpackMessage {
+                        form_id,
+                        flags: read_u32(self.bytes, at + 4)?,
+                        display_time: read_u32(self.bytes, at + 8)?,
+                        title: string_at(12, 16)?,
+                        text: string_at(20, 24)?,
+                        icon_path: string_at(28, 32)?,
+                    });
+                }
+            }
+        }
+        None
+    }
+    pub fn quest_name(&self, quest_id: u32) -> Option<&'a str> {
+        let mut low = 0usize;
+        let mut high = self.quest_name_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = self.quest_names_at + mid * QUEST_NAME_SIZE;
+            let found = read_u32(self.bytes, at)?;
+            match found.cmp(&quest_id) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => {
+                    let start = read_u32(self.bytes, at + 4)? as usize;
+                    let len = read_u32(self.bytes, at + 8)? as usize;
+                    return std::str::from_utf8(slice_at(self.bytes, start, len)?).ok();
+                }
+            }
+        }
+        None
+    }
+    pub fn objective_text(&self, quest_id: u32, objective_index: u32) -> Option<&'a str> {
+        let key = (quest_id, objective_index);
+        let mut low = 0usize;
+        let mut high = self.objective_text_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = self.objective_texts_at + mid * OBJECTIVE_TEXT_SIZE;
+            let found = (read_u32(self.bytes, at)?, read_u32(self.bytes, at + 4)?);
+            match found.cmp(&key) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => {
+                    let start = read_u32(self.bytes, at + 8)? as usize;
+                    let len = read_u32(self.bytes, at + 12)? as usize;
+                    return std::str::from_utf8(slice_at(self.bytes, start, len)?).ok();
+                }
+            }
+        }
+        None
     }
     pub const fn version(&self) -> u16 { self.version }
     /// Editor ID for one named global, in FormID-sorted order.
@@ -1238,11 +1562,76 @@ impl<'a> Qpack<'a> {
             next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
             previous = id;
         }
-        if next_name != self.gmst_at { return Err(QpackError::BadHeader); }
+        if self.version == QPK_VERSION && next_name != self.gmst_at {
+            return Err(QpackError::BadHeader);
+        }
+        if self.version == QPK_VERSION_V5 && next_name > self.messages_at {
+            return Err(QpackError::BadHeader);
+        }
         if self.gmst_len != 0 {
             let gmst = slice_at(self.bytes, self.gmst_at, self.gmst_len).ok_or(QpackError::InvalidGmstData)?;
             validate_gms1(gmst)?;
         }
+        Ok(())
+    }
+    fn validate_v5_tables(&self) -> Result<(), QpackError> {
+        let mut next_name = self.name_pool_at;
+        for index in 0..self.named_global_count {
+            let at = self.named_globals_at + index * NAMED_GLOBAL_SIZE;
+            let len = read_u16(self.bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            next_name = next_name.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+        }
+        for index in 0..self.reputation_count {
+            let at = self.reputations_at + index * REPUTATION_SIZE;
+            let len = read_u16(self.bytes, at + 12).ok_or(QpackError::Truncated)? as usize;
+            next_name = next_name.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
+        }
+        let mut previous_id = 0u32;
+        for index in 0..self.message_count {
+            let at = self.messages_at + index * MESSAGE_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            if id == 0 || (index != 0 && id <= previous_id) { return Err(QpackError::BadHeader); }
+            for (offset_field, len_field) in [(12usize, 16usize), (20, 24), (28, 32)] {
+                let name_at = read_u32(self.bytes, at + offset_field).ok_or(QpackError::Truncated)? as usize;
+                let name_len = read_u32(self.bytes, at + len_field).ok_or(QpackError::Truncated)? as usize;
+                if name_at != next_name { return Err(QpackError::BadHeader); }
+                let text = slice_at(self.bytes, name_at, name_len).ok_or(QpackError::BadHeader)?;
+                std::str::from_utf8(text).map_err(|_| QpackError::InvalidUtf8)?;
+                next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
+            }
+            previous_id = id;
+        }
+        previous_id = 0;
+        for index in 0..self.quest_name_count {
+            let at = self.quest_names_at + index * QUEST_NAME_SIZE;
+            let id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let name_at = read_u32(self.bytes, at + 4).ok_or(QpackError::Truncated)? as usize;
+            let name_len = read_u32(self.bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            if id == 0 || (index != 0 && id <= previous_id) || name_at != next_name {
+                return Err(QpackError::BadHeader);
+            }
+            let name = slice_at(self.bytes, name_at, name_len).ok_or(QpackError::BadHeader)?;
+            std::str::from_utf8(name).map_err(|_| QpackError::InvalidUtf8)?;
+            next_name = next_name.checked_add(name_len).ok_or(QpackError::OffsetOverflow)?;
+            previous_id = id;
+        }
+        let mut previous_objective = None;
+        for index in 0..self.objective_text_count {
+            let at = self.objective_texts_at + index * OBJECTIVE_TEXT_SIZE;
+            let quest_id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let objective_index = read_u32(self.bytes, at + 4).ok_or(QpackError::Truncated)?;
+            let text_at = read_u32(self.bytes, at + 8).ok_or(QpackError::Truncated)? as usize;
+            let text_len = read_u32(self.bytes, at + 12).ok_or(QpackError::Truncated)? as usize;
+            let key = (quest_id, objective_index);
+            if quest_id == 0 || previous_objective.is_some_and(|prior| key <= prior) || text_at != next_name {
+                return Err(QpackError::BadHeader);
+            }
+            let text = slice_at(self.bytes, text_at, text_len).ok_or(QpackError::BadHeader)?;
+            std::str::from_utf8(text).map_err(|_| QpackError::InvalidUtf8)?;
+            next_name = next_name.checked_add(text_len).ok_or(QpackError::OffsetOverflow)?;
+            previous_objective = Some(key);
+        }
+        if next_name != self.messages_at { return Err(QpackError::BadHeader); }
         Ok(())
     }
 }
@@ -2636,6 +3025,84 @@ mod tests {
         assert_eq!(pack.gmst_f32("freputationbumpminor"), Some(0.25));
         assert_eq!(pack.gmst_i32("IGAMEDAY"), Some(4));
         assert_eq!(pack.gmst_f32("fMissing"), None);
+    }
+    #[test]
+    fn qpk_v5_round_trips_messages_quest_names_and_objective_text() {
+        let mut writer = QpackWriter::new();
+        writer.add_quest(QpackQuest::new(0x0100_0001, "TextQuest")).unwrap();
+        let info_id = 0x0100_0003;
+        writer.add_info(
+            info_id,
+            0x0100_0004,
+            0x0100_0001,
+            Some(QpackScript::new(info_id, vec![1], vec![0x11, 0, 0, 0])),
+            Some(QpackScript::new(info_id, vec![2], vec![0x11, 0, 0, 0])),
+        ).unwrap();
+        writer.add_global(0x0100_0010, 8.0).unwrap();
+        writer.add_global_editor_id(0x0100_0010, "GameHour").unwrap();
+        writer.add_reputation(0x0100_0020, "RepGood", 0.75).unwrap();
+        writer.set_gmst_blob(&tiny_gms1()).unwrap();
+        writer.add_message(0x0100_0102, "Second", "Text two", 2, 8, "Interface\\Icons\\two.dds").unwrap();
+        writer.add_message(0x0100_0101, "First", "Text one", 1, 5, "").unwrap();
+        assert_eq!(writer.add_message(0x0100_0101, "Duplicate", "", 0, 0, ""), Err(QpackError::DuplicateMessage(0x0100_0101)));
+        writer.set_quest_name(0x0100_0001, "A quest").unwrap();
+        writer.set_quest_name(0x0100_0001, "The final quest name").unwrap();
+        writer.add_objective_text(0x0100_0001, 20, "Second objective").unwrap();
+        writer.add_objective_text(0x0100_0001, 10, "First objective").unwrap();
+        writer.add_objective_text(0x0100_0001, 10, "First objective final").unwrap();
+        let bytes = writer.finish().unwrap();
+        assert_eq!(read_u16(&bytes, 4), Some(QPK_VERSION_V5));
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.message_count(), 2);
+        assert_eq!(pack.quest_name_count(), 1);
+        assert_eq!(pack.objective_text_count(), 2);
+        let info = pack.info_scripts(info_id).unwrap();
+        assert_eq!(info.begin_script().unwrap().form_id, info_id);
+        assert_eq!(info.end_script().unwrap().form_id, info_id);
+        let first = pack.message(0x0100_0101).unwrap();
+        assert_eq!(first.title, "First");
+        assert_eq!(first.text, "Text one");
+        assert_eq!(first.flags, 1);
+        assert_eq!(first.display_time, 5);
+        assert_eq!(first.icon_path, "");
+        let second = pack.message(0x0100_0102).unwrap();
+        assert_eq!(second.icon_path, "Interface\\Icons\\two.dds");
+        assert_eq!(pack.quest_name(0x0100_0001), Some("The final quest name"));
+        assert_eq!(pack.objective_text(0x0100_0001, 10), Some("First objective final"));
+        assert_eq!(pack.objective_text(0x0100_0001, 20), Some("Second objective"));
+        assert_eq!(pack.message(0x0100_9999), None);
+        assert_eq!(pack.gmst_string("SACCEPT"), Some("Accept"));
+        assert_eq!(pack.global_editor_id_at(0), Some((0x0100_0010, "GameHour")));
+    }
+    #[test]
+    fn qpk_v4_has_no_v5_text_tables_and_truncated_v5_tables_are_rejected() {
+        let mut legacy_writer = QpackWriter::new();
+        legacy_writer.add_quest(QpackQuest::new(0x0100_0001, "LegacyQuest")).unwrap();
+        let legacy_bytes = legacy_writer.finish().unwrap();
+        assert_eq!(read_u16(&legacy_bytes, 4), Some(4));
+        let legacy = Qpack::parse(&legacy_bytes).unwrap();
+        assert_eq!(legacy.message(0x0100_0002), None);
+        assert_eq!(legacy.quest_name(0x0100_0001), None);
+        assert_eq!(legacy.objective_text(0x0100_0001, 1), None);
+
+        let mut writer = QpackWriter::new();
+        writer.add_quest(QpackQuest::new(0x0100_0001, "TruncatedQuest")).unwrap();
+        writer.add_message(0x0100_0101, "Title", "Body", 0, 6, "").unwrap();
+        writer.set_quest_name(0x0100_0001, "Quest").unwrap();
+        writer.add_objective_text(0x0100_0001, 1, "Objective").unwrap();
+        let mut bytes = writer.finish().unwrap();
+        assert_eq!(read_u16(&bytes, 4), Some(QPK_VERSION_V5));
+        let objectives_at = read_u32(&bytes, 128).unwrap() as usize;
+        let objective_count = read_u32(&bytes, 124).unwrap() as usize;
+        let cut_at = objectives_at + objective_count * OBJECTIVE_TEXT_SIZE - 1;
+        bytes.remove(cut_at);
+        for at in [64usize, 100] {
+            let old = read_u32(&bytes, at).unwrap();
+            write_u32(&mut bytes, at, old - 1).unwrap();
+        }
+        let truncated_len = bytes.len() as u32;
+        write_u32(&mut bytes, 68, truncated_len).unwrap();
+        assert!(Qpack::parse(&bytes).is_err());
     }
 
 }

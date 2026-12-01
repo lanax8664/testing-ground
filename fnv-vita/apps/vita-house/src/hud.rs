@@ -694,6 +694,7 @@ unsafe fn upload_rgba_texture(width: u32, height: u32, rgba: &[u8]) -> Result<c_
     if texture == 0 {
         return Err("HUD: glGenTextures returned 0".to_string());
     }
+    crate::count_gl_bind_texture();
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -991,6 +992,7 @@ impl Hud {
         let mut indices = [0u32; N];
         for (slot, texture) in names.into_iter().enumerate() {
             unsafe {
+                crate::count_gl_bind_texture();
                 glBindTexture(GL_TEXTURE_2D, texture);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1041,6 +1043,7 @@ impl Hud {
             return Err(format!("HUD texture index {texture_index} was not dynamically reserved"));
         }
         unsafe {
+            crate::count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, entry.texture);
             glTexImage2D(
                 GL_TEXTURE_2D,
@@ -1064,6 +1067,12 @@ impl Hud {
         if self.vertices.is_empty() || !screen_w.is_finite() || !screen_h.is_finite() || screen_w <= 0.0 || screen_h <= 0.0 {
             return;
         }
+        let render = crate::render_size();
+        for vertex in &mut self.vertices {
+            let position = render.map_hud_point(vertex.x, vertex.y, screen_w, screen_h);
+            vertex.x = position[0];
+            vertex.y = position[1];
+        }
         let stride = std::mem::size_of::<HudVert>() as c_int;
         let byte_len = self.vertices.len() * std::mem::size_of::<HudVert>();
         unsafe {
@@ -1072,9 +1081,8 @@ impl Hud {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(0);
-
             glUseProgram(self.program);
-            glUniform2f(self.u_screen, screen_w, screen_h);
+            glUniform2f(self.u_screen, render.width as f32, render.height as f32);
             glUniform1i(self.u_tex, 0);
             glActiveTexture(GL_TEXTURE0);
             glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
@@ -1092,10 +1100,11 @@ impl Hud {
             glVertexAttribPointer(self.a_uv as c_uint, 2, GL_FLOAT, 0, stride, 8 as *const c_void);
             glEnableVertexAttribArray(self.a_col as c_uint);
             glVertexAttribPointer(self.a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, stride, 16 as *const c_void);
-
             for run in &self.runs {
+                crate::count_gl_bind_texture();
                 glBindTexture(GL_TEXTURE_2D, run.texture);
                 let index_offset = (run.first_quad * 6 * std::mem::size_of::<u16>()) as *const c_void;
+                crate::count_gl_draw_elements();
                 glDrawElements(
                     GL_TRIANGLES,
                     (run.quad_count * 6) as c_int,

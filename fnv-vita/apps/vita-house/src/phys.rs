@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 const FIXED_DT: f32 = 1.0 / 60.0;
+const MAX_CATCHUP_STEPS: usize = 2;
 
 #[derive(Clone, Debug)]
 enum DynShape {
@@ -246,15 +247,20 @@ impl PhysicsScene {
         self.accumulator = (self.accumulator + dt.clamp(0.0, 0.1)).min(0.25);
         let started = Instant::now();
         let mut steps = 0usize;
-        while self.accumulator >= FIXED_DT && steps < 8 {
-            if let Some(collider) = static_collider {
-                self.world.step_with_static_collider(collider);
-            } else {
-                self.world.step();
+        while self.accumulator >= FIXED_DT && steps < MAX_CATCHUP_STEPS {
+            // Still consume fixed time while every body sleeps. The world
+            // itself has an O(1) idle return and performs no collider query.
+            if self.world.awake_count() != 0 {
+                if let Some(collider) = static_collider {
+                    self.world.step_with_static_collider(collider);
+                } else {
+                    self.world.step();
+                }
             }
             self.accumulator -= FIXED_DT;
             steps += 1;
         }
+        self.accumulator = drop_catchup_backlog(self.accumulator, steps);
         self.step_ms += started.elapsed().as_secs_f32() * 1000.0;
         self.log_elapsed += dt.max(0.0);
         if self.log_elapsed >= 1.0 {
@@ -360,7 +366,27 @@ impl PhysicsScene {
         self.contacts.clear();
     }
 }
+fn drop_catchup_backlog(accumulator: f32, steps: usize) -> f32 {
+    if steps == MAX_CATCHUP_STEPS && accumulator >= FIXED_DT {
+        accumulator % FIXED_DT
+    } else {
+        accumulator
+    }
+}
 
+#[cfg(test)]
+mod physics_timing_tests {
+    use super::*;
+
+    #[test]
+    fn catchup_cap_drops_whole_backlog_but_keeps_fractional_phase() {
+        let backlog = FIXED_DT * 10.5;
+        let remainder = drop_catchup_backlog(backlog, MAX_CATCHUP_STEPS);
+        assert!(remainder < FIXED_DT);
+        assert!((remainder - FIXED_DT * 0.5).abs() < 1.0e-5);
+        assert_eq!(drop_catchup_backlog(backlog, 1), backlog);
+    }
+}
 /// Column-major model matrix matching main.rs::mat4_mul and vitaGL uniforms.
 pub fn model_matrix(transform: Transform) -> [f32; 16] {
     let [x, y, z, w] = transform.rotation;
@@ -427,5 +453,36 @@ mod tests {
         let mut truncated = sphere_file();
         truncated.pop();
         assert!(parse_dyn(&truncated).is_err());
+    }
+    #[test]
+    fn bump_player_wakes_sleeping_body_and_motion_resumes() {
+        let mut world = World::new(StaticMesh::empty());
+        world.set_gravity([0.0, 0.0, -9.81]);
+        let id = world.add_body(
+            Shape::cuboid([0.25, 0.25, 0.25]),
+            Transform::from_translation([0.0, 0.0, 1.0]),
+            1.0,
+        );
+        world.set_body_awake(id, false);
+        let mut scene = PhysicsScene {
+            world,
+            draws: Vec::new(),
+            contacts: vec![BodyContact {
+                id,
+                reference_id: 1,
+                base_form_id: 1,
+                mass: 1.0,
+                radius: 0.4,
+            }],
+            accumulator: 0.0,
+            log_elapsed: 0.0,
+            step_ms: 0.0,
+        };
+        scene.bump_player([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0, 0.5, 2.0);
+        assert_eq!(scene.world.awake_count(), 1);
+        for _ in 0..5 { scene.world.step(); }
+        let position = scene.world.transform(id).unwrap().position;
+        assert!(position[0] > 0.0, "player bump did not move body: {position:?}");
+        assert!(position[2] < 1.0, "gravity did not resume after wake: {position:?}");
     }
 }

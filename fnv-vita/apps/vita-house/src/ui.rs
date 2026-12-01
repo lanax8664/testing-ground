@@ -224,6 +224,7 @@ impl UiBatch {
         let (tex, vbo, ibo) = unsafe {
             let mut t = 0u32;
             glGenTextures(1, &mut t);
+            crate::count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, t);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -347,6 +348,12 @@ impl UiBatch {
         if self.quad_count == 0 {
             return;
         }
+        let render = crate::render_size();
+        for vertex in &mut self.verts {
+            let position = render.map_hud_point(vertex.x, vertex.y, screen_w, screen_h);
+            vertex.x = position[0];
+            vertex.y = position[1];
+        }
         let stride = std::mem::size_of::<UiVert>() as c_int;
         let byte_len = self.verts.len() * std::mem::size_of::<UiVert>();
         unsafe {
@@ -355,11 +362,11 @@ impl UiBatch {
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(0);
-
             glUseProgram(self.prog);
-            glUniform2f(self.u_screen, screen_w, screen_h);
+            glUniform2f(self.u_screen, render.width as f32, render.height as f32);
             glUniform1i(self.u_tex, 0);
 
+            crate::count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, self.tex);
             glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
             glBufferData(
@@ -382,7 +389,7 @@ impl UiBatch {
                 glEnableVertexAttribArray(self.a_col as c_uint);
                 glVertexAttribPointer(self.a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, stride, 16 as *const c_void);
             }
-
+            crate::count_gl_draw_elements();
             glDrawElements(
                 GL_TRIANGLES,
                 (self.quad_count * 6) as c_int,

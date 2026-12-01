@@ -17,9 +17,9 @@ use std::io::Write;
 use std::os::raw::{c_char, c_float, c_int, c_uint, c_void};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
 use game::conditions::World as GameWorld;
 use game::dialogue::{DialogueHooks, DialogueSession, DialogueTable};
 use game::inventory::Inventory;
@@ -27,6 +27,126 @@ use game::quests::QuestLog;
 use game::packages::PackageTable;
 use ::ui::dialog_driver::DialogView;
 use cells::{Cell, Gl};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+const DEFAULT_RENDER_SIZE: RenderSize = RenderSize {
+    width: 720,
+    height: 408,
+};
+const DISPLAY_ASPECT: f32 = 960.0 / 544.0;
+
+static RENDER_WIDTH: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_SIZE.width);
+static RENDER_HEIGHT: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_SIZE.height);
+static FRAME_GL_DRAWS: AtomicU32 = AtomicU32::new(0);
+static FRAME_GL_TEX_BINDS: AtomicU32 = AtomicU32::new(0);
+
+fn parse_render_size(value: &str) -> RenderSize {
+    match value.trim() {
+        "960x544" => RenderSize { width: 960, height: 544 },
+        "720x408" => RenderSize { width: 720, height: 408 },
+        "640x368" => RenderSize { width: 640, height: 368 },
+        _ => DEFAULT_RENDER_SIZE,
+    }
+}
+
+pub(crate) fn render_size() -> RenderSize {
+    RenderSize {
+        width: RENDER_WIDTH.load(Ordering::Relaxed),
+        height: RENDER_HEIGHT.load(Ordering::Relaxed),
+    }
+}
+
+impl RenderSize {
+    pub(crate) fn projection_aspect(self) -> f32 {
+        if self.width == 640 && self.height == 368 {
+            DISPLAY_ASPECT
+        } else {
+            self.width as f32 / self.height as f32
+        }
+    }
+
+    pub(crate) fn map_hud_point(
+        self,
+        x: f32,
+        y: f32,
+        logical_w: f32,
+        logical_h: f32,
+    ) -> [f32; 2] {
+        [
+            x * self.width as f32 / logical_w,
+            y * self.height as f32 / logical_h,
+        ]
+    }
+
+    pub(crate) fn map_hud_rect(
+        self,
+        rect: [f32; 4],
+        logical_w: f32,
+        logical_h: f32,
+    ) -> [f32; 4] {
+        let top_left = self.map_hud_point(rect[0], rect[1], logical_w, logical_h);
+        let bottom_right = self.map_hud_point(
+            rect[0] + rect[2],
+            rect[1] + rect[3],
+            logical_w,
+            logical_h,
+        );
+        [
+            top_left[0],
+            top_left[1],
+            bottom_right[0] - top_left[0],
+            bottom_right[1] - top_left[1],
+        ]
+    }
+}
+
+pub(crate) fn count_gl_draw_elements() {
+    FRAME_GL_DRAWS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_gl_bind_texture() {
+    FRAME_GL_TEX_BINDS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn reset_frame_gl_counts() {
+    FRAME_GL_DRAWS.store(0, Ordering::Relaxed);
+    FRAME_GL_TEX_BINDS.store(0, Ordering::Relaxed);
+}
+
+pub(crate) fn frame_gl_counts() -> (u32, u32) {
+    (
+        FRAME_GL_DRAWS.load(Ordering::Relaxed),
+        FRAME_GL_TEX_BINDS.load(Ordering::Relaxed),
+    )
+}
+
+#[cfg(test)]
+mod render_size_tests {
+    use super::{parse_render_size, RenderSize, DEFAULT_RENDER_SIZE};
+
+    #[test]
+    fn parser_accepts_only_supported_sizes_and_defaults_other_input() {
+        assert_eq!(parse_render_size("960x544\n"), RenderSize { width: 960, height: 544 });
+        assert_eq!(parse_render_size("720x408"), RenderSize { width: 720, height: 408 });
+        assert_eq!(parse_render_size("640x368\r\n"), RenderSize { width: 640, height: 368 });
+        assert_eq!(parse_render_size(""), DEFAULT_RENDER_SIZE);
+        assert_eq!(parse_render_size("800x450"), DEFAULT_RENDER_SIZE);
+        assert_eq!(parse_render_size("720X408"), DEFAULT_RENDER_SIZE);
+    }
+
+    #[test]
+    fn maps_logical_hud_rectangle_to_720_by_408() {
+        let mapped = RenderSize { width: 720, height: 408 }
+            .map_hud_rect([120.0, 80.0, 240.0, 160.0], 960.0, 544.0);
+        assert_eq!(mapped, [90.0, 60.0, 180.0, 120.0]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // newlib heap — keep modest so vitaGL can claim CDRAM
 // ---------------------------------------------------------------------------
@@ -273,7 +393,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -440,6 +560,7 @@ impl Gl for VitaGl {
             _ => return Err(format!("texture {id}: unsupported fourcc {fourcc:?}")),
         };
         unsafe {
+            count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, id);
             Self::tex_params();
             glCompressedTexImage2D(GL_TEXTURE_2D, 0, fmt, w as c_int, h as c_int, 0, data.len() as c_int, data.as_ptr() as *const c_void);
@@ -449,6 +570,7 @@ impl Gl for VitaGl {
     fn upload_rgba(&mut self, id: u32, w: u32, h: u32, data: &[u8]) -> Result<(), String> {
         if data.len() < (w * h * 4) as usize { return Err(format!("texture {id}: short RGBA data")); }
         unsafe {
+            count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, id);
             Self::tex_params();
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as c_int, w as c_int, h as c_int, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.as_ptr() as *const c_void);
@@ -1111,10 +1233,16 @@ fn real_main() {
     // c-219: the owner tests at the lowest profile 166/83/83/83 on purpose (c-042 target); full clocks only when ux0:data/fnvhouse/maxclocks exists
     let max_clocks = std::path::Path::new("ux0:data/fnvhouse/maxclocks").exists();
     if max_clocks { set_max_clocks(); } else { log_line(&format!("clocks: left as set by the system ({}); create ux0:data/fnvhouse/maxclocks for 444/222", clocks())); }
+    let render = fs::read_to_string("ux0:data/fnvhouse/resolution.txt")
+        .map(|contents| parse_render_size(&contents))
+        .unwrap_or(DEFAULT_RENDER_SIZE);
+    RENDER_WIDTH.store(render.width, Ordering::Relaxed);
+    RENDER_HEIGHT.store(render.height, Ordering::Relaxed);
+    log_line(&format!("render resolution: {}x{}", render.width, render.height));
     // 2. vitaGL init
     // vglInit* returns GL_FALSE on SUCCESS ("resolution fell back"; hardware-verified by open-thunder):
     // call once, log the value, never treat it as failure.
-    let ok = unsafe { vglInitExtended(0, 960, 544, 0x1000000, SCE_GXM_MULTISAMPLE_NONE) };
+    let ok = unsafe { vglInitExtended(0, render.width as c_int, render.height as c_int, 0x1000000, SCE_GXM_MULTISAMPLE_NONE) };
     log_line(&format!("vglInitExtended -> {ok} (0 is normal)"));
     log_free_mem("after vglInit");
     // v3: present 2 frames NOW. vitaGL keeps a splash thread drawing until the first swap; uploading
@@ -1128,9 +1256,8 @@ fn real_main() {
     }
     unsafe { glFinish(); }
     log_line("first frames presented + glFinish (splash done)");
-
     unsafe {
-        glViewport(0, 0, 960, 544);
+        glViewport(0, 0, render.width as c_int, render.height as c_int);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
         glClearColor(0.15, 0.15, 0.2, 1.0);
@@ -1292,7 +1419,7 @@ fn real_main() {
     let mut frustum_cull = true; // v2: on by default (long SELECT toggles)
     let mut opaque_q: Vec<(f32, u8, u16, i32, i32)> = Vec::with_capacity(1024); // c-070
     let budget_on = std::fs::read_to_string("ux0:data/fnvhouse/budget_off").is_err(); // c-070: file present = budget off
-    let mut cull_mode: u32 = 0; // v2: 0 off, 1 CW, 2 CCW (TRIANGLE cycles)
+    let mut cull_mode: u32 = 2; // v2: 0 off, 1 CW, 2 CCW (TRIANGLE cycles); c-221: owner found CCW correct (CW = see-through, off = too dark) → default CCW
     let mut prev_buttons: u32 = 0;
     let mut start_held: u32 = 0; // v16: quit = hold START 1 s (PS+START is the system screenshot combo)
     let mut select_held_frames: u32 = 0; // short release = quicksave; long release keeps the old culling toggle
@@ -1681,8 +1808,8 @@ fn real_main() {
     let mut prof = Prof::new(); // c-216 probe: per-section frame time
     loop {
         let frame_start = Instant::now();
+        reset_frame_gl_counts();
         prof.start();
-
         // input
         let mut pad = SceCtrlData {
             timeStamp: 0,
@@ -2365,12 +2492,13 @@ fn real_main() {
         sfx_runtime.end_frame(&voice);
         prof.mark(5);
         // draw
+        let render = render_size();
         unsafe {
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             glUseProgram(program);
             glUniform1i(u_tex, 0);
         }
-        let proj = mat4_perspective(camera_fov, 960.0 / 544.0, 5.0, 6000.0);
+        let proj = mat4_perspective(camera_fov, render.projection_aspect(), 5.0, 6000.0);
         let view = cam.view_matrix();
         let mvp = mat4_mul(&proj, &view);
         unsafe {
@@ -2402,6 +2530,7 @@ fn real_main() {
             let alpha_blend = (mat.flags & 2) != 0;
             let two_sided = (mat.flags & 4) != 0;
             glUniform1f(u_resist, chunk_resist(ch, &fog));
+            count_gl_bind_texture();
             glBindTexture(GL_TEXTURE_2D, tex_id);
             // v18: blended materials discard nearly transparent texels (ref 8/255) so they do not hide what is behind them
             let (at, aref) = if alpha_blend && !alpha_test { (true, 8.0 / 255.0) } else { (alpha_test, mat.alpha_ref as f32 / 255.0) };
@@ -2444,6 +2573,7 @@ fn real_main() {
                 glVertexAttribPointer(a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, VSTRIDE, 20 as *const c_void);
             }
             // c-053: draw the chosen LOD range (offset in indices → bytes)
+            count_gl_draw_elements();
             glDrawElements(GL_TRIANGLES, range.1, GL_UNSIGNED_SHORT, (range.0 as usize * 2) as *const c_void);
             chunks_drawn += 1;
             tris_drawn += range.1 as u32 / 3;
@@ -2755,8 +2885,12 @@ fn real_main() {
             fps_timer = Instant::now();
         }
         if frame % 60 == 0 {
+            let (draws, tex_binds) = frame_gl_counts();
+            let logged_render_size = render_size();
+            let res_w = logged_render_size.width;
+            let res_h = logged_render_size.height;
             log_line(&format!(
-                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
+                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} draws={draws} tex_binds={tex_binds} res={res_w}x{res_h} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
             ));
         }
         if frame % 60 == 0 { submit_ms_acc = 0.0; move_us_acc = 0.0; translucent_drawn_acc = 0; fog_culled_acc = 0; lod_hidden_acc = 0; budget_lod1_acc = 0; class_tris_acc = [0; 6]; }

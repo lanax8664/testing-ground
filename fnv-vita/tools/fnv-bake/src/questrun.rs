@@ -1320,7 +1320,107 @@ fn qpack_quest(asset: &PreparedQuest) -> QpackQuest {
     quest.quest_script = asset.quest_script.as_ref().map(qpack_script);
     quest
 }
-
+fn message_text_from_record(
+    record: &Record,
+    icon_path: String,
+) -> Result<(u32, String, String, u32, u32, String), String> {
+    let form_id = record.header.form_id.0;
+    let editor_id = find_subrecord(record, *b"EDID")
+        .map(Subrecord::zstring)
+        .unwrap_or_default();
+    let title = find_subrecord(record, *b"FULL")
+        .map(Subrecord::zstring)
+        .unwrap_or(editor_id);
+    let text = find_subrecord(record, *b"DESC")
+        .map(Subrecord::zstring)
+        .unwrap_or_default();
+    let flags = match find_subrecord(record, *b"DNAM") {
+        Some(sub) => u32_at(&sub.data, 0)
+            .ok_or_else(|| format!("MESG {form_id:08X}: DNAM shorter than uint32"))?,
+        None => 0,
+    };
+    let display_time = match find_subrecord(record, *b"TNAM") {
+        Some(sub) => u32_at(&sub.data, 0)
+            .ok_or_else(|| format!("MESG {form_id:08X}: TNAM shorter than uint32"))?,
+        None => 0,
+    };
+    Ok((form_id, title, text, flags, display_time, icon_path))
+}
+fn read_message_texts(
+    plugin: &Plugin,
+) -> Result<Vec<(u32, String, String, u32, u32, String)>, String> {
+    let mut messages = Vec::new();
+    for entry in plugin.records_of_type(tag(*b"MESG")) {
+        let record = plugin.record(entry)
+            .map_err(|e| format!("reading MESG {:08X}: {e}", entry.header.form_id.0))?;
+        let form_id = record.header.form_id.0;
+        let icon_id = match find_subrecord(&record, *b"INAM") {
+            Some(sub) => u32_at(&sub.data, 0)
+                .ok_or_else(|| format!("MESG {form_id:08X}: INAM shorter than FormID"))?,
+            None => 0,
+        };
+        let icon_path = if icon_id == 0 {
+            String::new()
+        } else if let Some(icon_entry) = plugin.get(FormId(icon_id)) {
+            if fourcc_eq(icon_entry.header.kind, *b"MICN") {
+                let icon_record = plugin.record(icon_entry)
+                    .map_err(|e| format!("reading MICN {icon_id:08X} referenced by MESG {form_id:08X}: {e}"))?;
+                find_subrecord(&icon_record, *b"ICON")
+                    .or_else(|| find_subrecord(&icon_record, *b"MICO"))
+                    .map(Subrecord::zstring)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        messages.push(message_text_from_record(&record, icon_path)?);
+    }
+    Ok(messages)
+}
+fn quest_texts_from_record(
+    record: &Record,
+) -> Result<(u32, Option<String>, Vec<(u32, String)>), String> {
+    let quest_id = record.header.form_id.0;
+    let name = find_subrecord(record, *b"FULL").map(Subrecord::zstring);
+    let mut objectives = Vec::new();
+    let mut current_objective = None;
+    for sub in &record.subrecords {
+        if fourcc_eq(sub.kind, *b"QOBJ") {
+            if sub.data.len() < 4 {
+                return Err(format!("QUST {quest_id:08X}: QOBJ shorter than int32"));
+            }
+            let signed_index = i32::from_le_bytes([sub.data[0], sub.data[1], sub.data[2], sub.data[3]]);
+            let objective_index = u32::try_from(signed_index)
+                .map_err(|_| format!("QUST {quest_id:08X}: negative QOBJ index {signed_index}"))?;
+            current_objective = Some(objective_index);
+        } else if fourcc_eq(sub.kind, *b"NNAM") {
+            if let Some(objective_index) = current_objective.take() {
+                objectives.push((objective_index, sub.zstring()));
+            }
+        }
+        // QSTA and CTDA belong to the current objective's target collection;
+        // neither changes which QOBJ the following NNAM describes.
+    }
+    Ok((quest_id, name, objectives))
+}
+fn read_quest_texts(
+    plugin: &Plugin,
+) -> Result<(Vec<(u32, String)>, Vec<(u32, u32, String)>), String> {
+    let mut quest_names = Vec::new();
+    let mut objective_texts = Vec::new();
+    for entry in plugin.records_of_type(tag(*b"QUST")) {
+        let record = plugin.record(entry)
+            .map_err(|e| format!("reading QUST {:08X}: {e}", entry.header.form_id.0))?;
+        let (quest_id, name, objectives) = quest_texts_from_record(&record)?;
+        if let Some(name) = name {
+            quest_names.push((quest_id, name));
+        }
+        objective_texts.extend(objectives.into_iter().map(|(index, text)| (quest_id, index, text)));
+    }
+    Ok((quest_names, objective_texts))
+}
 /// c-114 (GPT 38-B): `fnv-bake qpack` → logs/bake/quests.qpk (QPK1) for the shared PC/Vita runner.
 pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let esm_path = data_dir.join("FalloutNV.esm");
@@ -1329,6 +1429,8 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let globals = read_globals(&plugin)?;
     let global_editor_ids = read_global_editor_ids(&plugin)?;
     let (gmst_blob, gmst_counts) = build_qpk_gmst_blob(data_dir, &plugin)?;
+    let message_texts = read_message_texts(&plugin)?;
+    let (quest_names, objective_texts) = read_quest_texts(&plugin)?;
     let quests = load_quest_records(&plugin, None, None)?;
     let infos = load_info_result_scripts(&plugin)?;
     let metadata = build_metadata_for_quests(&plugin, &quests, &infos, &globals);
@@ -1356,6 +1458,10 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
             .map_err(|e| format!("QPK REPU {form_id:08X}: {e}"))?;
         reputation_count += 1;
     }
+    for (id, title, text, flags, display_time, icon_path) in &message_texts {
+        writer.add_message(*id, title, text, *flags, *display_time, icon_path)
+            .map_err(|e| format!("QPK MESG {id:08X}: {e}"))?;
+    }
     for entry in metadata.values() {
         writer.add_form_metadata(*entry).map_err(|e| format!("QPK metadata: {e}"))?;
     }
@@ -1374,6 +1480,14 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     }
     for quest in &quests {
         writer.add_quest(qpack_quest(quest)).map_err(|e| format!("QPK quest 0x{:08X}: {e}", quest.quest_id))?;
+    }
+    for (quest_id, name) in &quest_names {
+        writer.set_quest_name(*quest_id, name)
+            .map_err(|e| format!("QPK quest name {quest_id:08X}: {e}"))?;
+    }
+    for (quest_id, objective_index, text) in &objective_texts {
+        writer.add_objective_text(*quest_id, *objective_index, text)
+            .map_err(|e| format!("QPK objective text {quest_id:08X}/{objective_index}: {e}"))?;
     }
     let mut info_script_blob_bytes = 0usize;
     for info in &infos {
@@ -1428,8 +1542,9 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     }
     eprintln!("qpack world: refs={world_ref_count} cells={world_cell_count}");
     let bytes = writer.finish().map_err(|e| format!("encoding QPK1: {e}"))?;
-    eprintln!("qpack v4 runtime data: named_GLOBs={} REPU={} GMST={} (s={} f={} i={} b={} raw={})",
-        global_editor_ids.len(), reputation_count, gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw,
+    eprintln!("qpack v5 runtime data: messages={} quest_names={} objective_texts={} named_GLOBs={} REPU={} GMST={} (s={} f={} i={} b={} raw={})",
+        message_texts.len(), quest_names.len(), objective_texts.len(), global_editor_ids.len(), reputation_count,
+        gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw,
         gmst_counts.strings, gmst_counts.floats, gmst_counts.ints, gmst_counts.bools, gmst_counts.raw);
     fs::create_dir_all(out_dir).map_err(|e| format!("creating {}: {e}", out_dir.display()))?;
     let path = out_dir.join("quests.qpk");
@@ -1438,8 +1553,8 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     fs::write(&actors_path, &actors_av1)
         .map_err(|e| format!("writing {}: {e}", actors_path.display()))?;
     Ok(format!(
-        "Wrote {} (QPK v4) and {} (AV1): quests={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} NPC_actor_bases={} skipped_NPC_actor_bases={} qpk_bytes={} av1_bytes={}",
-        path.display(), actors_path.display(), quests.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
+        "Wrote {} (QPK v5) and {} (AV1): quests={} quest_names={} objective_texts={} MESG={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} NPC_actor_bases={} skipped_NPC_actor_bases={} qpk_bytes={} av1_bytes={}",
+        path.display(), actors_path.display(), quests.len(), quest_names.len(), objective_texts.len(), message_texts.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
         gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw, metadata.len(), actor_base_count, actor_base_skipped, bytes.len(), actors_av1.len()
     ))
 }
@@ -1585,8 +1700,54 @@ pub fn run_questrun(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use esm::RecordHeader;
 
     fn sub(kind: [u8; 4], bytes: &[u8]) -> Subrecord { Subrecord { kind: tag(kind), data: bytes.to_vec() } }
+
+    fn test_record(kind: [u8; 4], form_id: u32, subrecords: Vec<Subrecord>) -> Record {
+        Record {
+            header: RecordHeader {
+                kind: tag(kind),
+                data_size: 0,
+                flags: 0,
+                form_id: FormId(form_id),
+                revision: 0,
+                version: 0,
+                unknown: 0,
+            },
+            subrecords,
+        }
+    }
+
+    #[test]
+    fn parses_mesg_full_desc_flags_and_time_without_inam() {
+        let record = test_record(*b"MESG", 0x0100_1234, vec![
+            sub(*b"EDID", b"Message_Test\0"),
+            sub(*b"DESC", b"Caf\xE9\0"),
+            sub(*b"FULL", b"Test title\0"),
+            sub(*b"DNAM", &0x0000_0003u32.to_le_bytes()),
+            sub(*b"TNAM", &9u32.to_le_bytes()),
+        ]);
+        let message = message_text_from_record(&record, String::new()).unwrap();
+        assert_eq!(message, (0x0100_1234, "Test title".into(), "Café".into(), 3, 9, String::new()));
+    }
+
+    #[test]
+    fn parses_quest_full_and_objective_nnam_after_target_subrecords() {
+        let record = test_record(*b"QUST", 0x0100_5678, vec![
+            sub(*b"FULL", b"A test quest\0"),
+            sub(*b"QOBJ", &7i32.to_le_bytes()),
+            sub(*b"QSTA", &[0; 8]),
+            sub(*b"CTDA", &[0; 24]),
+            sub(*b"NNAM", b"First objective\0"),
+            sub(*b"QOBJ", &12i32.to_le_bytes()),
+            sub(*b"NNAM", b"Second objective\0"),
+        ]);
+        let (quest_id, name, objectives) = quest_texts_from_record(&record).unwrap();
+        assert_eq!(quest_id, 0x0100_5678);
+        assert_eq!(name.as_deref(), Some("A test quest"));
+        assert_eq!(objectives, vec![(7, "First objective".into()), (12, "Second objective".into())]);
+    }
 
     fn tiny_script_subs(code: &[u8]) -> Vec<Subrecord> {
         let mut header = vec![0u8; 20];

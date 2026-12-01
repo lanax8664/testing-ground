@@ -1,5 +1,5 @@
 //! tools/fnv-bake/src/sfx.rs — sound effect baker for the Vita mixer ("VPC1" mono / "VPC2" stereo).
-//! Subcommand: `"sfx"` (supports `FNV_SFX=EDID,EDID` env filter and `--cell <EDID>` arg).
+//! Subcommand: `"sfx"` (supports `FNV_SFX=EDID,EDID` env filter and `--cell <runtime-cell-key>` or a positional cell list).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,7 +21,6 @@ const SIG_HNAM: FourCC = FourCC::new(b"HNAM");
 const SIG_FNAM: FourCC = FourCC::new(b"FNAM");
 const SIG_SCRI: FourCC = FourCC::new(b"SCRI");
 const SIG_SNAM: FourCC = FourCC::new(b"SNAM");
-const SIG_XNAM: FourCC = FourCC::new(b"XNAM");
 const SIG_NAME: FourCC = FourCC::new(b"NAME");
 const SIG_DATA: FourCC = FourCC::new(b"DATA");
 const SIG_XCLC: FourCC = FourCC::new(b"XCLC");
@@ -472,6 +471,14 @@ fn collect_placed_sound_refs(plugin: &Plugin) -> BTreeMap<u32, Vec<PlacedSoundRe
         let Some(base_entry) = plugin.get(FormId(base_form_id)) else { continue };
         let Ok(base_rec) = plugin.record(base_entry) else { continue };
         let mut linked = BTreeSet::new();
+        if base_rec.header.kind == SIG_SOUN && linked.insert(base_form_id) {
+            out.entry(base_form_id).or_default().push(PlacedSoundRef {
+                ref_form_id: ref_rec.header.form_id.0,
+                cell_form_id: cell_id.0,
+                cell_name: cell_name.clone(),
+                pos,
+            });
+        }
         for tag in [SIG_SNAM, SIG_SCRI] {
             if let Some(sub) = base_rec.get(tag) {
                 if let Some(sound_form_id) = read_u32_le(&sub.data, 0) {
@@ -530,55 +537,52 @@ fn append_v2_index_record(
     out.extend_from_slice(name);
     true
 }
-
-/// Collects SOUN form_ids referenced by a target CELL's ambient subrecord (`XNAM` — unverified
-/// offset/layout) and child placed references (`REFR`/`ACHR`/`ACRE` -> base object -> `SNAM`/`SCRI`).
-pub fn collect_cell_soun_ids(plugin: &Plugin, cell_edid: &str) -> BTreeSet<u32> {
-    let mut soun_ids = BTreeSet::new();
-    let target = cell_edid.trim();
-    if target.is_empty() {
-        return soun_ids;
+/// Finds a CELL FormID by the same runtime key used by streamed-cell packs.
+/// Interior keys are CELL EDIDs; exterior keys are `<WRLD EDID>_<XCLC x>_<XCLC y>`.
+fn find_runtime_cell_form_id(
+    cell_names: &BTreeMap<u32, String>,
+    requested_name: &str,
+) -> Option<u32> {
+    let requested_name = requested_name.trim();
+    if requested_name.is_empty() {
+        return None;
     }
+    cell_names.iter().find_map(|(&form_id, runtime_name)| {
+        runtime_name
+            .eq_ignore_ascii_case(requested_name)
+            .then_some(form_id)
+    })
+}
 
-    let mut in_target_cell = false;
+/// Collects SOUN form_ids referenced by placed references owned by a runtime CELL key.
+pub fn collect_cell_soun_ids(plugin: &Plugin, cell_name: &str) -> BTreeSet<u32> {
+    let mut soun_ids = BTreeSet::new();
+    let cell_names = collect_runtime_cell_names(plugin);
+    let Some(target_cell_id) = find_runtime_cell_form_id(&cell_names, cell_name) else {
+        return soun_ids;
+    };
     for entry in plugin.records() {
         let kind = entry.header.kind;
-        if kind == sig::CELL {
-            let Ok(rec) = plugin.record(entry) else {
-                in_target_cell = false;
-                continue;
-            };
-            let edid = rec.editor_id().unwrap_or_default();
-            in_target_cell = edid.eq_ignore_ascii_case(target);
-            if in_target_cell {
-                for sub in rec.get_all(SIG_XNAM) {
-                    if let Some(fid) = read_u32_le(&sub.data, 0) {
-                        if fid != 0 {
-                            soun_ids.insert(fid);
-                        }
+        if kind != sig::REFR && kind != sig::ACHR && kind != sig::ACRE {
+            continue;
+        }
+        let Some(cell_id) = entry.cell else { continue };
+        if cell_id.0 != target_cell_id {
+            continue;
+        }
+        let Ok(ref_rec) = plugin.record(entry) else { continue };
+        if let Some(base_fid) = ref_rec.get(SIG_NAME).and_then(|s| read_u32_le(&s.data, 0)) {
+            if let Some(base_entry) = plugin.get(FormId(base_fid)) {
+                if let Ok(base_rec) = plugin.record(base_entry) {
+                    // A placed sound emitter can use a SOUN record directly as its base.
+                    if base_rec.header.kind == SIG_SOUN {
+                        soun_ids.insert(base_fid);
                     }
-                }
-            }
-            continue;
-        }
-
-        if !in_target_cell {
-            continue;
-        }
-
-        if kind == sig::REFR || kind == sig::ACHR || kind == sig::ACRE {
-            let Ok(ref_rec) = plugin.record(entry) else { continue };
-            if let Some(base_fid) = ref_rec.get(SIG_NAME).and_then(|s| read_u32_le(&s.data, 0)) {
-                if let Some(base_entry) = plugin.get(FormId(base_fid)) {
-                    if let Ok(base_rec) = plugin.record(base_entry) {
-                        // c-217: a placed sound emitter's base IS the SOUN (the index's placed entries use it)
-                        if base_rec.header.kind == SIG_SOUN { soun_ids.insert(base_fid); }
-                        for tag in [SIG_SNAM, SIG_SCRI] {
-                            if let Some(sub) = base_rec.get(tag) {
-                                if let Some(fid) = read_u32_le(&sub.data, 0) {
-                                    if fid != 0 {
-                                        soun_ids.insert(fid);
-                                    }
+                    for tag in [SIG_SNAM, SIG_SCRI] {
+                        if let Some(sub) = base_rec.get(tag) {
+                            if let Some(fid) = read_u32_le(&sub.data, 0) {
+                                if fid != 0 {
+                                    soun_ids.insert(fid);
                                 }
                             }
                         }
@@ -602,7 +606,6 @@ fn parse_env_filter() -> Option<BTreeSet<String>> {
     }
     if set.is_empty() { None } else { Some(set) }
 }
-
 fn parse_cell_arg(args: &[String]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
@@ -611,7 +614,7 @@ fn parse_cell_arg(args: &[String]) -> Option<String> {
         }
         i += 1;
     }
-    None
+    args.iter().find(|arg| !arg.starts_with('-')).cloned()
 }
 
 pub fn bake_sfx(
@@ -742,7 +745,7 @@ pub fn run_subcommand(
         .map_err(|e| format!("open {} failed: {e}", esm_path.display()))?;
     let arch = ArchiveSet::open(data_dir, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?;
     let edid_filter = parse_env_filter();
-    // c-213: `--cell A,B,C` bakes the union (one index for all listed cells; interiors match by EDID)
+    // `--cell A,B,C` or positional `A,B,C` bakes the union using runtime cell keys.
     let form_id_filter = parse_cell_arg(args).map(|c| c.split(',').flat_map(|name| collect_cell_soun_ids(&plugin, name)).collect::<BTreeSet<u32>>());
 
     let _ = bake_sfx(
@@ -901,6 +904,27 @@ mod tests {
         assert!(!sound.is_looping());
         sound.flags = 0x0010;
         assert!(sound.is_looping());
+    }
+
+    #[test]
+    fn runtime_cell_filter_matches_exterior_keys_and_interior_edids() {
+        let mut names = BTreeMap::new();
+        names.insert(0x0000_1234, "WastelandNV_-18_0".to_owned());
+        names.insert(0x0000_5678, "GoodspringsGeneralStore".to_owned());
+
+        assert_eq!(find_runtime_cell_form_id(&names, "WastelandNV_-18_0"), Some(0x1234));
+        assert_eq!(find_runtime_cell_form_id(&names, " wastelandnv_-18_0 "), Some(0x1234));
+        assert_eq!(find_runtime_cell_form_id(&names, "GoodspringsGeneralStore"), Some(0x5678));
+        assert_eq!(find_runtime_cell_form_id(&names, "WastelandNV_-18_1"), None);
+        assert_eq!(find_runtime_cell_form_id(&names, "  "), None);
+    }
+
+    #[test]
+    fn cell_filter_accepts_positional_and_flagged_forms() {
+        let positional = vec!["WastelandNV_-18_0,WastelandNV_-17_0".to_owned()];
+        let flagged = vec!["--cell".to_owned(), "WastelandNV_-18_0".to_owned()];
+        assert_eq!(parse_cell_arg(&positional).as_deref(), Some("WastelandNV_-18_0,WastelandNV_-17_0"));
+        assert_eq!(parse_cell_arg(&flagged).as_deref(), Some("WastelandNV_-18_0"));
     }
 }
 

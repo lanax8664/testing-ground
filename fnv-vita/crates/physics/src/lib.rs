@@ -29,6 +29,7 @@ const BVH_LEAF_TRIANGLES: usize = 8;
 const BVH_STACK_CAPACITY: usize = 128;
 const CONTACT_CAPACITY: usize = 8192;
 const SOLVER_ITERATIONS: usize = 8;
+const BODY_BVH_LEAF_SIZE: usize = 4;
 // c-202: game units (≈1.4 cm) — clutter should settle fast and sleep (owner: heavy, short movement)
 // c-202: defaults (metre-scale, used by the tests); the Vita sets game-unit values via World::set_tuning
 const SLEEP_LINEAR_THRESHOLD: f32 = 0.045;
@@ -389,7 +390,15 @@ struct Contact {
     normal_impulse: f32,
     tangent_impulse: f32,
 }
-
+#[derive(Clone, Copy, Debug)]
+struct BodyBvhNode {
+    min: Vec3,
+    max: Vec3,
+    left: usize,
+    right: usize,
+    start: usize,
+    count: usize,
+}
 /// Deterministic fixed-step rigid-body world. Body storage grows only in
 /// `add_body`; contact storage is preallocated in `new` and reused by `step`.
 pub struct World {
@@ -401,6 +410,17 @@ pub struct World {
     max_awake: usize,
     tuning: Tuning,
     static_candidate_scratch: Vec<u32>,
+    // Sorted by BodyId so solver/contact order stays deterministic. Only
+    // dynamic bodies that can move are present in this list.
+    awake_bodies: Vec<usize>,
+    // Reused snapshots/scratch: capacities are grown by add_body, never step.
+    awake_work: Vec<usize>,
+    pair_candidates: Vec<usize>,
+    // Enabled, non-awake bodies (including zero-mass static shapes) are kept
+    // in a deterministic BVH. Rebuild only after add/remove/sleep/wake events.
+    inactive_order: Vec<usize>,
+    inactive_nodes: Vec<BodyBvhNode>,
+    inactive_index_dirty: bool,
 }
 impl World {
     pub fn new(static_mesh: StaticMesh) -> Self {
@@ -413,7 +433,55 @@ impl World {
             max_awake: 32,
             tuning: Tuning::default(),
             static_candidate_scratch: vec![0; 32_768],
+            awake_bodies: Vec::with_capacity(256),
+            awake_work: Vec::with_capacity(256),
+            pair_candidates: Vec::with_capacity(256),
+            inactive_order: Vec::with_capacity(256),
+            inactive_nodes: Vec::with_capacity(512),
+            inactive_index_dirty: true,
         }
+    }
+    fn reserve_body_scratch(&mut self, body_count: usize) {
+        if self.awake_bodies.capacity() < body_count {
+            self.awake_bodies.reserve(body_count.saturating_sub(self.awake_bodies.len()));
+        }
+        if self.awake_work.capacity() < body_count {
+            self.awake_work.reserve(body_count.saturating_sub(self.awake_work.len()));
+        }
+        if self.pair_candidates.capacity() < body_count {
+            self.pair_candidates.reserve(body_count.saturating_sub(self.pair_candidates.len()));
+        }
+        if self.inactive_order.capacity() < body_count {
+            self.inactive_order.reserve(body_count.saturating_sub(self.inactive_order.len()));
+        }
+        let node_capacity = body_count.saturating_mul(2);
+        if self.inactive_nodes.capacity() < node_capacity {
+            self.inactive_nodes.reserve(node_capacity.saturating_sub(self.inactive_nodes.len()));
+        }
+    }
+    fn insert_awake_body(&mut self, id: usize) {
+        if let Err(position) = self.awake_bodies.binary_search(&id) {
+            self.awake_bodies.insert(position, id);
+        }
+    }
+    fn remove_awake_body(&mut self, id: usize) {
+        if let Ok(position) = self.awake_bodies.binary_search(&id) {
+            self.awake_bodies.remove(position);
+        }
+    }
+    fn wake_body(&mut self, id: usize) -> bool {
+        let newly_awake = {
+            let Some(body) = self.bodies.get_mut(id) else { return false; };
+            if !body.enabled || body.inv_mass <= 0.0 { return false; }
+            let newly_awake = !body.awake;
+            body.wake();
+            newly_awake
+        };
+        if newly_awake {
+            self.insert_awake_body(id);
+            self.inactive_index_dirty = true;
+        }
+        newly_awake
     }
     pub fn add_body(&mut self, shape: Shape, mut transform: Transform, mass: f32) -> BodyId {
         let shape = match shape {
@@ -449,6 +517,9 @@ impl World {
             quiet_steps: 0,
             enabled: true,
         });
+        self.reserve_body_scratch(self.bodies.len());
+        if inv_mass > 0.0 { self.awake_bodies.push(id.0); }
+        self.inactive_index_dirty = true;
         self.enforce_awake_cap();
         id
     }
@@ -462,21 +533,26 @@ impl World {
             body.inv_mass = 0.0;
             body.inv_inertia = [0.0; 3];
         }
+        self.remove_awake_body(id.0);
+        self.inactive_index_dirty = true;
         self.contacts.retain(|contact| contact.a != id.0 && contact.b != Some(id.0));
         true
     }
     pub fn apply_impulse(&mut self, id: BodyId, point: Vec3, impulse: Vec3) {
-        let Some(body) = self.bodies.get_mut(id.0) else { return; };
-        if !body.enabled || body.inv_mass <= 0.0 { return; }
-        body.wake();
+        {
+            let Some(body) = self.bodies.get(id.0) else { return; };
+            if !body.enabled || body.inv_mass <= 0.0 { return; }
+        }
+        self.wake_body(id.0);
+        let body = &mut self.bodies[id.0];
         body.velocity = add(body.velocity, mul(impulse, body.inv_mass));
         let r = sub(point, body.transform.position);
         let torque = cross(r, impulse);
         body.angular_velocity = add(body.angular_velocity, apply_inv_inertia(body, torque));
         self.enforce_awake_cap();
     }
-
     pub fn step(&mut self) {
+        if self.awake_bodies.is_empty() { return; }
         let count = self.substeps.clamp(1, 8);
         let dt = FIXED_DT / count as f32;
         for _ in 0..count {
@@ -493,6 +569,7 @@ impl World {
     /// array and BVH for the same cell. The candidate buffer is fixed-size
     /// and owned by this world, so the query path never allocates.
     pub fn step_with_static_collider(&mut self, collider: &dyn StaticCollider) {
+        if self.awake_bodies.is_empty() { return; }
         let count = self.substeps.clamp(1, 8);
         let dt = FIXED_DT / count as f32;
         for _ in 0..count {
@@ -509,12 +586,21 @@ impl World {
     }
     /// Explicitly control the sleep state for newly loaded save/cell bodies.
     pub fn set_body_awake(&mut self, id: BodyId, awake: bool) {
-        if let Some(body) = self.bodies.get_mut(id.0) {
-            if body.enabled { if awake { body.wake(); } else { body.sleep(); } }
+        if awake {
+            self.wake_body(id.0);
+            self.enforce_awake_cap();
+        } else {
+            let did_sleep = {
+                let Some(body) = self.bodies.get_mut(id.0) else { return; };
+                if body.enabled && body.awake { body.sleep(); true } else { false }
+            };
+            if did_sleep {
+                self.remove_awake_body(id.0);
+                self.inactive_index_dirty = true;
+            }
         }
-        if awake { self.enforce_awake_cap(); }
     }
-    pub fn awake_count(&self) -> usize { self.bodies.iter().filter(|b| b.awake).count() }
+    pub fn awake_count(&self) -> usize { self.awake_bodies.len() }
     pub fn set_substeps(&mut self, substeps: usize) { self.substeps = substeps.clamp(1, 8); }
     pub fn set_tuning(&mut self, tuning: Tuning) { self.tuning = tuning; }
     pub fn set_max_awake(&mut self, max_awake: usize) {
@@ -532,69 +618,160 @@ impl World {
     }
 
     fn integrate_forces(&mut self, dt: f32) {
-        for body in &mut self.bodies {
-            if !body.awake || body.inv_mass <= 0.0 { continue; }
+        let awake = &self.awake_bodies;
+        let bodies = &mut self.bodies;
+        for &id in awake {
+            let body = &mut bodies[id];
+            if body.inv_mass <= 0.0 { continue; }
             body.velocity = add(body.velocity, mul(self.gravity, dt));
             body.velocity = mul(body.velocity, 1.0 / (1.0 + self.tuning.linear_damping * dt));
             body.angular_velocity = mul(body.angular_velocity, 1.0 / (1.0 + self.tuning.angular_damping * dt));
         }
     }
-
     fn detect_contacts(&mut self) {
         self.contacts.clear();
-        for i in 0..self.bodies.len() {
-            if !self.bodies[i].enabled || !self.bodies[i].awake || self.bodies[i].inv_mass <= 0.0 { continue; }
+        for position in 0..self.awake_bodies.len() {
+            let i = self.awake_bodies[position];
             query_body_contacts(&self.static_mesh, &self.bodies[i], i, &mut self.contacts);
             if self.contacts.len() >= CONTACT_CAPACITY { break; }
         }
-        for i in 0..self.bodies.len() {
-            if self.contacts.len() >= CONTACT_CAPACITY { break; }
-            for j in (i + 1)..self.bodies.len() {
-                if self.contacts.len() >= CONTACT_CAPACITY { break; }
-                if !self.bodies[i].enabled || !self.bodies[j].enabled
-                    || (!self.bodies[i].awake && !self.bodies[j].awake)
-                    || (self.bodies[i].inv_mass <= 0.0 && self.bodies[j].inv_mass <= 0.0) { continue; }
-                let delta = sub(self.bodies[i].transform.position, self.bodies[j].transform.position);
-                let reach = self.bodies[i].shape.bounding_radius() + self.bodies[j].shape.bounding_radius();
-                if len2(delta) > reach * reach { continue; }
-                if let Some((normal, point, penetration)) = collide_pair(&self.bodies[i], &self.bodies[j]) {
-                    if !self.bodies[i].awake { self.bodies[i].wake(); }
-                    if !self.bodies[j].awake { self.bodies[j].wake(); }
-                    self.contacts.push(Contact { a: i, b: Some(j), point, normal, penetration, normal_impulse: 0.0, tangent_impulse: 0.0 });
-                }
-            }
-        }
+        self.detect_body_contacts();
     }
     fn detect_contacts_with_static_collider(&mut self, collider: &dyn StaticCollider) {
         self.contacts.clear();
         {
+            let awake = &self.awake_bodies;
             let bodies = &self.bodies;
             let contacts = &mut self.contacts;
             let scratch = &mut self.static_candidate_scratch;
-            for i in 0..bodies.len() {
+            for &i in awake {
                 let body = &bodies[i];
-                if !body.enabled || !body.awake || body.inv_mass <= 0.0 { continue; }
                 query_body_contacts_with_static_collider(collider, body, i, contacts, scratch);
                 if contacts.len() >= CONTACT_CAPACITY { break; }
             }
         }
-        for i in 0..self.bodies.len() {
+        self.detect_body_contacts();
+    }
+    fn detect_body_contacts(&mut self) {
+        if self.inactive_index_dirty { self.rebuild_inactive_index(); }
+        self.awake_work.clear();
+        self.awake_work.extend_from_slice(&self.awake_bodies);
+        let pair_contact_start = self.contacts.len();
+        let mut active_position = 0usize;
+        while active_position < self.awake_work.len() {
             if self.contacts.len() >= CONTACT_CAPACITY { break; }
-            for j in (i + 1)..self.bodies.len() {
+            let i = self.awake_work[active_position];
+            let (query_min, query_max) = body_aabb(&self.bodies[i]);
+            self.pair_candidates.clear();
+            query_body_bvh(
+                &self.bodies,
+                &self.inactive_order,
+                &self.inactive_nodes,
+                query_min,
+                query_max,
+                &mut self.pair_candidates,
+            );
+            self.pair_candidates.sort_unstable();
+            // The inactive BVH is intentionally a snapshot for this pass;
+            // bodies woken earlier may also occur in the active suffix.
+            for &active_id in &self.awake_work[active_position + 1..] {
+                if self.pair_candidates.binary_search(&active_id).is_err() {
+                    self.pair_candidates.push(active_id);
+                }
+            }
+            self.pair_candidates.sort_unstable();
+            for candidate_position in 0..self.pair_candidates.len() {
                 if self.contacts.len() >= CONTACT_CAPACITY { break; }
+                let j = self.pair_candidates[candidate_position];
+                let is_in_active_queue = self.awake_work.binary_search(&j).is_ok();
+                if is_in_active_queue && j <= i { continue; }
+                // A lower-ID body woken after its outer-loop position has
+                // passed is integrated now but does not reopen earlier pairs.
+                if self.bodies[j].awake && !is_in_active_queue && j < i { continue; }
                 if !self.bodies[i].enabled || !self.bodies[j].enabled
-                    || (!self.bodies[i].awake && !self.bodies[j].awake)
                     || (self.bodies[i].inv_mass <= 0.0 && self.bodies[j].inv_mass <= 0.0) { continue; }
                 let delta = sub(self.bodies[i].transform.position, self.bodies[j].transform.position);
                 let reach = self.bodies[i].shape.bounding_radius() + self.bodies[j].shape.bounding_radius();
                 if len2(delta) > reach * reach { continue; }
-                if let Some((normal, point, penetration)) = collide_pair(&self.bodies[i], &self.bodies[j]) {
-                    if !self.bodies[i].awake { self.bodies[i].wake(); }
-                    if !self.bodies[j].awake { self.bodies[j].wake(); }
-                    self.contacts.push(Contact { a: i, b: Some(j), point, normal, penetration, normal_impulse: 0.0, tangent_impulse: 0.0 });
+                let (a_id, b_id) = if i < j { (i, j) } else { (j, i) };
+                let collision = collide_pair(&self.bodies[a_id], &self.bodies[b_id]);
+                if let Some((normal, point, penetration)) = collision {
+                    // A dynamic sleeper remains a valid contact candidate. Wake
+                    // it now; the canonical active list includes it for solver
+                    // impulses/transforms and later active-body broadphase work.
+                    if !self.bodies[j].awake && self.bodies[j].inv_mass > 0.0 {
+                        self.wake_body(j);
+                        // Match the old nested i/j scan: a newly woken higher
+                        // ID becomes an outer-loop body later in this step.
+                        if j > i {
+                            if let Err(position) = self.awake_work.binary_search(&j) {
+                                self.awake_work.insert(position, j);
+                            }
+                        }
+                    }
+                    self.contacts.push(Contact { a: a_id, b: Some(b_id), point, normal, penetration, normal_impulse: 0.0, tangent_impulse: 0.0 });
                 }
             }
+            active_position += 1;
         }
+        // The former nested body loop emitted pairs in (a, b) order. Preserve
+        // that solver order despite querying inactive bodies from each awake one.
+        self.contacts[pair_contact_start..].sort_unstable_by_key(|contact| {
+            (contact.a, contact.b.unwrap_or(usize::MAX))
+        });
+    }
+    fn rebuild_inactive_index(&mut self) {
+        self.inactive_order.clear();
+        for (id, body) in self.bodies.iter().enumerate() {
+            if body.enabled && !body.awake { self.inactive_order.push(id); }
+        }
+        self.inactive_nodes.clear();
+        if !self.inactive_order.is_empty() {
+            let count = self.inactive_order.len();
+            self.build_inactive_node(0, count);
+        }
+        self.inactive_index_dirty = false;
+    }
+    fn build_inactive_node(&mut self, start: usize, end: usize) -> usize {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for position in start..end {
+            let id = self.inactive_order[position];
+            let (body_min, body_max) = body_aabb(&self.bodies[id]);
+            min = min3(min, body_min);
+            max = max3(max, body_max);
+        }
+        let node_index = self.inactive_nodes.len();
+        self.inactive_nodes.push(BodyBvhNode {
+            min, max, left: 0, right: 0, start: 0, count: 0,
+        });
+        if end - start <= BODY_BVH_LEAF_SIZE {
+            self.inactive_nodes[node_index].start = start;
+            self.inactive_nodes[node_index].count = end - start;
+            return node_index;
+        }
+        let extent = sub(max, min);
+        let axis = if extent[0] >= extent[1] && extent[0] >= extent[2] {
+            0
+        } else if extent[1] >= extent[2] {
+            1
+        } else {
+            2
+        };
+        {
+            let bodies = &self.bodies;
+            self.inactive_order[start..end].sort_unstable_by(|a, b| {
+                bodies[*a].transform.position[axis]
+                    .total_cmp(&bodies[*b].transform.position[axis])
+                    .then_with(|| a.cmp(b))
+            });
+        }
+        let middle = start + (end - start) / 2;
+        let left = self.build_inactive_node(start, middle);
+        let right = self.build_inactive_node(middle, end);
+        self.inactive_nodes[node_index].left = left;
+        self.inactive_nodes[node_index].right = right;
+        node_index
     }
     fn solve_contacts(&mut self, dt: f32) {
         if self.contacts.is_empty() { return; }
@@ -677,52 +854,96 @@ impl World {
             }
         }
     }
-
     fn integrate_transforms(&mut self, dt: f32) {
-        for body in &mut self.bodies {
-            if !body.awake || body.inv_mass <= 0.0 { continue; }
+        let awake = &self.awake_bodies;
+        let bodies = &mut self.bodies;
+        for &id in awake {
+            let body = &mut bodies[id];
+            if body.inv_mass <= 0.0 { continue; }
             body.transform.position = add(body.transform.position, mul(body.velocity, dt));
             body.transform.rotation = quat_integrate(body.transform.rotation, body.angular_velocity, dt);
         }
     }
-
     fn update_sleeping(&mut self) {
-        for body in &mut self.bodies {
-            if !body.awake || body.inv_mass <= 0.0 { continue; }
-            if len2(body.velocity) < self.tuning.sleep_linear * self.tuning.sleep_linear
-                && len2(body.angular_velocity) < self.tuning.sleep_angular * self.tuning.sleep_angular {
-                body.quiet_steps = body.quiet_steps.saturating_add(1);
-                if body.quiet_steps >= self.tuning.sleep_steps { body.sleep(); }
+        let mut position = 0;
+        while position < self.awake_bodies.len() {
+            let id = self.awake_bodies[position];
+            let did_sleep = {
+                let body = &mut self.bodies[id];
+                if body.inv_mass <= 0.0 { false }
+                else if len2(body.velocity) < self.tuning.sleep_linear * self.tuning.sleep_linear
+                    && len2(body.angular_velocity) < self.tuning.sleep_angular * self.tuning.sleep_angular {
+                    body.quiet_steps = body.quiet_steps.saturating_add(1);
+                    if body.quiet_steps >= self.tuning.sleep_steps { body.sleep(); true } else { false }
+                } else {
+                    body.quiet_steps = 0;
+                    false
+                }
+            };
+            if did_sleep {
+                self.awake_bodies.remove(position);
+                self.inactive_index_dirty = true;
             } else {
-                body.quiet_steps = 0;
+                position += 1;
             }
         }
     }
-
     fn enforce_awake_cap(&mut self) {
         loop {
-            let awake = self.awake_count();
-            if awake <= self.max_awake { break; }
-            let mut candidate: Option<usize> = None;
-            for (i, body) in self.bodies.iter().enumerate() {
-                if !body.awake || body.inv_mass <= 0.0 { continue; }
-                candidate = match candidate {
-                    None => Some(i),
-                    Some(old) => {
-                        let prev = &self.bodies[old];
-                        if body.quiet_steps > prev.quiet_steps
-                            || (body.quiet_steps == prev.quiet_steps && body.kinetic_score() < prev.kinetic_score())
-                            || (body.quiet_steps == prev.quiet_steps && body.kinetic_score() == prev.kinetic_score() && i < old) {
-                            Some(i)
-                        } else { Some(old) }
-                    }
-                };
+            if self.awake_bodies.len() <= self.max_awake { break; }
+            let mut candidate_position = 0;
+            for position in 1..self.awake_bodies.len() {
+                let id = self.awake_bodies[position];
+                let old_id = self.awake_bodies[candidate_position];
+                let body = &self.bodies[id];
+                let prev = &self.bodies[old_id];
+                if body.quiet_steps > prev.quiet_steps
+                    || (body.quiet_steps == prev.quiet_steps && body.kinetic_score() < prev.kinetic_score())
+                    || (body.quiet_steps == prev.quiet_steps && body.kinetic_score() == prev.kinetic_score() && id < old_id) {
+                    candidate_position = position;
+                }
             }
-            if let Some(i) = candidate { self.bodies[i].sleep(); } else { break; }
+            let id = self.awake_bodies.remove(candidate_position);
+            self.bodies[id].sleep();
+            self.inactive_index_dirty = true;
         }
     }
 }
-
+fn body_aabb(body: &Body) -> (Vec3, Vec3) {
+    let radius = [body.shape.bounding_radius(); 3];
+    (sub(body.transform.position, radius), add(body.transform.position, radius))
+}
+fn query_body_bvh(
+    bodies: &[Body],
+    order: &[usize],
+    nodes: &[BodyBvhNode],
+    query_min: Vec3,
+    query_max: Vec3,
+    output: &mut Vec<usize>,
+) {
+    if nodes.is_empty() { return; }
+    let mut stack = [0usize; BVH_STACK_CAPACITY];
+    let mut stack_len = 1usize;
+    stack[0] = 0;
+    while stack_len > 0 {
+        stack_len -= 1;
+        let node = nodes[stack[stack_len]];
+        if !aabb_overlap(query_min, query_max, node.min, node.max) { continue; }
+        if node.count > 0 {
+            for position in node.start..(node.start + node.count) {
+                let id = order[position];
+                let (body_min, body_max) = body_aabb(&bodies[id]);
+                if aabb_overlap(query_min, query_max, body_min, body_max) {
+                    output.push(id);
+                }
+            }
+        } else if stack_len + 2 <= BVH_STACK_CAPACITY {
+            stack[stack_len] = node.right;
+            stack[stack_len + 1] = node.left;
+            stack_len += 2;
+        }
+    }
+}
 fn query_body_contacts(mesh: &StaticMesh, body: &Body, body_id: usize, contacts: &mut Vec<Contact>) {
     if mesh.nodes.is_empty() || contacts.len() >= CONTACT_CAPACITY { return; }
     let r = body.shape.bounding_radius();
@@ -1149,7 +1370,21 @@ mod tests {
     }
 
     fn box_shape() -> Shape { Shape::cuboid([0.5, 0.5, 0.5]) }
-
+    fn hundred_boxes_world(asleep: bool) -> World {
+        let mut world = World::new(floor_mesh());
+        world.set_max_awake(128);
+        world.set_gravity([0.0; 3]);
+        let mut tuning = Tuning::default();
+        tuning.sleep_steps = u16::MAX;
+        world.set_tuning(tuning);
+        for index in 0..100 {
+            let x = (index % 10) as f32 * 2.0 - 9.0;
+            let z = (index / 10) as f32 * 2.0 - 9.0;
+            let id = world.add_body(box_shape(), Transform::from_translation([x, 0.5, z]), 1.0);
+            if asleep { world.set_body_awake(id, false); }
+        }
+        world
+    }
     #[test]
     fn box_falls_to_plane_and_sleeps() {
         let mut world = World::new(floor_mesh());
@@ -1232,7 +1467,63 @@ mod tests {
         }
         assert_eq!(world.awake_count(), 32);
     }
-
+    #[test]
+    fn sleeping_bodies_are_removed_from_the_active_step_set() {
+        use std::time::Instant;
+        let mut sleeping = hundred_boxes_world(true);
+        let mut awake = hundred_boxes_world(false);
+        assert_eq!(sleeping.awake_count(), 0);
+        assert_eq!(awake.awake_count(), 100);
+        // Warm the awake body's inactive BVH so setup cost is not part of the
+        // steady-state comparison. Both worlds then execute the same 600 ticks.
+        awake.step();
+        let started = Instant::now();
+        for _ in 0..600 { sleeping.step(); }
+        let sleeping_time = started.elapsed();
+        let started = Instant::now();
+        for _ in 0..600 { awake.step(); }
+        let awake_time = started.elapsed();
+        assert!(sleeping_time.as_secs_f64() < awake_time.as_secs_f64() * 0.01,
+            "sleeping={sleeping_time:?}, awake={awake_time:?}");
+    }
+    #[test]
+    fn impulse_wakes_a_sleeping_body_and_it_moves() {
+        let mut world = World::new(floor_mesh());
+        let id = world.add_body(box_shape(), Transform::from_translation([0.0, 3.0, 0.0]), 1.0);
+        world.set_body_awake(id, false);
+        assert_eq!(world.awake_count(), 0);
+        world.apply_impulse(id, [0.0, 3.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(world.awake_count(), 1);
+        for _ in 0..5 { world.step(); }
+        let moved = world.transform(id).unwrap().position;
+        assert!(moved[0] > 0.05, "impulse did not move body: {moved:?}");
+        assert!(moved[1] < 3.0, "gravity did not resume after wake: {moved:?}");
+    }
+    #[test]
+    fn awake_body_contact_wakes_a_sleeping_dynamic_neighbor() {
+        let mut world = World::new(StaticMesh::empty());
+        world.set_gravity([0.0; 3]);
+        let sleeping = world.add_body(box_shape(), Transform::from_translation([0.5, 0.0, 0.0]), 1.0);
+        world.set_body_awake(sleeping, false);
+        let _awake = world.add_body(box_shape(), Transform::from_translation([0.0, 0.0, 0.0]), 1.0);
+        assert_eq!(world.awake_count(), 1);
+        world.step();
+        assert_eq!(world.awake_count(), 2, "contact did not wake the inactive BVH candidate");
+    }
+    #[test]
+    fn contact_wake_propagates_through_a_sleeping_chain() {
+        let mut world = World::new(StaticMesh::empty());
+        world.set_gravity([0.0; 3]);
+        let first = world.add_body(box_shape(), Transform::from_translation([0.0, 0.0, 0.0]), 1.0);
+        let second = world.add_body(box_shape(), Transform::from_translation([0.9, 0.0, 0.0]), 1.0);
+        let third = world.add_body(box_shape(), Transform::from_translation([1.8, 0.0, 0.0]), 1.0);
+        world.set_body_awake(second, false);
+        world.set_body_awake(third, false);
+        assert_eq!(world.awake_count(), 1);
+        world.step();
+        assert_eq!(world.awake_count(), 3, "wake did not propagate along touching bodies");
+        assert!(world.transform(first).is_some());
+    }
     #[test]
     fn convex_hull_builds_faces_and_edges() {
         let points = [
