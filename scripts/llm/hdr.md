@@ -8,10 +8,11 @@ Verified facts so far (on the real ESM): SCDA line = u16 opcode + i16 length; 0x
 
 ## How to answer (rules learned from 40 rounds; please follow them)
 1. **One answer = one downloadable file.** Put everything (the new file, then all diff hunks for other files, then notes) into a single `.md` or `.patch`. Separate downloads got lost twice.
-2. **Use only signatures you can see.** Before using a function/type from our code, find its exact signature in the request. If it's not there, don't guess: list the exact names you need under "MISSING" at the top and stop. One short round trip is cheaper than code that doesn't compile.
+2. **Read the code yourself — the whole repo is open to you.** Every source file is listed with its pinned raw link in the "Repository index" at the end of this request. Before using one of our functions or types, open its file and copy the exact signature. **Never ask for a file that is in the index.** Write "MISSING" only for facts that are not in our repo (game-data layouts, exe behaviour you could not find in nv-rs/GECK/fopdoc) — and then still deliver everything else you can.
 3. **Diffs:** unified hunks with ≥ 3 unchanged context lines copied character-for-character from the pinned files (we apply them by exact text match; line numbers may be wrong). For a file under ~400 lines, sending the whole file is fine.
 4. **Test with realistic layouts**, not only minimal ones: if a format has optional sections (names, strings, empty tables), include them in the test. A reader that passed its own minimal test failed on the real file once.
 5. **At the top of your answer, a 5-line self-check:** which of our functions you call (name + the file they're in), what you couldn't verify, and what you'd test first on the real data.
 6. No code in prose; no placeholder "…" inside code.
-7. **The pinned commit is the current source.** Read our files from the raw links in the request (and any other repo file you need, same commit); ignore ZIPs or files from earlier conversations. Base your diffs on those exact files.
-8. **Size check first:** if the task looks too large for one answer (risk of running out of output/memory), say so in one line, split it into 2–3 logical, continuable parts, and deliver part 1 now (each part compiles on its own); we ask for the next part.
+7. **The pinned commit is the current source.** Use only the raw links at that commit (the index); ignore ZIPs or files from earlier conversations. Base your diffs on those exact files.
+8. **Time budget: about 10 minutes of work.** The tasks are cut small on purpose. If yours still looks bigger, deliver a compiling part 1 now and say in one line what part 2 would contain.
+9. **Size check first:** if the task looks too large for one answer (risk of running out of output/memory), say so in one line, split it into 2–3 logical, continuable parts, and deliver part 1 now (each part compiles on its own); we ask for the next part.
