@@ -11,7 +11,7 @@
 //! handler still owns the schema and order of its parameters.
 //!
 //! Storage is fixed-capacity. No allocation is performed by the VM itself.
-
+use core::cell::{Cell, RefCell};
 use core::str;
 use crate::expr::{ExprFunctions, Evaluator};
 
@@ -413,17 +413,16 @@ struct CommandEntry {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError { Full, Duplicate, InvalidOpcode }
-
 pub struct CommandRegistry {
     entries: [Option<CommandEntry>; MAX_COMMANDS],
     len: usize,
-    unknown_function_ids: [u16; MAX_UNKNOWN_COMMANDS],
-    unknown_function_count: usize,
+    unknown_function_ids: RefCell<[u16; MAX_UNKNOWN_COMMANDS]>,
+    unknown_function_count: Cell<usize>,
 }
 impl Default for CommandRegistry { fn default() -> Self { Self::new() } }
 impl CommandRegistry {
     pub const fn new() -> Self {
-        Self { entries: [None; MAX_COMMANDS], len: 0, unknown_function_ids: [0; MAX_UNKNOWN_COMMANDS], unknown_function_count: 0 }
+        Self { entries: [None; MAX_COMMANDS], len: 0, unknown_function_ids: RefCell::new([0; MAX_UNKNOWN_COMMANDS]), unknown_function_count: Cell::new(0) }
     }
     fn register_full(&mut self, opcode: u16, name: &'static str, requires_reference: bool, handler: CommandHandler, expression_handler: Option<ExpressionCommandHandler>) -> Result<(), RegistryError> {
         if opcode < FIRST_COMMAND_OPCODE { return Err(RegistryError::InvalidOpcode); }
@@ -453,21 +452,20 @@ impl CommandRegistry {
     fn get(&self, opcode: u16) -> Option<CommandEntry> {
         self.entries[..self.len].iter().flatten().find(|e| e.opcode == opcode).copied()
     }
-    fn log_unknown_function_once(&mut self, host: &mut dyn ScriptHost, opcode: u16) {
-        if self.unknown_function_ids[..self.unknown_function_count].contains(&opcode) { return; }
-        if self.unknown_function_count < MAX_UNKNOWN_COMMANDS {
-            self.unknown_function_ids[self.unknown_function_count] = opcode;
-            self.unknown_function_count += 1;
-            host.log_unknown_command_once(opcode);
-        }
+    fn log_unknown_function_once(&self, host: &mut dyn ScriptHost, opcode: u16) {
+        let count = self.unknown_function_count.get();
+        if count >= MAX_UNKNOWN_COMMANDS { return; }
+        if self.unknown_function_ids.borrow()[..count].contains(&opcode) { return; }
+        self.unknown_function_ids.borrow_mut()[count] = opcode;
+        self.unknown_function_count.set(count + 1);
+        host.log_unknown_command_once(opcode);
     }
-    pub fn clear_unknown_function_log_cache(&mut self) { self.unknown_function_count = 0; }
+    pub fn clear_unknown_function_log_cache(&mut self) { self.unknown_function_count.set(0); }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
 }
-
 struct VmExpressionAdapter<'a> {
-    commands: &'a mut CommandRegistry,
+    commands: &'a CommandRegistry,
     host: &'a mut dyn ScriptHost,
     line_number: u32,
 }
@@ -555,7 +553,7 @@ impl ScriptVm {
             host.log_unknown_command_once(opcode);
         }
     }
-    fn expression_value(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &ScriptLocals, host: &mut dyn ScriptHost, commands: &mut CommandRegistry, target: Option<ScriptReference>, line_number: u32, bytes: &[u8]) -> Result<f64, VmError> {
+    fn expression_value(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, target: Option<ScriptReference>, line_number: u32, bytes: &[u8]) -> Result<f64, VmError> {
         let context = ExprContext { script_form_id: program.form_id, line_reference: target, references: program.references, locals };
         let result = match mode {
             ExpressionMode::Override(expr) => expr.evaluate(bytes, &context),
@@ -580,23 +578,22 @@ impl ScriptVm {
 
     /// Execute a script using the integrated CExpression evaluator and the same
     /// host/registry for command and expression-function dispatch.
-    pub fn run(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &mut CommandRegistry) -> Result<RunReport, VmError> {
+    pub fn run(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry) -> Result<RunReport, VmError> {
         self.run_with_context(program, locals, host, commands, ScriptRunContext::default())
     }
-    pub fn run_with_context(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &mut CommandRegistry, run_context: ScriptRunContext) -> Result<RunReport, VmError> {
+    pub fn run_with_context(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, run_context: ScriptRunContext) -> Result<RunReport, VmError> {
         let mut mode = ExpressionMode::Integrated;
         self.run_inner(program, locals, host, commands, run_context, &mut mode)
     }
     /// Explicit evaluator override retained for hand-built VM tests and tools.
-    pub fn run_with_expr_override(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, expressions: &mut dyn ExprEval, commands: &mut CommandRegistry) -> Result<RunReport, VmError> {
+    pub fn run_with_expr_override(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, expressions: &mut dyn ExprEval, commands: &CommandRegistry) -> Result<RunReport, VmError> {
         self.run_with_context_and_expr_override(program, locals, host, expressions, commands, ScriptRunContext::default())
     }
-    pub fn run_with_context_and_expr_override(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, expressions: &mut dyn ExprEval, commands: &mut CommandRegistry, run_context: ScriptRunContext) -> Result<RunReport, VmError> {
+    pub fn run_with_context_and_expr_override(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, expressions: &mut dyn ExprEval, commands: &CommandRegistry, run_context: ScriptRunContext) -> Result<RunReport, VmError> {
         let mut mode = ExpressionMode::Override(expressions);
         self.run_inner(program, locals, host, commands, run_context, &mut mode)
     }
-
-    fn run_inner(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &mut CommandRegistry, run_context: ScriptRunContext, mode: &mut ExpressionMode<'_>) -> Result<RunReport, VmError> {
+    fn run_inner(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, run_context: ScriptRunContext, mode: &mut ExpressionMode<'_>) -> Result<RunReport, VmError> {
         self.if_depth = 0;
         self.skip_remaining = 0;
         let mut pc = 0usize;
@@ -667,8 +664,7 @@ impl ScriptVm {
         if !returned && self.if_depth != 0 { return Err(VmError::UnterminatedIf); }
         Ok(RunReport { lines_parsed: line_number, bytes_consumed: pc, returned })
     }
-
-    fn execute_set(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &mut CommandRegistry, statement: Statement<'_>, line_reference: Option<ScriptReference>, line_number: u32) -> Result<(), VmError> {
+    fn execute_set(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, statement: Statement<'_>, line_reference: Option<ScriptReference>, line_number: u32) -> Result<(), VmError> {
         let bytes = statement.payload;
         let mut p = 0usize;
         let mut kind = *bytes.get(p).ok_or(VmError::InvalidSetPayload)?;

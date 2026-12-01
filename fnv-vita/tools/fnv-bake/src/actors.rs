@@ -788,6 +788,152 @@ fn trace_actor_positions(
         ),
     }
 }
+/// Return the root-to-parent chain and its accumulated transform for a shape.
+/// The shape's own transform is deliberately excluded: it is a geometry-local
+/// transform, while this parent frame is the NIF's attachment coordinate frame.
+fn shape_parent_frame(
+    scene: &nif::scene::Scene,
+    target: usize,
+) -> Option<(Vec<usize>, nif::scene::Transform, bool)> {
+    fn find(
+        scene: &nif::scene::Scene,
+        index: usize,
+        target: usize,
+        path: &mut Vec<usize>,
+    ) -> bool {
+        if index >= scene.nodes.len() || path.contains(&index) {
+            return false;
+        }
+        path.push(index);
+        match &scene.nodes[index] {
+            nif::scene::SceneNode::Shape(_) if index == target => return true,
+            nif::scene::SceneNode::Node(node) => {
+                for &child in &node.children {
+                    if child >= 0 && find(scene, child as usize, target, path) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        path.pop();
+        false
+    }
+
+    let mut path = Vec::new();
+    let mut found = false;
+    for &root in &scene.roots {
+        if find(scene, root, target, &mut path) {
+            found = true;
+            break;
+        }
+        path.clear();
+    }
+    if !found {
+        return None;
+    }
+
+    let mut parent = nif::scene::Transform::default();
+    let mut has_bip01_head = false;
+    for &index in path.iter().take(path.len().saturating_sub(1)) {
+        if let nif::scene::SceneNode::Node(node) = &scene.nodes[index] {
+            parent = parent.mul(&node.transform);
+            has_bip01_head |= node.name.as_deref() == Some("Bip01 Head");
+        }
+    }
+    Some((path, parent, has_bip01_head))
+}
+
+/// FNV head-part NIFs can carry the inverse of the actor Head bone's bind
+/// orientation in their own root/parent chain. In that case the correct
+/// attachment is HeadWorld * PartParent * ShapeLocal. Check the relationship
+/// from the actual NIF and skeleton transforms instead of special-casing files.
+fn head_part_has_inverse_bind_frame(
+    bind_head: &nif::scene::Transform,
+    part_parent: &nif::scene::Transform,
+) -> bool {
+    let aligned = bind_head.mul(part_parent);
+    let mut rotation_error = 0.0f32;
+    for row in 0..3 {
+        for column in 0..3 {
+            let expected = if row == column { 1.0 } else { 0.0 };
+            rotation_error = rotation_error.max((aligned.rotation[row][column] - expected).abs());
+        }
+    }
+    rotation_error <= 0.02 && (aligned.scale - 1.0).abs() <= 0.02
+}
+
+fn is_head_attachment_part_path(part_path: &str) -> bool {
+    let path = part_path.to_ascii_lowercase();
+    path.contains("\\head\\")
+        || path.contains("\\hair\\")
+        || path.contains("headgear")
+        || path.contains("eye")
+}
+
+/// Print every NiNode from the NIF root to this shape and compare its
+/// accumulated parent frame with the actor's Bip01 Head bind frame.
+fn trace_actor_nif_head_chain(
+    part_path: &str,
+    shape_index: usize,
+    scene: &nif::scene::Scene,
+    chain: Option<&(Vec<usize>, nif::scene::Transform, bool)>,
+    bind_head: Option<&nif::scene::Transform>,
+    shape_world: &nif::scene::Transform,
+) {
+    if std::env::var_os("FNV_ACT1_DEBUG").is_none() {
+        return;
+    }
+    let Some((path, parent_frame, has_bip01_head)) = chain else {
+        eprintln!("ACT1-NIF-CHAIN part={part_path} shape={shape_index} missing=shape-parent-chain");
+        return;
+    };
+    let mut accumulated = nif::scene::Transform::default();
+    for &index in path {
+        match &scene.nodes[index] {
+            nif::scene::SceneNode::Node(node) => {
+                accumulated = accumulated.mul(&node.transform);
+                eprintln!(
+                    "ACT1-NIF-NODE part={part_path} shape={shape_index} index={index} name={:?} local={:?} accumulated={accumulated:?}",
+                    node.name.as_deref().unwrap_or("<unnamed>"),
+                    node.transform,
+                );
+            }
+            nif::scene::SceneNode::Shape(shape) => {
+                eprintln!(
+                    "ACT1-NIF-SHAPE part={part_path} shape={shape_index} name={:?} local={:?} accumulated={:?}",
+                    shape.name.as_deref().unwrap_or("<unnamed>"),
+                    shape.transform,
+                    accumulated.mul(&shape.transform),
+                );
+            }
+            nif::scene::SceneNode::Other => {}
+        }
+    }
+    let mut alignment = None;
+    if let Some(bind) = bind_head {
+        let value = bind.mul(parent_frame);
+        let mut rotation_error = 0.0f32;
+        for row in 0..3 {
+            for column in 0..3 {
+                let expected = if row == column { 1.0 } else { 0.0 };
+                rotation_error = rotation_error.max((value.rotation[row][column] - expected).abs());
+            }
+        }
+        let parent_matches = head_part_has_inverse_bind_frame(bind, parent_frame);
+        let shape_matches = head_part_has_inverse_bind_frame(bind, shape_world);
+        eprintln!(
+            "ACT1-HEAD-FRAME part={part_path} shape={shape_index} has_Bip01_Head_node={has_bip01_head} parent_frame={parent_frame:?} actor_bind_head={bind:?} bind_head_mul_parent={value:?} rotation_error={rotation_error:.6} inverse_bind_parent={parent_matches} inverse_bind_shape={shape_matches} shape_world={shape_world:?}"
+        );
+        alignment = Some(parent_matches || shape_matches);
+    }
+    if alignment.is_none() {
+        eprintln!(
+            "ACT1-HEAD-FRAME part={part_path} shape={shape_index} has_Bip01_Head_node={has_bip01_head} parent_frame={parent_frame:?} actor_bind_head=missing shape_world={shape_world:?}"
+        );
+    }
+}
+
 fn extract_actor_part_geometry(
     nif: &nif::Nif,
     bytes: &[u8],
@@ -863,36 +1009,85 @@ fn extract_actor_part_geometry(
             trace_actor_positions(part_path, si, "NIF-root+shape", Some(*world), &mesh.positions);
             // c-157: unskinned head parts (hair, eyebrows, beards, eyes, hats) hang on the head bone in the original
             let mut head_attached = false;
+            let mut full_head_frame_attached = false;
             if bone_local {
                 if let Some(bind) = bone_transforms.get("Bip01 Head") {
                     head_attached = true;
-                    // c-162: placed with the REST head bone's position only (correct for the rest pose)
-                    let head = nif::scene::Transform { translation: bind.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bind.scale };
-                    for position in &mut mesh.positions { *position = head.transform_point(*position); }
-                    for normal in &mut mesh.normals { *normal = head.transform_normal(*normal); }
-                    // c-196: then follow the head bone's rest→idle change (turn + move) so hair/brows/beards stay on the
-                    // posed head: v' = Posed · Bind⁻¹ · v (position-only placement alone left them behind the tilted head)
-                    if let Some(posed) = posed_bone_transforms.and_then(|m| m.get("Bip01 Head")) {
-                        let r = &bind.rotation;
-                        let inv_rot = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
-                        let inv_s = if bind.scale.abs() > 1e-6 { 1.0 / bind.scale } else { 1.0 };
-                        let t = bind.translation;
-                        let it = [
-                            -(inv_rot[0][0] * t[0] + inv_rot[0][1] * t[1] + inv_rot[0][2] * t[2]) * inv_s,
-                            -(inv_rot[1][0] * t[0] + inv_rot[1][1] * t[1] + inv_rot[1][2] * t[2]) * inv_s,
-                            -(inv_rot[2][0] * t[0] + inv_rot[2][1] * t[1] + inv_rot[2][2] * t[2]) * inv_s,
-                        ];
-                        let bind_inv = nif::scene::Transform { translation: it, rotation: inv_rot, scale: inv_s };
-                        let delta = posed.mul(&bind_inv);
-                        for position in &mut mesh.positions { *position = delta.transform_point(*position); }
-                        for normal in &mut mesh.normals { *normal = delta.transform_normal(*normal); }
-                        trace_actor_positions(part_path, si, "Bip01-Head-idle-delta", Some(delta), &mesh.positions);
+                    let part_chain = if is_head_attachment_part_path(part_path) {
+                        shape_parent_frame(scene, si)
+                    } else {
+                        None
+                    };
+                    if is_head_attachment_part_path(part_path) {
+                        trace_actor_nif_head_chain(
+                            part_path,
+                            si,
+                            scene,
+                            part_chain.as_ref(),
+                            Some(bind),
+                            world,
+                        );
+                    }
+                    let inverse_bind_frame = part_chain.as_ref().map_or(false, |(_, parent, _)| {
+                        head_part_has_inverse_bind_frame(bind, parent)
+                    }) || head_part_has_inverse_bind_frame(bind, world);
+                    if inverse_bind_frame {
+                        // The NIF node/shape chain supplies the inverse Head
+                        // bind basis (confirmed by the per-shape matrix check). Attach it as
+                        // a child of the full current Head transform:
+                        // PosedHead * NIF-parent-chain * Shape-local * vertex.
+                        // The old position-only transform dropped this cancelling
+                        // rotation, leaving mouth/eye width aligned along Z.
+                        let head_world = posed_bone_transforms
+                            .and_then(|bones| bones.get("Bip01 Head"))
+                            .unwrap_or(bind);
+                        for position in &mut mesh.positions {
+                            *position = head_world.transform_point(*position);
+                        }
+                        for normal in &mut mesh.normals {
+                            *normal = head_world.transform_normal(*normal);
+                        }
+                        full_head_frame_attached = true;
+                        trace_actor_positions(
+                            part_path,
+                            si,
+                            "Bip01-Head-full-frame-compose",
+                            Some(*head_world),
+                            &mesh.positions,
+                        );
+                    } else {
+                        // Keep the existing fallback for head assets whose
+                        // NIF root is not the inverse of this skeleton's Head
+                        // bind frame, and for non-head bone-local meshes.
+                        let head = nif::scene::Transform { translation: bind.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bind.scale };
+                        for position in &mut mesh.positions { *position = head.transform_point(*position); }
+                        for normal in &mut mesh.normals { *normal = head.transform_normal(*normal); }
+                        if let Some(posed) = posed_bone_transforms.and_then(|m| m.get("Bip01 Head")) {
+                            let r = &bind.rotation;
+                            let inv_rot = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
+                            let inv_s = if bind.scale.abs() > 1e-6 { 1.0 / bind.scale } else { 1.0 };
+                            let t = bind.translation;
+                            let it = [
+                                -(inv_rot[0][0] * t[0] + inv_rot[0][1] * t[1] + inv_rot[0][2] * t[2]) * inv_s,
+                                -(inv_rot[1][0] * t[0] + inv_rot[1][1] * t[1] + inv_rot[1][2] * t[2]) * inv_s,
+                                -(inv_rot[2][0] * t[0] + inv_rot[2][1] * t[1] + inv_rot[2][2] * t[2]) * inv_s,
+                            ];
+                            let bind_inv = nif::scene::Transform { translation: it, rotation: inv_rot, scale: inv_s };
+                            let delta = posed.mul(&bind_inv);
+                            for position in &mut mesh.positions { *position = delta.transform_point(*position); }
+                            for normal in &mut mesh.normals { *normal = delta.transform_normal(*normal); }
+                            trace_actor_positions(part_path, si, "Bip01-Head-idle-delta-fallback", Some(delta), &mesh.positions);
+                        }
                     }
                 }
             }
             placement_path = if bone_local {
                 if head_attached {
-                    "unskinned/NIF-root+shape-to-Bip01-Head+idle-delta"
+                    if full_head_frame_attached {
+                        "unskinned/NIF-root+shape+full-Bip01-Head-frame"
+                    } else {
+                        "unskinned/NIF-root+shape-to-Bip01-Head+idle-delta-fallback"
+                    }
                 } else {
                     "unskinned/NIF-root+shape (missing-Bip01-Head)"
                 }
@@ -1166,5 +1361,41 @@ mod tests {
         assert!((result[0] - -1.0).abs() < 1.0e-5, "x = {:?}", result);
         assert!((result[1] - -2.0).abs() < 1.0e-5, "y = {:?}", result);
         assert!((result[2] - 2.0).abs() < 1.0e-5, "z = {:?}", result);
+    }
+}
+
+#[cfg(test)]
+mod head_part_frame_tests {
+    use super::*;
+
+    #[test]
+    fn inverse_head_bind_basis_restores_mouth_width_axis() {
+        let bind_head = nif::scene::Transform {
+            translation: [0.0, 0.0, 100.0],
+            rotation: [
+                [0.0, 0.0, -1.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+            scale: 1.0,
+        };
+        // Rounded NIF-root matrix from FNV_ACT1_DEBUG (including its small tilt).
+        let part_parent = nif::scene::Transform {
+            translation: [0.0; 3],
+            rotation: [
+                [0.0000024, 0.0024, 0.99999],
+                [0.0, 0.99999, -0.0024],
+                [-1.0, 0.0, 0.0000024],
+            ],
+            scale: 1.0,
+        };
+        assert!(head_part_has_inverse_bind_frame(&bind_head, &part_parent));
+        let attachment = bind_head.mul(&part_parent);
+        let left = attachment.transform_point([-2.24, 4.5, 0.36]);
+        let right = attachment.transform_point([2.23, 4.5, 0.36]);
+        assert!((left[0] + 2.24).abs() < 0.03, "left={left:?}");
+        assert!((right[0] - 2.23).abs() < 0.03, "right={right:?}");
+        assert!((left[2] - 100.36).abs() < 0.03, "left={left:?}");
+        assert!((right[2] - 100.36).abs() < 0.03, "right={right:?}");
     }
 }

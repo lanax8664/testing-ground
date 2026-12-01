@@ -32,7 +32,7 @@ use cells::{Cell, Gl};
 // ---------------------------------------------------------------------------
 #[used]
 #[export_name = "_newlib_heap_size_user"]
-static HEAP_SIZE: u32 = 96 << 20; // 96 MiB: vpak (27 MiB) + decoded vertices (~10 MiB) live here; vitaGL gets the rest
+static HEAP_SIZE: u32 = 160 << 20; // c-217: 96 → 160 MiB: saloon crashed out of heap (70 MiB in use + physics copy of 92k tris); vitaGL RAM pool had 167 MiB free. Real fix: no duplicate static mesh + free on unload (66B)
 
 // ---------------------------------------------------------------------------
 // FFI — vitaGL / GXM / Ctrl / Sysmem
@@ -265,7 +265,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -289,6 +289,29 @@ fn log_free_mem(tag: &str) {
     // v11: vitaGL takes all CDRAM at init, so the kernel numbers stay flat; vglMemFree shows its own pools (0 VRAM, 1 RAM)
     let (vram, ram) = unsafe { (vglMemFree(0), vglMemFree(1)) };
     log_line(&format!("{tag}: free_mem rc={rc:#x} user={} KiB cdram={} KiB phycont={} KiB | vgl vram={} KiB ram={} KiB", info.size_user / 1024, info.size_cdram / 1024, info.size_phycont / 1024, vram / 1024, ram / 1024));
+}
+
+// c-216 probe: newlib heap (96 MiB) usage + per-section frame timing
+#[repr(C)]
+struct Mallinfo { arena: c_int, ordblks: c_int, smblks: c_int, hblks: c_int, hblkhd: c_int, usmblks: c_int, fsmblks: c_int, uordblks: c_int, fordblks: c_int, keepcost: c_int }
+extern "C" { fn mallinfo() -> Mallinfo; }
+fn log_heap(tag: &str) {
+    let m = unsafe { mallinfo() };
+    log_line(&format!("{tag}: heap arena={} KiB in_use={} KiB free_in_arena={} KiB (limit 163840 KiB)", m.arena / 1024, m.uordblks / 1024, m.fordblks / 1024));
+}
+struct Prof { last: Instant, acc: [u64; 9], frames: u32 }
+impl Prof {
+    fn new() -> Self { Self { last: Instant::now(), acc: [0; 9], frames: 0 } }
+    fn start(&mut self) { self.last = Instant::now(); self.frames += 1; }
+    fn mark(&mut self, k: usize) { let now = Instant::now(); self.acc[k] += (now - self.last).as_micros() as u64; self.last = now; }
+    fn report(&mut self) -> String {
+        const NAMES: [&str; 9] = ["input+stream", "physics", "quests", "npcs", "dialogue+misc", "sfx", "world_draw", "hud+ui", "swap"];
+        let n = self.frames.max(1) as u64;
+        let mut s = String::from("prof ms/frame:");
+        for (i, name) in NAMES.iter().enumerate() { s.push_str(&format!(" {name}={:.1}", self.acc[i] as f64 / n as f64 / 1000.0)); }
+        self.acc = [0; 9]; self.frames = 0;
+        s
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +475,7 @@ fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
         Err(e) => log_line(&format!("FAIL load {name}: {e}")),
     }
     log_free_mem(&format!("after load {name}"));
+    log_heap(&format!("after load {name}"));
     r.ok()
 }
 fn copy_inventory(dst: &mut Inventory, src: &Inventory) {
@@ -574,6 +598,179 @@ impl Camera {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CameraPose {
+    pos: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    fov: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogueCameraPhase {
+    Idle,
+    In,
+    Hold,
+    Out,
+}
+
+/// Fixed-state dialogue camera. The camera position is held during the shot;
+/// only yaw, pitch and projection FOV interpolate. `saved` is applied exactly
+/// at the end of the zoom-out, avoiding accumulated floating-point drift.
+struct DialogueCamera {
+    phase: DialogueCameraPhase,
+    saved: Option<CameraPose>,
+    from: CameraPose,
+    to: CameraPose,
+    elapsed: f32,
+    duration: f32,
+}
+
+impl DialogueCamera {
+    fn new() -> Self {
+        let zero = CameraPose { pos: [0.0; 3], yaw: 0.0, pitch: 0.0, fov: 70.0 };
+        Self {
+            phase: DialogueCameraPhase::Idle,
+            saved: None,
+            from: zero,
+            to: zero,
+            elapsed: 0.0,
+            duration: 1.0,
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.phase != DialogueCameraPhase::Idle
+    }
+
+    fn restoring(&self) -> bool {
+        self.phase == DialogueCameraPhase::Out
+    }
+
+    fn pose(camera: &Camera, fov: f32) -> CameraPose {
+        CameraPose { pos: camera.pos, yaw: camera.yaw, pitch: camera.pitch, fov }
+    }
+
+    fn apply(camera: &mut Camera, fov: &mut f32, pose: CameraPose) {
+        camera.pos = pose.pos;
+        camera.yaw = pose.yaw;
+        camera.pitch = pose.pitch;
+        *fov = pose.fov;
+    }
+
+    fn begin(&mut self, camera: &Camera, fov: f32, target: [f32; 3], target_fov: f32, seconds: f32) {
+        let from = Self::pose(camera, fov);
+        let dx = target[0] - camera.pos[0];
+        let dy = target[1] - camera.pos[1];
+        let dz = target[2] - camera.pos[2];
+        let horizontal = (dx * dx + dy * dy).sqrt().max(1.0e-5);
+        let to = CameraPose {
+            pos: camera.pos,
+            yaw: dy.atan2(dx),
+            pitch: dz.atan2(horizontal).clamp(-1.48, 1.48),
+            fov: target_fov,
+        };
+        self.saved = Some(from);
+        self.from = from;
+        self.to = to;
+        self.elapsed = 0.0;
+        self.duration = seconds.max(0.01);
+        self.phase = DialogueCameraPhase::In;
+    }
+
+    fn begin_restore(&mut self, camera: &Camera, fov: f32, seconds: f32) {
+        if let Some(saved) = self.saved {
+            self.from = Self::pose(camera, fov);
+            self.to = saved;
+            self.elapsed = 0.0;
+            self.duration = seconds.max(0.01);
+            self.phase = DialogueCameraPhase::Out;
+        }
+    }
+
+    fn update(&mut self, camera: &mut Camera, fov: &mut f32, dt: f32) {
+        if self.phase != DialogueCameraPhase::In && self.phase != DialogueCameraPhase::Out {
+            return;
+        }
+        self.elapsed = (self.elapsed + dt.max(0.0)).min(self.duration);
+        let t = (self.elapsed / self.duration).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let angle_delta = |a: f32, b: f32| {
+            (b - a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI
+        };
+        camera.pos = [
+            self.from.pos[0] + (self.to.pos[0] - self.from.pos[0]) * smooth,
+            self.from.pos[1] + (self.to.pos[1] - self.from.pos[1]) * smooth,
+            self.from.pos[2] + (self.to.pos[2] - self.from.pos[2]) * smooth,
+        ];
+        camera.yaw = self.from.yaw + angle_delta(self.from.yaw, self.to.yaw) * smooth;
+        camera.pitch = self.from.pitch + (self.to.pitch - self.from.pitch) * smooth;
+        *fov = self.from.fov + (self.to.fov - self.from.fov) * smooth;
+        if t >= 1.0 {
+            Self::apply(camera, fov, self.to);
+            if self.phase == DialogueCameraPhase::In {
+                self.phase = DialogueCameraPhase::Hold;
+            } else {
+                self.phase = DialogueCameraPhase::Idle;
+                self.saved = None;
+            }
+        }
+    }
+}
+
+/// Find the actor-local bounds of the head NIF (the head directory), then
+/// transform its centre through the actor's current model matrix. No strings
+/// or temporary vectors are allocated; this runs only when a conversation
+/// starts, not in the frame loop.
+fn dialogue_head_target(actor: &npc_runtime::ActorState) -> [f32; 3] {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for mesh in &actor.meshes {
+        let is_head_mesh = mesh.source_path
+            .split(|c| c == '\\' || c == '/')
+            .any(|part| part.eq_ignore_ascii_case("head"));
+        if !is_head_mesh { continue; }
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(mesh.gpu.aabb_min[axis]);
+            hi[axis] = hi[axis].max(mesh.gpu.aabb_max[axis]);
+        }
+    }
+    let local = if lo[0].is_finite() && hi[0].is_finite() {
+        [
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        ]
+    } else {
+        // ACT1 has mesh bounds but no distinct head-node point yet.
+        [0.0, 0.0, 90.0]
+    };
+    let model = actor.model_matrix();
+    [
+        model[0] * local[0] + model[4] * local[1] + model[8] * local[2] + model[12],
+        model[1] * local[0] + model[5] * local[1] + model[9] * local[2] + model[13],
+        model[2] * local[0] + model[6] * local[1] + model[10] * local[2] + model[14],
+    ]
+}
+
+fn ini_f32_in_section(text: &str, section: &str, key: &str) -> Option<f32> {
+    let mut current_section = "";
+    for raw_line in text.lines() {
+        let line = raw_line.split(';').next().unwrap_or("").trim();
+        if line.is_empty() { continue; }
+        if line.starts_with('[') && line.ends_with(']') {
+            current_section = &line[1..line.len() - 1];
+            continue;
+        }
+        if !current_section.eq_ignore_ascii_case(section) { continue; }
+        let Some((name, value)) = line.split_once('=') else { continue; };
+        if name.trim().eq_ignore_ascii_case(key) {
+            return value.trim().parse::<f32>().ok();
+        }
+    }
+    None
+}
 // ---------------------------------------------------------------------------
 // Opening sidecars (.items, .dialogue, quests.qst) + look-at + world adapter
 // ---------------------------------------------------------------------------
@@ -1057,14 +1254,26 @@ fn real_main() {
     log_line(&format!(
         "attribs pos={a_pos} uv={a_uv} col={a_col} uniforms mvp={u_mvp}"
     ));
-
+    let game_ini = fs::read_to_string(Path::new(DATA_DIR).join("Fallout.ini"))
+        .or_else(|_| fs::read_to_string(Path::new(DATA_DIR).join("fallout.ini")))
+        .unwrap_or_default();
+    let camera_base_fov = ini_f32_in_section(&game_ini, "Display", "fDefaultFOV")
+        .unwrap_or(70.0).clamp(30.0, 110.0);
+    // FNV has no documented dialogue-world-FOV GMST. Use the shipped first-
+    // person FOV as a tunable fallback; fDlgFocus >= 15 is the documented
+    // community-reported convention for suppressing the conversation zoom.
+    let configured_dialogue_fov = ini_f32_in_section(&game_ini, "Display", "fDefault1stPersonFOV")
+        .unwrap_or(55.0).clamp(30.0, camera_base_fov);
+    let dialog_focus = ini_f32_in_section(&game_ini, "Interface", "fDlgFocus").unwrap_or(3.2);
+    let dialogue_target_fov = if dialog_focus >= 15.0 { camera_base_fov } else { configured_dialogue_fov };
     // 6. Camera start: centre, z = amin.z + 120, looking +X
     let mut cam = Camera {
         pos: [center[0], center[1], amin[2] + 120.0],
         yaw: 0.0, // +X
         pitch: 0.0,
     };
-    let proj = mat4_perspective(70.0, 960.0 / 544.0, 5.0, 6000.0);
+    let mut camera_fov = camera_base_fov;
+    let mut dialogue_camera = DialogueCamera::new();
     let mut frustum_cull = true; // v2: on by default (long SELECT toggles)
     let mut opaque_q: Vec<(f32, u8, u16, i32, i32)> = Vec::with_capacity(1024); // c-070
     let budget_on = std::fs::read_to_string("ux0:data/fnvhouse/budget_off").is_err(); // c-070: file present = budget off
@@ -1115,6 +1324,21 @@ fn real_main() {
         },
         None => None,
     };
+    let gmst_bytes = fs::read(quest_dir.join("gmst.gms1")).unwrap_or_default();
+    let gmst_view = ::ui::gmst::GmstView::parse(&gmst_bytes).ok();
+    let gmst_f32 = |name: &str| {
+        quest_pack.as_ref().and_then(|pack| pack.gmst_f32(name))
+            .or_else(|| gmst_view.as_ref().and_then(|view| view.get_f32(name)))
+    };
+    let dialog_zoom_in_seconds = gmst_f32("fDialogZoomInSeconds").unwrap_or(1.5).clamp(0.0, 10.0);
+    let dialog_zoom_out_seconds = gmst_f32("fDialogZoomOutSeconds").unwrap_or(0.5).clamp(0.0, 10.0);
+    let dialog_focal_depth_strength = gmst_f32("fDialogFocalDepthStrength").unwrap_or(0.65);
+    let dialog_focal_depth_range = gmst_f32("fDialogFocalDepthRange").unwrap_or(300.0);
+    log_line(&format!(
+        "dialogue camera: zoom in {:.2}s out {:.2}s target FOV {:.1} DOF strength {:.2} range {:.1}",
+        dialog_zoom_in_seconds, dialog_zoom_out_seconds, dialogue_target_fov,
+        dialog_focal_depth_strength, dialog_focal_depth_range,
+    ));
     let quest_table = match quest_ct1_bytes.as_deref() {
         Some(bytes) => match game::params::CommandTable::parse(bytes) {
             Ok(table) => Some(table),
@@ -1311,6 +1535,7 @@ fn real_main() {
     let mut pending_dialogue_events: [Option<game::host::MessageEvent>; MAX_PENDING_DIALOGUE_EVENTS] = [None; MAX_PENDING_DIALOGUE_EVENTS];
     let mut pending_dialogue_count = 0usize;
     let mut active_dialogue_idx: Option<usize> = None;
+    let mut dialogue_speaker_ref: Option<u32> = None;
     let mut dlg_session = DialogueSession::new();
     let mut pending_info_end: Option<u32> = None;
     let mut ui_mode = UiMode::None;
@@ -1407,8 +1632,10 @@ fn real_main() {
     let mut last_fps = 0.0f32;
     let mut submit_ms_acc = 0.0f32; // v2: CPU time until vglSwapBuffers, averaged per 60 frames
 
+    let mut prof = Prof::new(); // c-216 probe: per-section frame time
     loop {
         let frame_start = Instant::now();
+        prof.start();
 
         // input
         let mut pad = SceCtrlData {
@@ -1606,9 +1833,11 @@ fn real_main() {
         // v6: real frame time (v1–v5 used a fixed 1/30 s at 60 fps = double speed), clamped for hitches
         let dt = last_frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
         last_frame = Instant::now();
+        prof.mark(0);
         if let Some(scene) = physics.as_mut() {
             scene.step(dt, &mut |m: &str| log_line(m));
         }
+        prof.mark(1);
         if let Some(state) = quest_game.as_mut() {
             if let Some(player_inventory) = state.player_inventory_mut() {
                 copy_inventory(player_inventory, &inventory);
@@ -1638,6 +1867,7 @@ fn real_main() {
                 copy_inventory(&mut inventory, player_inventory);
             }
         }
+        prof.mark(2);
         // Script StartConversation requests are retained until their speaker
         // exists in the loaded ACT1 set. Only one is handed to an actor per
         // frame so two requests cannot overwrite the same actor's path/topic.
@@ -1675,6 +1905,7 @@ fn real_main() {
             // Until the game clock is wired in, use 08:00 on weekday index 0 (Sunday).
             actor_set.update(navmesh.as_ref(), package_table.as_ref(), &world, &cell_items, feet, dt, save_extra.game_hours, (save_extra.game_days % 7) as u8);
         }
+        prof.mark(3);
         // A Dialogue package or a queued StartConversation request becomes a
         // UI conversation only after ActorSet has walked the speaker into range.
         if ui_mode == UiMode::None {
@@ -1714,6 +1945,7 @@ fn real_main() {
                         menu_cursor = 0;
                         voice_key = (None, 0);
                         line_end = None;
+                        dialogue_speaker_ref = Some(request.speaker_ref);
                         ui_mode = UiMode::Dialogue;
                     } else {
                         log_line(&format!(
@@ -1902,6 +2134,9 @@ fn real_main() {
                     active_dialogue_idx = None;
                     if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].name) {
                         if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                            let speaker_ref = cell_npcs[idx].actor_index
+                                .and_then(|actor_index| actor_set.actors.get(actor_index))
+                                .map(|actor| actor.reference_form_id);
                             let npc_form_id = dlg_table.npc_form_id;
                             cell_npcs[idx].form_id = npc_form_id;
                             let (started, info_said) = {
@@ -1931,6 +2166,7 @@ fn real_main() {
                                 }
                                 active_dialogue_idx = Some(dlg_idx);
                                 menu_cursor = 0;
+                                dialogue_speaker_ref = speaker_ref;
                                 ui_mode = UiMode::Dialogue;
                             }
                         }
@@ -1945,8 +2181,27 @@ fn real_main() {
             on_ground = false;
             log_line(&format!("walk={walk}"));
         }
-
-        if walk && ui_mode == UiMode::None {
+        // Start on the speaker's actual head bounds after the dialogue has
+        // selected its actor. On exit, interpolate back to the exact saved pose.
+        if ui_mode == UiMode::Dialogue
+            && (dialogue_camera.phase == DialogueCameraPhase::Idle || dialogue_camera.restoring())
+        {
+            if let Some(speaker_ref) = dialogue_speaker_ref {
+                if let Some(actor) = actor_set.actors.iter()
+                    .find(|actor| actor.reference_form_id == speaker_ref)
+                {
+                    dialogue_camera.begin(
+                        &cam, camera_fov, dialogue_head_target(actor), dialogue_target_fov,
+                        dialog_zoom_in_seconds,
+                    );
+                }
+            }
+        } else if ui_mode != UiMode::Dialogue && dialogue_camera.running() && !dialogue_camera.restoring() {
+            dialogue_camera.begin_restore(&cam, camera_fov, dialog_zoom_out_seconds);
+            dialogue_speaker_ref = None;
+        }
+        dialogue_camera.update(&mut cam, &mut camera_fov, dt);
+        if walk && ui_mode == UiMode::None && !dialogue_camera.running() {
             // v20: collide against the cell under the feet: the door-entry cell, or a streamed neighbour once it is ready
             // (not ready yet → hold still this frame instead of falling through missing ground)
             let here = ((feet[0] / 4096.0).floor() as i32, (feet[1] / 4096.0).floor() as i32);
@@ -1979,7 +2234,7 @@ fn real_main() {
                 }
                 cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
             }
-        } else if ui_mode == UiMode::None && (lx.abs() > dead || ly.abs() > dead) {
+        } else if ui_mode == UiMode::None && !dialogue_camera.running() && (lx.abs() > dead || ly.abs() > dead) {
             let f = cam.forward();
             let r = cam.right();
             let mx = (lx as f32 / 128.0) * move_speed;
@@ -1988,27 +2243,38 @@ fn real_main() {
             cam.pos[1] += f[1] * my + r[1] * mx;
             cam.pos[2] += f[2] * my + r[2] * mx;
         }
-        if ui_mode == UiMode::None && rx.abs() > dead {
+        if ui_mode == UiMode::None && !dialogue_camera.running() && rx.abs() > dead {
             cam.yaw -= (rx as f32 / 128.0) * look_speed;
         }
-        if ui_mode == UiMode::None && ry.abs() > dead {
+        if ui_mode == UiMode::None && !dialogue_camera.running() && ry.abs() > dead {
             cam.pitch -= (ry as f32 / 128.0) * look_speed;
             cam.pitch = cam.pitch.clamp(-1.48, 1.48); // ±85°
         }
-        if !walk && buttons & SCE_CTRL_LTRIGGER != 0 {
+        if ui_mode == UiMode::None && !dialogue_camera.running() && !walk && buttons & SCE_CTRL_LTRIGGER != 0 {
             cam.pos[2] -= move_speed;
         }
-        if !walk && buttons & SCE_CTRL_RTRIGGER != 0 {
+        if ui_mode == UiMode::None && !dialogue_camera.running() && !walk && buttons & SCE_CTRL_RTRIGGER != 0 {
             cam.pos[2] += move_speed;
         }
         prev_buttons = buttons;
         // Listener state is read by the mixer for the next output grain.
         voice.set_listener(cam.pos, cam.yaw);
-        if let Some(s) = stream.as_mut() {
-            s.update(&mut gl, feet, cells::stream::StreamBudget { max_chunks: 8, max_textures: 4 }, &mut |m: &str| log_line(m));
+        // c-217 (61B2, lost when 64C was applied over it): streamed cells load their ACT1 actors too
+        let stream_upload_elapsed = if let Some(s) = stream.as_mut() {
+            s.update(&mut gl, feet, cells::stream::StreamBudget { max_chunks: 8, max_textures: 4 }, &mut |m: &str| log_line(m))
+        } else { Duration::ZERO };
+        let actor_cells_changed = actor_set.sync_cells(&mut gl, &cell, stream.as_mut(), DATA_DIR);
+        if actor_cells_changed {
+            actor_set.bind_talk_targets(&mut cell_npcs);
+            actor_set.update_talk_targets(&mut cell_npcs);
+        }
+        let actor_upload_budget = cells::stream::UPLOAD_BUDGET.saturating_sub(stream_upload_elapsed);
+        if let Err(error) = actor_set.upload_pending(&mut gl, actor_upload_budget) {
+            log_line(&format!("actor mesh upload: {error}"));
         }
         // Include the current cell and every resident streamed exterior cell.
         // begin/touch/end uses fixed slot state; allocations occur only on cell entry.
+        prof.mark(4);
         sfx_runtime.begin_frame(&voice);
         if let Some(started) = sfx_runtime.touch_cell(&voice, &cell.name, save_extra.game_hours) {
             log_line(&format!("sfx: {started} placed sounds started in {}", cell.name));
@@ -2021,12 +2287,14 @@ fn real_main() {
             }
         }
         sfx_runtime.end_frame(&voice);
+        prof.mark(5);
         // draw
         unsafe {
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             glUseProgram(program);
             glUniform1i(u_tex, 0);
         }
+        let proj = mat4_perspective(camera_fov, 960.0 / 544.0, 5.0, 6000.0);
         let view = cam.view_matrix();
         let mvp = mat4_mul(&proj, &view);
         unsafe {
@@ -2178,16 +2446,23 @@ fn real_main() {
         // Actor ACT1 vertices are local-space; update only the matrix as each actor walks.
         let act1_debug = std::env::var_os("FNV_ACT1_DEBUG").is_some();
         for actor in &actor_set.actors {
+            // c-217 (61B2): draw with the owning (door or streamed) cell's materials
+            let owner_cell = if actor.owner_cell.as_str() == cell.name.as_str() {
+                Some(&cell)
+            } else {
+                stream.as_ref().and_then(|s| s.cells().find(|c| c.name.as_str() == actor.owner_cell.as_str()))
+            };
+            let Some(owner_cell) = owner_cell else { continue };
             let model = actor.model_matrix();
             let actor_mvp = mat4_mul(&mvp, &model);
             unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
             for (mesh_index, mesh) in actor.meshes.iter().enumerate() {
-                let Some(mat) = cell.materials.get(mesh.gpu.material as usize) else { continue };
+                let Some(mat) = owner_cell.materials.get(mesh.gpu.material as usize) else { continue };
                 if act1_debug && !mesh.bounds_logged.get() {
                     npc_runtime::log_act1_mesh_draw(actor, mesh_index, mesh, &model);
                     mesh.bounds_logged.set(true);
                 }
-                draw(&cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
+                draw(owner_cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
             }
         }
         unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
@@ -2227,6 +2502,7 @@ fn real_main() {
             };
             compass_marker_count += 1;
         }
+        prof.mark(6);
         let hud_frame = hud_menu::HudFrame {
             camera_yaw: cam.yaw,
             player_pos: feet,
@@ -2235,14 +2511,16 @@ fn real_main() {
             landmark_range_squared: None,
             hud_opacity: 1.0,
         };
-        if let (Some(menu), Some(renderer), Some(inputs)) = (hud_menu.as_mut(), hud.as_mut(), hud_inputs) {
-            let stats = menu.frame_with_context(renderer, &inputs, &hud_frame);
-            if !hud_menu_reported {
-                log_line(&format!(
-                    "hud menu: {} visible tiles drawn, {} image textures missing",
-                    stats.tiles_drawn, stats.textures_missing,
-                ));
-                hud_menu_reported = true;
+        if ui_mode != UiMode::Dialogue && ui_mode != UiMode::Inventory {
+            if let (Some(menu), Some(renderer), Some(inputs)) = (hud_menu.as_mut(), hud.as_mut(), hud_inputs) {
+                let stats = menu.frame_with_context(renderer, &inputs, &hud_frame);
+                if !hud_menu_reported {
+                    log_line(&format!(
+                        "hud menu: {} visible tiles drawn, {} image textures missing",
+                        stats.tiles_drawn, stats.textures_missing,
+                    ));
+                    hud_menu_reported = true;
+                }
             }
         }
         match ui_mode {
@@ -2312,11 +2590,14 @@ fn real_main() {
             let ok = save_bmp(&path);
             log_line(&format!("SHOT {path} ok={ok} cell={} eye=[{:.1},{:.1},{:.1}] yaw={:.4} pitch={:.4} cull={cull_mode} frustum={frustum_cull} fps={last_fps:.1} mhz={}", cell.name, cam.pos[0], cam.pos[1], cam.pos[2], cam.yaw, cam.pitch, clocks()));
         }
+        prof.mark(7);
         unsafe {
             vglSwapBuffers(0);
         }
+        prof.mark(8);
 
         frame += 1;
+        if frame % 60 == 0 { log_line(&prof.report()); }
         fps_frames += 1;
         let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
         if fps_timer.elapsed() >= Duration::from_secs(1) {

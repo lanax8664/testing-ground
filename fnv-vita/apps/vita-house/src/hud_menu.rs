@@ -18,9 +18,9 @@ pub use ui::hud_driver::{HudFrame, HudMarker, HudMarkerKind};
 use ui::hud_driver::{create_hud, update_hud, update_hud_frame, HudEnv, HudInputs};
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
 use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
+use ui::icons::{IconCache, IconFile, ICON_HEIGHT, ICON_WIDTH};
 use game::inventory::Inventory;
 use game::items::{ItemTable, ItemType};
-
 use crate::hud::{Hud, HudQuad, HudText};
 
 const SCREEN_W: f32 = 960.0;
@@ -32,6 +32,70 @@ const MENU_FILE: &str = "menus\\main\\hud_main_menu.xml";
 const GMST_FILE: &str = "gmst.gms1";
 const ACTOR_VALUES_FILE: &str = "actors.av1";
 const PLAYER_NPC_FORM_ID: u32 = 0x0000_0007;
+const ICON_GPU_SLOTS: usize = 32;
+const NO_ICON_INDEX: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+struct GpuIconSlot {
+    icon_index: usize,
+    used: u64,
+}
+
+impl GpuIconSlot {
+    const EMPTY: Self = Self { icon_index: NO_ICON_INDEX, used: 0 };
+}
+
+/// Return an existing slot on a hit, otherwise the first empty or LRU slot.
+/// This selector is pure so its eviction behavior is testable on a PC.
+fn select_gpu_icon_slot<const N: usize>(
+    slots: &[GpuIconSlot; N],
+    icon_index: usize,
+) -> Option<(usize, bool)> {
+    if let Some(index) = slots.iter().position(|slot| slot.icon_index == icon_index) {
+        return Some((index, true));
+    }
+    slots.iter()
+        .position(|slot| slot.icon_index == NO_ICON_INDEX)
+        .or_else(|| slots.iter().enumerate().min_by_key(|(_, slot)| slot.used).map(|(index, _)| index))
+        .map(|index| (index, false))
+}
+
+fn resolve_icon_texture(
+    renderer: &mut Hud,
+    file: &IconFile<'_>,
+    icon_index: usize,
+    cache: &mut IconCache<ICON_GPU_SLOTS>,
+    slots: &mut [GpuIconSlot; ICON_GPU_SLOTS],
+    clock: &mut u64,
+    texture_indices: &[u32; ICON_GPU_SLOTS],
+) -> Option<u32> {
+    *clock = (*clock).wrapping_add(1);
+    if *clock == 0 {
+        *clock = 1;
+        for slot in slots.iter_mut() {
+            slot.used = 0;
+        }
+    }
+    let (slot_index, hit) = select_gpu_icon_slot(slots, icon_index)?;
+    let texture_index = *texture_indices.get(slot_index)?;
+    if hit {
+        slots[slot_index].used = *clock;
+        return Some(texture_index);
+    }
+
+    let rgba = cache.get(file, icon_index).ok()?;
+    if let Err(error) = renderer.update_dynamic_texture(
+        texture_index,
+        ICON_WIDTH as u32,
+        ICON_HEIGHT as u32,
+        rgba,
+    ) {
+        eprintln!("inventory icon {icon_index}: GL upload failed: {error}");
+        return None;
+    }
+    slots[slot_index] = GpuIconSlot { icon_index, used: *clock };
+    Some(texture_index)
+}
 
 /// Read the Player NPC_ record and derive its initial actor values from QPK GMSTs.
 pub fn load_player_actor_values(
@@ -344,6 +408,11 @@ impl HudMenu {
 pub struct InventoryMenuView {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
+    icon_bytes: Vec<u8>,
+    icon_cache: Box<IconCache<ICON_GPU_SLOTS>>,
+    gpu_icon_slots: [GpuIconSlot; ICON_GPU_SLOTS],
+    gpu_icon_clock: u64,
+    gpu_icon_textures: Option<[u32; ICON_GPU_SLOTS]>,
     build: InventoryMenuBuild,
     entries: Vec<InventoryEntry>,
     evaluated: Vec<EvaluatedTile>,
@@ -364,6 +433,11 @@ impl InventoryMenuView {
             .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
         let gmst = GmstView::parse(&gmst_bytes)
             .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let icon_path = root.join("ui").join("item_icons.iic");
+        let icon_bytes = fs::read(&icon_path)
+            .map_err(|error| format!("{}: {error}", icon_path.display()))?;
+        IconFile::parse(&icon_bytes)
+            .map_err(|error| format!("{}: {error}", icon_path.display()))?;
         let environment = GmstMenuEnvironment { gmst };
         let menu_root = root.join("ui").join("menus");
         let mut menu = MenuInstance::load(
@@ -386,6 +460,11 @@ impl InventoryMenuView {
             Self {
                 menu,
                 gmst_bytes,
+                icon_bytes,
+                icon_cache: Box::new(IconCache::new()),
+                gpu_icon_slots: [GpuIconSlot::EMPTY; ICON_GPU_SLOTS],
+                gpu_icon_clock: 0,
+                gpu_icon_textures: None,
                 build,
                 entries: Vec::with_capacity(64),
                 evaluated: Vec::new(),
@@ -395,7 +474,7 @@ impl InventoryMenuView {
                 selected: 0,
                 dirty: true,
                 textures_missing: 0,
-                missing_texture_names: Vec::with_capacity(8),
+                missing_texture_names: Vec::with_capacity(3),
             },
             warnings,
         ))
@@ -552,9 +631,23 @@ impl InventoryMenuView {
         stats
     }
 
-    fn rebuild(&mut self, renderer: &Hud) {
+    fn rebuild(&mut self, renderer: &mut Hud) {
         let gmst = GmstView::parse(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful InventoryMenu load");
+        // IconFile borrows the retained bytes. Rebuilds happen only after a
+        // menu change, so the complete IIC1 index is not reparsed per frame.
+        let icon_file = IconFile::parse(&self.icon_bytes)
+            .expect("IIC1 bytes changed after successful InventoryMenu load");
+        if self.gpu_icon_textures.is_none() {
+            match renderer.reserve_dynamic_textures::<ICON_GPU_SLOTS>() {
+                Ok(textures) => self.gpu_icon_textures = Some(textures),
+                Err(error) => eprintln!("inventory icon texture reserve failed: {error}"),
+            }
+        }
+        let gpu_textures = self.gpu_icon_textures;
+        let icon_cache = &mut self.icon_cache;
+        let gpu_icon_slots = &mut self.gpu_icon_slots;
+        let gpu_icon_clock = &mut self.gpu_icon_clock;
         let environment = GmstMenuEnvironment { gmst };
         self.selected = inventory_driver::update_inventory_menu(
             &mut self.menu,
@@ -576,11 +669,25 @@ impl InventoryMenuView {
                 let filename = tile.filename.as_ref().and_then(value_as_str);
                 let found = filename
                     .filter(|path| !path.is_empty())
-                    .and_then(|path| renderer.texture_index(path));
+                    .and_then(|path| {
+                        renderer.texture_index(path).or_else(|| {
+                            let icon_index = icon_file.find_path(path)?;
+                            let texture_indices = gpu_textures.as_ref()?;
+                            resolve_icon_texture(
+                                renderer,
+                                &icon_file,
+                                icon_index,
+                                icon_cache,
+                                gpu_icon_slots,
+                                gpu_icon_clock,
+                                texture_indices,
+                            )
+                        })
+                    });
                 if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
                     self.textures_missing += 1;
                     let shown = filename.unwrap_or("<unset filename>");
-                    if self.missing_texture_names.len() < 8
+                    if self.missing_texture_names.len() < 3
                         && !self.missing_texture_names.iter().any(|name| name == shown)
                     {
                         self.missing_texture_names.push(shown.to_owned());
@@ -712,6 +819,83 @@ fn virtual_x_to_screen(x: f32) -> f32 {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    fn push_u16(bytes: &mut Vec<u8>, value: u16) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn synthetic_iic1() -> Vec<u8> {
+        let paths = [
+            "textures\\icons\\one.dds",
+            "textures\\icons\\two.dds",
+            "textures\\icons\\three.dds",
+        ];
+        let strings_offset = 32 + paths.len() * 16;
+        let strings_len: usize = paths.iter().map(|path| path.len()).sum();
+        let pixels_offset = strings_offset + strings_len;
+        let mut bytes = Vec::with_capacity(
+            pixels_offset + paths.len() * ui::icons::ICON_PACKED_BYTES,
+        );
+        bytes.extend_from_slice(b"IIC1");
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, 64);
+        push_u16(&mut bytes, 64);
+        push_u16(&mut bytes, 1);
+        push_u32(&mut bytes, paths.len() as u32);
+        push_u32(&mut bytes, 16);
+        push_u32(&mut bytes, 32);
+        push_u32(&mut bytes, strings_offset as u32);
+        push_u32(&mut bytes, pixels_offset as u32);
+        let mut path_offset = strings_offset;
+        for index in 0..paths.len() {
+            push_u32(&mut bytes, path_offset as u32);
+            push_u32(&mut bytes, paths[index].len() as u32);
+            push_u32(
+                &mut bytes,
+                (pixels_offset + index * ui::icons::ICON_PACKED_BYTES) as u32,
+            );
+            push_u32(&mut bytes, ui::icons::ICON_PACKED_BYTES as u32);
+            path_offset += paths[index].len();
+        }
+        for path in paths {
+            bytes.extend_from_slice(path.as_bytes());
+        }
+        bytes.resize(
+            pixels_offset + paths.len() * ui::icons::ICON_PACKED_BYTES,
+            0,
+        );
+        bytes
+    }
+
+    #[test]
+    fn item_icon_path_normalization_and_gpu_lru_reuse() {
+        let bytes = synthetic_iic1();
+        let file = IconFile::parse(&bytes).unwrap();
+        assert_eq!(file.find_path("TEXTURES/ICONS/ONE.DDS"), Some(0));
+        assert_eq!(file.find_path("textures/icons/THREE.dds"), Some(2));
+
+        let mut slots = [GpuIconSlot::EMPTY; 2];
+        let (first, hit) = select_gpu_icon_slot(&slots, 0).unwrap();
+        assert!(!hit);
+        slots[first] = GpuIconSlot { icon_index: 0, used: 1 };
+        let (second, hit) = select_gpu_icon_slot(&slots, 1).unwrap();
+        assert!(!hit);
+        slots[second] = GpuIconSlot { icon_index: 1, used: 2 };
+
+        // Touch icon 0, then requesting icon 2 must reuse icon 1's older slot.
+        let (hit_slot, hit) = select_gpu_icon_slot(&slots, 0).unwrap();
+        assert!(hit);
+        slots[hit_slot].used = 3;
+        let (victim, hit) = select_gpu_icon_slot(&slots, 2).unwrap();
+        assert!(!hit);
+        assert_eq!(victim, second);
+        slots[victim] = GpuIconSlot { icon_index: 2, used: 4 };
+        assert_eq!(select_gpu_icon_slot(&slots, 2), Some((victim, true)));
+    }
 
     #[test]
     fn inventory_item_types_follow_vanilla_tabs() {

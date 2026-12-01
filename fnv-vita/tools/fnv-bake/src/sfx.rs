@@ -571,6 +571,8 @@ pub fn collect_cell_soun_ids(plugin: &Plugin, cell_edid: &str) -> BTreeSet<u32> 
             if let Some(base_fid) = ref_rec.get(SIG_NAME).and_then(|s| read_u32_le(&s.data, 0)) {
                 if let Some(base_entry) = plugin.get(FormId(base_fid)) {
                     if let Ok(base_rec) = plugin.record(base_entry) {
+                        // c-217: a placed sound emitter's base IS the SOUN (the index's placed entries use it)
+                        if base_rec.header.kind == SIG_SOUN { soun_ids.insert(base_fid); }
                         for tag in [SIG_SNAM, SIG_SCRI] {
                             if let Some(sub) = base_rec.get(tag) {
                                 if let Some(fid) = read_u32_le(&sub.data, 0) {

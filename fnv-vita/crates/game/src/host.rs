@@ -20,8 +20,8 @@
 //! have fixed capacities. Capacity exhaustion returns `VmError::HostRejected`
 //! rather than silently dropping gameplay state, except for message/log queues,
 //! which intentionally discard their oldest entry when full.
-
 use std::rc::Rc;
+use std::time::Instant;
 use crate::inventory::Inventory;
 use crate::clock::Clock; // c-206
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
@@ -63,7 +63,8 @@ pub const MAX_MESSAGE_QUEUE: usize = 64;
 pub const MAX_HOST_LOG_ENTRIES: usize = 128;
 pub const MAX_LOGGED_OPCODES: usize = 640;
 pub const MAX_PLACE_REQUESTS: usize = 64;
-
+const MAX_QUEST_SCRIPTS_PER_TICK: usize = 24;
+const QUEST_SCRIPT_BUDGET_MICROS: u128 = 1_500;
 /// Heap table capacities. Every table is allocated once by `GameState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameCapacity {
@@ -529,7 +530,20 @@ pub struct HostLogEvent {
     pub opcode: u16,
     pub kind: HostLogKind,
 }
-
+const MAX_QUEST_SCRIPT_ERRORS: usize = 32;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuestScriptErrorEvent {
+    pub quest_id: u32,
+    pub error: VmError,
+    pub game_time_seconds: f64,
+}
+impl QuestScriptErrorEvent {
+    const EMPTY: Self = Self {
+        quest_id: 0,
+        error: VmError::HostRejected,
+        game_time_seconds: 0.0,
+    };
+}
 #[derive(Debug, Clone, Copy)]
 pub struct PlaceAtMeRequest {
     pub source_ref: u32,
@@ -687,6 +701,7 @@ pub struct GameState<'ct1, 'hooks> {
     quest_definition_count: usize,
     quest_runtimes: Vec<QuestRuntimeState>,
     quest_runtime_count: usize,
+    quest_tick_cursor: usize,
     clock: Clock,
     game_time_seconds: f64,
     active_script_elapsed_seconds: f64,
@@ -719,6 +734,10 @@ animation_request_count: usize,
     logs: [HostLogEvent; MAX_HOST_LOG_ENTRIES],
     log_head: usize,
     log_count: usize,
+    quest_script_errors: [QuestScriptErrorEvent; MAX_QUEST_SCRIPT_ERRORS],
+    quest_script_error_head: usize,
+    quest_script_error_count: usize,
+    pub quest_script_error_total: u32,
     logged_opcodes: [u16; MAX_LOGGED_OPCODES],
     logged_opcode_count: usize,
     place_requests: [PlaceAtMeRequest; MAX_PLACE_REQUESTS],
@@ -763,6 +782,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             quest_definition_count: 0,
             quest_runtimes: vec![QuestRuntimeState::new(0, 0.0); cap.quest_runtimes],
             quest_runtime_count: 0,
+            quest_tick_cursor: 0,
             clock: Clock::default(),
             game_time_seconds: 0.0,
             active_script_elapsed_seconds: 0.0,
@@ -792,6 +812,10 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             logs: [HostLogEvent { opcode: 0, kind: HostLogKind::UnknownCommand }; MAX_HOST_LOG_ENTRIES],
             log_head: 0,
             log_count: 0,
+            quest_script_errors: [QuestScriptErrorEvent::EMPTY; MAX_QUEST_SCRIPT_ERRORS],
+            quest_script_error_head: 0,
+            quest_script_error_count: 0,
+            quest_script_error_total: 0,
             logged_opcodes: [0; MAX_LOGGED_OPCODES],
             logged_opcode_count: 0,
             place_requests: [PlaceAtMeRequest::EMPTY; MAX_PLACE_REQUESTS],
@@ -1051,8 +1075,45 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     pub(crate) fn bind_clock_global(&mut self, form_id: u32, editor_id: &str) {
         self.clock.bind_global(form_id, editor_id);
     }
-    /// Advance the game clock and dispatch each active QUST script once when
-    /// its own processing delay has elapsed.
+    /// Return (seconds since the last run, processing delay) for a quest script.
+    /// This is also used by the real-QPK scheduling regression test.
+    pub fn quest_script_timing(&self, quest_id: u32) -> Option<(f64, f64)> {
+        let index = self.quest_runtimes[..self.quest_runtime_count]
+            .binary_search_by_key(&quest_id, |entry| entry.quest_id).ok()?;
+        let runtime = self.quest_runtimes[index];
+        Some(((self.game_time_seconds - runtime.last_script_run_seconds).max(0.0), runtime.processing_delay))
+    }
+    /// Pop one retained quest-script error. The fixed ring drops its oldest
+    /// entry on overflow; `quest_script_error_total` remains a saturating total.
+    pub fn pop_quest_script_error(&mut self) -> Option<QuestScriptErrorEvent> {
+        if self.quest_script_error_count == 0 { return None; }
+        let event = self.quest_script_errors[self.quest_script_error_head];
+        self.quest_script_error_head = (self.quest_script_error_head + 1) % MAX_QUEST_SCRIPT_ERRORS;
+        self.quest_script_error_count -= 1;
+        Some(event)
+    }
+    fn record_quest_script_error(&mut self, quest_id: u32, error: VmError) {
+        self.quest_script_error_total = self.quest_script_error_total.saturating_add(1);
+        let index = if self.quest_script_error_count < MAX_QUEST_SCRIPT_ERRORS {
+            let index = (self.quest_script_error_head + self.quest_script_error_count) % MAX_QUEST_SCRIPT_ERRORS;
+            self.quest_script_error_count += 1;
+            index
+        } else {
+            let index = self.quest_script_error_head;
+            self.quest_script_error_head = (self.quest_script_error_head + 1) % MAX_QUEST_SCRIPT_ERRORS;
+            index
+        };
+        self.quest_script_errors[index] = QuestScriptErrorEvent {
+            quest_id,
+            error,
+            game_time_seconds: self.game_time_seconds,
+        };
+    }
+    /// Advance the game clock and dispatch due QUST scripts fairly. Due clocks
+    /// are advanced only when that quest actually starts; work deferred by the
+    /// per-tick ceiling remains due and is resumed from the round-robin cursor.
+    /// Unlike vanilla's same-frame dispatch, a due script may be deferred by
+    /// the current backlog drain time; the workload gate checks the 1 s bound.
     pub fn tick(&mut self, seconds: f64) -> Result<(), VmError> {
         if !seconds.is_finite() || seconds < 0.0 || !(self.game_time_seconds + seconds).is_finite() {
             return Err(VmError::HostRejected);
@@ -1060,7 +1121,15 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         self.game_time_seconds += seconds;
         self.clock.advance(&mut self.globals, seconds);
         let Some(runner) = self.stage_runner.clone() else { return Ok(()); };
-        for index in 0..self.quest_runtime_count {
+        let runtime_count = self.quest_runtime_count;
+        if runtime_count == 0 { return Ok(()); }
+        let cursor = self.quest_tick_cursor % runtime_count;
+        let tick_started = Instant::now();
+        let mut scanned = 0usize;
+        let mut ran = 0usize;
+        while scanned < runtime_count && ran < MAX_QUEST_SCRIPTS_PER_TICK {
+            let index = (cursor + scanned) % runtime_count;
+            scanned += 1;
             let runtime = self.quest_runtimes[index];
             let active = self.quests.get(runtime.quest_id).map(|quest| quest.active).unwrap_or(false)
                 && !self.quest_is_stopped(runtime.quest_id);
@@ -1070,8 +1139,13 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             self.active_script_elapsed_seconds = self.begin_script_run(runtime.quest_id);
             let result = runner.run_quest_script(runtime.quest_id, self);
             self.active_script_elapsed_seconds = previous_elapsed;
-            result?;
+            ran += 1;
+            if let Err(error) = result { self.record_quest_script_error(runtime.quest_id, error); }
+            if ran >= MAX_QUEST_SCRIPTS_PER_TICK || tick_started.elapsed().as_micros() >= QUEST_SCRIPT_BUDGET_MICROS {
+                break;
+            }
         }
+        self.quest_tick_cursor = (cursor + scanned) % runtime_count;
         Ok(())
     }
 
@@ -3473,5 +3547,56 @@ mod tests {
         run_add_special(&mut game, 3).unwrap();
         assert_eq!(game.world.effects.get(OP_ADD_SPECIAL_POINTS, PLAYER_FORM_ID).unwrap().value, 8);
         assert_eq!(game.pop_menu_request(), Some(MenuRequest::Special { points: 3 }));
+    }
+    struct BudgetTestRunner {
+        quest_ids: [u32; 32],
+        calls: core::cell::Cell<[u16; 32]>,
+    }
+    impl StageScriptRunner for BudgetTestRunner {
+        fn run_stage_result(&self, _quest_form_id: u32, _stage: u16, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
+            Ok(())
+        }
+        fn has_quest_script(&self, quest_form_id: u32) -> bool {
+            self.quest_ids.contains(&quest_form_id)
+        }
+        fn run_quest_script(&self, quest_form_id: u32, _host: &mut dyn ScriptHost) -> Result<(), VmError> {
+            let index = self.quest_ids.iter().position(|id| *id == quest_form_id).ok_or(VmError::HostRejected)?;
+            let mut calls = self.calls.get();
+            calls[index] = calls[index].saturating_add(1);
+            self.calls.set(calls);
+            if index == 0 { Err(VmError::HostRejected) } else { Ok(()) }
+        }
+    }
+    #[test]
+    fn quest_tick_budget_is_fair_and_one_error_does_not_abort_other_quests() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut runner = BudgetTestRunner { quest_ids: [0; 32], calls: core::cell::Cell::new([0; 32]) };
+        let mut game = GameState::with_capacity(table, PLAYER_FORM_ID, &mut evaluator, GameCapacity::whole_game());
+        for index in 0..runner.quest_ids.len() {
+            let quest_id = 0x0100_7000 + index as u32;
+            runner.quest_ids[index] = quest_id;
+            assert!(game.register_quest_definition(quest_id, &[], &[]));
+            game.quests.get_or_create(quest_id).expect("quest capacity").active = true;
+            assert!(game.set_quest_processing_delay(quest_id, 0.25));
+        }
+        game.set_stage_runner(&runner);
+        for tick in 0..90 {
+            let before = runner.calls.get().iter().map(|count| usize::from(*count)).sum::<usize>();
+            game.tick(1.0 / 30.0).expect("quest tick");
+            let after = runner.calls.get().iter().map(|count| usize::from(*count)).sum::<usize>();
+            assert!(after - before <= MAX_QUEST_SCRIPTS_PER_TICK);
+            if tick == 7 { assert!(after > 0, "first due quest must be serviced"); }
+            for quest_id in runner.quest_ids {
+                let (elapsed, delay) = game.quest_script_timing(quest_id).unwrap();
+                assert!(elapsed <= delay + 1.0, "quest {quest_id:08X} starved: {elapsed:.3}s > {delay:.3}s + 1s");
+            }
+        }
+        assert!(runner.calls.get().iter().all(|count| *count > 0));
+        assert!(game.quest_script_error_total > 0);
+        let error = game.pop_quest_script_error().expect("retained quest error");
+        assert_eq!(error.quest_id, runner.quest_ids[0]);
+        assert_eq!(error.error, VmError::HostRejected);
     }
 }

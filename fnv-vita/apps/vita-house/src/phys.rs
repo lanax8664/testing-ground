@@ -144,6 +144,7 @@ pub fn load(
     if !path.exists() { return Ok(None); }
     let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
     let bodies = parse_dyn(&bytes)?;
+    log(&format!("physics: {} bodies parsed from {} bytes", bodies.len(), bytes.len())); super::log_heap("physics: after parse"); // c-216 probe
 
     let mut static_vertices = Vec::new();
     let mut static_indices = Vec::new();
@@ -154,7 +155,9 @@ pub fn load(
             static_indices.push([base, base + 1, base + 2]);
         }
     }
+    log(&format!("physics: static mesh {} tris", static_indices.len())); super::log_heap("physics: before World::new"); // c-216 probe
     let mut world = World::new(StaticMesh::new(&static_vertices, &static_indices));
+    super::log_heap("physics: after World::new"); // c-216 probe
     // FNV's runtime coordinates are Z-up; override physics::World's Y-up default.
     world.set_gravity([0.0, 0.0, -9.81]);
     world.set_max_awake(6); // c-202: Vita budget (12 cost ~940 ms/s when nothing slept)
@@ -162,7 +165,8 @@ pub fn load(
     world.set_tuning(physics::Tuning { sleep_linear: 4.0, sleep_angular: 0.6, sleep_steps: 20, linear_damping: 2.5, angular_damping: 5.0 });
     let mut draws = Vec::new();
     let mut contacts = Vec::new();
-    for body in bodies {
+    for (body_index, body) in bodies.into_iter().enumerate() {
+        if body_index % 32 == 0 { log(&format!("physics: body {body_index}")); super::log_heap("physics: bodies"); } // c-216 probe
         let mut transform = body.transform;
         let (shape, radius, recenter) = match &body.shape {
             DynShape::Sphere(radius) => (Shape::sphere(*radius), *radius, [0.0; 3]),

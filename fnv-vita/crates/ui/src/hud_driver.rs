@@ -508,7 +508,8 @@ pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
 /// icon tiles. The retained menu has no scene-object handle, so this stores
 /// the normalized strip value as `_StripOffset` for a future scene renderer.
 pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
-    let strip_offset = compass_strip_offset(frame.camera_yaw);
+    // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
+    let strip_offset = compass_strip_offset(std::f32::consts::FRAC_PI_2 - frame.camera_yaw);
     let _ = menu.set_trait(
         COMPASS_WINDOW_PATH,
         "_StripOffset",

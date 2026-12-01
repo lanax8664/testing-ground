@@ -39,7 +39,7 @@ sync_all(){
   for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/gmst.gms1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
   mkd voice; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")"; done
   mkd sfx; for f in logs/bake/sfx/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/sfx/$(basename "$f")"; done # c-213 (64C)
-  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/hud_main_menu.vui logs/bake/ui/item_icons.iic; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
+  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
   for d in $(cd logs/bake/ui && find menus -type d); do mkd "ui/$d"; done
   for f in $(cd logs/bake/ui && find menus -name "*.xml"); do sync_file "logs/bake/ui/$f" "ux0:/data/fnvhouse/ui/$f"; done
   echo "sync: $SYNC_UP sent+verified, $SYNC_SKIP unchanged$([ "${VERIFY:-0}" = 1 ] && echo ' (read back OK)'), $SYNC_FAIL FAILED"; [ "$SYNC_FAIL" = 0 ]; }

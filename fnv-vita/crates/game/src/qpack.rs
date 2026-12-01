@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::rc::Rc;
+use std::time::Instant;
 use crate::factions::FactionTable;
 use crate::reputation::ReputationTable;
 use crate::host::{
@@ -33,7 +34,7 @@ use crate::host::{
 };
 use crate::params::CommandTable;
 use crate::vm::{
-    CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, ScriptHost,
+    CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, RunReport, ScriptHost,
     ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError,
 };
 use crate::world::{WorldCellEntry, WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefs, WorldState};
@@ -1826,16 +1827,12 @@ struct PersistentQuestScript<'p> {
     script: OwnedRuntimeScript<'p>,
     locals: RefCell<ScriptLocals>,
 }
-
 impl<'p> PersistentQuestScript<'p> {
     fn new(quest_id: u32, script: OwnedRuntimeScript<'p>) -> Result<Self, VmError> {
         let locals = ScriptLocals::from_definitions(&script.locals)?;
         Ok(Self { quest_id, script, locals: RefCell::new(locals) })
     }
-
-    fn run(&self, table: &CommandTable<'_>, host: &mut dyn ScriptHost) -> Result<(), VmError> {
-        let mut registry = CommandRegistry::new();
-        register_script_commands(table, &mut registry).map_err(|_| VmError::HostRejected)?;
+    fn run(&self, registry: &CommandRegistry, host: &mut dyn ScriptHost) -> Result<RunReport, VmError> {
         let program = ScriptProgram {
             form_id: self.quest_id,
             code: self.script.code,
@@ -1843,22 +1840,73 @@ impl<'p> PersistentQuestScript<'p> {
         };
         let mut locals = self.locals.borrow_mut();
         let mut vm = ScriptVm::new();
-        vm.run(&program, &mut *locals, host, &mut registry).map(|_| ()) // c-176: RunReport not needed here
+        vm.run(&program, &mut *locals, host, registry)
     }
 }
-
-struct PersistentQuestRunner<'p, 't, 'ct1> {
-    table: &'t CommandTable<'ct1>,
+#[derive(Clone, Copy)]
+struct QuestProfileSample {
+    quest_id: u32,
+    elapsed_us: u64,
+    ops: u32,
+}
+impl QuestProfileSample {
+    const EMPTY: Self = Self { quest_id: 0, elapsed_us: 0, ops: 0 };
+}
+struct QuestProfileStats {
+    top: [QuestProfileSample; 10],
+    len: usize,
+    runs: u64,
+}
+impl QuestProfileStats {
+    const fn new() -> Self {
+        Self { top: [QuestProfileSample::EMPTY; 10], len: 0, runs: 0 }
+    }
+    fn record(&mut self, quest_id: u32, elapsed_us: u64, ops: u32) {
+        self.runs = self.runs.saturating_add(1);
+        if let Some(existing) = self.top[..self.len].iter_mut().find(|sample| sample.quest_id == quest_id) {
+            if elapsed_us > existing.elapsed_us {
+                existing.elapsed_us = elapsed_us;
+                existing.ops = ops;
+            }
+            return;
+        }
+        let sample = QuestProfileSample { quest_id, elapsed_us, ops };
+        if self.len < self.top.len() {
+            self.top[self.len] = sample;
+            self.len += 1;
+            return;
+        }
+        let mut smallest = 0usize;
+        for index in 1..self.len {
+            if self.top[index].elapsed_us < self.top[smallest].elapsed_us { smallest = index; }
+        }
+        if elapsed_us > self.top[smallest].elapsed_us { self.top[smallest] = sample; }
+    }
+}
+struct PersistentQuestRunner<'p> {
+    registry: CommandRegistry,
+    registry_build_us: u128,
+    profile: bool,
+    profile_stats: RefCell<QuestProfileStats>,
     quest_scripts: Vec<PersistentQuestScript<'p>>,
     stage_scripts: Vec<(u32, OwnedRuntimeScript<'p>)>,
 }
-
-impl StageScriptRunner for PersistentQuestRunner<'_, '_, '_> {
+impl StageScriptRunner for PersistentQuestRunner<'_> {
     fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
-        for (owner, script) in &self.stage_scripts {
-            if *owner != quest_form_id || script.stage != stage || script.conditioned { continue; }
-            let mut registry = CommandRegistry::new();
-            register_script_commands(self.table, &mut registry).map_err(|_| VmError::HostRejected)?;
+        let key = (quest_form_id, stage);
+        let Ok(mut index) = self.stage_scripts.binary_search_by_key(&key, |(owner, script)| (*owner, script.stage)) else {
+            return Ok(());
+        };
+        while index > 0 {
+            let (owner, script) = &self.stage_scripts[index - 1];
+            if *owner != quest_form_id || script.stage != stage { break; }
+            index -= 1;
+        }
+        while index < self.stage_scripts.len() {
+            let (owner, script) = &self.stage_scripts[index];
+            if *owner != quest_form_id || script.stage != stage { break; }
+            index += 1;
+            if script.conditioned { continue; }
             let mut locals = ScriptLocals::from_definitions(&script.locals)?;
             let program = ScriptProgram {
                 form_id: if script.form_id == 0 { quest_form_id } else { script.form_id },
@@ -1866,20 +1914,45 @@ impl StageScriptRunner for PersistentQuestRunner<'_, '_, '_> {
                 references: &script.references,
             };
             let mut vm = ScriptVm::new();
-            vm.run(&program, &mut locals, host, &mut registry)?;
+            vm.run(&program, &mut locals, host, &self.registry)?;
         }
         Ok(())
     }
-
     fn has_quest_script(&self, quest_form_id: u32) -> bool {
-        self.quest_scripts.iter().any(|script| script.quest_id == quest_form_id)
+        self.quest_scripts.binary_search_by_key(&quest_form_id, |script| script.quest_id).is_ok()
     }
 
     fn run_quest_script(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
-        for script in self.quest_scripts.iter().filter(|script| script.quest_id == quest_form_id) {
-            script.run(self.table, host)?;
+        let Ok(mut index) = self.quest_scripts.binary_search_by_key(&quest_form_id, |script| script.quest_id) else {
+            return Ok(());
+        };
+        while index > 0 && self.quest_scripts[index - 1].quest_id == quest_form_id { index -= 1; }
+        while index < self.quest_scripts.len() && self.quest_scripts[index].quest_id == quest_form_id {
+            let script = &self.quest_scripts[index];
+            index += 1;
+            if self.profile {
+                let started = Instant::now();
+                let result = script.run(&self.registry, host);
+                let elapsed_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                let ops = result.as_ref().map(|report| report.lines_parsed).unwrap_or(0);
+                self.profile_stats.borrow_mut().record(quest_form_id, elapsed_us, ops);
+                result.map(|_| ())?;
+            } else {
+                script.run(&self.registry, host).map(|_| ())?;
+            }
         }
         Ok(())
+    }
+}
+impl Drop for PersistentQuestRunner<'_> {
+    fn drop(&mut self) {
+        if !self.profile { return; }
+        let stats = self.profile_stats.get_mut();
+        stats.top[..stats.len].sort_unstable_by(|a, b| b.elapsed_us.cmp(&a.elapsed_us));
+        eprintln!("[FNV_QUEST_PROFILE] registry_build={} us; quest_script_runs={}", self.registry_build_us, stats.runs);
+        for sample in &stats.top[..stats.len] {
+            eprintln!("[FNV_QUEST_PROFILE] quest={:08X} elapsed={} us ops={}", sample.quest_id, sample.elapsed_us, sample.ops);
+        }
     }
 }
 
@@ -1963,9 +2036,18 @@ where
             .map_err(|e| format!("decoding stage scripts: {e:?}"))?
             .into_iter().map(|script| (quest.quest_id, script)));
     }
-
+    quest_scripts.sort_by_key(|script| script.quest_id);
+    stage_scripts.sort_by_key(|(owner, script)| (*owner, script.stage));
+    let profile = std::env::var_os("FNV_QUEST_PROFILE").is_some();
+    let registry_started = Instant::now();
+    let mut registry = CommandRegistry::new();
+    register_script_commands(runner_table, &mut registry).map_err(|_| "building quest command registry failed".to_owned())?;
+    let registry_build_us = registry_started.elapsed().as_micros();
     game.set_stage_runner_owned(Rc::new(PersistentQuestRunner {
-        table: runner_table,
+        registry,
+        registry_build_us,
+        profile,
+        profile_stats: RefCell::new(QuestProfileStats::new()),
         quest_scripts,
         stage_scripts,
     }));
@@ -2582,9 +2664,39 @@ mod real_data_install {
         let mut evaluator = crate::operands::ScriptOperandEvaluator;
         let mut game = crate::host::GameState::with_capacity(table, 0x14, &mut evaluator, crate::host::GameCapacity::whole_game());
         super::install_quest_runtime(&mut game, &pack, &runner).expect("install_quest_runtime on the real QPK");
-        // c-212: per-tick cost over 20 s of game time (the Vita showed 1.6 s ticks)
+        // Per-tick cost over 20 s; backlog spreading must keep the frame cheap
+        // without letting any active timed quest script exceed delay + 1 s.
         let (mut worst, mut total, mut slow) = (0u128, 0u128, 0u32);
-        for _ in 0..600 { let t = std::time::Instant::now(); let _ = game.tick(1.0 / 30.0); let us = t.elapsed().as_micros(); worst = worst.max(us); total += us; if us > 4000 { slow += 1; } }
+        let mut active_since = vec![None; pack.quest_count()];
+        for tick in 0..600 {
+            let t = std::time::Instant::now();
+            game.tick(1.0 / 30.0).expect("quest runtime tick");
+            let us = t.elapsed().as_micros();
+            worst = worst.max(us);
+            total += us;
+            if us > 4000 { slow += 1; }
+            let now = (tick + 1) as f64 / 30.0;
+            for quest_index in 0..pack.quest_count() {
+                let quest = pack.quest(quest_index).unwrap();
+                if quest.quest_script().is_none() {
+                    active_since[quest_index] = None;
+                    continue;
+                }
+                let active = game.quest(quest.quest_id).map(|state| state.active).unwrap_or(false);
+                if !active {
+                    active_since[quest_index] = None;
+                    continue;
+                }
+                let started = *active_since[quest_index].get_or_insert(now);
+                let (elapsed, delay) = game.quest_script_timing(quest.quest_id).expect("registered quest timer");
+                if now - started >= delay + 1.0 {
+                    assert!(elapsed <= delay + 1.0,
+                        "quest {:08X} overdue: elapsed {:.3}s, delay {:.3}s", quest.quest_id, elapsed, delay);
+                }
+            }
+        }
         println!("real QPK: {} quests installed; 600 ticks: total {} ms, worst {} us, {} ticks > 4 ms", pack.quest_count(), total / 1000, worst, slow);
+        assert!(worst <= 2_000, "quest tick exceeded 2 ms: worst={worst} us");
+        drop(game); // emits the opt-in top-10 quest-script and registry profile
     }
 }

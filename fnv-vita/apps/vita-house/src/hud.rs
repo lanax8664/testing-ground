@@ -180,6 +180,7 @@ struct GpuTexture {
     texture: c_uint,
     width: u32,
     height: u32,
+    dynamic: bool,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -784,7 +785,7 @@ impl Hud {
         for pixels in ui_pixels {
             let texture = unsafe { upload_rgba_texture(pixels.width, pixels.height, &pixels.rgba)? };
             texture_names.push(normalize_texture_path(&pixels.source_path));
-            textures.push(GpuTexture { texture, width: pixels.width, height: pixels.height });
+            textures.push(GpuTexture { texture, width: pixels.width, height: pixels.height, dynamic: false });
         }
         let mut fonts: [Option<Font>; 9] = std::array::from_fn(|_| None);
         for (index, asset) in assets.into_iter().enumerate() {
@@ -962,6 +963,100 @@ impl Hud {
     pub fn texture_size(&self, index: u32) -> Option<(f32, f32)> {
         let texture = self.textures.get(index as usize)?;
         Some((texture.width as f32, texture.height as f32))
+    }
+    /// Reserve `N` reusable GL names and append them to the HUD texture table.
+    /// The returned values are table indices accepted by `quad` and `texture_size`.
+    /// Call once while the HUD GL context is current, not from the frame loop.
+    pub fn reserve_dynamic_textures<const N: usize>(&mut self) -> Result<[u32; N], String> {
+        let gl_count = c_int::try_from(N)
+            .map_err(|_| "HUD: dynamic texture count exceeds GLsizei".to_string())?;
+        let count = u32::try_from(N)
+            .map_err(|_| "HUD: dynamic texture count exceeds u32".to_string())?;
+        let first = u32::try_from(self.textures.len())
+            .map_err(|_| "HUD: texture table exceeds u32 indices".to_string())?;
+        first.checked_add(count)
+            .ok_or_else(|| "HUD: dynamic texture table index overflow".to_string())?;
+        if N == 0 {
+            return Ok([0; N]);
+        }
+
+        self.textures.reserve(N);
+        self.texture_names.reserve(N);
+        let mut names = [0u32; N];
+        unsafe { glGenTextures(gl_count, names.as_mut_ptr()); }
+        if names.iter().any(|name| *name == 0) {
+            return Err("HUD: glGenTextures returned 0 for a dynamic texture".to_string());
+        }
+
+        let mut indices = [0u32; N];
+        for (slot, texture) in names.into_iter().enumerate() {
+            unsafe {
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            let offset = u32::try_from(slot)
+                .map_err(|_| "HUD: dynamic texture slot exceeds u32".to_string())?;
+            let table_index = first + offset;
+            self.textures.push(GpuTexture {
+                texture,
+                width: 0,
+                height: 0,
+                dynamic: true,
+            });
+            // Dynamic entries deliberately have no source path: they must not
+            // participate in normal VUI1 filename lookup.
+            self.texture_names.push("\0dynamic".to_owned());
+            indices[slot] = table_index;
+        }
+        Ok(indices)
+    }
+    /// Replace the pixels in a previously reserved dynamic texture name.
+    /// This never creates a GL name or changes the texture-table index.
+    pub fn update_dynamic_texture(
+        &mut self,
+        texture_index: u32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let expected = checked_rgba_len(width, height, "HUD dynamic texture")?;
+        if rgba.len() != expected {
+            return Err(format!(
+                "HUD dynamic texture: got {} bytes, expected {expected}",
+                rgba.len()
+            ));
+        }
+        let width_i = c_int::try_from(width)
+            .map_err(|_| "HUD dynamic texture width exceeds GLint".to_string())?;
+        let height_i = c_int::try_from(height)
+            .map_err(|_| "HUD dynamic texture height exceeds GLint".to_string())?;
+        let index = usize::try_from(texture_index)
+            .map_err(|_| "HUD dynamic texture index exceeds usize".to_string())?;
+        let entry = self.textures.get_mut(index)
+            .ok_or_else(|| format!("HUD dynamic texture index {texture_index} is out of range"))?;
+        if !entry.dynamic {
+            return Err(format!("HUD texture index {texture_index} was not dynamically reserved"));
+        }
+        unsafe {
+            glBindTexture(GL_TEXTURE_2D, entry.texture);
+            glTexImage2D(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA as c_int,
+                width_i,
+                height_i,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                rgba.as_ptr() as *const c_void,
+            );
+        }
+        entry.width = width;
+        entry.height = height;
+        Ok(())
     }
     /// Upload the queued vertices and issue one draw per contiguous texture
     /// run, preserving submission order. GL calls occur only here (and load).
