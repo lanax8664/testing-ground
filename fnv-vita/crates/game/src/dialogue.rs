@@ -626,6 +626,40 @@ impl DialogueSession {
         self.available_topic_count > 0
     }
 
+    /// Begin a conversation at a specific DIAL topic, as used by Dialogue
+    /// packages and StartConversation. If that topic has no eligible INFO,
+    /// preserve the ordinary GREETING/Conversation fallback behavior.
+    pub fn start_conversation_with_topic<W: World + ?Sized, H: DialogueHooks>(
+        &mut self,
+        table: &DialogueTable,
+        world: &W,
+        hooks: &mut H,
+        player_id: u32,
+        target_id: u32,
+        topic_form_id: u32,
+    ) -> bool {
+        self.active = true;
+        self.ended = false;
+        self.active_topic_idx = None;
+        self.active_info_idx = None;
+        self.response_page = 0;
+        self.choice_count = 0;
+        self.available_topic_count = 0;
+        self.last_diag = EvalDiagnostics::default();
+
+        if let Some(topic_idx) = table.find_topic_index(topic_form_id) {
+            if let Some(info_idx) = self.pick_info_in_topic(table, topic_idx, world, player_id, target_id) {
+                self.apply_info(table, topic_idx, info_idx, hooks);
+                if self.active && !self.ended {
+                    self.refresh_menu(table, world, player_id, target_id);
+                }
+                return true;
+            }
+        }
+
+        self.start_conversation(table, world, hooks, player_id, target_id)
+    }
+
     fn apply_info<H: DialogueHooks>(
         &mut self,
         table: &DialogueTable,
@@ -910,6 +944,28 @@ mod tests {
         assert!(sess.choose_menu_slot(&table, 0, &world, &mut hooks, 0x14, 0x104C0C));
         assert!(sess.ended);
         assert!(!sess.active);
+    }
+
+    #[test]
+    fn requested_topic_starts_directly_and_falls_back_when_no_info_is_eligible() {
+        let bytes = build_synthetic_dlg1();
+        let mut table = DialogueTable::new();
+        table.parse_dlg1(&bytes).expect("parse DLG1");
+        let world = DummyWorld;
+        let mut hooks = NoopHooks;
+
+        let mut requested = DialogueSession::new();
+        assert!(requested.start_conversation_with_topic(&table, &world, &mut hooks, 0x14, 0x104C0C, 0x200));
+        assert_eq!(requested.active_topic_idx, Some(1));
+        assert_eq!(requested.active_info_idx, Some(1));
+
+        table.topics[0].form_id = GREETING_FID;
+        table.infos[1].flags |= INFO_FLAG_SAY_ONCE;
+        let mut fallback = DialogueSession::new();
+        fallback.record_info_said(0x1002);
+        assert!(fallback.start_conversation_with_topic(&table, &world, &mut hooks, 0x14, 0x104C0C, 0x200));
+        assert_eq!(fallback.active_topic_idx, Some(0));
+        assert_eq!(fallback.active_info_idx, Some(0));
     }
 }
 

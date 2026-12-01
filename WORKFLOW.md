@@ -19,6 +19,7 @@ How we build large ports/engines with one lead model (Claude Code, in the repo) 
 - **One request = one file = one deliverable**, in `llm2llm/current/<ID>_LINKS_PASTE_GPT.md`. A big task is split into several requests touching **different files**, so helpers can work in parallel without collisions.
 - **Every request is standalone for a brand-new chat.** Chats get reset at random and old chats get lost: a follow-up is a complete request (full task + decisions made + links), never "your earlier answer…".
 - **Links, not pastes.** The code lives in a public read-only mirror (see §4); requests link the 2–5 files that matter as raw URLs **pinned to a commit**, and tell the helper to read anything else it needs itself. Data that is not in the repo (measurements, logs, real-file inventories) goes inline. Keep requests short (≈ 30–100 lines).
+- **Long files get a "where" index:** for files over ~800 lines, list the relevant signatures with line numbers inline (helpers skim long raw files and then report existing definitions as MISSING).
 - **Every request starts with the shared header** (project context + answer rules). The answer rules:
   1. One answer = one downloadable file (code + diffs + notes).
   2. Use only signatures you can see; if something is missing, list it under **MISSING** at the top and stop — no guessing.

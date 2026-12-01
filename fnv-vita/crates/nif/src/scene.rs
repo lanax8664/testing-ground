@@ -1573,7 +1573,7 @@ pub fn geom_morph_debug_info(
 
     // Include inherited node properties so the diagnostic reports the same
     // effective texture/alpha state used by world_meshes and the baker.
-    let properties = world_shapes_inner(nif, bytes, scene, true)
+    let properties = world_shapes_inner(nif, bytes, scene, true, false)
         .into_iter()
         .find(|(index, _, _)| *index == shape_index)
         .map(|(_, _, properties)| properties)
@@ -1632,7 +1632,7 @@ pub fn world_meshes(
 ) -> Vec<(usize, Vec<i32>, Mesh)> {
     let mut output = Vec::new();
     let include_skinned = std::env::var("FNV_SKIP_SKINNED").ok().as_deref() != Some("1");
-    for (shape_index, world, properties) in world_shapes_inner(nif, bytes, scene, include_skinned) {
+    for (shape_index, world, properties) in world_shapes_inner(nif, bytes, scene, include_skinned, false) {
         let Some(SceneNode::Shape(shape)) = scene.nodes.get(shape_index) else { continue };
         let mesh = if shape.skin >= 0 {
             bind_pose_mesh(nif, bytes, scene, shape_index, None)
@@ -1783,23 +1783,24 @@ pub fn material(nif: &Nif, bytes: &[u8], properties: &[i32]) -> Material {
     }
     mat
 }
-
 /// Walk visible shape nodes and accumulate transforms. This internal variant
-/// lets world_meshes opt in to skinned shapes without changing legacy callers.
+/// lets world_meshes opt in to skinned shapes and attachment callers preserve
+/// a standalone NIF's root transform without changing world-reference callers.
 fn world_shapes_inner(
     nif: &Nif,
     bytes: &[u8],
     scene: &Scene,
     include_skinned: bool,
+    preserve_root_transform: bool,
 ) -> Vec<(usize, Transform, Vec<i32>)> {
     let mut out = Vec::new();
-
     fn walk(
         scene: &Scene,
         idx: usize,
         parent: &Transform,
         inherited_props: &[i32],
         include_skinned: bool,
+        preserve_root_transform: bool,
         out: &mut Vec<(usize, Transform, Vec<i32>)>,
     ) {
         if idx >= scene.nodes.len() {
@@ -1820,13 +1821,15 @@ fn world_shapes_inner(
                 // c-027: the engine REPLACES the root node transform with the REFR placement (it does not compose them):
                 // Havok collision is stored in root-local space and only matches the render mesh without the root
                 // rotation (craftsman room-end pieces carry a 90° root rotation; applying it turned walls on the device).
-                let is_root = scene.roots.contains(&idx) && std::env::var("FNV_ROOT_KEEP").is_err();
+                let is_root = scene.roots.contains(&idx)
+                    && !preserve_root_transform
+                    && std::env::var("FNV_ROOT_KEEP").is_err();
                 let world = if is_root { *parent } else { parent.mul(&nd.transform) };
                 let mut props = inherited_props.to_vec();
                 props.extend_from_slice(&nd.properties);
                 for &ch in &nd.children {
                     if ch >= 0 {
-                        walk(scene, ch as usize, &world, &props, include_skinned, out);
+                        walk(scene, ch as usize, &world, &props, include_skinned, preserve_root_transform, out);
                     }
                 }
             }
@@ -1851,10 +1854,9 @@ fn world_shapes_inner(
             SceneNode::Other => {}
         }
     }
-
     let identity = Transform::default();
     for &r in &scene.roots {
-        walk(scene, r, &identity, &[], include_skinned, &mut out);
+        walk(scene, r, &identity, &[], include_skinned, preserve_root_transform, &mut out);
     }
     // also walk any unreferenced shapes? skip — roots cover the tree
     let _ = (nif, bytes);
@@ -1868,9 +1870,19 @@ pub fn world_shapes(
     bytes: &[u8],
     scene: &Scene,
 ) -> Vec<(usize, Transform, Vec<i32>)> {
-    world_shapes_inner(nif, bytes, scene, false)
+    world_shapes_inner(nif, bytes, scene, false, false)
 }
 
+/// Walk standalone/attached part meshes without replacing the root NiNode
+/// transform. A world REFR replaces that transform; a head-part NIF attached
+/// to a skeleton bone has no REFR placement to replace it.
+pub fn world_shapes_with_root_transform(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+) -> Vec<(usize, Transform, Vec<i32>)> {
+    world_shapes_inner(nif, bytes, scene, false, true)
+}
 
 /// Full-layout size check for the property blocks `material()` reads (check C-07).
 /// Returns `None` for types it does not know, `Some(true)` if the documented layout
@@ -2137,5 +2149,55 @@ mod skin_bind_tests {
         assert_eq!(geom_morph_data_for_shape(&nif, &bytes, 3), Some(2));
         let actual = parse_morph_base_positions(&nif, &bytes, 2, 2).unwrap();
         assert_eq!(actual, base_positions);
+    }
+
+    #[test]
+    fn attachment_shape_walk_preserves_root_rotation_and_translation() {
+        let nif = Nif {
+            version: 0x1402_0007,
+            user_version: 11,
+            bs_version: 34,
+            block_types: Vec::new(),
+            blocks: Vec::new(),
+            strings: Vec::new(),
+            roots: vec![0],
+            file_len: 0,
+        };
+        let scene = Scene {
+            roots: vec![0],
+            nodes: vec![
+                SceneNode::Node(NodeData {
+                    name: Some("Part Root".to_owned()),
+                    flags: 0,
+                    transform: Transform {
+                        translation: [0.0, 0.0, 9.0],
+                        rotation: [
+                            [-1.0, 0.0, 0.0],
+                            [0.0, -1.0, 0.0],
+                            [0.0, 0.0, 1.0],
+                        ],
+                        scale: 1.0,
+                    },
+                    children: vec![1],
+                    properties: Vec::new(),
+                    extra_data: Vec::new(),
+                }),
+                SceneNode::Shape(ShapeData {
+                    name: Some("Hair".to_owned()),
+                    flags: 0,
+                    transform: Transform::default(),
+                    properties: Vec::new(),
+                    data: -1,
+                    skin: -1,
+                }),
+            ],
+            errors: Vec::new(),
+        };
+
+        let shapes = world_shapes_with_root_transform(&nif, &[], &scene);
+        assert_eq!(shapes.len(), 1);
+        let position = shapes[0].1.transform_point([0.0, 5.0, 0.0]);
+        assert!((position[1] + 5.0).abs() < 1.0e-5);
+        assert!((position[2] - 9.0).abs() < 1.0e-5);
     }
 }

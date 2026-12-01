@@ -29,11 +29,18 @@ const BVH_LEAF_TRIANGLES: usize = 8;
 const BVH_STACK_CAPACITY: usize = 128;
 const CONTACT_CAPACITY: usize = 8192;
 const SOLVER_ITERATIONS: usize = 8;
+// c-202: game units (≈1.4 cm) — clutter should settle fast and sleep (owner: heavy, short movement)
+// c-202: defaults (metre-scale, used by the tests); the Vita sets game-unit values via World::set_tuning
 const SLEEP_LINEAR_THRESHOLD: f32 = 0.045;
 const SLEEP_ANGULAR_THRESHOLD: f32 = 0.055;
 const SLEEP_STEPS: u16 = 60;
 const LINEAR_DAMPING: f32 = 0.015;
 const ANGULAR_DAMPING: f32 = 0.025;
+
+/// c-202: per-world sleep/damping tuning (units depend on the world scale).
+#[derive(Debug, Clone, Copy)]
+pub struct Tuning { pub sleep_linear: f32, pub sleep_angular: f32, pub sleep_steps: u16, pub linear_damping: f32, pub angular_damping: f32 }
+impl Default for Tuning { fn default() -> Self { Self { sleep_linear: SLEEP_LINEAR_THRESHOLD, sleep_angular: SLEEP_ANGULAR_THRESHOLD, sleep_steps: SLEEP_STEPS, linear_damping: LINEAR_DAMPING, angular_damping: ANGULAR_DAMPING } } }
 const BAUMGARTE: f32 = 0.18;
 const PENETRATION_SLOP: f32 = 0.006;
 const POSITION_CORRECTION: f32 = 0.22;
@@ -370,6 +377,7 @@ pub struct World {
     gravity: Vec3,
     substeps: usize,
     max_awake: usize,
+    tuning: Tuning,
 }
 
 impl World {
@@ -381,6 +389,7 @@ impl World {
             gravity: [0.0, -9.81, 0.0],
             substeps: 1,
             max_awake: 32,
+            tuning: Tuning::default(),
         }
     }
 
@@ -457,6 +466,7 @@ impl World {
     }
     pub fn awake_count(&self) -> usize { self.bodies.iter().filter(|b| b.awake).count() }
     pub fn set_substeps(&mut self, substeps: usize) { self.substeps = substeps.clamp(1, 8); }
+    pub fn set_tuning(&mut self, tuning: Tuning) { self.tuning = tuning; }
     pub fn set_max_awake(&mut self, max_awake: usize) {
         self.max_awake = max_awake;
         self.enforce_awake_cap();
@@ -475,8 +485,8 @@ impl World {
         for body in &mut self.bodies {
             if !body.awake || body.inv_mass <= 0.0 { continue; }
             body.velocity = add(body.velocity, mul(self.gravity, dt));
-            body.velocity = mul(body.velocity, 1.0 / (1.0 + LINEAR_DAMPING * dt));
-            body.angular_velocity = mul(body.angular_velocity, 1.0 / (1.0 + ANGULAR_DAMPING * dt));
+            body.velocity = mul(body.velocity, 1.0 / (1.0 + self.tuning.linear_damping * dt));
+            body.angular_velocity = mul(body.angular_velocity, 1.0 / (1.0 + self.tuning.angular_damping * dt));
         }
     }
 
@@ -598,10 +608,10 @@ impl World {
     fn update_sleeping(&mut self) {
         for body in &mut self.bodies {
             if !body.awake || body.inv_mass <= 0.0 { continue; }
-            if len2(body.velocity) < SLEEP_LINEAR_THRESHOLD * SLEEP_LINEAR_THRESHOLD
-                && len2(body.angular_velocity) < SLEEP_ANGULAR_THRESHOLD * SLEEP_ANGULAR_THRESHOLD {
+            if len2(body.velocity) < self.tuning.sleep_linear * self.tuning.sleep_linear
+                && len2(body.angular_velocity) < self.tuning.sleep_angular * self.tuning.sleep_angular {
                 body.quiet_steps = body.quiet_steps.saturating_add(1);
-                if body.quiet_steps >= SLEEP_STEPS { body.sleep(); }
+                if body.quiet_steps >= self.tuning.sleep_steps { body.sleep(); }
             } else {
                 body.quiet_steps = 0;
             }

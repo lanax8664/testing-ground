@@ -38,6 +38,9 @@ struct ModelPart {
     /// fopdoc documents HAIR/EYES ICON as a texture; RACE ICON is a large
     /// interface icon, so only the former is eligible as a diffuse fallback.
     icon_is_texture: bool,
+    /// BMDT's 20-bit biped slot mask, or the matching slot for a RACE model.
+    /// Zero means that this model is not associated with a hideable biped slot.
+    slot_mask: u32,
     /// RACE head-model slot (6 = left eye, 7 = right eye).
     race_slot: Option<u32>,
 }
@@ -201,9 +204,13 @@ pub fn bake_actors_where(
                 }
             }
         }
-        parts.extend(get_outfit_parts(plugin, &npc));
+        // ARMO BMDT masks hide the corresponding race body and hair parts.
+        // If multiple inventory armors claim a slot, the first CNTO entry is
+        // retained as the higher-priority item; overlapping later models lose.
+        let (outfit_parts, outfit_mask) = select_outfit_parts(get_outfit_parts(plugin, &npc), &base_edid);
+        parts = filter_parts_by_biped_mask(parts, outfit_mask, &base_edid);
+        parts.extend(outfit_parts);
         dedup_parts(&mut parts);
-
         let mut all_tris = Vec::new();
         let mut shapes = Vec::new();
         let mut shape_materials = Vec::new();
@@ -235,6 +242,7 @@ pub fn bake_actors_where(
             for (texture, material, verts) in extract_actor_part_geometry(
                 &nif, &bytes, &scene, &bone_transforms,
                 posed_bone_transforms.as_ref(),
+                &path,
                 if part.icon_is_texture { part.icon.as_deref() } else { None },
                 // c-157 interim (49-A2's single rule still mis-posed parts): bone-local parts use the skeleton
                 { let l = path.to_ascii_lowercase(); l.contains("\\head\\") || l.contains("\\hair\\") || l.contains("headgear") || l.contains("hand.nif") || l.contains("eye") },
@@ -366,7 +374,11 @@ fn get_race_parts(plugin: &esm::Plugin, npc: &NpcInfo) -> Result<(Vec<ModelPart>
                 part.race_slot = Some(index);
                 head.push(part);
             }
-            RaceModelGroup::MaleBody | RaceModelGroup::FemaleBody if index <= 3 => body.push(part),
+            RaceModelGroup::MaleBody | RaceModelGroup::FemaleBody if index <= 3 => {
+                let mut part = part;
+                part.slot_mask = race_body_biped_mask(index);
+                body.push(part);
+            }
             _ => {}
         }
     }
@@ -421,7 +433,7 @@ fn parse_race_model_groups(subrecords: &[esm::Subrecord]) -> Vec<(RaceModelGroup
             if group.is_some() && index.is_some() {
                 let path = zstring(&sub.data);
                 if !path.is_empty() {
-                    pending = Some(ModelPart { path, icon: unclaimed_icon.take(), icon_is_texture: false, race_slot: None });
+                    pending = Some(ModelPart { path, icon: unclaimed_icon.take(), icon_is_texture: false, slot_mask: 0, race_slot: None });
                 }
             }
         } else if sub.kind == FourCC::new(b"ICON") {
@@ -450,7 +462,7 @@ fn get_head_part_parts(plugin: &esm::Plugin, forms: &[FormId]) -> Vec<ModelPart>
             if !path.is_empty() {
                 let icon_fallback = rec.get(FourCC::new(b"ICON"))
                     .map(|s| zstring(&s.data)).filter(|s| !s.is_empty());
-                parts.push(ModelPart { path, icon: icon_fallback, icon_is_texture: false, race_slot: None });
+                parts.push(ModelPart { path, icon: icon_fallback, icon_is_texture: false, slot_mask: 0, race_slot: None });
             }
         }
         // HDPT HNAM is the record's Extra Parts FormID list. Follow it
@@ -481,15 +493,16 @@ fn get_hair_eye_parts(
     }
     let path = rec.get(FourCC::new(b"MODL")).map(|s| zstring(&s.data)).unwrap_or_default();
     if path.is_empty() { return Ok((Vec::new(), None)); }
-    Ok((vec![ModelPart { path, icon, icon_is_texture: true, race_slot: None }], None))
+    let slot_mask = if expected_kind == FourCC::new(b"HAIR") { 1 << 1 } else { 0 };
+    Ok((vec![ModelPart { path, icon, icon_is_texture: true, slot_mask, race_slot: None }], None))
 }
-
 fn get_outfit_parts(plugin: &esm::Plugin, npc: &NpcInfo) -> Vec<ModelPart> {
     let mut parts = Vec::new();
     for (item_fid, _) in &npc.inventory {
         let Some(entry) = plugin.get(*item_fid) else { continue };
         if entry.header.kind != esm::sig::ARMO { continue; }
         let Ok(rec) = plugin.record(entry) else { continue };
+        let slot_mask = biped_mask_from_subrecords(&rec.subrecords);
         let model = if npc.is_female {
             rec.get(FourCC::new(b"MOD3")).or_else(|| rec.get(FourCC::new(b"MODL")))
         } else {
@@ -497,10 +510,70 @@ fn get_outfit_parts(plugin: &esm::Plugin, npc: &NpcInfo) -> Vec<ModelPart> {
         };
         if let Some(model) = model {
             let path = zstring(&model.data);
-            if !path.is_empty() { parts.push(ModelPart { path, icon: None, icon_is_texture: false, race_slot: None }); }
+            if !path.is_empty() { parts.push(ModelPart { path, icon: None, icon_is_texture: false, slot_mask, race_slot: None }); }
         }
     }
     parts
+}
+
+/// The first four RACE body indices are documented as Upper Body, Left Hand,
+/// Right Hand, and Upper Body Texture. Biped slots are zero-based bit indices.
+fn race_body_biped_mask(index: u32) -> u32 {
+    match index {
+        0 | 3 => 1 << 2, // UpperBody
+        1 => 1 << 3,     // LeftHand
+        2 => 1 << 4,     // RightHand
+        _ => 0,
+    }
+}
+
+/// BMDT starts with its uint32 Biped Flags field; later bytes are general
+/// flags and reserved data and must not be included in the slot mask.
+fn biped_mask_from_subrecords(subrecords: &[esm::Subrecord]) -> u32 {
+    subrecords.iter()
+        .find(|sub| sub.kind == FourCC::new(b"BMDT"))
+        .and_then(|sub| read_u32(&sub.data, 0))
+        .unwrap_or(0)
+}
+
+/// NPC_ item (CNTO) order is the only priority information retained by this
+/// static baker. Keep the first model claiming any already-claimed slot and
+/// reject later overlapping models as lower priority. A zero mask is unknown
+/// and is kept without claiming slots.
+fn select_outfit_parts(parts: Vec<ModelPart>, actor: &str) -> (Vec<ModelPart>, u32) {
+    let debug = std::env::var_os("FNV_ACTOR_PARTS").is_some();
+    let mut selected = Vec::with_capacity(parts.len());
+    let mut occupied = 0u32;
+    for part in parts {
+        let overlap = part.slot_mask & occupied;
+        let keep = overlap == 0;
+        if debug {
+            eprintln!(
+                "PART-SELECT {actor} {} {} slot_mask=0x{:08X} occupied=0x{:08X}",
+                part.path, if keep { "kept" } else { "skipped" }, part.slot_mask, occupied,
+            );
+        }
+        if keep {
+            occupied |= part.slot_mask;
+            selected.push(part);
+        }
+    }
+    (selected, occupied)
+}
+
+fn filter_parts_by_biped_mask(parts: Vec<ModelPart>, outfit_mask: u32, actor: &str) -> Vec<ModelPart> {
+    let debug = std::env::var_os("FNV_ACTOR_PARTS").is_some();
+    parts.into_iter().filter(|part| {
+        let covered = part.slot_mask & outfit_mask;
+        let keep = covered == 0;
+        if debug {
+            eprintln!(
+                "PART-SELECT {actor} {} {} slot_mask=0x{:08X} outfit_mask=0x{:08X}",
+                part.path, if keep { "kept" } else { "skipped" }, part.slot_mask, outfit_mask,
+            );
+        }
+        keep
+    }).collect()
 }
 
 fn dedup_parts(parts: &mut Vec<ModelPart>) {
@@ -694,24 +767,36 @@ fn extract_actor_part_geometry(
     scene: &nif::scene::Scene,
     bone_transforms: &HashMap<String, nif::scene::Transform>,
     posed_bone_transforms: Option<&HashMap<String, nif::scene::Transform>>,
+    part_path: &str,
     diffuse_override: Option<&str>,
     bone_local: bool,
 ) -> Vec<(String, nif::scene::Material, Vec<([f32; 3], [f32; 3], [f32; 2])>)> {
     let mut out = Vec::new();
     let skip_skinned = std::env::var("FNV_SKIP_SKINNED").ok().as_deref() == Some("1");
-
-    // world_shapes emits visible unskinned geometry and its accumulated
-    // transform. Skinned geometry is already in skin-object coordinates.
+    // Actor head-part NIFs are attached to a skeleton bone, not placed by a
+    // world REFR, so their standalone root transform remains part of the mesh.
+    // Body/world-style actor parts keep the existing REFR-compatible walk.
     let mut static_world = HashMap::<usize, (nif::scene::Transform, Vec<i32>)>::new();
-    for (shape_index, world, properties) in nif::scene::world_shapes(nif, bytes, scene) {
+    let shape_worlds = if bone_local {
+        nif::scene::world_shapes_with_root_transform(nif, bytes, scene)
+    } else {
+        nif::scene::world_shapes(nif, bytes, scene)
+    };
+    for (shape_index, world, properties) in shape_worlds {
         static_world.insert(shape_index, (world, properties));
     }
-
     for (si, node) in scene.nodes.iter().enumerate() {
         let nif::scene::SceneNode::Shape(shape) = node else { continue };
         let mut properties = shape.properties.clone();
+        #[allow(unused_assignments)] // c-203: debug label, every branch overwrites it
+        let mut placement_path = "unclassified";
         let mesh = if shape.skin >= 0 {
-            if skip_skinned { continue; }
+            if skip_skinned {
+                if std::env::var_os("FNV_ACTOR_PARTS").is_some() {
+                    eprintln!("PART-PLACEMENT {part_path} shape={si} skinned=true path=skipped-by-FNV_SKIP_SKINNED");
+                }
+                continue;
+            }
             // bind_pose_mesh performs the NiSkinData overall transform,
             // per-bone SkinToBone transforms, and the serialized LBS weights.
             // Supplying the posed skeleton map therefore evaluates the same
@@ -726,9 +811,11 @@ fn extract_actor_part_geometry(
                 }
             });
             if let Some(mesh) = posed_mesh {
+                placement_path = "skinned/posed-skeleton";
                 mesh
             } else if bone_local {
                 let Ok(mesh) = nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bone_transforms)) else { continue };
+                placement_path = "skinned/bind-skeleton";
                 mesh
             } else {
                 // body/outfit: vertices already in model space; place with the shape's own node transform
@@ -736,6 +823,7 @@ fn extract_actor_part_geometry(
                 let wx = compute_world_transform(scene, si);
                 for p in mesh.positions.iter_mut() { *p = apply_mat4(&wx, *p); }
                 for n in mesh.normals.iter_mut() { *n = apply_mat4_dir(&wx, *n); }
+                placement_path = "skinned/model-transform-fallback";
                 mesh
             }
         } else {
@@ -745,8 +833,10 @@ fn extract_actor_part_geometry(
             for position in &mut mesh.positions { *position = world.transform_point(*position); }
             for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }
             // c-157: unskinned head parts (hair, eyebrows, beards, eyes, hats) hang on the head bone in the original
+            let mut head_attached = false;
             if bone_local {
                 if let Some(bind) = bone_transforms.get("Bip01 Head") {
+                    head_attached = true;
                     // c-162: placed with the REST head bone's position only (correct for the rest pose)
                     let head = nif::scene::Transform { translation: bind.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bind.scale };
                     for position in &mut mesh.positions { *position = head.transform_point(*position); }
@@ -770,9 +860,20 @@ fn extract_actor_part_geometry(
                     }
                 }
             }
+            placement_path = if bone_local {
+                if head_attached {
+                    "unskinned/NIF-root+shape-to-Bip01-Head+idle-delta"
+                } else {
+                    "unskinned/NIF-root+shape (missing-Bip01-Head)"
+                }
+            } else {
+                "unskinned/NIF-root+shape"
+            };
             mesh
         };
-
+        if std::env::var_os("FNV_ACTOR_PARTS").is_some() {
+            eprintln!("PART-PLACEMENT {part_path} shape={si} skinned={} path={placement_path}", shape.skin >= 0);
+        }
         // Dismemberment caps (gore meat caps) are hidden until a limb is severed.
         let material = nif::scene::material(nif, bytes, &properties);
         let first_texture = material.textures.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
@@ -878,7 +979,48 @@ mod tests {
         assert!(!male_head[0].2.icon_is_texture);
         assert_eq!(male_body[0].2.icon.as_deref(), Some("MaleBodyIcon.dds"));
     }
+    #[test]
+    fn armor_bmdt_reads_only_the_biped_flags_word() {
+        let mut bmdt = 0x0000_001c_u32.to_le_bytes().to_vec();
+        bmdt.extend_from_slice(&[0x04, 0xAA, 0xBB]); // general flags and unused bytes
+        let subs = vec![sub(b"EDID", b"TestArmor\0"), sub(b"BMDT", &bmdt)];
+        assert_eq!(biped_mask_from_subrecords(&subs), 0x1c);
+        assert_eq!(biped_mask_from_subrecords(&[sub(b"DATA", &[1, 2, 3, 4])]), 0);
+    }
 
+    #[test]
+    fn race_body_indices_map_to_biped_body_and_hand_slots() {
+        assert_eq!(race_body_biped_mask(0), 0x04); // Upper Body
+        assert_eq!(race_body_biped_mask(1), 0x08); // Left Hand
+        assert_eq!(race_body_biped_mask(2), 0x10); // Right Hand
+        assert_eq!(race_body_biped_mask(3), 0x04); // Upper Body Texture
+    }
+
+    #[test]
+    fn outfit_masks_hide_covered_race_parts_and_lower_priority_armors() {
+        let armor = |path: &str, slot_mask| ModelPart {
+            path: path.to_owned(), slot_mask, ..ModelPart::default()
+        };
+        let (outfit, covered) = select_outfit_parts(vec![
+            armor("armor\\republican_02.nif", 0x04),
+            armor("armor\\duplicate_upperbody.nif", 0x04),
+            armor("armor\\left_glove.nif", 0x08),
+        ], "TestNPC");
+        assert_eq!(outfit.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), vec![
+            "armor\\republican_02.nif", "armor\\left_glove.nif",
+        ]);
+        assert_eq!(covered, 0x0c);
+
+        let race_parts = vec![
+            armor("characters\\_male\\upperbody.nif", 0x04),
+            armor("characters\\_male\\lefthand.nif", 0x08),
+            armor("characters\\_male\\righthand.nif", 0x10),
+        ];
+        let visible = filter_parts_by_biped_mask(race_parts, covered, "TestNPC");
+        assert_eq!(visible.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), vec![
+            "characters\\_male\\righthand.nif",
+        ]);
+    }
     #[test]
     fn race_head_slot_without_model_is_not_emitted() {
         let subs = vec![

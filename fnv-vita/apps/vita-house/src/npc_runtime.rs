@@ -26,6 +26,7 @@ const ACTOR_WALK_SPEED: f32 = 70.0;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
 const TALK_HEIGHT: f32 = 90.0;
 const MAX_TALK_BIND_DISTANCE2: f32 = 160.0 * 160.0;
+const PACKAGE_FLAG_NO_WANDERING: u16 = 0x0020;
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     let b = bytes.get(at..at.checked_add(2)?)?;
@@ -206,6 +207,8 @@ pub struct ActorState {
     package_type: u8,
     repath_timer: f32,
     pause_timer: f32,
+    sandbox_start_done: bool,
+    path_to_sandbox_start: bool,
     rng: u32,
     talk_bound: bool,
     logged_choice: bool,
@@ -318,6 +321,8 @@ impl ActorSet {
                 package_type: 0xFF,
                 repath_timer: 0.0,
                 pause_timer: 0.0,
+                sandbox_start_done: false,
+                path_to_sandbox_start: false,
                 rng: if seed == 0 { 1 } else { seed },
                 talk_bound: false,
                 logged_choice: false,
@@ -385,6 +390,7 @@ impl ActorSet {
             let selected = packages.active_package_for_ref(base_form_id, ref_id, game_hour, day_of_week, world);
             let package_id = selected.map_or(0, |p| p.form_id);
             let package_type = selected.map_or(0xFF, |p| p.package_type);
+            let type_flags = selected.map_or(0, |p| p.type_flags);
             let changed = self.actors[i].active_package != package_id;
             if changed {
                 let actor = &mut self.actors[i];
@@ -394,6 +400,8 @@ impl ActorSet {
                 actor.path_at = 0;
                 actor.pause_timer = 0.0;
                 actor.repath_timer = 0.0;
+                actor.sandbox_start_done = package_type != 12;
+                actor.path_to_sandbox_start = false;
             }
             if package_id == 0 {
                 if !self.actors[i].logged_default {
@@ -414,9 +422,13 @@ impl ActorSet {
                 if actor.path_at < actor.path_len {
                     move_actor(actor, dt);
                     if actor.path_at >= actor.path_len {
+                        let was_sandbox_start = actor.path_to_sandbox_start;
+                        actor.path_to_sandbox_start = false;
                         actor.path_len = 0;
                         actor.path_at = 0;
-                        if sandbox {
+                        if sandbox && was_sandbox_start {
+                            actor.sandbox_start_done = true;
+                        } else if sandbox {
                             let pause = 0.8 + random_unit(&mut actor.rng) * 2.7;
                             actor.pause_timer = pause;
                         } else {
@@ -428,8 +440,26 @@ impl ActorSet {
             }
             if self.actors[i].repath_timer > 0.0 { continue; }
             let mut planned = 0usize;
-            if sandbox {
-                let center_and_radius = wander_origin(details.location1, details.location2, i, &self.actors, items, player_position);
+            if details.package_type == 12 && !self.actors[i].sandbox_start_done {
+                if let Some(start) = location_center(details.location1, i, &self.actors, items, player_position) {
+                    let radius = details.location1.radius.max(1) as f32;
+                    let actor = &mut self.actors[i];
+                    if distance3(actor.position, start) <= radius {
+                        actor.sandbox_start_done = true;
+                    } else if let Some(n) = nav.find_path(actor.position, start, &mut actor.path) {
+                        actor.path_len = n;
+                        actor.path_at = 0;
+                        actor.path_to_sandbox_start = n > 0;
+                        planned = n;
+                    }
+                } else {
+                    self.actors[i].sandbox_start_done = true;
+                }
+            }
+            if planned == 0 && sandbox && self.actors[i].sandbox_start_done
+                && package_wander_enabled(type_flags)
+            {
+                let center_and_radius = wander_origin(details.location1, details.location2, details.package_type, i, &self.actors, items, player_position);
                 if let Some((center, radius)) = center_and_radius {
                     let actor = &mut self.actors[i];
                     for _ in 0..10 {
@@ -542,12 +572,16 @@ fn location_center(
 fn wander_origin(
     first: PackageLocation,
     second: PackageLocation,
+    package_type: u8,
     actor_index: usize,
     actors: &[ActorState],
     items: &[super::PlacedItem],
     player_position: [f32; 3],
 ) -> Option<([f32; 3], f32)> {
-    for location in [first, second] {
+    // Sandbox PLDT is its starting location; PLD2 is its Wander Location.
+    // A regular Wander package uses PLDT as its primary location.
+    let locations = if package_type == 12 { [second, first] } else { [first, second] };
+    for location in locations {
         let radius = location.radius.max(0) as f32;
         if radius > 0.0 {
             if let Some(center) = location_center(location, actor_index, actors, items, player_position) {
@@ -575,6 +609,15 @@ fn package_goal(
     }
     location_center(details.location1, actor_index, actors, items, player_position)
         .or_else(|| location_center(details.location2, actor_index, actors, items, player_position))
+}
+fn distance3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+fn package_wander_enabled(type_flags: u16) -> bool {
+    type_flags & PACKAGE_FLAG_NO_WANDERING == 0
 }
 fn random_unit(state: &mut u32) -> f32 {
     let mut x = *state;
@@ -642,6 +685,33 @@ mod tests {
     fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
     fn put_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to_le_bytes()); }
 
+    fn location_test_actor() -> ActorState {
+        ActorState {
+            reference_form_id: 1,
+            base_form_id: 2,
+            base_edid: String::new(),
+            display_name: String::new(),
+            skeleton_path: String::new(),
+            position: [10.0, 20.0, 30.0],
+            initial_position: [1.0, 2.0, 3.0],
+            rotation: [0.0; 3],
+            meshes: Vec::new(),
+            path: [[0.0; 3]; MAX_PATH],
+            path_len: 0,
+            path_at: 0,
+            active_package: 0,
+            package_type: 0xFF,
+            repath_timer: 0.0,
+            pause_timer: 0.0,
+            sandbox_start_done: false,
+            path_to_sandbox_start: false,
+            rng: 1,
+            talk_bound: false,
+            logged_choice: false,
+            logged_default: false,
+        }
+    }
+
     fn hand_built_act1() -> Vec<u8> {
         let strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif";
         let strings_at = ACT1_HEADER + ACT1_ACTOR_STRIDE + ACT1_SHAPE_STRIDE + 3 * ACT1_VERTEX_STRIDE;
@@ -708,7 +778,7 @@ mod tests {
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             rotation: [0.0, 0.0, core::f32::consts::FRAC_PI_2], meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, active_package: 0,
-            package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, rng: 1,
+            package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1,
             talk_bound: false, logged_choice: false, logged_default: false,
         };
         let m = actor.model_matrix();
@@ -718,13 +788,33 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_uses_pld2_as_wander_location_but_wander_uses_pldt() {
+        let actor = location_test_actor();
+        let first = PackageLocation { kind: 2, value: 0, radius: 100 };
+        let second = PackageLocation { kind: 3, value: 0, radius: 250 };
+        let sandbox = wander_origin(first, second, 12, 0, std::slice::from_ref(&actor), &[], [0.0; 3]).unwrap();
+        assert_eq!(sandbox.0, actor.initial_position);
+        assert_eq!(sandbox.1, 250.0);
+        let wander = wander_origin(first, second, 5, 0, std::slice::from_ref(&actor), &[], [0.0; 3]).unwrap();
+        assert_eq!(wander.0, actor.position);
+        assert_eq!(wander.1, 100.0);
+    }
+
+    #[test]
+    fn no_wandering_type_flag_disables_random_wander() {
+        assert!(package_wander_enabled(0));
+        assert!(!package_wander_enabled(0x0020));
+        assert!(!package_wander_enabled(0x0021));
+    }
+
+    #[test]
     fn walk_step_is_70_units_per_second_and_faces_path() {
         let mut actor = ActorState {
             reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             rotation: [0.0; 3], meshes: Vec::new(), path: [[0.0; 3]; MAX_PATH],
             path_len: 1, path_at: 0, active_package: 0, package_type: 0xFF,
-            repath_timer: 0.0, pause_timer: 0.0, rng: 1, talk_bound: false,
+            repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
             logged_choice: false, logged_default: false,
         };
         actor.path[0] = [70.0, 0.0, 0.0];

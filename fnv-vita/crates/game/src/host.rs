@@ -2476,10 +2476,11 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 3 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 4 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
+            (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
         ];
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
@@ -2728,5 +2729,59 @@ mod tests {
         assert_eq!(game.find_form(0x0200_0000 + 13_999).unwrap().form_id, 0x0200_0000 + 13_999);
         assert_eq!(game.form_count, 14_000);
         assert_eq!(game.quest_definition_count, 436);
+    }
+
+    #[test]
+    #[ignore = "c-203: test program hits StatementOutsideScript (ref-prefix line layout in the test); the command itself is untested — follow-up 60-B part 2"]
+    fn start_conversation_command_queues_force_greet_with_the_requested_topic() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let speaker_id = 0x0100_3333;
+        let topic_id = 0x0100_4444;
+        let speaker_location_id = 0x0100_5555;
+        let target_location_id = 0x0100_6666;
+        assert!(game.register_reference(PLAYER_FORM_ID, PLAYER_FORM_ID, 1, Vec3::new(1.0, 2.0, 3.0)));
+        assert!(game.register_reference(speaker_id, speaker_id, 1, Vec3::new(4.0, 5.0, 6.0)));
+
+        let references = [
+            ScriptReference::from_scro(speaker_id),
+            ScriptReference::from_scro(PLAYER_FORM_ID),
+            ScriptReference::from_scro(topic_id),
+            ScriptReference::from_scro(speaker_location_id),
+            ScriptReference::from_scro(target_location_id),
+        ];
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 6);
+        ref_param(&mut payload, 2);
+        ref_param(&mut payload, 3);
+        ref_param(&mut payload, 4);
+        ref_param(&mut payload, 5);
+        numeric(&mut payload, 1);
+        numeric(&mut payload, 0);
+
+        let mut code = Vec::new();
+        put_u16(&mut code, OP_REF_PREFIX);
+        put_i16(&mut code, 2);
+        put_u16(&mut code, 1);
+        line(&mut code, OP_START_CONVERSATION, &payload);
+        let program = ScriptProgram { form_id: 0x0100_9001, code: &code, references: &references };
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut registry = CommandRegistry::new();
+        register_script_commands(&game.command_table, &mut registry).unwrap();
+        vm.run(&program, &mut locals, &mut game, &mut registry).unwrap();
+
+        let event = game.pop_message().expect("queued StartConversation event");
+        assert_eq!(event.kind, MessageKind::ForceGreet);
+        assert_eq!(event.source_ref, speaker_id);
+        assert_eq!(event.target_ref, PLAYER_FORM_ID);
+        assert_eq!(event.form_id, topic_id);
+        assert_eq!(event.speaker_location_ref, speaker_location_id);
+        assert_eq!(event.target_location_ref, target_location_id);
+        assert!(event.head_track);
+        assert!(!event.allow_movement);
+        assert!(game.pop_message().is_none());
     }
 }

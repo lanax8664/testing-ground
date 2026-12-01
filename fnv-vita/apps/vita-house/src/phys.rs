@@ -151,7 +151,9 @@ pub fn load(
     let mut world = World::new(StaticMesh::new(&static_vertices, &static_indices));
     // FNV's runtime coordinates are Z-up; override physics::World's Y-up default.
     world.set_gravity([0.0, 0.0, -9.81]);
-    world.set_max_awake(12);
+    world.set_max_awake(6); // c-202: Vita budget (12 cost ~940 ms/s when nothing slept)
+    // c-202: game units (≈1.4 cm, gravity ≈ 687 u/s²): heavy feel, settles within ~0.3 s, sleeps quickly
+    world.set_tuning(physics::Tuning { sleep_linear: 4.0, sleep_angular: 0.6, sleep_steps: 20, linear_damping: 2.5, angular_damping: 5.0 });
     let mut draws = Vec::new();
     let mut contacts = Vec::new();
     for body in bodies {
@@ -222,7 +224,7 @@ pub fn load(
             });
         }
     }
-    log(&format!("physics: loaded {} bodies / {} meshes (awake cap 12)", contacts.len(), draws.len()));
+    log(&format!("physics: loaded {} bodies / {} meshes (awake cap 6)", contacts.len(), draws.len()));
     Ok(Some(PhysicsScene {
         world,
         draws,
@@ -272,8 +274,8 @@ impl PhysicsScene {
             if ox*ox + oy*oy <= reach*reach && transform.position[2] >= z_min && transform.position[2] <= z_max {
                 let inv_len = len_sq.sqrt().recip();
                 let max_impulse = (body.mass * 2.0).max(0.1);
-                let impulse_mag = (body.mass * speed * 0.15).clamp(0.1, max_impulse);
-                let impulse = [dx * inv_len * impulse_mag, dy * inv_len * impulse_mag, impulse_mag * 0.15];
+                let impulse_mag = (body.mass * speed * 0.04).clamp(0.05, max_impulse * 0.3); // c-202: heavier feel
+                let impulse = [dx * inv_len * impulse_mag, dy * inv_len * impulse_mag, 0.0]; // c-202: no upward kick
                 let dist = (ox*ox + oy*oy).sqrt().max(0.001);
                 let contact = [
                     transform.position[0] - ox / dist * body.radius,

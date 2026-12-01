@@ -246,6 +246,9 @@ pub fn create_inventory_menu(
     let item_value = evaluated.iter().enumerate().find_map(|(index, tile)| {
         (outside_rows(index)
             && is_text(tile)
+            // `value` is also a substring of the vanilla `IM_ItemWeightValue`
+            // tile name. Do not let the broad fallback claim the weight tile.
+            && Some(index) != weight_value
             && name_contains(tile, &["itemvalue", "item_value", "value", "val"]))
             .then_some(index)
     });
@@ -552,6 +555,7 @@ mod tests {
         assert_eq!(evaluated[count_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some("x1"));
         let weight_index = build.weight_value.unwrap();
         let value_index = build.item_value.unwrap();
+        assert_ne!(weight_index, value_index, "weight and value must bind distinct tiles");
         assert_eq!(evaluated[weight_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some("WG 2.50"));
         assert_eq!(evaluated[value_index].string.as_ref().map(MenuValue::as_text).as_deref(), Some("VAL 120"));
     }
