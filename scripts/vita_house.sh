@@ -1,3 +1,8 @@
+  # c-220 guard: the exported newlib heap size must be a 4-aligned u32 >= 64 MiB (a misplaced attribute once exported a pad array → abort before main)
+  local E=fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.elf A; A=$(arm-vita-eabi-nm "$E" | awk '/ _newlib_heap_size_user$/{print $1}')
+  local HV; HV=$(arm-vita-eabi-objdump -s --start-address=0x$A --stop-address=$(printf 0x%x $((0x$A+4))) "$E" | tail -1 | awk '{print $2}')
+  HV=$((0x${HV:6:2}${HV:4:2}${HV:2:2}${HV:0:2}))
+  if [ -z "$A" ] || [ $((0x$A % 4)) -ne 0 ] || [ "$HV" -lt $((64<<20)) ]; then echo "BUILD FAILED: _newlib_heap_size_user bad (addr=$A value=$HV)"; return 1; fi
 #!/usr/bin/env bash
 # vita_house.sh — build / deploy / fetch-log for the Vita house viewer (owner gate U-04). Run from repo root.
 #   bash scripts/vita_house.sh build            # bake the house + build dist/fnvhouse.vpk (VPK) — no Vita needed
