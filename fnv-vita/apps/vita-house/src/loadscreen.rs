@@ -142,7 +142,83 @@ impl LoadScreenSettings {
         }
     }
 }
+/// The five INI-selected images used by LoadingMenu's initial-load path.
+/// The fifth entry is `sMainMenuBackground`; entries 1–4 are
+/// the welcome slides shown before it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MainMenuBackgroundSettings {
+    welcome_screens: [String; 4],
+    main_menu_background: String,
+    main_menu_movie_intro: String,
+}
 
+impl MainMenuBackgroundSettings {
+    pub fn from_ini_text(text: &str) -> Self {
+        let mut settings = Self::default();
+        settings.apply_ini_overrides(text);
+        settings
+    }
+
+    /// Apply a later INI on top of defaults, preserving override order.
+    pub fn apply_ini_overrides(&mut self, text: &str) {
+        let mut section = String::new();
+        for raw_line in text.lines() {
+            let line = raw_line.split(';').next().unwrap_or("");
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+                continue;
+            }
+            let Some((key, raw_value)) = line.split_once('=') else { continue };
+            let key = key.trim();
+            let value = raw_value.trim().trim_matches('"').trim().to_owned();
+            if section == "loading" {
+                if key.eq_ignore_ascii_case("sMainMenuBackground") {
+                    self.main_menu_background = value;
+                } else {
+                    let lower_key = key.to_ascii_lowercase();
+                    if let Some(number) = lower_key.strip_prefix("swelcomescreen") {
+                        if let Ok(index) = number.parse::<usize>() {
+                            if (1..=4).contains(&index) {
+                                self.welcome_screens[index - 1] = value;
+                            }
+                        }
+                    }
+                }
+            } else if section == "general" && key.eq_ignore_ascii_case("SMainMenuMovieIntro") {
+                self.main_menu_movie_intro = value;
+            }
+        }
+    }
+
+    /// Native `MakeLoadScreenList` starts at welcome slot 1, or slot 4 when
+    /// its movie-sequence setting is non-empty.
+    pub fn initial_screen_path(&self) -> Option<String> {
+        let index = if !self.main_menu_movie_intro.is_empty() { 3 } else { 0 };
+        let name = self.welcome_screens.get(index)?;
+        if name.is_empty() {
+            return None;
+        }
+        Some(format!("Interface\\Loading\\{name}.dds"))
+    }
+
+    /// All five possible initial-load images, in native setting order.
+    pub fn texture_paths(&self) -> Vec<String> {
+        let mut paths = Vec::with_capacity(5);
+        for name in &self.welcome_screens {
+            if !name.is_empty() {
+                paths.push(format!("Interface\\Loading\\{name}.dds"));
+            }
+        }
+        if !self.main_menu_background.is_empty() {
+            paths.push(format!("Interface\\Main\\{}.dds", self.main_menu_background));
+        }
+        paths
+    }
+}
 /// Selected LSCR row indices in the order they will be displayed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadScreenSelection {
@@ -548,7 +624,40 @@ impl LoadScreenRuntime {
         let selection = self.select_for_cell(cell_name, 1, &settings);
         self.prepare_current(&selection)
     }
-
+    /// Prepare a configured texture path present in the LST1 index.
+    /// These INI-driven images are not LSCR records and have no LSC1 row.
+    pub fn prepare_texture_path(&self, texture_path: &str) -> Result<Option<PreparedLoadScreen>, String> {
+        let Some(normalized) = normalize_icon_path(texture_path) else {
+            return Ok(None);
+        };
+        let Some(texture) = self.textures.iter().find(|item| item.path == normalized) else {
+            return Ok(None);
+        };
+        if texture.pixel_len == 0 {
+            return Ok(None);
+        }
+        if texture.pixel_len > MAX_RUNTIME_RGBA_BYTES {
+            return Err(format!(
+                "LoadingMenu image {} is {} RGBA bytes; runtime cap is {}",
+                texture.path, texture.pixel_len, MAX_RUNTIME_RGBA_BYTES
+            ));
+        }
+        let mut file = File::open(&self.texture_file)
+            .map_err(|error| format!("opening {}: {error}", self.texture_file.display()))?;
+        file.seek(SeekFrom::Start(texture.pixel_offset))
+            .map_err(|error| format!("seeking {} pixels: {error}", texture.path))?;
+        let mut rgba = vec![0; texture.pixel_len];
+        file.read_exact(&mut rgba)
+            .map_err(|error| format!("reading {} pixels: {error}", texture.path))?;
+        Ok(Some(PreparedLoadScreen {
+            form_id: 0,
+            texture_path: texture_path.to_owned(),
+            width: texture.width,
+            height: texture.height,
+            rgba,
+            text: String::new(),
+        }))
+    }
     fn prepare_index(&self, index: usize) -> Result<Option<PreparedLoadScreen>, String> {
         let Some(screen) = self.screens.get(index) else {
             return Ok(None);
@@ -633,6 +742,21 @@ mod tests {
         settings.apply_ini_overrides("[Loading]\niMaxScreens=5\n");
         assert_eq!(settings.max_screens, 5);
         assert_eq!(settings.location_specific_screens, 2);
+    }
+    #[test]
+    fn main_menu_background_uses_native_initial_slot_and_fifth_main_image() {
+        let defaults = "[General]\nSMainMenuMovieIntro=\n[Loading]\nsWelcomeScreen1=legal\nsWelcomeScreen2=bethsoft\nsWelcomeScreen3=bgs\nsWelcomeScreen4=welcome4\nsMainMenuBackground=main_background\n";
+        let mut settings = MainMenuBackgroundSettings::from_ini_text(defaults);
+        assert_eq!(settings.initial_screen_path().as_deref(), Some("Interface\\Loading\\legal.dds"));
+        assert_eq!(settings.texture_paths(), vec![
+            "Interface\\Loading\\legal.dds",
+            "Interface\\Loading\\bethsoft.dds",
+            "Interface\\Loading\\bgs.dds",
+            "Interface\\Loading\\welcome4.dds",
+            "Interface\\Main\\main_background.dds",
+        ]);
+        settings.apply_ini_overrides("[General]\nSMainMenuMovieIntro=Intro.bik\n[Loading]\nsWelcomeScreen4=override4\n");
+        assert_eq!(settings.initial_screen_path().as_deref(), Some("Interface\\Loading\\override4.dds"));
     }
     #[test]
     fn builds_location_candidates_before_generic_candidates_and_obeys_limits() {

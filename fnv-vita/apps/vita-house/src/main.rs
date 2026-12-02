@@ -398,7 +398,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless "Play At Random"; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -762,7 +762,38 @@ fn wrap_loading_description(renderer: &hud::Hud, text: &str, max_width: f32) -> 
     }
     output
 }
-
+fn queue_main_menu_background(
+    renderer: &mut hud::Hud,
+    texture_index: Option<u32>,
+    screen: Option<&loadscreen::PreparedLoadScreen>,
+    image_ready: bool,
+) {
+    if !image_ready {
+        return;
+    }
+    let (Some(texture), Some(screen)) = (texture_index, screen) else { return };
+    if screen.width == 0 || screen.height == 0 {
+        return;
+    }
+    // Match the existing LoadingScreen renderer: preserve aspect ratio and fit.
+    let screen_w = 960.0f32;
+    let screen_h = 544.0f32;
+    let scale = (screen_w / screen.width as f32).min(screen_h / screen.height as f32);
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let width = screen.width as f32 * scale;
+    let height = screen.height as f32 * scale;
+    renderer.quad(&hud::HudQuad {
+        texture,
+        x: (screen_w - width) * 0.5,
+        y: (screen_h - height) * 0.5,
+        w: width,
+        h: height,
+        alpha: 1.0,
+        rgb: [255; 3],
+    });
+}
 fn draw_loading_screen(
     hud_renderer: &mut Option<hud::Hud>,
     texture_index: Option<u32>,
@@ -1683,6 +1714,11 @@ fn real_main() {
     let game_ini = fs::read_to_string(Path::new(DATA_DIR).join("Fallout.ini"))
         .or_else(|_| fs::read_to_string(Path::new(DATA_DIR).join("fallout.ini")))
         .unwrap_or_default();
+    let game_root = Path::new(DATA_DIR).parent().unwrap_or_else(|| Path::new(DATA_DIR));
+    let default_game_ini = fs::read_to_string(game_root.join("Fallout_default.ini")).unwrap_or_default();
+    let mut main_menu_background_settings =
+        loadscreen::MainMenuBackgroundSettings::from_ini_text(&default_game_ini);
+    main_menu_background_settings.apply_ini_overrides(&game_ini);
     let mut loadscreen_settings = loadscreen::LoadScreenSettings::default();
     loadscreen_settings.apply_ini_overrides(&game_ini);
     log_line(&format!("loadscreen: iMaxScreens={} iNumLocationSpecificScreens={} fLoadingBkgdUpdateInterval={}ms", loadscreen_settings.max_screens, loadscreen_settings.location_specific_screens, loadscreen_settings.background_interval_ms));
@@ -1873,7 +1909,33 @@ fn real_main() {
         },
         None => main_menu::TitleMenuView::empty(),
     };
-
+    let loadscreen_runtime = match loadscreen::LoadScreenRuntime::load(&Path::new(DATA_DIR).join("ui")) {
+        Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
+        Err(error) => { log_line(&format!("loadscreen: {error} (StartMenu/door loading images disabled)")); None }
+    };
+    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_settings.initial_screen_path()) {
+        (Some(runtime), Some(path)) => match runtime.prepare_texture_path(&path) {
+            Ok(Some(screen)) => {
+                log_line(&format!("StartMenu: selected LoadingMenu image {path} ({}x{})", screen.width, screen.height));
+                Some(screen)
+            }
+            Ok(None) => { log_line(&format!("StartMenu: {path} is absent from ui/loadscreen_textures.bin; run fnv-bake loadscreen-textures")); None }
+            Err(error) => { log_line(&format!("StartMenu background: {error}")); None }
+        },
+        (_, None) => { log_line("StartMenu: no configured initial LoadingMenu image"); None }
+        (None, Some(_)) => None,
+    };
+    // One dynamic HUD texture is shared with later door-transition screens.
+    let loadscreen_texture = if let Some(renderer) = hud.as_mut() {
+        match renderer.reserve_dynamic_textures::<1>() {
+            Ok(indices) => Some(indices[0]),
+            Err(error) => { log_line(&format!("loadscreen dynamic texture: {error}")); None }
+        }
+    } else {
+        None
+    };
+    let mut main_menu_background_upload_attempted = false;
+    let mut main_menu_background_image_ready = false;
     // Start audio once here and retain the same handle for gameplay.
     let (voice, voice_msg) = audio::Audio::start();
     log_line(&voice_msg);
@@ -1925,12 +1987,30 @@ fn real_main() {
                 break action;
             }
         }
-
+        if !main_menu_background_upload_attempted {
+            main_menu_background_upload_attempted = true;
+            if let (Some(renderer), Some(texture), Some(screen)) =
+                (hud.as_mut(), loadscreen_texture, main_menu_background.as_ref())
+            {
+                if screen.width != 0 && screen.height != 0 && !screen.rgba.is_empty() {
+                    match renderer.update_dynamic_texture(texture, screen.width, screen.height, &screen.rgba) {
+                        Ok(()) => main_menu_background_image_ready = true,
+                        Err(error) => log_line(&format!("StartMenu background texture upload: {error}")),
+                    }
+                }
+            }
+        }
         unsafe {
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         }
         if let Some(renderer) = hud.as_mut() {
             renderer.begin();
+            queue_main_menu_background(
+                renderer,
+                loadscreen_texture,
+                main_menu_background.as_ref(),
+                main_menu_background_image_ready,
+            );
             title_view.draw(renderer, &title_state);
             renderer.flush(960.0, 544.0);
         }
@@ -1940,6 +2020,7 @@ fn real_main() {
         title_prev_buttons = buttons;
         std::thread::sleep(Duration::from_millis(16));
     };
+    drop(main_menu_background);
     voice.stop_music();
     if title_action == main_menu::MenuAction::Quit {
         log_line("main menu: Quit selected; returning from application main");
@@ -2105,19 +2186,6 @@ fn real_main() {
     let mut save_notice_until: Option<Instant> = None;
     let mut save_notice_text: &'static str = "";
     let mut ui_batch = ui::UiBatch::new();
-    let loadscreen_runtime = match loadscreen::LoadScreenRuntime::load(&Path::new(DATA_DIR).join("ui")) {
-        Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
-        Err(error) => { log_line(&format!("loadscreen: {error} (door loading screens disabled)")); None }
-    };
-    // One reusable HUD texture; pixel payloads are read only for the selected screen.
-    let loadscreen_texture = if let Some(renderer) = hud.as_mut() {
-        match renderer.reserve_dynamic_textures::<1>() {
-            Ok(indices) => Some(indices[0]),
-            Err(error) => { log_line(&format!("loadscreen dynamic texture: {error}")); None }
-        }
-    } else {
-        None
-    };
     let mut hud_menu = if hud.is_some() {
         // c-207 (60-D): the HUD meters are driven by the Player's real actor values
         // c-209: without the Player's values the HUD still loads (empty meters) instead of vanishing
@@ -3689,8 +3757,12 @@ where
     let t0 = Instant::now();
     let mut frames = 0u32;
     unsafe { glClearColor(0.05, 0.05, 0.05, 1.0); }
-    while !s.settled() && t0.elapsed().as_secs() < 20 {
+    loop {
+        if t0.elapsed().as_secs() >= 20 { break; }
         s.update(gl, feet, cells::stream::StreamBudget { max_chunks: 64, max_textures: 32 }, &mut |m: &str| log_line(m));
+        // `update` rebuilds the wanted ring for `feet`; only now is `settled`
+        // meaningful for the destination rather than the previous cell.
+        let settled = s.settled();
         if !present() {
             unsafe {
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -3698,6 +3770,9 @@ where
             }
         }
         frames += 1;
+        // Present at least one frame after refreshing the wanted ring, even
+        // when the new ring was already ready or contains no existing packs.
+        if settled { break; }
     }
     set_clear_for(name);
     log_line(&format!("loading hold: {} ms, {frames} frames, settled={}, streamed={}", t0.elapsed().as_millis(), s.settled(), s.cells().count()));

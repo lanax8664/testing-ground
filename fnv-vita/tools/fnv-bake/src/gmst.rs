@@ -822,7 +822,184 @@ pub fn read_exe_defaults(exe: &[u8]) -> Result<GmstTable, String> {
     }
     Ok(table)
 }
+const FNV_CPP_INIT_BEGIN: u32 = 0x00fd_f4a4;
+const FNV_CPP_INIT_END: u32 = 0x0101_13c0;
+const FNV_SETTING_CONSTRUCTOR: u32 = 0x0040_c150;
+const FNV_SETTING_INIT_PREFIX_LEN: usize = 20;
 
+#[derive(Debug, Clone, Copy)]
+struct FnvSettingInit {
+    this: u32,
+    name: u32,
+    default: u32,
+}
+
+fn pe_va_in_section(image_base: u32, section: &PeSection, va: u32) -> bool {
+    let Some(rva) = va.checked_sub(image_base) else {
+        return false;
+    };
+    let Some(delta) = rva.checked_sub(section.virtual_address) else {
+        return false;
+    };
+    delta < section.virtual_size.max(section.raw_size)
+}
+
+/// Recognize the `Setting` initializer prefix represented by nv-rs as an
+/// `object` row with constructor 0040C150 and two `Word` arguments:
+/// PUSH default; PUSH name; MOV ECX,this; CALL 0040C150.
+/// Returns arguments in constructor order, not x86 push order.
+fn read_fnv_setting_init(
+    exe: &[u8],
+    image_base: u32,
+    sections: &[PeSection],
+    text: &PeSection,
+    entry: u32,
+) -> Option<FnvSettingInit> {
+    if !pe_va_in_section(image_base, text, entry) {
+        return None;
+    }
+    let (offset, raw_end) = pe_map_va(exe, image_base, sections, entry)?;
+    let prefix_end = offset.checked_add(FNV_SETTING_INIT_PREFIX_LEN)?;
+    if prefix_end > raw_end {
+        return None;
+    }
+    let code = exe.get(offset..prefix_end)?;
+    if code[0] != 0x68 || code[5] != 0x68 || code[10] != 0xb9 || code[15] != 0xe8 {
+        return None;
+    }
+
+    let default = pe_u32(code, 1)?;
+    let name = pe_u32(code, 6)?;
+    let this = pe_u32(code, 11)?;
+    let displacement = i32::from_le_bytes(code[16..20].try_into().ok()?);
+    let call_next = entry.checked_add(FNV_SETTING_INIT_PREFIX_LEN as u32)?;
+    let target = i64::from(call_next) + i64::from(displacement);
+    if target != i64::from(FNV_SETTING_CONSTRUCTOR) {
+        return None;
+    }
+    Some(FnvSettingInit { this, name, default })
+}
+
+fn parse_fnv_setting_i32(text: &str) -> Option<i32> {
+    if let Ok(value) = text.trim().parse::<i32>() {
+        return Some(value);
+    }
+    let value = text.trim().parse::<f64>().ok()?;
+    if !value.is_finite()
+        || value.fract() != 0.0
+        || value < i32::MIN as f64
+        || value > i32::MAX as f64
+    {
+        return None;
+    }
+    Some(value as i32)
+}
+
+/// Read FNV's constructor-created GameSettings from the C++ `_initterm`
+/// pointer table. This is separate from `read_exe_defaults`, which reads the
+/// older Fallout 3 `.data` table. Only string/float/int `Setting`s are emitted.
+pub fn read_fnv_static_defaults(exe: &[u8]) -> Result<GmstTable, String> {
+    let (image_base, sections) = pe_sections(exe)?;
+    if image_base != 0x0040_0000 {
+        return Err(format!(
+            "unsupported FNV executable image base {image_base:08X}; expected 00400000"
+        ));
+    }
+    let text = sections
+        .iter()
+        .find(|section| pe_section_name_is(section, b".text"))
+        .ok_or_else(|| "FNV executable has no .text section".to_owned())?;
+    let rdata = sections
+        .iter()
+        .find(|section| pe_section_name_is(section, b".rdata"))
+        .ok_or_else(|| "FNV executable has no .rdata section".to_owned())?;
+    let data = sections
+        .iter()
+        .find(|section| pe_section_name_is(section, b".data"))
+        .ok_or_else(|| "FNV executable has no .data section".to_owned())?;
+
+    let table_len = usize::try_from(FNV_CPP_INIT_END - FNV_CPP_INIT_BEGIN)
+        .map_err(|_| "invalid FNV initializer table length".to_owned())?;
+    let (table_offset, rdata_raw_end) = pe_map_va(exe, image_base, &sections, FNV_CPP_INIT_BEGIN)
+        .ok_or_else(|| "FNV C++ initializer table is not mapped in .rdata".to_owned())?;
+    let table_end = table_offset
+        .checked_add(table_len)
+        .ok_or_else(|| "FNV C++ initializer table range overflow".to_owned())?;
+    if !pe_va_in_section(image_base, rdata, FNV_CPP_INIT_BEGIN)
+        || !pe_va_in_section(image_base, rdata, FNV_CPP_INIT_END - 1)
+        || table_end > rdata_raw_end
+        || exe.get(table_offset..table_end).is_none()
+    {
+        return Err("FNV C++ initializer table is truncated or outside .rdata".to_owned());
+    }
+
+    let mut table = GmstTable::default();
+    for slot in (table_offset..table_end).step_by(4) {
+        let Some(entry) = pe_u32(exe, slot) else {
+            return Err("truncated FNV C++ initializer pointer".to_owned());
+        };
+        if entry == 0 {
+            continue;
+        }
+        let Some(init) = read_fnv_setting_init(exe, image_base, &sections, text, entry) else {
+            continue;
+        };
+        if !pe_va_in_section(image_base, data, init.this)
+            || !pe_va_in_section(image_base, rdata, init.name)
+            || (init.default != 0 && !pe_va_in_section(image_base, rdata, init.default))
+        {
+            continue;
+        }
+        let Some(name_bytes) = pe_c_string(exe, image_base, &sections, init.name) else {
+            continue;
+        };
+        if !is_game_setting_name(name_bytes) || !matches!(name_bytes[0], b's' | b'f' | b'i') {
+            continue;
+        }
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| format!("FNV Setting initializer {entry:08X} has a non-UTF-8 name"))?
+            .to_owned();
+        if table.entries.iter().any(|existing| existing.name.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+
+        let default_bytes: &[u8] = if init.default == 0 {
+            &[]
+        } else {
+            pe_c_string(exe, image_base, &sections, init.default).ok_or_else(|| {
+                format!("FNV Setting '{name}' has an unmappable or unterminated default string")
+            })?
+        };
+        let value = match name_bytes[0] {
+            b's' => GmstValue::String(String::from_utf8_lossy(default_bytes).into_owned()),
+            b'f' => {
+                let text = std::str::from_utf8(default_bytes)
+                    .map_err(|_| format!("FNV float Setting '{name}' has a non-UTF-8 default"))?;
+                let value = text.trim().parse::<f32>().map_err(|error| {
+                    format!("FNV float Setting '{name}' has invalid default '{text}': {error}")
+                })?;
+                GmstValue::Float(value)
+            }
+            b'i' => {
+                let text = std::str::from_utf8(default_bytes)
+                    .map_err(|_| format!("FNV int Setting '{name}' has a non-UTF-8 default"))?;
+                let value = parse_fnv_setting_i32(text).ok_or_else(|| {
+                    format!("FNV int Setting '{name}' has invalid default '{text}'")
+                })?;
+                GmstValue::Int(value)
+            }
+            _ => continue,
+        };
+        table.entries.push(GmstEntry { name, value });
+    }
+
+    if table.entries.is_empty() {
+        return Err(format!(
+            "no FNV Setting initializers found in {FNV_CPP_INIT_BEGIN:08X}..{FNV_CPP_INIT_END:08X}"
+        ));
+    }
+    Ok(table)
+}
 fn decode_tsv_escapes(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -1058,5 +1235,113 @@ mod defaults_tests {
         assert_eq!(merged.entries[0].value, GmstValue::String("ESM".to_owned()));
         assert_eq!(merged.entries[1].value, GmstValue::Float(1.0));
         assert_eq!(merged.entries[2].value, GmstValue::Int(4));
+    }
+
+    fn section_sized(
+        bytes: &mut [u8],
+        at: usize,
+        name: &[u8; 8],
+        va: u32,
+        virtual_size: u32,
+        raw_size: u32,
+        raw_offset: u32,
+    ) {
+        bytes[at..at + 8].copy_from_slice(name);
+        put_u32(bytes, at + 8, virtual_size);
+        put_u32(bytes, at + 12, va);
+        put_u32(bytes, at + 16, raw_size);
+        put_u32(bytes, at + 20, raw_offset);
+    }
+
+    fn fnv_rdata_offset(va: u32) -> usize {
+        0x1400 + (va - 0x00fd_0000) as usize
+    }
+
+    fn write_fnv_setting_init(
+        exe: &mut [u8],
+        file_offset: usize,
+        entry_va: u32,
+        this: u32,
+        name: u32,
+        default: u32,
+        target: u32,
+    ) {
+        exe[file_offset] = 0x68; // PUSH default (last cdecl argument first)
+        put_u32(exe, file_offset + 1, default);
+        exe[file_offset + 5] = 0x68; // PUSH name
+        put_u32(exe, file_offset + 6, name);
+        exe[file_offset + 10] = 0xb9; // MOV ECX,this
+        put_u32(exe, file_offset + 11, this);
+        exe[file_offset + 15] = 0xe8; // CALL rel32
+        let next = entry_va + FNV_SETTING_INIT_PREFIX_LEN as u32;
+        let displacement = (i64::from(target) - i64::from(next)) as i32;
+        exe[file_offset + 16..file_offset + 20]
+            .copy_from_slice(&displacement.to_le_bytes());
+    }
+
+    fn synthetic_fnv_init_pe() -> Vec<u8> {
+        let mut exe = vec![0u8; 0x72400];
+        put_u32(&mut exe, 0x3c, 0x80);
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put_u16(&mut exe, 0x86, 3);
+        put_u16(&mut exe, 0x94, 0x00e0);
+        let optional = 0x98;
+        put_u16(&mut exe, optional, 0x010b);
+        put_u32(&mut exe, optional + 28, 0x0040_0000);
+        let sections = optional + 0x00e0;
+        section_sized(&mut exe, sections, b".text\0\0\0", 0x0000_1000, 0x1000, 0x1000, 0x400);
+        section_sized(&mut exe, sections + 40, b".rdata\0\0", 0x00bd_0000, 0x70000, 0x70000, 0x1400);
+        section_sized(&mut exe, sections + 80, b".data\0\0\0", 0x00dd_0000, 0x1000, 0x1000, 0x71400);
+
+        let name_s = 0x0103_0000;
+        let value_s = 0x0103_0020;
+        let name_f = 0x0103_0040;
+        let value_f = 0x0103_0060;
+        let name_i = 0x0103_0080;
+        let value_i = 0x0103_00a0;
+        c_string(&mut exe, fnv_rdata_offset(name_s), "sInventoryWeight");
+        c_string(&mut exe, fnv_rdata_offset(value_s), "Wg");
+        c_string(&mut exe, fnv_rdata_offset(name_f), "fInventoryScale");
+        c_string(&mut exe, fnv_rdata_offset(value_f), "1.25");
+        c_string(&mut exe, fnv_rdata_offset(name_i), "iMenuCount");
+        c_string(&mut exe, fnv_rdata_offset(value_i), "-12.000000");
+
+        let entries = [0x0040_1000, 0x0040_1040, 0x0040_1080, 0x0040_10c0];
+        let table_at = fnv_rdata_offset(FNV_CPP_INIT_BEGIN);
+        for (index, entry) in entries.into_iter().enumerate() {
+            put_u32(&mut exe, table_at + index * 4, entry);
+        }
+        write_fnv_setting_init(&mut exe, 0x400, 0x0040_1000, 0x011d_0000, name_s, value_s, FNV_SETTING_CONSTRUCTOR);
+        write_fnv_setting_init(&mut exe, 0x440, 0x0040_1040, 0x011d_0004, name_f, value_f, FNV_SETTING_CONSTRUCTOR);
+        write_fnv_setting_init(&mut exe, 0x480, 0x0040_1080, 0x011d_0008, name_i, value_i, FNV_SETTING_CONSTRUCTOR);
+        // A structurally similar initializer calling another constructor is ignored.
+        write_fnv_setting_init(&mut exe, 0x4c0, 0x0040_10c0, 0x011d_000c, name_s, value_s, 0x0040_1234);
+        exe
+    }
+
+    #[test]
+    fn fnv_reader_scans_static_initializers_and_decodes_string_float_int() {
+        let exe = synthetic_fnv_init_pe();
+        let table = read_fnv_static_defaults(&exe).unwrap();
+        assert_eq!(table.entries.len(), 3);
+        assert_eq!(table.counts().strings, 1);
+        assert_eq!(table.counts().floats, 1);
+        assert_eq!(table.counts().ints, 1);
+        assert!(table.entries.iter().any(|entry| entry.name == "sInventoryWeight"
+            && entry.value == GmstValue::String("Wg".to_owned())));
+        assert!(table.entries.iter().any(|entry| entry.name == "fInventoryScale"
+            && entry.value == GmstValue::Float(1.25)));
+        assert!(table.entries.iter().any(|entry| entry.name == "iMenuCount"
+            && entry.value == GmstValue::Int(-12)));
+    }
+
+    #[test]
+    fn fnv_reader_rejects_unrecognized_initializer_table() {
+        let mut exe = synthetic_fnv_init_pe();
+        let table_at = fnv_rdata_offset(FNV_CPP_INIT_BEGIN);
+        exe[table_at..table_at + 16].fill(0);
+        assert!(read_fnv_static_defaults(&exe)
+            .unwrap_err()
+            .contains("no FNV Setting initializers found"));
     }
 }

@@ -184,6 +184,14 @@ pub const OP_IS_IMAGE_SPACE_ACTIVE: u16 = 0x1232;
 pub const OP_IS_HARDCORE: u16 = 0x124a;
 pub const OP_GET_CASINO_WINNINGS_LEVEL: u16 = 0x125c;
 pub const OP_IS_PLAYER_IN_REGION: u16 = 0x1260;
+pub const OP_COMPLETE_QUEST: u16 = 0x1071;
+pub const OP_ADD_ITEM_HEALTH_PERCENT: u16 = 0x11bc;
+pub const OP_REWARD_KARMA: u16 = 0x1204;
+// Zero-based slot in actor_values::ACTOR_VALUE_NAMES.
+const AV_KARMA: i32 = 23;
+// FalloutNV.esm defaults. This host has no runtime i-GMST lookup yet.
+const KARMA_MIN: f32 = -1000.0;
+const KARMA_MAX: f32 = 1000.0;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
 const FORM_TYPE_QUEST: u8 = 0x19;
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
@@ -2694,7 +2702,11 @@ impl ScriptHost for GameState<'_, '_> {
     let quest_id = param_form(&params, 0)?;
     self.mark_quest_stopped(quest_id)
 }
-
+OP_COMPLETE_QUEST => {
+    let quest_id = param_form(&params, 0)?;
+    self.set_quest_completed(quest_id, true)?;
+    Ok(())
+}
 0x105C => { // Look
     let actor_id = Self::target_form_id(call.target)?;
     let look_target_id = param_form(&params, 0)?;
@@ -2824,6 +2836,17 @@ impl ScriptHost for GameState<'_, '_> {
                 let silent = optional_i32(&params, 2, 0)? == 1;
                 self.add_item(target, item, count, silent)
             }
+            OP_ADD_ITEM_HEALTH_PERCENT => {
+                let target = Self::target_form_id(call.target)?;
+                let item = param_form(&params, 0)?;
+                let count = param_i32(&params, 1)?;
+                // The current Inventory stores item/count/weight/value only;
+                // parse the float for correct CT1 arity/type, but condition
+                // cannot yet be retained per item instance.
+                let _health_percent = param_f32(&params, 2)?;
+                let silent = param_i32(&params, 3)? == 1;
+                self.add_item(target, item, count, silent)
+            }
             OP_REMOVE_ITEM => {
                 let target = Self::target_form_id(call.target)?;
                 let item = param_form(&params, 0)?;
@@ -2912,6 +2935,13 @@ impl ScriptHost for GameState<'_, '_> {
                 let actor_value = param_i32(&params, 0)?;
                 let amount = param_f32(&params, 1)?;
                 self.restore_actor_value(target, actor_value, amount)
+            }
+            OP_REWARD_KARMA => {
+                let amount = param_i32(&params, 0)? as f32;
+                let player = self.player_reference_id;
+                let current = self.actor_value(player, AV_KARMA)? as f32;
+                let rewarded = (current + amount).clamp(KARMA_MIN, KARMA_MAX);
+                self.modify_actor_value(player, AV_KARMA, rewarded - current)
             }
             OP_REWARD_XP => {
                 let amount = param_i32(&params, 0)?;
@@ -3238,6 +3268,9 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_KILL_ACTOR
             | OP_RESURRECT_ACTOR
             | OP_PLACE_AT_ME
+            | OP_COMPLETE_QUEST
+            | OP_ADD_ITEM_HEALTH_PERCENT
+            | OP_REWARD_KARMA
     )
 }
 
@@ -3292,18 +3325,21 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 11 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 14 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
+            (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
             (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
             (OP_ENABLE_FAST_TRAVEL as u32, "EnableFastTravel", false, false, &[(0x01, 0), (0x01, 0), (0x01, 0)]),
             (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
             (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
+            (OP_ADD_ITEM_HEALTH_PERCENT as u32, "AddItemHealthPercent", true, false, &[(0x3d, 0), (0x01, 0), (0x02, 0), (0x01, 0)]),
+            (OP_REWARD_KARMA as u32, "RewardKarma", false, false, &[(0x01, 0)]),
         ];
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
@@ -3348,7 +3384,10 @@ mod tests {
         out.push(b'n');
         out.extend_from_slice(&value.to_le_bytes());
     }
-
+    fn float_operand(out: &mut Vec<u8>, value: f64) {
+        out.push(b'z');
+        out.extend_from_slice(&value.to_le_bytes());
+    }
     fn ref_param(out: &mut Vec<u8>, index: u16) {
         out.push(b'r');
         put_u16(out, index);
@@ -4264,5 +4303,99 @@ mod tests {
         game.tick(0.5).unwrap();
         for _ in 0..8 { game.tick(0.0).unwrap(); }
         assert_eq!(runner.calls.get(), [3, 2, 3]);
+    }
+
+    #[test]
+    fn complete_quest_marks_complete_but_does_not_stop_the_quest_script() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let quest_id = 0x0100_7001;
+        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
+        quest_form.has_script = true;
+        assert!(game.register_form(quest_form));
+        game.quests.get_or_create(quest_id).unwrap().active = true;
+
+        let references = [ScriptReference::from_scro(quest_id)];
+        let mut locals = ScriptLocals::new();
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        ref_param(&mut payload, 1);
+        run_statement(
+            &mut game,
+            OP_COMPLETE_QUEST,
+            "CompleteQuest",
+            &payload,
+            None,
+            &references,
+            &mut locals,
+        ).unwrap();
+
+        let quest = game.quests.get(quest_id).unwrap();
+        assert!(quest.completed);
+        assert!(quest.active);
+        assert!(!game.quest_is_stopped(quest_id));
+    }
+
+    #[test]
+    fn reward_karma_applies_signed_delta_and_vanilla_limits() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        assert!(game.register_reference(PLAYER_FORM_ID, PLAYER_FORM_ID, 1, Vec3::default()));
+        game.set_actor_value(PLAYER_FORM_ID, AV_KARMA, 990.0).unwrap();
+        let references: [ScriptReference; 0] = [];
+        let mut locals = ScriptLocals::new();
+
+        let mut add = Vec::new();
+        put_u16(&mut add, 1);
+        numeric(&mut add, 50);
+        run_statement(&mut game, OP_REWARD_KARMA, "RewardKarma", &add, None, &references, &mut locals).unwrap();
+        assert_eq!(game.actor_value(PLAYER_FORM_ID, AV_KARMA).unwrap(), 1000.0);
+
+        let mut subtract = Vec::new();
+        put_u16(&mut subtract, 1);
+        numeric(&mut subtract, -2500);
+        run_statement(&mut game, OP_REWARD_KARMA, "RewardKarma", &subtract, None, &references, &mut locals).unwrap();
+        assert_eq!(game.actor_value(PLAYER_FORM_ID, AV_KARMA).unwrap(), -1000.0);
+    }
+
+    #[test]
+    fn add_item_health_percent_parses_all_arguments_and_adds_stack() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let item_id = 0x0001_5163;
+        assert!(game.register_form(FormMetadata::new(item_id, 0x2a)));
+        assert!(game.register_reference(PLAYER_FORM_ID, PLAYER_FORM_ID, 1, Vec3::default()));
+        let references = [ScriptReference::from_scro(item_id)];
+        let mut locals = ScriptLocals::new();
+
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 4);
+        ref_param(&mut payload, 1);
+        numeric(&mut payload, 2);
+        float_operand(&mut payload, 0.85);
+        numeric(&mut payload, 1);
+        run_statement(
+            &mut game,
+            OP_ADD_ITEM_HEALTH_PERCENT,
+            "AddItemHealthPercent",
+            &payload,
+            Some(ScriptReference::from_scro(PLAYER_FORM_ID)),
+            &references,
+            &mut locals,
+        ).unwrap();
+
+        let inventory = game.player_inventory().unwrap();
+        let slot = inventory.slots[..inventory.slot_count]
+            .iter()
+            .find(|slot| slot.item_id == item_id)
+            .expect("added item stack");
+        assert_eq!(slot.count, 2);
+        assert!(game.pop_message().is_none());
     }
 }

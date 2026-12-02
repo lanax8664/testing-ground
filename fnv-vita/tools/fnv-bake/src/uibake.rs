@@ -71,7 +71,14 @@ struct BakedTexture {
     height: u32,
     rgba: Vec<u8>,
 }
-
+#[derive(Debug, Clone)]
+struct TaiSubTexture {
+    atlas_path: String,
+    u: f64,
+    v: f64,
+    width: f64,
+    height: f64,
+}
 #[derive(Debug, Clone, Copy, Default)]
 struct ExtraTileTraits {
     font: Option<u16>,
@@ -141,6 +148,76 @@ fn texture_path(filename: &str) -> Option<String> {
         path = format!("interface\\shared\\{path}");
     }
     Some(format!("textures\\{path}"))
+}
+/// A TAI file and its backing DDS live under textures\interface; unlike a
+/// bare image filename, a bare atlas name is rooted at interface, not shared.
+fn interface_asset_path(filename: &str, extension: &str) -> Option<String> {
+    let raw = filename.trim().trim_matches('"').replace('/', "\\");
+    let mut components = Vec::new();
+    for component in raw.split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => { components.pop(); }
+            value => components.push(value.to_ascii_lowercase()),
+        }
+    }
+    let mut path = components.join("\\");
+    loop {
+        if let Some(rest) = path.strip_prefix("data\\textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("data\\") {
+            path = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+    if path.is_empty() || !path.ends_with(extension) { return None; }
+    if !path.starts_with("interface\\") {
+        path = format!("interface\\{path}");
+    }
+    Some(format!("textures\\{path}"))
+}
+fn texture_file_key(path: &str) -> String {
+    path.replace('/', "\\").rsplit('\\').next().unwrap_or(path).to_ascii_lowercase()
+}
+/// TAI rows are filename, atlas DDS, index, type, U, V, depth, width, height.
+/// The first two columns may be tab-separated or share the pre-comma field.
+fn parse_tai(bytes: &[u8]) -> BTreeMap<String, TaiSubTexture> {
+    let Ok(text) = std::str::from_utf8(bytes) else { return BTreeMap::new() };
+    let mut entries = BTreeMap::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') { continue; }
+        let fields: Vec<String> = if line.contains(',') {
+            let comma_fields: Vec<&str> = line.split(',').collect();
+            let mut fields: Vec<String> = comma_fields.first().into_iter()
+                .flat_map(|head| head.split_whitespace().map(str::to_owned)).collect();
+            fields.extend(comma_fields.into_iter().skip(1).map(|field| field.trim().to_owned()));
+            fields
+        } else {
+            line.split_whitespace().map(str::to_owned).collect()
+        };
+        if fields.len() < 9 || !fields[3].eq_ignore_ascii_case("2d") { continue; }
+        let Some(atlas_path) = interface_asset_path(&fields[1], ".dds") else { continue };
+        let (Ok(u), Ok(v), Ok(width), Ok(height)) = (
+            fields[4].parse::<f64>(),
+            fields[5].parse::<f64>(),
+            fields[7].parse::<f64>(),
+            fields[8].parse::<f64>(),
+        ) else { continue };
+        if !u.is_finite() || !v.is_finite() || !width.is_finite() || !height.is_finite()
+            || u < 0.0 || v < 0.0 || width <= 0.0 || height <= 0.0
+            || u + width > 1.0001 || v + height > 1.0001
+        {
+            continue;
+        }
+        let key = texture_file_key(&fields[0]);
+        if key.is_empty() { continue; }
+        entries.entry(key).or_insert(TaiSubTexture { atlas_path, u, v, width, height });
+    }
+    entries
 }
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     let b = bytes.get(at..at.checked_add(4)?)?;
@@ -224,7 +301,71 @@ fn decode_dds(path: &str, bytes: &[u8]) -> Result<BakedTexture, String> {
     }
     Ok(BakedTexture { path: path.to_owned(), width, height, rgba })
 }
-
+fn crop_tai_subtexture(path: &str, atlas: &BakedTexture, entry: &TaiSubTexture) -> Option<BakedTexture> {
+    let expected = (atlas.width as usize).checked_mul(atlas.height as usize)?.checked_mul(4)?;
+    if atlas.width == 0 || atlas.height == 0 || atlas.rgba.len() != expected { return None; }
+    // TAI stores normalized UV bounds with half-texel insets. Floor the lower
+    // bound and ceil the upper bound so the crop retains the complete source
+    // texel rectangle represented by those bounds.
+    let left = (entry.u * atlas.width as f64).floor() as u32;
+    let top = (entry.v * atlas.height as f64).floor() as u32;
+    let right = ((entry.u + entry.width) * atlas.width as f64).ceil() as u32;
+    let bottom = ((entry.v + entry.height) * atlas.height as f64).ceil() as u32;
+    let right = right.min(atlas.width);
+    let bottom = bottom.min(atlas.height);
+    if left >= right || top >= bottom || left >= atlas.width || top >= atlas.height { return None; }
+    let width = right - left;
+    let height = bottom - top;
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let source_stride = (atlas.width as usize).checked_mul(4)?;
+    let mut rgba = Vec::with_capacity(row_bytes.checked_mul(height as usize)?);
+    for y in top..bottom {
+        let start = (y as usize).checked_mul(source_stride)?
+            .checked_add((left as usize).checked_mul(4)?)?;
+        let end = start.checked_add(row_bytes)?;
+        rgba.extend_from_slice(atlas.rgba.get(start..end)?);
+    }
+    Some(BakedTexture { path: path.to_owned(), width, height, rgba })
+}
+/// Wrap an extracted crop in the raw-RGBA DDS variant already supported by
+/// decode_dds, allowing atlas crops to use the normal VUI1 texture path.
+fn encode_rgba_dds(image: &BakedTexture) -> Option<Vec<u8>> {
+    let payload_len = (image.width as usize).checked_mul(image.height as usize)?.checked_mul(4)?;
+    if image.width == 0 || image.height == 0 || image.rgba.len() != payload_len { return None; }
+    let mut bytes = vec![0u8; 128usize.checked_add(payload_len)?];
+    bytes[0..4].copy_from_slice(b"DDS ");
+    bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+    bytes[12..16].copy_from_slice(&image.height.to_le_bytes());
+    bytes[16..20].copy_from_slice(&image.width.to_le_bytes());
+    bytes[84..88].copy_from_slice(b"RGBA");
+    bytes[128..].copy_from_slice(&image.rgba);
+    Some(bytes)
+}
+fn read_tai_texture<F>(
+    path: &str,
+    tai_path: &str,
+    read_file: &mut F,
+    tai_cache: &mut BTreeMap<String, BTreeMap<String, TaiSubTexture>>,
+    atlas_cache: &mut BTreeMap<String, BakedTexture>,
+) -> Option<Vec<u8>>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    if !tai_cache.contains_key(tai_path) {
+        let entries = read_file(tai_path).as_deref().map(parse_tai).unwrap_or_default();
+        tai_cache.insert(tai_path.to_owned(), entries);
+    }
+    let key = texture_file_key(path);
+    let entry = tai_cache.get(tai_path)?.get(&key)?.clone();
+    if !atlas_cache.contains_key(&entry.atlas_path) {
+        let bytes = read_file(&entry.atlas_path)?;
+        let atlas = decode_dds(&entry.atlas_path, &bytes).ok()?;
+        atlas_cache.insert(entry.atlas_path.clone(), atlas);
+    }
+    let atlas = atlas_cache.get(&entry.atlas_path)?;
+    let crop = crop_tai_subtexture(path, atlas, &entry)?;
+    encode_rgba_dds(&crop)
+}
 fn pack_icon_rgba4444(image: &BakedTexture) -> Result<Vec<u8>, String> {
     let expected = (image.width as usize).checked_mul(image.height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -624,22 +765,33 @@ fn collect_literal_texture_paths(
     node: &ui::menus::XmlNode,
     inside_image: bool,
     inside_filename: bool,
+    inherited_atlas: Option<&str>,
     output: &mut BTreeSet<String>,
+    atlas_paths: &mut BTreeMap<String, String>,
 ) {
     let inside_image = inside_image || node.name.eq_ignore_ascii_case("image");
     let inside_filename = inside_image
         && (inside_filename || node.name.eq_ignore_ascii_case("filename"));
+    let current_atlas = if node.name.eq_ignore_ascii_case("image") {
+        node.children.iter().find(|child| child.name.eq_ignore_ascii_case("texatlas"))
+            .and_then(|child| interface_asset_path(child.text.trim(), ".tai"))
+            .or_else(|| inherited_atlas.map(str::to_owned))
+    } else {
+        inherited_atlas.map(str::to_owned)
+    };
     if inside_filename {
         if let Some(path) = texture_path(node.text.trim()) {
-            output.insert(path);
+            output.insert(path.clone());
+            if let Some(atlas) = current_atlas.as_ref() {
+                atlas_paths.insert(path, atlas.clone());
+            }
         }
     }
     for child in &node.children {
-        collect_literal_texture_paths(child, inside_image, inside_filename, output);
+        collect_literal_texture_paths(child, inside_image, inside_filename, current_atlas.as_deref(), output, atlas_paths);
     }
 }
-
-fn collect_menu_extras<F>(menu_path: &str, mut read_file: F) -> (BTreeMap<String, ExtraTileTraits>, BTreeSet<String>, Vec<String>)
+fn collect_menu_extras<F>(menu_path: &str, mut read_file: F) -> (BTreeMap<String, ExtraTileTraits>, BTreeSet<String>, BTreeMap<String, String>, Vec<String>)
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
 {
@@ -648,13 +800,14 @@ where
     let mut stack = Vec::new();
     let Some(root) = load_menu_xml_for_traits(&path, &mut read_file, &mut stack, &mut warnings, 0) else {
         warnings.push("trait scan: literal font/zoom/color values remain unresolved".to_owned());
-        return (BTreeMap::new(), BTreeSet::new(), warnings);
+        return (BTreeMap::new(), BTreeSet::new(), BTreeMap::new(), warnings);
     };
     let mut extras = BTreeMap::new();
     let mut index = 0;
     collect_extra_tiles(&root, None, &mut index, &mut extras);
     let mut texture_paths = BTreeSet::new();
-    collect_literal_texture_paths(&root, false, false, &mut texture_paths);
+    let mut atlas_paths = BTreeMap::new();
+    collect_literal_texture_paths(&root, false, false, None, &mut texture_paths, &mut atlas_paths);
     // MenuInstance::load also loads globals.xml and collects its template
     // definitions, so its image filenames belong in the same shared VUI1
     // texture table. Do not scan it twice when it is the requested menu.
@@ -663,12 +816,11 @@ where
         if let Some(globals) = load_menu_xml_for_traits(
             "menus\\globals.xml", &mut read_file, &mut globals_stack, &mut warnings, 0,
         ) {
-            collect_literal_texture_paths(&globals, false, false, &mut texture_paths);
+            collect_literal_texture_paths(&globals, false, false, None, &mut texture_paths, &mut atlas_paths);
         }
     }
-    (extras, texture_paths, warnings)
+    (extras, texture_paths, atlas_paths, warnings)
 }
-
 fn build_tiles<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, mut read_texture: F) -> (Vec<BakedTile>, Vec<BakedTexture>, BuildStats, Vec<String>)
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
@@ -954,7 +1106,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
             }
         }
     }
-    let (extra_traits, extra_texture_paths, extra_warnings) = collect_menu_extras(menu_path, |path| {
+    let (extra_traits, extra_texture_paths, extra_texture_atlases, extra_warnings) = collect_menu_extras(menu_path, |path| {
         let result = archives.read(path);
         record_menu_xml_read(
             &mut menu_xml_sources,
@@ -964,7 +1116,19 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         result.map(|(bytes, _)| bytes)
     });
     let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
-    let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui_with_extra_textures(&evaluation, &extra_traits, &extra_texture_paths, |path| archives.read(path).map(|v| v.0))?;
+    let mut tai_cache = BTreeMap::new();
+    let mut atlas_cache = BTreeMap::new();
+    let mut read_archive_file = |path: &str| archives.read(path).map(|value| value.0);
+    let (bytes, resolved, unresolved, texture_failures, mut warnings) = encode_vui_with_extra_textures(&evaluation, &extra_traits, &extra_texture_paths, |path| {
+        // A filename paired with texatlas is an atlas key, not a standalone DDS.
+        // Resolve that key first, matching the game's atlas lookup behaviour.
+        if let Some(tai_path) = extra_texture_atlases.get(path) {
+            if let Some(bytes) = read_tai_texture(path, tai_path, &mut read_archive_file, &mut tai_cache, &mut atlas_cache) {
+                return Some(bytes);
+            }
+        }
+        read_archive_file(path)
+    })?;
     warnings.extend(extra_warnings);
     warnings.extend(inventory_warnings);
     let normalized_menu = menu_path.replace('\\', "/");
@@ -1103,7 +1267,7 @@ mod tests {
             "test globals".to_owned(),
         ));
         let dds = test_dds_rgba_4x4();
-        let (extras, xml_texture_paths, extra_warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).map(|entry| entry.0.clone()));
+        let (extras, xml_texture_paths, _atlas_paths, extra_warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).map(|entry| entry.0.clone()));
         assert!(extra_warnings.is_empty(), "{extra_warnings:?}");
         assert!(xml_texture_paths.contains("textures\\interface\\hud\\meter.dds"));
         assert!(xml_texture_paths.contains("textures\\interface\\hud\\global.dds"));
@@ -1167,8 +1331,9 @@ mod tests {
         let mut files = BTreeMap::new();
         files.insert("menus\\main\\hud.xml".to_owned(), br#"<menu name="Root"><systemcolor</systemcolor><include src="shared.xml"/><text name="Local"><font>3</font><zoom>75</zoom><red>255</red><green>0</green><blue>0</blue></text><text name="DefaultFont"/><text name="Dynamic"><font><copy src="parent()" trait="font"/></font></text></menu>"#.to_vec());
         files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text><template name="included"><image><filename><copy>Interface\\HUD\\included.dds</copy></filename></image></template></prefab>"#.to_vec());
-        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
+        let (extras, texture_paths, atlas_paths, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
         assert!(texture_paths.contains("textures\\interface\\hud\\included.dds"));
+        assert!(atlas_paths.is_empty());
         assert_eq!(extras.get("Root/Local").and_then(|v| v.font), Some(3));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.zoom), Some(75.0));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.color), Some(0xFF00_00FF));
@@ -1183,12 +1348,12 @@ mod tests {
     fn unnamed_root_and_fragment_paths_match_menu_eval() {
         let mut files = BTreeMap::new();
         files.insert("menus\\test.xml".to_owned(), b"<menu><text><font>5</font></text></menu>".to_vec());
-        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        let (extras, texture_paths, _atlas_paths, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
         assert!(texture_paths.is_empty());
         assert_eq!(extras.get("menu/text[1]").and_then(|v| v.font), Some(5));
         assert!(warnings.is_empty(), "{warnings:?}");
         files.insert("menus\\fragment.xml".to_owned(), b"<menu><text><font>6</font></text></menu><menu><text><font>7</font></text></menu>".to_vec());
-        let (extras, texture_paths, warnings) = collect_menu_extras("menus\\fragment.xml", |path| files.get(path).cloned());
+        let (extras, texture_paths, _atlas_paths, warnings) = collect_menu_extras("menus\\fragment.xml", |path| files.get(path).cloned());
         assert!(texture_paths.is_empty());
         assert_eq!(extras.get("#fragment/menu[1]/text[2]").and_then(|v| v.font), Some(6));
         assert_eq!(extras.get("#fragment/menu[3]/text[4]").and_then(|v| v.font), Some(7));
@@ -1204,5 +1369,72 @@ mod tests {
         let (_bytes, _resolved, _unresolved, texture_failures, warnings) = encode_vui(&evaluation, &BTreeMap::new(), |_| None).unwrap();
         assert_eq!(texture_failures, 1);
         assert!(warnings.iter().any(|w| w.contains("missing texture")));
+    }
+    #[test]
+    fn texatlas_paths_are_preserved_for_all_four_missing_shared_textures() {
+        let xml = br#"<menu name="Root">
+            <image name="Square"><filename>square.dds</filename><texatlas>Interface\InterfaceShared.tai</texatlas></image>
+            <image name="SquareFilled"><filename>square_filled.dds</filename><texatlas>Interface\InterfaceShared.tai</texatlas></image>
+            <image name="FadeTop"><filename>Interface\Shared\Line\fade_to_top.dds</filename><texatlas>Interface\InterfaceShared.tai</texatlas></image>
+            <image name="FadeBottom"><filename>fade_to_bottom.dds</filename><texatlas>Interface\InterfaceShared.tai</texatlas></image>
+        </menu>"#;
+        let mut files = BTreeMap::new();
+        files.insert("menus\\test.xml".to_owned(), xml.to_vec());
+        let (_extras, paths, atlases, warnings) = collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let tai = "textures\\interface\\interfaceshared.tai";
+        for path in [
+            "textures\\interface\\shared\\square.dds",
+            "textures\\interface\\shared\\square_filled.dds",
+            "textures\\interface\\shared\\line\\fade_to_top.dds",
+            "textures\\interface\\shared\\fade_to_bottom.dds",
+        ] {
+            assert!(paths.contains(path), "missing collected path {path}");
+            assert_eq!(atlases.get(path).map(String::as_str), Some(tai), "wrong atlas for {path}");
+        }
+    }
+    fn test_atlas_rgba_dds() -> Vec<u8> {
+        let mut bytes = vec![0u8; 128 + 4 * 4 * 4];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(b"RGBA");
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let at = 128 + (y * 4 + x) * 4;
+                bytes[at..at + 4].copy_from_slice(&[x as u8, y as u8, (y * 4 + x) as u8, 255]);
+            }
+        }
+        bytes
+    }
+    #[test]
+    fn tai_subtextures_are_cropped_from_the_shared_dds_atlas() {
+        let tai = b"square.dds\tInterfaceShared0.dds, 0, 2D, 0.125, 0.125, 0.0, 0.25, 0.25\n\
+square_filled.dds\tInterfaceShared0.dds, 0, 2D, 0.625, 0.125, 0.0, 0.25, 0.25\n\
+fade_to_top.dds\tInterfaceShared0.dds, 0, 2D, 0.125, 0.625, 0.0, 0.25, 0.25\n\
+fade_to_bottom.dds\tInterfaceShared0.dds, 0, 2D, 0.625, 0.625, 0.0, 0.25, 0.25\n";
+        let tai_path = "textures\\interface\\interfaceshared.tai";
+        let atlas_path = "textures\\interface\\interfaceshared0.dds";
+        let mut files = BTreeMap::new();
+        files.insert(tai_path.to_owned(), tai.to_vec());
+        files.insert(atlas_path.to_owned(), test_atlas_rgba_dds());
+        let mut read_file = |path: &str| files.get(path).cloned();
+        let mut tai_cache = BTreeMap::new();
+        let mut atlas_cache = BTreeMap::new();
+        for (logical_name, x, y) in [
+            ("square.dds", 0u8, 0u8),
+            ("square_filled.dds", 2u8, 0u8),
+            ("Interface\\Shared\\Line\\fade_to_top.dds", 0u8, 2u8),
+            ("fade_to_bottom.dds", 2u8, 2u8),
+        ] {
+            let path = texture_path(logical_name).unwrap();
+            let bytes = read_tai_texture(&path, tai_path, &mut read_file, &mut tai_cache, &mut atlas_cache).unwrap();
+            let image = decode_dds(&path, &bytes).unwrap();
+            assert_eq!((image.width, image.height), (2, 2));
+            assert_eq!(&image.rgba[..4], &[x, y, y * 4 + x, 255]);
+        }
+        assert_eq!(tai_cache.len(), 1);
+        assert_eq!(atlas_cache.len(), 1);
     }
 }

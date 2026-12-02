@@ -683,6 +683,9 @@ fn choose_variant(sound_form_id: u32, ref_form_id: u32, cell_form_id: u32, count
 }
 
 fn chance_passes(entry: &SfxEntry) -> bool {
+    // c-243: SNDD flag 0x2 "Play At Random" — the Random Chance % only applies to such sounds (fopdoc FNV SOUN / GECK).
+    // v83–v86 rolled it for every emitter: 0 placed sounds started in almost every cell.
+    if entry.flags & 0x0000_0002 == 0 { return true; }
     match entry.random_chance {
         None => true,
         Some(chance) if chance >= 100 => true,

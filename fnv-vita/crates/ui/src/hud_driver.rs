@@ -290,7 +290,8 @@ const AP_VATS_Y_OFFSET: f64 = 3.0; // 0x01021928
 const CND_ARROWS_WIDTH_SCALE: f64 = 0.75; // 0x0101de30
 const CND_ARROWS_X_OFFSET: f64 = 8.0; // 0x010240b0
 const ACTOR_METER_Y: f64 = 41.0; // 0x010733ec (f32 in .rdata)
-
+// nv-rs reads 0x0101_1590 as `half`; its value is not declared in that unit.
+const HUD_HALF_DIVISOR: f64 = 2.0;
 /// Construct the HP/AP-related portion of the HUDMainMenu tile tree.
 ///
 /// The order and template names follow nv-rs `create_action_points` and
@@ -313,10 +314,12 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         let _ = menu.set_trait_index(reticle, "visible", MenuValue::Number(1.0));
     }
     let _ = add_template(menu, "HUDMainMenu/Info/justify_center_hotrect", "template_justify_center_text", &mut warnings);
-    let _ = add_template(menu, "HUDMainMenu/QuestAdded", "template_justify_left_text", &mut warnings);
-    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_checkbox", &mut warnings);
-    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_filled_checkbox", &mut warnings);
-    let _ = add_template(menu, "HUDMainMenu/QuestStages", "template_justify_left_text", &mut warnings);
+    // HUDMainMenu::Create looks up QuestReminder, then creates both notice
+    // tiles beneath it; they are not root-level HUDMainMenu children.
+    let _ = add_template(menu, "HUDMainMenu/QuestReminder/QuestAdded", "template_justify_left_text", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestReminder/QuestStages", "template_checkbox", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestReminder/QuestStages", "template_filled_checkbox", &mut warnings);
+    let _ = add_template(menu, "HUDMainMenu/QuestReminder/QuestStages", "template_justify_left_text", &mut warnings);
     let _ = add_template(menu, "HUDMainMenu/Messages", "template_message_bracket", &mut warnings);
     let _ = add_template(menu, "HUDMainMenu/Messages", "template_message_icon", &mut warnings);
     let _ = add_template(menu, "HUDMainMenu/Messages", "template_justify_left_text", &mut warnings);
@@ -373,6 +376,130 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
     set_number(menu, ap_meter_background, "brightness", 100.0, &mut warnings);
     set_number(menu, ap_meter_background, "y", 0x50 as f64 + AP_VATS_Y_OFFSET, &mut warnings);
     set_condition_arrow_geometry(menu, ap_text_left, ap_secondary_meter, ap_meter_background, &mut warnings);
+    if let Some((screen_width, screen_height)) = screen {
+
+        // create_radiation_enemy_quest: retain the known top inset while the
+        // right-edge gap (EXE global 0x0102_fc70) remains unavailable.
+        set_layout_values(
+            menu,
+            "HUDMainMenu/RadiationMeter",
+            None,
+            Some(f64::from(env.bracket_h.wrapping_mul(2))),
+            false,
+            None,
+            &mut warnings,
+        );
+        if let Some((width, _)) = evaluated_tile_size(menu, "HUDMainMenu/EnemyHealth") {
+            let x = f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR;
+            set_layout_values(menu, "HUDMainMenu/EnemyHealth", Some(x), None, true, None, &mut warnings);
+        } else {
+            warnings.push("HUD EnemyHealth dimensions could not be evaluated; horizontal placement was skipped".to_owned());
+        }
+        // QuestReminder has no locus write in the original; preserve its XML
+        // locus while positioning its QuestAdded and QuestStages children.
+        set_layout_values(
+            menu,
+            "HUDMainMenu/QuestReminder",
+            Some(f64::from(env.bracket_w.wrapping_mul(2).wrapping_add(0x0f))),
+            Some(f64::from(env.bracket_h.wrapping_mul(2).wrapping_add(0xaa))),
+            false,
+            None,
+            &mut warnings,
+        );
+
+        // create_region_reticle_sneak_messages: Messages.x is fixed; its y
+        // remains HP.y minus the unknown global at 0x0107_31a8.
+        set_layout_values(
+            menu,
+            "HUDMainMenu/Messages",
+            Some(f64::from(env.bracket_w.wrapping_mul(2).wrapping_add(0x0f))),
+            None,
+            false,
+            None,
+            &mut warnings,
+        );
+        if let Some((width, height)) = evaluated_tile_size(menu, "HUDMainMenu/ReticleCenter") {
+            let x = f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR - AP_VATS_Y_OFFSET;
+            let y = f64::from(screen_height / 2) - height / HUD_HALF_DIVISOR - AP_VATS_Y_OFFSET;
+            set_layout_values(menu, "HUDMainMenu/ReticleCenter", Some(x), Some(y), true, Some(1.0), &mut warnings);
+        } else {
+            warnings.push("HUD ReticleCenter dimensions could not be evaluated; code placement was skipped".to_owned());
+        }
+        set_layout_values(
+            menu,
+            "HUDMainMenu/SneakMeter",
+            Some(f64::from(screen_width / 2)),
+            Some(f64::from(env.bracket_h.wrapping_mul(2))),
+            true,
+            Some(0.0),
+            &mut warnings,
+        );
+        set_layout_values(
+            menu,
+            "HUDMainMenu/Region_Location",
+            Some(f64::from(env.bracket_w.wrapping_mul(2).wrapping_sub(5))),
+            Some(f64::from(env.bracket_h.wrapping_mul(2).wrapping_add(0x19))),
+            true,
+            None,
+            &mut warnings,
+        );
+
+        // create_info_subtitles: Info is bottom-centred above the lower
+        // bracket safe area; Subtitles is a child of Info, 50 units above it.
+        let info_y = if let Some((width, height)) = evaluated_tile_size(menu, "HUDMainMenu/Info") {
+            let x = f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR;
+            let top = screen_height.wrapping_sub(env.bracket_h.wrapping_mul(2));
+            let y = f64::from(top) - height - AP_HORIZONTAL_MARGIN;
+            set_layout_values(menu, "HUDMainMenu/Info", Some(x), Some(y), true, None, &mut warnings);
+            Some(y)
+        } else {
+            warnings.push("HUD Info dimensions could not be evaluated; code placement was skipped".to_owned());
+            None
+        };
+        if let (Some(info_y), Some((width, height))) =
+            (info_y, evaluated_tile_size(menu, "HUDMainMenu/Info/Subtitles"))
+        {
+            let x = f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR;
+            let y = info_y - height - 50.0;
+            set_layout_values(menu, "HUDMainMenu/Info/Subtitles", Some(x), Some(y), true, None, &mut warnings);
+        } else {
+            warnings.push("HUD Subtitles dimensions or Info position could not be evaluated; code placement was skipped".to_owned());
+        }
+
+        // create_hotkeys_xp_breath_explosives: the Hotkeys root has a fixed
+        // locus bit, but its position and XPMeter.y use unpublished globals.
+        set_layout_values(menu, "HUDMainMenu/Hotkeys", None, None, true, None, &mut warnings);
+        set_layout_values(
+            menu,
+            "HUDMainMenu/XPMeter",
+            Some(f64::from(screen_width / 2)),
+            None,
+            false,
+            None,
+            &mut warnings,
+        );
+        set_layout_values(
+            menu,
+            "HUDMainMenu/Explosive_positioning_rect",
+            Some(f64::from(screen_width / 2)),
+            Some(f64::from(screen_height / 2)),
+            false,
+            None,
+            &mut warnings,
+        );
+
+        // create_crippled_limbs: the root position is fixed; scaled child
+        // dimensions and offsets depend on globals that are not in this port.
+        set_layout_values(
+            menu,
+            "HUDMainMenu/crippled_limb_indicator",
+            Some(f64::from(screen_width.wrapping_sub(env.bracket_w.wrapping_mul(2)).wrapping_sub(200))),
+            Some(f64::from(env.bracket_h.wrapping_mul(2).wrapping_add(100))),
+            false,
+            None,
+            &mut warnings,
+        );
+    }
     // create_hit_points: offsets 0xd0, 0x2c, 0x30, 0x40, 0x34, 0x38, 0x3c.
     let hp_left_bracket = add_template(menu, HIT_POINTS_PATH, "template_left_bracket", &mut warnings);
     set_number(menu, hp_left_bracket, "brightness", 0xff as f64, &mut warnings);
@@ -451,11 +578,48 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         "compass marker tiles are created; the native NiAVObject strip from create_scene is not rendered by the tile-only Vita HUD".to_owned(),
     );
     warnings.push(
-        "remaining sections are outside this HP/AP + notification pass: create_radiation_enemy_quest, region/sneak state, create_info_subtitles, create_hotkeys_xp_breath_explosives, create_crippled_limbs, and create_ddt_and_hardcore".to_owned(),
+        "remaining HUD placements need EXE globals not defined in nv-rs: Messages.y (0x0107_31a8), RadiationMeter.x and Hotkeys.y (0x0102_fc70), EnemyHealth.y (0x0103_5810), Hotkeys.x (0x0101_5a38), XPMeter.y (0x0107_2310), dynamic crippled-limb child geometry, and DDT/hardcore layout".to_owned(),
     );
     warnings
 }
-
+/// Return the evaluated XML dimensions, since HUDMainMenu::Create reads the
+/// Tile width/height after XML evaluation (not merely the raw XML seed values).
+fn evaluated_tile_size(menu: &mut MenuInstance, path: &str) -> Option<(f64, f64)> {
+    let index = menu.tile_index(path)?;
+    let evaluated = menu.evaluate(&EmptyMenuEnvironment);
+    let tile = evaluated.get(index)?;
+    Some((
+        tile.width.as_ref()?.as_number()?,
+        tile.height.as_ref()?.as_number()?,
+    ))
+}
+/// Write only the traits that HUDMainMenu::Create writes for this tile.
+fn set_layout_values(
+    menu: &mut MenuInstance,
+    path: &str,
+    x: Option<f64>,
+    y: Option<f64>,
+    locus: bool,
+    visible: Option<f64>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(index) = menu.tile_index(path) else {
+        warnings.push(format!("HUD layout tile '{path}' not found; code placement was skipped"));
+        return;
+    };
+    for (trait_name, value) in [
+        ("x", x),
+        ("y", y),
+        ("locus", if locus { Some(1.0) } else { None }),
+        ("visible", visible),
+    ] {
+        if let Some(value) = value {
+            if !menu.set_trait_index(index, trait_name, MenuValue::Number(value)) {
+                warnings.push(format!("HUD layout trait '{trait_name}' was not written to '{path}'"));
+            }
+        }
+    }
+}
 /// Reproduce the two InterfaceManager screen getters and Create's x87-to-int
 /// conversion. The renderer dimensions are integer-valued in the engine; the
 /// public environment uses f32 to match the renderer's getter representation.
@@ -820,10 +984,10 @@ pub fn update_hud_notifications<M: HudTileWriter + ?Sized>(
     let message_text = "HUDMainMenu/Messages/justify_left_text";
     let message_icon = "HUDMainMenu/Messages/message_icon";
     let message_bracket = "HUDMainMenu/Messages/message_bracket";
-    let quest_name = "HUDMainMenu/QuestAdded/justify_left_text";
-    let objective_text = "HUDMainMenu/QuestStages/justify_left_text";
-    let checkbox = "HUDMainMenu/QuestStages/checkbox";
-    let filled_checkbox = "HUDMainMenu/QuestStages/filled_checkbox";
+    let quest_name = "HUDMainMenu/QuestReminder/QuestAdded/justify_left_text";
+    let objective_text = "HUDMainMenu/QuestReminder/QuestStages/justify_left_text";
+    let checkbox = "HUDMainMenu/QuestReminder/QuestStages/checkbox";
+    let filled_checkbox = "HUDMainMenu/QuestReminder/QuestStages/filled_checkbox";
     for path in [message_text, message_icon, message_bracket, quest_name, objective_text, checkbox, filled_checkbox] {
         hide_tile(menu, path);
     }
@@ -1060,6 +1224,25 @@ mod hud_driver_tests {
             <menu name="HUDMainMenu">
                 <rect name="ActionPoints"><width>240</width><height>30</height></rect>
                 <rect name="HitPoints"><width>240</width><height>30</height></rect>
+                <rect name="Info">
+                    <width>320</width><height>80</height>
+                    <rect name="justify_center_hotrect"><width>320</width><height>18</height></rect>
+                    <rect name="Subtitles"><width>320</width><height>20</height></rect>
+                </rect>
+                <rect name="Messages"><width>400</width><height>80</height></rect>
+                <rect name="QuestReminder"><width>400</width><height>200</height>
+                    <rect name="QuestStages"><width>100</width><height>50</height></rect>
+                    <rect name="QuestAdded"><width>100</width><height>150</height></rect>
+                </rect>
+                <rect name="ReticleCenter"><width>63</width><height>75</height></rect>
+                <rect name="SneakMeter"><width>356</width><height>34</height></rect>
+                <rect name="RadiationMeter"><width>80</width><height>20</height></rect>
+                <rect name="EnemyHealth"><width>350</width><height>52</height></rect>
+                <rect name="Region_Location"><width>300</width><height>60</height></rect>
+                <rect name="XPMeter"><width>512</width><height>256</height></rect>
+                <rect name="Hotkeys"><width>300</width><height>80</height></rect>
+                <rect name="Explosive_positioning_rect"><width>1</width><height>1</height></rect>
+                <rect name="crippled_limb_indicator"><width>200</width><height>200</height></rect>
                 <template name="template_meter">
                     <image name="meter">
                         <_totalwidth>100</_totalwidth>
@@ -1138,7 +1321,47 @@ mod hud_driver_tests {
         assert_eq!(menu.trait_value("HUDMainMenu/ActionPoints", "y").and_then(|value| value.as_number()), Some(900.0));
         assert_eq!(menu.trait_value("HUDMainMenu/HitPoints", "y").and_then(|value| value.as_number()), Some(900.0));
     }
+    #[test]
+    fn create_hud_places_info_and_subtitles_above_the_bottom_bracket() {
+        let mut menu = test_menu();
+        let env = HudEnv {
+            screen_w: 960.0,
+            screen_h: 544.0,
+            bracket_w: 15,
+            bracket_h: 15,
+        };
+        let _warnings = create_hud(&mut menu, &env);
 
+        // The game uses a 1694x960 HUD coordinate space for a 960x544 target.
+        let info_x = menu.trait_value("HUDMainMenu/Info", "x").and_then(|v| v.as_number());
+        let info_y = menu.trait_value("HUDMainMenu/Info", "y").and_then(|v| v.as_number());
+        assert_eq!(info_x, Some(687.0));
+        assert_eq!(info_y, Some(820.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Info", "locus").and_then(|v| v.as_number()), Some(1.0));
+
+        let subtitles_y = menu.trait_value("HUDMainMenu/Info/Subtitles", "y").and_then(|v| v.as_number());
+        assert_eq!(subtitles_y, Some(750.0));
+        let subtitles_x = menu.trait_value("HUDMainMenu/Info/Subtitles", "x").and_then(|v| v.as_number());
+        assert_eq!(subtitles_x, Some(687.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Messages", "x").and_then(|v| v.as_number()), Some(45.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/RadiationMeter", "y").and_then(|v| v.as_number()), Some(30.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/EnemyHealth", "x").and_then(|v| v.as_number()), Some(672.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Region_Location", "x").and_then(|v| v.as_number()), Some(25.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Region_Location", "y").and_then(|v| v.as_number()), Some(55.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "x").and_then(|v| v.as_number()), Some(847.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Hotkeys", "locus").and_then(|v| v.as_number()), Some(1.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "x").and_then(|v| v.as_number()), Some(847.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "y").and_then(|v| v.as_number()), Some(480.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/crippled_limb_indicator", "x").and_then(|v| v.as_number()), Some(1464.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/crippled_limb_indicator", "y").and_then(|v| v.as_number()), Some(130.0));
+        let bottom_safe_edge = 960.0 - 2.0 * f64::from(env.bracket_h);
+        assert!(info_y.unwrap() + 80.0 < bottom_safe_edge);
+
+        assert_eq!(menu.trait_value("HUDMainMenu/QuestReminder", "x").and_then(|v| v.as_number()), Some(45.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/QuestReminder", "y").and_then(|v| v.as_number()), Some(200.0));
+        assert_eq!(menu.tile_index("HUDMainMenu/QuestReminder/QuestAdded").is_some(), true);
+        assert_eq!(menu.tile_index("HUDMainMenu/QuestReminder/QuestStages").is_some(), true);
+    }
     #[test]
     fn compass_strip_offset_matches_four_cardinal_headings() {
         let headings = [

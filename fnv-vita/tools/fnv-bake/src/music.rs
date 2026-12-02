@@ -7,7 +7,7 @@
 //! The Vita runtime does not depend on Symphonia. It reads MUS1 and plays the
 //! numbered VPC clips through apps/vita-house/src/audio.rs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 pub(crate) mod marker_ext;
@@ -961,6 +961,38 @@ pub fn run(plugin: &Plugin, data_dir: &Path, out_dir: &Path, selection: &str) ->
         &mut missing_paths,
     )?;
     index.cell_worldspaces = marker_cells.iter().map(|cell| cell.worldspace_pair()).collect();
+    // The runtime resolves the current worldspace from the current runtime
+    // cell name. The explicit music selection is usually only a subset of a
+    // worldspace, so add trackless lookup rows for the remaining exterior cells
+    // anywhere an exported marker can be selected.
+    let marker_worldspaces = index.markers.iter()
+        .map(|marker| marker.worldspace_form_id)
+        .filter(|worldspace| *worldspace != 0)
+        .collect::<BTreeSet<_>>();
+    if !marker_worldspaces.is_empty() {
+        for entry in plugin.records().iter().filter(|entry| entry.header.kind == sig::CELL) {
+            let Some(worldspace_form_id) = entry.world.map(|id| id.0) else { continue; };
+            if !marker_worldspaces.contains(&worldspace_form_id) {
+                continue;
+            }
+            let cell_form_id = entry.header.form_id.0;
+            if index.cells.iter().any(|cell| cell.cell_form_id == cell_form_id) {
+                continue;
+            }
+            let Some(runtime_name) = runtime_names.get(&cell_form_id) else { continue; };
+            let Ok(record) = plugin.record(entry) else { continue; };
+            // Only exterior cells have XCLC and the WRLD parent needed here.
+            if record.get(SIG_XCLC).is_none() {
+                continue;
+            }
+            append_marker_worldspace_lookup_cell(
+                &mut index,
+                cell_form_id,
+                worldspace_form_id,
+                runtime_name,
+            );
+        }
+    }
     let index_bytes = encode_index(&index)?;
     fs::write(music_dir.join("index.bin"), &index_bytes)
         .map_err(|error| format!("write {}/index.bin: {error}", music_dir.display()))?;
@@ -972,10 +1004,33 @@ pub fn run(plugin: &Plugin, data_dir: &Path, out_dir: &Path, selection: &str) ->
         total_pcm_bytes, total_pcm_bytes as f64 / (1024.0 * 1024.0), index_bytes.len(), missing_paths);
     Ok(())
 }
-
+fn append_marker_worldspace_lookup_cell(
+    index: &mut MusicIndex,
+    cell_form_id: u32,
+    worldspace_form_id: u32,
+    runtime_name: &str,
+) {
+    if cell_form_id == 0 || worldspace_form_id == 0 || runtime_name.is_empty() {
+        return;
+    }
+    if !index.cells.iter().any(|cell| cell.cell_form_id == cell_form_id) {
+        index.cells.push(MusicCellEntry {
+            cell_form_id,
+            music_form_id: 0,
+            controller_form_id: 0,
+            cell_editor_id: runtime_name.to_string(),
+            music_editor_id: String::new(),
+            volume_db: 0.0,
+            source_kind: SRC_NONE,
+            tracks: Vec::new(),
+        });
+    }
+    if !index.cell_worldspaces.iter().any(|(id, _)| *id == cell_form_id) {
+        index.cell_worldspaces.push((cell_form_id, worldspace_form_id));
+    }
+}
 fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
 fn put_f32(out: &mut Vec<u8>, value: f32) { put_u32(out, value.to_bits()); }
-
 fn append_string(pool: &mut Vec<u8>, value: &str) -> Result<(u32, u32), String> {
     let offset = u32::try_from(pool.len()).map_err(|_| "MUS1 string pool exceeds u32".to_string())?;
     let len = u32::try_from(value.len()).map_err(|_| "MUS1 string exceeds u32".to_string())?;
@@ -1376,5 +1431,34 @@ mod music_marker_tests {
         ];
         assert_eq!(closest_marker_within_radius(&markers, 40.0, 0.0), Some(1));
         assert_eq!(closest_marker_within_radius(&markers, 200.0, 0.0), None);
+    }
+}
+
+#[cfg(test)]
+mod music_worldspace_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn marker_worldspace_adds_trackless_runtime_cell_and_wsp2_pair() {
+        let mut index = MusicIndex::default();
+        append_marker_worldspace_lookup_cell(
+            &mut index,
+            0x0010_1800,
+            0x000D_A726,
+            "WastelandNV_-18_0",
+        );
+        append_marker_worldspace_lookup_cell(
+            &mut index,
+            0x0010_1800,
+            0x000D_A726,
+            "WastelandNV_-18_0",
+        );
+
+        assert_eq!(index.cells.len(), 1);
+        assert_eq!(index.cells[0].cell_form_id, 0x0010_1800);
+        assert_eq!(index.cells[0].cell_editor_id, "WastelandNV_-18_0");
+        assert_eq!(index.cells[0].source_kind, SRC_NONE);
+        assert!(index.cells[0].tracks.is_empty());
+        assert_eq!(index.cell_worldspaces, vec![(0x0010_1800, 0x000D_A726)]);
     }
 }

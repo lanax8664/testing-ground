@@ -237,13 +237,23 @@ fn main() {
                         .map(|directory| directory.join("FalloutNV.exe"))
                         .filter(|path| path.is_file())
                 });
+            let mut fnv_exe_fallback = None;
             if let Some(path) = exe_path {
                 let exe = std::fs::read(&path)
                     .map_err(|error| format!("failed to read GMST executable {}: {error}", path.display()))?;
-                let table = gmst::read_exe_defaults(&exe)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                print_layer("exe", &table);
-                layers.push(table);
+                match gmst::read_exe_defaults(&exe) {
+                    Ok(table) => {
+                        print_layer("exe", &table);
+                        layers.push(table);
+                    }
+                    Err(error) if error == "no GameSetting table found" => {
+                        // FalloutNV.exe stores these settings in C++ static
+                        // initializers, not the Fallout 3 .data object table.
+                        fnv_exe_fallback = Some(path);
+                        println!("GMST exe: no legacy .data GameSetting table; trying FNV initializers");
+                    }
+                    Err(error) => return Err(format!("{}: {error}", path.display())),
+                }
             }
             if let Some(path) = std::env::var_os("FNV_GMST_TSV") {
                 let path = PathBuf::from(path);
@@ -253,6 +263,34 @@ fn main() {
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 print_layer("tsv", &table);
                 layers.push(table);
+            }
+            let settings_exe_path = std::env::var_os("FNV_SETTINGS_EXE")
+                .map(PathBuf::from)
+                .or(fnv_exe_fallback)
+                .or_else(|| {
+                    data.parent()
+                        .map(|directory| directory.join("FalloutNV.exe"))
+                        .filter(|path| path.is_file())
+                });
+            if let Some(path) = settings_exe_path {
+                let exe = std::fs::read(&path)
+                    .map_err(|error| format!("failed to read FNV settings executable {}: {error}", path.display()))?;
+                let scanned = gmst::read_fnv_static_defaults(&exe)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                let existing = gmst::merge(&layers);
+                let additions = gmst::GmstTable {
+                    entries: scanned.entries.into_iter()
+                        .filter(|candidate| !existing.entries.iter().any(|entry| {
+                            entry.name.eq_ignore_ascii_case(&candidate.name)
+                        }))
+                        .collect(),
+                };
+                let counts = additions.counts();
+                println!(
+                    "GMST FNV initializer additions: strings={} floats={} ints={}",
+                    counts.strings, counts.floats, counts.ints
+                );
+                layers.push(additions);
             }
             let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
             let esm_table = gmst::read_gmst(&plugin)?;

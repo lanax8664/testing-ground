@@ -13,10 +13,14 @@ const VIRTUAL_W: f32 = VIRTUAL_H * SCREEN_W / SCREEN_H;
 const VIRTUAL_TO_SCREEN: f32 = SCREEN_H / VIRTUAL_H;
 const MENU_FILE: &str = "menus\\options\\start_menu.xml"; // c-236: the real path (was main\\, not found → blank screen)
 const GMST_FILE: &str = "gmst.gms1";
-const ITEM_LABELS: [&str; 7] = ["Continue", "New", "Load", "Settings", "Credits", "Downloadable Content", "Quit"];
+// Text is resolved from the game's string GameSettings; this array is only the
+// native option order (StartMenu::CreateMenuElements / main-list mode).
+const MAIN_MENU_GMSTS: [&str; 7] = [
+    "sContinue", "sNew", "sLoad", "sSettings", "sCrew", "sDownloads", "sExit",
+];
+const MAIN_MENU_ITEM_COUNT: usize = MAIN_MENU_GMSTS.len();
 
 type ItemPosition = (f32, f32, u8);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     Continue,
@@ -49,11 +53,10 @@ impl MainMenuState {
     }
 
     pub fn move_up(&mut self) {
-        self.selected = (self.selected + ITEM_LABELS.len() - 1) % ITEM_LABELS.len();
+        self.selected = (self.selected + MAIN_MENU_ITEM_COUNT - 1) % MAIN_MENU_ITEM_COUNT;
     }
-
     pub fn move_down(&mut self) {
-        self.selected = (self.selected + 1) % ITEM_LABELS.len();
+        self.selected = (self.selected + 1) % MAIN_MENU_ITEM_COUNT;
     }
 
     /// `None` means the selected vanilla menu row is not wired by this port.
@@ -73,19 +76,17 @@ pub struct TitleMenuView {
     evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
-    item_positions: [Option<ItemPosition>; 7],
+    item_positions: [Option<ItemPosition>; MAIN_MENU_ITEM_COUNT],
 }
-
 impl TitleMenuView {
     pub fn empty() -> Self {
         Self {
             evaluated: Vec::new(),
             texture_indices: Vec::new(),
             text_values: Vec::new(),
-            item_positions: [None; 7],
+            item_positions: [None; MAIN_MENU_ITEM_COUNT],
         }
     }
-
     pub fn load(data_dir: &str, renderer: &Hud) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
         let gmst_path = root.join(GMST_FILE);
@@ -102,12 +103,12 @@ impl TitleMenuView {
             |requested| read_menu_file(&menu_root, requested),
             &environment,
         )?;
+        populate_start_menu(&mut menu, &environment, gmst)?;
         let evaluated = menu.evaluate(&environment).to_vec();
         let warnings = menu.warnings().to_vec();
         let mut texture_indices = Vec::with_capacity(evaluated.len());
         let mut text_values = Vec::with_capacity(evaluated.len());
-        let mut item_positions = [None; 7];
-
+        let mut item_positions = [None; MAIN_MENU_ITEM_COUNT];
         for (index, tile) in evaluated.iter().enumerate() {
             let texture = if tile.kind.eq_ignore_ascii_case("image") {
                 tile.filename
@@ -225,6 +226,131 @@ impl TitleMenuView {
             });
         }
     }
+}
+
+/// Reproduces the initial, non-gameplay StartMenu construction performed by
+/// native `CreateMenuElements` / `StartMenu::Option` and the main-mode tile
+/// visibility setup. No English menu labels are synthesized here.
+fn populate_start_menu(
+    menu: &mut MenuInstance,
+    environment: &GmstMenuEnvironment<'_>,
+    gmst: GmstView<'_>,
+) -> Result<(), String> {
+    let labels: Vec<String> = MAIN_MENU_GMSTS
+        .iter()
+        .map(|setting| {
+            gmst.get_string(setting)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("missing start-menu string GameSetting {setting}"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    if !menu
+        .template_names()
+        .any(|name| name.eq_ignore_ascii_case("lb_item_template"))
+    {
+        return Err("start menu is missing native lb_item_template".to_owned());
+    }
+
+    let initial_tiles = menu.evaluate(environment).to_vec();
+    let (_, main_container_path) = find_named_tile(&initial_tiles, "main_container")
+        .ok_or_else(|| "start menu is missing native main_container tile".to_owned())?;
+
+    let mut row_roots = Vec::with_capacity(MAIN_MENU_ITEM_COUNT);
+    for index in 0..MAIN_MENU_ITEM_COUNT {
+        let row_name = format!("main_option_{index}");
+        let root = menu.add_template_instance(
+            &main_container_path,
+            "lb_item_template",
+            Some(&row_name),
+        )?;
+        row_roots.push(root);
+    }
+
+    let rows = menu.evaluate(environment).to_vec();
+    for (index, (root_index, label)) in row_roots.iter().copied().zip(labels.iter()).enumerate() {
+        let text_index = rows
+            .iter()
+            .enumerate()
+            .find(|(tile_index, tile)| {
+                tile.kind.eq_ignore_ascii_case("text")
+                    && tile_is_descendant_or_self(&rows, *tile_index, root_index)
+            })
+            .map(|(tile_index, _)| tile_index)
+            .ok_or_else(|| format!("lb_item_template row {index} has no text tile"))?;
+
+        // AddTileFromTemplate creates siblings from the same prototype. The
+        // native ListBox lays them out by item height; reproduce that stack
+        // using the template's own dimensions rather than inventing a pixel
+        // constant. The actual XML is checked again on the game data set.
+        let row_height = trait_number(&rows[root_index], "height")
+            .filter(|height| *height > 0.0)
+            .or_else(|| trait_number(&rows[text_index], "height").filter(|height| *height > 0.0))
+            .ok_or_else(|| "lb_item_template has no positive row height".to_owned())?;
+        let base_y = trait_number(&rows[root_index], "y").unwrap_or(0.0);
+        if !menu.set_trait_index(
+            root_index,
+            "y",
+            MenuValue::Number(f64::from(base_y + row_height * index as f32)),
+        ) {
+            return Err(format!("could not position main-menu row {index}"));
+        }
+        if !menu.set_trait_text_index(text_index, "string", label) {
+            return Err(format!("could not set main-menu row {index} text"));
+        }
+    }
+
+    // Native StartMenu::TileIndex: main=0, options=2, title=3,
+    // save/load=6, confirmation=7. Set both the engine's _alpha trait and
+    // the renderer-facing alpha trait; visibility alone does not clear a
+    // previously evaluated alpha value.
+    for (name, visible) in [
+        ("main_container", true),
+        ("main_title", true),
+        ("options_container", false),
+        ("saveload_container", false),
+        ("confirm_container", false),
+    ] {
+        let (tile_index, _) = find_named_tile(&rows, name)
+            .ok_or_else(|| format!("start menu is missing native {name} tile"))?;
+        let enabled = if visible { 1.0 } else { 0.0 };
+        let alpha = if visible { 255.0 } else { 0.0 };
+        for (trait_name, value) in [
+            ("visible", enabled),
+            ("_alpha", alpha),
+            ("alpha", alpha),
+        ] {
+            if !menu.set_trait_index(tile_index, trait_name, MenuValue::Number(value)) {
+                return Err(format!("could not set {trait_name} on {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_named_tile(tiles: &[EvaluatedTile], name: &str) -> Option<(usize, String)> {
+    tiles.iter().enumerate().find_map(|(index, tile)| {
+        tile.name
+            .as_deref()
+            .filter(|tile_name| tile_name.eq_ignore_ascii_case(name))
+            .map(|_| (index, tile.path.clone()))
+    })
+}
+
+fn tile_is_descendant_or_self(tiles: &[EvaluatedTile], index: usize, ancestor: usize) -> bool {
+    let mut current = Some(index);
+    let mut remaining = tiles.len();
+    while let Some(at) = current {
+        if at >= tiles.len() || remaining == 0 {
+            return false;
+        }
+        if at == ancestor {
+            return true;
+        }
+        current = tiles[at].parent_index;
+        remaining -= 1;
+    }
+    false
 }
 
 fn menu_item_index(text: &str) -> Option<usize> {
@@ -365,5 +491,125 @@ mod tests {
         assert_eq!(state.activate(), None);
         state.move_down();
         assert_eq!(state.activate(), Some(MenuAction::New));
+    }
+
+    fn synthetic_gms1() -> Vec<u8> {
+        let entries = [
+            ("sContinue", "Continue"),
+            ("sCrew", "Credits"),
+            ("sDownloads", "Downloadable Content"),
+            ("sExit", "Exit"),
+            ("sLoad", "Load"),
+            ("sNew", "New"),
+            ("sSettings", "Settings"),
+        ];
+        let mut pool = Vec::new();
+        let mut table = Vec::new();
+        for (name, value) in entries {
+            let name_offset = pool.len() as u32;
+            pool.extend_from_slice(name.as_bytes());
+            let value_offset = pool.len() as u32;
+            pool.extend_from_slice(value.as_bytes());
+            table.push((name_offset, name.len() as u32, value_offset, value.len() as u32));
+        }
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GMS1");
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&20u16.to_le_bytes());
+        bytes.extend_from_slice(&(table.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(pool.len() as u32).to_le_bytes());
+        for (name_offset, name_len, value_offset, value_len) in table {
+            bytes.extend_from_slice(&name_offset.to_le_bytes());
+            bytes.extend_from_slice(&name_len.to_le_bytes());
+            bytes.push(1);
+            bytes.extend_from_slice(&[0, 0, 0]);
+            bytes.extend_from_slice(&value_offset.to_le_bytes());
+            bytes.extend_from_slice(&value_len.to_le_bytes());
+        }
+        bytes.extend_from_slice(&pool);
+        bytes
+    }
+
+    #[test]
+    fn start_menu_creates_ordered_gmst_rows_and_hides_confirmation() {
+        const MENU_XML: &[u8] = br#"
+            <menu name="StartMenu">
+                <rect name="main_container" x="0" y="0" locus="1" visible="1"/>
+                <rect name="options_container" visible="1"/>
+                <text name="main_title" visible="1" string="Start"/>
+                <rect name="saveload_container" visible="1"/>
+                <rect name="confirm_container" visible="1">
+                    <text name="confirm_question" string="Are you sure?"/>
+                    <text name="confirm_warning" string="WARNING"/>
+                </rect>
+                <template name="lb_item_template">
+                    <text name="item_label" x="0" y="0" width="300" height="24" font="1" string="template"/>
+                </template>
+            </menu>
+        "#;
+        let gmst_bytes = synthetic_gms1();
+        let gmst = GmstView::parse(&gmst_bytes).unwrap();
+        let environment = GmstMenuEnvironment { gmst };
+        let mut menu = MenuInstance::load(
+            MENU_FILE,
+            960.0,
+            544.0,
+            |requested| {
+                requested.eq_ignore_ascii_case(MENU_FILE).then(|| {
+                    (MENU_XML.to_vec(), "hand-built start_menu.xml".to_owned())
+                })
+            },
+            &environment,
+        )
+        .unwrap();
+
+        populate_start_menu(&mut menu, &environment, gmst).unwrap();
+        let tiles = menu.evaluate(&environment).to_vec();
+        let labels: Vec<String> = (0..MAIN_MENU_ITEM_COUNT)
+            .map(|index| {
+                let row_name = format!("main_option_{index}");
+                let (root_index, _) = find_named_tile(&tiles, &row_name).unwrap();
+                let text_index = tiles
+                    .iter()
+                    .enumerate()
+                    .find(|(tile_index, tile)| {
+                        tile.kind.eq_ignore_ascii_case("text")
+                            && tile_is_descendant_or_self(&tiles, *tile_index, root_index)
+                    })
+                    .map(|(tile_index, _)| tile_index)
+                    .unwrap();
+                tiles[text_index].string.as_ref().unwrap().as_text()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Continue",
+                "New",
+                "Load",
+                "Settings",
+                "Credits",
+                "Downloadable Content",
+                "Exit",
+            ]
+        );
+
+        for (name, expected_visible) in [
+            ("main_container", 1.0),
+            ("main_title", 1.0),
+            ("options_container", 0.0),
+            ("saveload_container", 0.0),
+            ("confirm_container", 0.0),
+        ] {
+            let (index, _) = find_named_tile(&tiles, name).unwrap();
+            assert_eq!(
+                tiles[index].traits.get("visible").and_then(MenuValue::as_number),
+                Some(expected_visible),
+                "visibility for {name}"
+            );
+        }
+        let warning_index = find_named_tile(&tiles, "confirm_warning").unwrap().0;
+        assert!(!tile_is_visible(&tiles, warning_index));
     }
 }

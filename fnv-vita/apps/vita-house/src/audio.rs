@@ -14,12 +14,14 @@
 //!   "VPC1": u32 rate, u32 samples, i16 mono[samples]
 //!   "VPC2": u32 rate, u32 frames,  i16 interleaved L/R[frames*2]
 //!
-//! Loading happens on the calling (main) thread; the feeder thread only locks,
-//! mixes into a preallocated buffer, and calls sceAudioOutOutput. No allocation
-//! in the feeder thread. Master volume defaults to 30 % (owner tests at night).
+//! Voice/SFX loading remains on the calling thread. Music uses one reader thread
+//! per layer and bounded 64 KiB blocks; the feeder only consumes ready blocks,
+//! mixes into a preallocated buffer, and calls sceAudioOutOutput. No file I/O in
+//! the feeder thread. Master volume defaults to 30 % (owner tests at night).
 
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
-
 #[cfg(target_os = "vita")]
 use std::os::raw::{c_int, c_void};
 
@@ -35,7 +37,196 @@ pub const MUSIC_FIRST_CHANNEL: usize = 1 + NUM_SFX;
 pub const NUM_CHANNELS: usize = 1 + NUM_SFX + MUSIC_LAYERS; // voice + sfx + three music layers
 pub const MASTER_DEFAULT: f32 = 0.90; // c-088: owner: too quiet — v42 applied 30 % twice (mix × port = 9 %)
 const MAX_CLIP_FRAMES: usize = 1 << 22; // 4 M frames cap (8 MB mono i16)
+const MUSIC_BLOCK_BYTES: usize = 64 * 1024;
+const MUSIC_BLOCK_QUEUE: usize = 2; // current + one queued block; bounded double buffer
 
+struct MusicBlock {
+    first_frame: usize,
+    frames: usize,
+    bytes: Vec<u8>,
+}
+
+enum MusicMessage {
+    Ready { rate: u32, frames: usize, stereo: bool },
+    Block(MusicBlock),
+    End,
+    Failed,
+}
+
+enum MusicCommand {
+    Play { path: String, looping: bool, blocks: SyncSender<MusicMessage> },
+    Stop,
+}
+
+struct MusicStream {
+    rx: Receiver<MusicMessage>,
+    rate: u32,
+    frames: usize,
+    stereo: bool,
+    ready: bool,
+    ended: bool,
+    failed: bool,
+    current: Option<MusicBlock>,
+    next: Option<MusicBlock>,
+}
+
+impl MusicStream {
+    fn new(rx: Receiver<MusicMessage>) -> Self {
+        Self {
+            rx, rate: 0, frames: 0, stereo: false, ready: false,
+            ended: false, failed: false, current: None, next: None,
+        }
+    }
+
+    // Never blocks: the reader owns file I/O and at most two complete blocks
+    // can be queued ahead of the block currently consumed by the mixer.
+    fn poll(&mut self) {
+        loop {
+            if self.current.is_some() && self.next.is_some() { break; }
+            match self.rx.try_recv() {
+                Ok(MusicMessage::Ready { rate, frames, stereo }) => {
+                    self.rate = rate;
+                    self.frames = frames;
+                    self.stereo = stereo;
+                    self.ready = true;
+                }
+                Ok(MusicMessage::Block(block)) => {
+                    if self.current.is_none() {
+                        self.current = Some(block);
+                    } else if self.next.is_none() {
+                        self.next = Some(block);
+                    }
+                }
+                Ok(MusicMessage::End) => self.ended = true,
+                Ok(MusicMessage::Failed) => self.failed = true,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if !self.ended { self.failed = true; }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn decode(block: &MusicBlock, frame: usize, stereo: bool) -> (f32, f32) {
+        let channels = if stereo { 2 } else { 1 };
+        let sample = (frame - block.first_frame) * channels * 2;
+        let left = i16::from_le_bytes([block.bytes[sample], block.bytes[sample + 1]]) as f32;
+        if stereo {
+            let right = i16::from_le_bytes([block.bytes[sample + 2], block.bytes[sample + 3]]) as f32;
+            (left, right)
+        } else {
+            (left, left)
+        }
+    }
+
+    // `advance` is true for the actual source frame and false for the
+    // interpolation look-ahead. Keeping the old block for look-ahead matters
+    // when the source rate is below OUT_RATE and several outputs share a frame.
+    fn frame_at(&mut self, frame: usize, advance: bool) -> Option<(f32, f32)> {
+        loop {
+            self.poll();
+            if let Some(block) = self.current.as_ref() {
+                if frame >= block.first_frame && frame < block.first_frame + block.frames {
+                    return Some(Self::decode(block, frame, self.stereo));
+                }
+            }
+            if let Some(block) = self.next.as_ref() {
+                if frame >= block.first_frame && frame < block.first_frame + block.frames {
+                    if !advance {
+                        return Some(Self::decode(block, frame, self.stereo));
+                    }
+                    self.current = self.next.take();
+                    continue;
+                }
+                if advance && frame >= block.first_frame + block.frames {
+                    self.current = self.next.take();
+                    continue;
+                }
+            }
+            return None;
+        }
+    }
+
+    fn lerp(&mut self, pos: u64) -> Option<(f32, f32)> {
+        let idx = (pos >> 32) as usize;
+        let frac = ((pos & 0xFFFF_FFFF) as f64 / 4_294_967_296.0) as f32;
+        let a = self.frame_at(idx, true)?;
+        let b = self.frame_at((idx + 1).min(self.frames - 1), false).unwrap_or(a);
+        Some((a.0 + (b.0 - a.0) * frac, a.1 + (b.1 - a.1) * frac))
+    }
+}
+
+fn stream_music_file(path: &str, looping: bool, out: SyncSender<MusicMessage>) {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => { let _ = out.send(MusicMessage::Failed); return; }
+    };
+    let mut header = [0u8; 12];
+    if file.read_exact(&mut header).is_err() {
+        let _ = out.send(MusicMessage::Failed);
+        return;
+    }
+    let stereo = match &header[..4] {
+        b"VPC1" => false,
+        b"VPC2" => true,
+        _ => { let _ = out.send(MusicMessage::Failed); return; }
+    };
+    let rate = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+    let frames = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
+    let bytes_per_frame = if stereo { 4 } else { 2 };
+    if rate == 0 || frames == 0 || frames > MAX_CLIP_FRAMES
+        || frames.checked_mul(bytes_per_frame).is_none()
+    {
+        let _ = out.send(MusicMessage::Failed);
+        return;
+    }
+    if out.send(MusicMessage::Ready { rate, frames, stereo }).is_err() { return; }
+
+    let block_frames = MUSIC_BLOCK_BYTES / bytes_per_frame;
+    let mut first_frame = 0usize;
+    loop {
+        if first_frame == frames {
+            if !looping {
+                let _ = out.send(MusicMessage::End);
+                return;
+            }
+            if file.seek(SeekFrom::Start(12)).is_err() {
+                let _ = out.send(MusicMessage::Failed);
+                return;
+            }
+            first_frame = 0;
+        }
+        let count = block_frames.min(frames - first_frame);
+        let byte_count = count * bytes_per_frame;
+        let mut bytes = vec![0u8; byte_count];
+        if file.read_exact(&mut bytes).is_err() {
+            let _ = out.send(MusicMessage::Failed);
+            return;
+        }
+        if out.send(MusicMessage::Block(MusicBlock {
+            first_frame, frames: count, bytes,
+        })).is_err() {
+            return; // stopped/replaced: dropping the receiver cancels this reader
+        }
+        first_frame += count;
+    }
+}
+
+fn spawn_music_reader() -> mpsc::Sender<MusicCommand> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(command) = rx.recv() {
+            match command {
+                MusicCommand::Play { path, looping, blocks } => {
+                    stream_music_file(&path, looping, blocks);
+                }
+                MusicCommand::Stop => {}
+            }
+        }
+    });
+    tx
+}
 #[cfg(target_os = "vita")]
 mod vita {
     use super::*;
@@ -164,6 +355,7 @@ pub fn spatial_gains(l: &Listener, src: [f32; 3], min_d: f32, max_d: f32) -> (f3
 
 struct Channel {
     clip: Option<Clip>,
+    music: Option<MusicStream>,
     pos: u64,   // Q32.32 source frame position
     step: u64,  // Q32.32 source frames per output frame
     gain: f32,
@@ -180,7 +372,7 @@ struct Channel {
 impl Channel {
     const fn idle() -> Self {
         Self {
-            clip: None, pos: 0, step: 0, gain: 1.0, looping: false, active: false,
+            clip: None, music: None, pos: 0, step: 0, gain: 1.0, looping: false, active: false,
             priority: 0, age: 0, spatial: false, pos3d: [0.0; 3],
             min_dist: 0.0, max_dist: 1.0,
         }
@@ -189,7 +381,19 @@ impl Channel {
     fn set_clip(&mut self, clip: Clip, gain: f32, looping: bool, age: u64) {
         self.step = clip.step_q32();
         self.clip = Some(clip);
+        self.music = None;
         self.pos = 0;
+        self.gain = gain;
+        self.looping = looping;
+        self.active = true;
+        self.age = age;
+    }
+
+    fn set_music(&mut self, music: MusicStream, gain: f32, looping: bool, age: u64) {
+        self.clip = None;
+        self.music = Some(music);
+        self.pos = 0;
+        self.step = 0; // filled from the VPC header by the mixer
         self.gain = gain;
         self.looping = looping;
         self.active = true;
@@ -199,9 +403,9 @@ impl Channel {
     fn stop(&mut self) {
         self.active = false;
         self.clip = None;
+        self.music = None; // closes the receiver and releases a blocked reader
     }
 }
-
 // ---------------------------------------------------------------------------
 // Mixer state + pure mixing
 // ---------------------------------------------------------------------------
@@ -251,7 +455,6 @@ fn frame_at(clip: &Clip, idx: usize) -> (f32, f32) {
         (s, s)
     }
 }
-
 #[inline]
 fn lerp_frame(clip: &Clip, pos: u64) -> (f32, f32) {
     let idx = (pos >> 32) as usize;
@@ -261,6 +464,52 @@ fn lerp_frame(clip: &Clip, pos: u64) -> (f32, f32) {
     (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
 }
 
+fn mix_music_stream(ch: &mut Channel, acc: &mut [f32], master: f32, listener: &Listener) {
+    let (gl, gr) = if ch.spatial {
+        spatial_gains(listener, ch.pos3d, ch.min_dist, ch.max_dist)
+    } else {
+        (1.0, 1.0)
+    };
+    let lg = ch.gain * master * gl;
+    let rg = ch.gain * master * gr;
+    let looping = ch.looping;
+    let Some(stream) = ch.music.as_mut() else { ch.active = false; return; };
+    stream.poll();
+    if stream.failed { ch.active = false; return; }
+    if !stream.ready { return; }
+    if stream.frames == 0 { ch.active = false; return; }
+    if ch.step == 0 {
+        ch.step = ((stream.rate as u64) << 32) / OUT_RATE as u64;
+    }
+    let frames = stream.frames as u64;
+    let loop_len = frames << 32;
+    let step = ch.step;
+    let mut pos = ch.pos;
+    for i in 0..GRAIN_FRAMES {
+        if (pos >> 32) >= frames {
+            if looping {
+                pos %= loop_len;
+            } else {
+                ch.active = false;
+                break;
+            }
+        }
+        match stream.lerp(pos) {
+            Some((left, right)) => {
+                acc[i * 2] += left * lg;
+                acc[i * 2 + 1] += right * rg;
+                pos += step;
+            }
+            None => {
+                // Disk I/O never blocks the mixer. Keep the source position so
+                // the next grain resumes when the reader has filled a block.
+                if stream.failed || stream.ended { ch.active = false; }
+                break;
+            }
+        }
+    }
+    ch.pos = pos;
+}
 /// Mix one grain into `out` (GRAIN_FRAMES stereo frames = 2048 i16).
 /// Pure: no FFI, no allocation. Tests call this directly.
 pub fn mix_grain(state: &mut MixerState, out: &mut [i16]) {
@@ -268,9 +517,12 @@ pub fn mix_grain(state: &mut MixerState, out: &mut [i16]) {
     let master = state.master;
     let listener = state.listener;
     let mut acc = [0.0f32; GRAIN_FRAMES * 2];
-
     for ch in state.channels.iter_mut() {
         if !ch.active { continue; }
+        if ch.music.is_some() {
+            mix_music_stream(ch, &mut acc, master, &listener);
+            continue;
+        }
         let Some(clip) = ch.clip.as_ref() else { ch.active = false; continue; };
         if clip.frames == 0 { ch.active = false; continue; }
 
@@ -314,6 +566,7 @@ pub fn mix_grain(state: &mut MixerState, out: &mut [i16]) {
 
 pub struct Audio {
     shared: Arc<Mutex<MixerState>>,
+    music_readers: [mpsc::Sender<MusicCommand>; MUSIC_LAYERS],
     ok: bool,
 }
 
@@ -323,7 +576,8 @@ impl Audio {
     /// no sound, so PC tests compile.
     pub fn start() -> (Audio, String) {
         let shared = Arc::new(Mutex::new(MixerState::new()));
-
+        let music_readers: [mpsc::Sender<MusicCommand>; MUSIC_LAYERS] =
+            std::array::from_fn(|_| spawn_music_reader());
         #[cfg(target_os = "vita")]
         {
             let port = unsafe {
@@ -335,7 +589,7 @@ impl Audio {
                 )
             };
             if port < 0 {
-                return (Audio { shared, ok: false }, format!("audio: open MAIN port failed {port:#x}"));
+                return (Audio { shared, music_readers, ok: false }, format!("audio: open MAIN port failed {port:#x}"));
             }
             let v = 32768; // c-088: port at 0 dB; loudness is set once, by the mix master
             let mut vols = [v, v];
@@ -353,11 +607,11 @@ impl Audio {
                     unsafe { vita::sceAudioOutOutput(port, buf.as_ptr() as *const c_void); }
                 }
             });
-            (Audio { shared, ok: true }, format!("audio: MAIN port {port} 48 kHz stereo, volume rc {rc}"))
+            (Audio { shared, music_readers, ok: true }, format!("audio: MAIN port {port} 48 kHz stereo, volume rc {rc}"))
         }
         #[cfg(not(target_os = "vita"))]
         {
-            (Audio { shared, ok: false }, "audio: stub (not on Vita)".to_string())
+            (Audio { shared, music_readers, ok: false }, "audio: stub (not on Vita)".to_string())
         }
     }
 
@@ -446,13 +700,16 @@ impl Audio {
     /// Play or replace one of the three location-music layers.
     pub fn play_music_layer(&self, layer: usize, path: &str, looping: bool, gain: f32) -> bool {
         if layer >= MUSIC_LAYERS { return false; }
-        let Some(clip) = load_clip(path) else { return false; };
+        let (blocks_tx, blocks_rx) = mpsc::sync_channel(MUSIC_BLOCK_QUEUE);
         let mut st = self.shared.lock().unwrap();
         let age = st.next_age();
         let channel = MUSIC_FIRST_CHANNEL + layer;
-        st.channels[channel].set_clip(clip, gain.clamp(0.0, 1.0), looping, age);
+        st.channels[channel].set_music(MusicStream::new(blocks_rx), gain.clamp(0.0, 1.0), looping, age);
         st.channels[channel].spatial = false;
-        true
+        drop(st);
+        self.music_readers[layer].send(MusicCommand::Play {
+            path: path.to_owned(), looping, blocks: blocks_tx,
+        }).is_ok()
     }
     /// Update the gain of an already-playing location-music layer.
     pub fn set_music_layer_gain(&self, layer: usize, gain: f32) {
@@ -462,11 +719,17 @@ impl Audio {
     pub fn stop_music_layer(&self, layer: usize) {
         if layer >= MUSIC_LAYERS { return; }
         self.shared.lock().unwrap().channels[MUSIC_FIRST_CHANNEL + layer].stop();
+        let _ = self.music_readers[layer].send(MusicCommand::Stop);
     }
     pub fn stop_music(&self) {
-        let mut st = self.shared.lock().unwrap();
-        for layer in 0..MUSIC_LAYERS {
-            st.channels[MUSIC_FIRST_CHANNEL + layer].stop();
+        {
+            let mut st = self.shared.lock().unwrap();
+            for layer in 0..MUSIC_LAYERS {
+                st.channels[MUSIC_FIRST_CHANNEL + layer].stop();
+            }
+        }
+        for reader in &self.music_readers {
+            let _ = reader.send(MusicCommand::Stop);
         }
     }
 
@@ -482,8 +745,13 @@ impl Audio {
     }
 
     pub fn stop_all(&self) {
-        let mut st = self.shared.lock().unwrap();
-        for ch in st.channels.iter_mut() { ch.stop(); }
+        {
+            let mut st = self.shared.lock().unwrap();
+            for ch in st.channels.iter_mut() { ch.stop(); }
+        }
+        for reader in &self.music_readers {
+            let _ = reader.send(MusicCommand::Stop);
+        }
     }
 }
 
@@ -497,6 +765,64 @@ mod tests {
 
     fn clip_mono(samples: &[i16], rate: u32) -> Clip {
         Clip::new(samples.to_vec(), samples.len(), rate, false).unwrap()
+    }
+
+    #[test]
+    fn music_reader_streams_64k_blocks_and_wraps_for_looping() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+
+        let path = std::env::temp_dir().join(format!(
+            "fnv-vita-music-{}-{}.vpc",
+            std::process::id(), NEXT_FILE.fetch_add(1, Ordering::Relaxed),
+        ));
+        let frames = MUSIC_BLOCK_BYTES / 2 + 3; // mono: one full block plus three frames
+        let mut bytes = Vec::with_capacity(12 + frames * 2);
+        bytes.extend_from_slice(b"VPC1");
+        bytes.extend_from_slice(&24_000u32.to_le_bytes());
+        bytes.extend_from_slice(&(frames as u32).to_le_bytes());
+        for frame in 0..frames {
+            bytes.extend_from_slice(&(frame as i16).to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+
+        let (tx, rx) = mpsc::sync_channel(MUSIC_BLOCK_QUEUE);
+        let path_text = path.to_string_lossy().into_owned();
+        let reader = std::thread::spawn(move || stream_music_file(&path_text, true, tx));
+
+        match rx.recv().unwrap() {
+            MusicMessage::Ready { rate, frames: got, stereo } => {
+                assert_eq!(rate, 24_000);
+                assert_eq!(got, frames);
+                assert!(!stereo);
+            }
+            _ => panic!("expected stream header"),
+        }
+        let first = match rx.recv().unwrap() {
+            MusicMessage::Block(block) => block,
+            _ => panic!("expected first data block"),
+        };
+        assert_eq!(first.first_frame, 0);
+        assert_eq!(first.frames, MUSIC_BLOCK_BYTES / 2);
+        assert_eq!(i16::from_le_bytes([first.bytes[0], first.bytes[1]]), 0);
+        let tail = match rx.recv().unwrap() {
+            MusicMessage::Block(block) => block,
+            _ => panic!("expected tail block"),
+        };
+        assert_eq!(tail.first_frame, MUSIC_BLOCK_BYTES / 2);
+        assert_eq!(tail.frames, 3);
+        assert_eq!(i16::from_le_bytes([tail.bytes[4], tail.bytes[5]]), (frames - 1) as i16);
+        let wrapped = match rx.recv().unwrap() {
+            MusicMessage::Block(block) => block,
+            _ => panic!("expected wrapped block"),
+        };
+        assert_eq!(wrapped.first_frame, 0);
+        assert_eq!(wrapped.frames, MUSIC_BLOCK_BYTES / 2);
+        assert_eq!(i16::from_le_bytes([wrapped.bytes[0], wrapped.bytes[1]]), 0);
+
+        drop(rx); // cancels the reader while it is producing the next loop block
+        reader.join().unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     fn state_with(ch: usize, clip: Clip) -> MixerState {

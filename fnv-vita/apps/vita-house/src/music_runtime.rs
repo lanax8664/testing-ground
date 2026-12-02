@@ -91,7 +91,22 @@ fn distance_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dz = a[2] - b[2];
     dx * dx + dy * dy + dz * dz
 }
-
+fn worldspace_for_cell_name(
+    cells: &[CellEntry],
+    cell_worldspaces: &[(u32, u32)],
+    cell_name: &str,
+) -> u32 {
+    let Some(cell_id) = cells.iter()
+        .find(|cell| cell.name == cell_name)
+        .map(|cell| cell.form_id)
+    else {
+        return 0;
+    };
+    cell_worldspaces.iter()
+        .find(|(id, _)| *id == cell_id)
+        .map(|(_, worldspace)| *worldspace)
+        .unwrap_or(0)
+}
 /// Native-list order matters: the first marker whose radius contains the
 /// player replaces any outside candidate and is never displaced by a later
 /// inside marker. If none contains the player, choose the nearest marker.
@@ -319,9 +334,7 @@ impl MusicRuntime {
         if self.cell_name != cell_name { self.on_cell_changed(audio, cell_name); }
         self.retrigger_remaining = (self.retrigger_remaining - dt).max(0.0);
         let cell = self.cells.iter().find(|entry| entry.name == cell_name);
-        let cell_id = cell.map(|entry| entry.form_id).unwrap_or(0);
-        let worldspace = self.cell_worldspaces.iter()
-            .find(|(id, _)| *id == cell_id).map(|(_, world)| *world).unwrap_or(0);
+        let worldspace = worldspace_for_cell_name(&self.cells, &self.cell_worldspaces, cell_name);
         let target_marker = choose_marker(&self.markers, &self.cells, worldspace, loaded_cell_names, player);
         if target_marker != self.active_marker {
             if self.pending_marker.map(|pending| pending.target) != Some(target_marker) {
@@ -485,5 +498,31 @@ mod tests {
         let markers = [interior];
         assert_eq!(choose_marker(&markers, &cells, 0, &["InteriorA"], [0.0, 0.0, 0.0]), Some(0));
         assert_eq!(choose_marker(&markers, &cells, 0, &["InteriorB"], [0.0, 0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn goodsprings_exterior_lookup_cell_resolves_worldspace_and_picks_marker() {
+        const CELL_ID: u32 = 0x0010_1800;
+        const WORLDSPACE_ID: u32 = 0x000D_A726;
+        let cells = [cell(CELL_ID, "WastelandNV_-18_0")];
+        let cell_worldspaces = [(CELL_ID, WORLDSPACE_ID)];
+        let worldspace = worldspace_for_cell_name(
+            &cells,
+            &cell_worldspaces,
+            "WastelandNV_-18_0",
+        );
+        let mut marker = marker(0x0015_2433, CELL_ID, -70_849.0, 14_000.0);
+        marker.worldspace_form_id = WORLDSPACE_ID;
+        marker.position = [-70_849.0, 3_430.0, 9_501.0];
+        let markers = [marker];
+        let selected = choose_marker(
+            &markers,
+            &cells,
+            worldspace,
+            &["WastelandNV_-18_0"],
+            [-72_000.0, 2_000.0, 9_501.0],
+        );
+        assert_eq!(worldspace, WORLDSPACE_ID);
+        assert_eq!(selected.map(|index| markers[index].reference_form_id), Some(0x0015_2433));
     }
 }

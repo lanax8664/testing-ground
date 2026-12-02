@@ -93,6 +93,59 @@ fn normalize_icon_path(filename: &str) -> Option<String> {
         Some(format!("textures\\{path}"))
     }
 }
+fn main_menu_texture_paths_from_ini(ini_texts: &[&str]) -> Vec<String> {
+    let mut names = [String::new(), String::new(), String::new(), String::new(), String::new()];
+    for text in ini_texts {
+        let mut in_loading = false;
+        for raw_line in text.lines() {
+            let line = raw_line.split(';').next().unwrap_or("");
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_loading = line[1..line.len() - 1].trim().eq_ignore_ascii_case("Loading");
+                continue;
+            }
+            if !in_loading {
+                continue;
+            }
+            let Some((key, raw_value)) = line.split_once('=') else { continue };
+            let key = key.trim();
+            let value = raw_value.trim().trim_matches('"').trim();
+            let lower_key = key.to_ascii_lowercase();
+            let index = if lower_key == "smainmenubackground" {
+                Some(4)
+            } else {
+                lower_key.strip_prefix("swelcomescreen")
+                    .and_then(|number| number.parse::<usize>().ok())
+                    .filter(|number| (1..=4).contains(number))
+                    .map(|number| number - 1)
+            };
+            if let Some(index) = index {
+                names[index] = value.to_owned();
+            }
+        }
+    }
+    names.into_iter().enumerate().filter_map(|(index, name)| {
+        if name.is_empty() {
+            None
+        } else if index == 4 {
+            Some(format!("Interface\\Main\\{name}.dds"))
+        } else {
+            Some(format!("Interface\\Loading\\{name}.dds"))
+        }
+    }).collect()
+}
+
+fn main_menu_texture_paths(data_dir: &Path) -> Vec<String> {
+    let game_root = data_dir.parent().unwrap_or(data_dir);
+    let defaults = fs::read_to_string(game_root.join("Fallout_default.ini")).unwrap_or_default();
+    let user = fs::read_to_string(data_dir.join("Fallout.ini"))
+        .or_else(|_| fs::read_to_string(game_root.join("Fallout.ini")))
+        .unwrap_or_default();
+    main_menu_texture_paths_from_ini(&[&defaults, &user])
+}
 
 fn decode_dds(path: &str, bytes: &[u8]) -> Result<LoadScreenTexture, String> {
     if bytes.len() < 128 || bytes.get(0..4) != Some(&b"DDS "[..]) {
@@ -157,14 +210,15 @@ fn bake_textures(data_dir: &Path, icon_paths: &[String]) -> Result<(LoadScreenTe
     Ok((LoadScreenTextureTable { textures }, report))
 }
 
-/// Run after `loadscreens::run`: read its LSC1 table and bake only its ICONs.
+/// Run after `loadscreens::run`: bake LSCR ICONs and INI-selected LoadingMenu images.
 pub fn run(data_dir: &Path, out_dir: &Path) -> Result<(), String> {
     let lsc_path = out_dir.join("ui").join("loadscreens.bin");
     let lsc_bytes = fs::read(&lsc_path)
         .map_err(|error| format!("reading {}: {error}", lsc_path.display()))?;
     let screens = decode_lsc1(&lsc_bytes)
         .map_err(|error| format!("decoding {}: {error}", lsc_path.display()))?;
-    let icon_paths: Vec<String> = screens.rows.iter().map(|row| row.texture_path.clone()).collect();
+    let mut icon_paths: Vec<String> = screens.rows.iter().map(|row| row.texture_path.clone()).collect();
+    icon_paths.extend(main_menu_texture_paths(data_dir));
     let (table, report) = bake_textures(data_dir, &icon_paths)?;
     let bytes = encode_lst1(&table)?;
     let path = out_dir.join("ui").join("loadscreen_textures.bin");
@@ -355,7 +409,18 @@ mod tests {
         );
         assert_eq!(normalize_icon_path("  "), None);
     }
-
+    #[test]
+    fn collects_all_five_native_loading_menu_images_and_user_overrides() {
+        let defaults = "[Loading]\nsWelcomeScreen1=legal\nsWelcomeScreen2=bethsoft\nsWelcomeScreen3=bgs\nsWelcomeScreen4=welcome4\nsMainMenuBackground=main_background\n";
+        let user = "[Display]\nsWelcomeScreen1=ignored\n[Loading]\nsWelcomeScreen1=custom_legal\n";
+        assert_eq!(main_menu_texture_paths_from_ini(&[defaults, user]), vec![
+            "Interface\\Loading\\custom_legal.dds",
+            "Interface\\Loading\\bethsoft.dds",
+            "Interface\\Loading\\bgs.dds",
+            "Interface\\Loading\\welcome4.dds",
+            "Interface\\Main\\main_background.dds",
+        ]);
+    }
     #[test]
     fn decodes_a_hand_built_rgba_dds_header() {
         let pixels = vec![
