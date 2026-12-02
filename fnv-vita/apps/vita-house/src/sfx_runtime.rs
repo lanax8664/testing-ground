@@ -104,6 +104,9 @@ struct LoadedCell {
 /// Owns the index read once at startup and a fixed six-slot map into the mixer.
 pub struct SfxRuntime {
     version: u32,
+    /// c-242 diagnostics of the last start_cell: rows of that cell, skipped by time window, by chance, start failures (first failing path)
+    pub last_start_diag: (usize, usize, usize, usize),
+    pub last_failed_path: String,
     entries: Vec<SfxEntry>,
     active: [Option<ActiveSfx>; audio::NUM_SFX],
     loaded_cells: Vec<LoadedCell>,
@@ -127,6 +130,8 @@ impl SfxRuntime {
             clock_origin: Instant::now(),
             region_clock: RegionClock::default(),
             region_rng_state: region_rng_seed(),
+            last_start_diag: (0, 0, 0, 0),
+            last_failed_path: String::new(),
             primary_cell_index: None,
             frame_game_hour: None,
         })
@@ -140,6 +145,8 @@ impl SfxRuntime {
             clock_origin: Instant::now(),
             region_clock: RegionClock::default(),
             region_rng_state: region_rng_seed(),
+            last_start_diag: (0, 0, 0, 0),
+            last_failed_path: String::new(),
             primary_cell_index: None,
             frame_game_hour: None,
         }
@@ -273,6 +280,8 @@ impl SfxRuntime {
 
     fn start_cell<M: SfxMixer>(&mut self, mixer: &M, cell_name: &str, game_hour: f32) -> usize {
         let mut started = 0usize;
+        self.last_start_diag = (0, 0, 0, 0);
+        self.last_failed_path.clear();
         // Start loops first so one-shots cannot occupy every mixer channel before
         // the persistent emitters have had a chance to claim their slots.
         for want_looping in [true, false] {
@@ -281,11 +290,12 @@ impl SfxRuntime {
                 if entry.row_kind != ROW_KIND_PLACED
                     || !entry.cell_name.eq_ignore_ascii_case(cell_name)
                     || entry.looping != want_looping
-                    || !time_is_allowed(entry.start_time, entry.stop_time, game_hour)
-                    || !chance_passes(entry)
                 {
                     continue;
                 }
+                self.last_start_diag.0 += 1;
+                if !time_is_allowed(entry.start_time, entry.stop_time, game_hour) { self.last_start_diag.1 += 1; continue; }
+                if !chance_passes(entry) { self.last_start_diag.2 += 1; continue; }
                 if mixer.active_mask().count_ones() as usize >= audio::NUM_SFX {
                     return started;
                 }
@@ -302,6 +312,8 @@ impl SfxRuntime {
                     entry.priority,
                     entry.looping,
                 ) else {
+                    self.last_start_diag.3 += 1;
+                    if self.last_failed_path.is_empty() { self.last_failed_path = entry.path.clone(); }
                     continue;
                 };
                 if slot < audio::NUM_SFX {
@@ -781,6 +793,8 @@ mod tests {
             clock_origin: Instant::now(),
             region_clock: RegionClock::default(),
             region_rng_state: 0xA341_316C,
+            last_start_diag: (0, 0, 0, 0),
+            last_failed_path: String::new(),
             primary_cell_index: None,
             frame_game_hour: None,
         };
@@ -835,6 +849,8 @@ mod tests {
             clock_origin: Instant::now(),
             region_clock: RegionClock::default(),
             region_rng_state: 0xA341_316C,
+            last_start_diag: (0, 0, 0, 0),
+            last_failed_path: String::new(),
             primary_cell_index: None,
             frame_game_hour: None,
         };
@@ -1011,6 +1027,8 @@ mod tests {
             clock_origin: Instant::now(),
             region_clock: RegionClock::default(),
             region_rng_state: 0xA341_316C,
+            last_start_diag: (0, 0, 0, 0),
+            last_failed_path: String::new(),
             primary_cell_index: None,
             frame_game_hour: None,
         };

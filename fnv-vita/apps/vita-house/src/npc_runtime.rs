@@ -694,7 +694,7 @@ impl ActorSet {
             let feet = [target.pos[0], target.pos[1], target.pos[2] - TALK_HEIGHT];
             let mut best: Option<(usize, f32)> = None;
             for (index, actor) in self.actors.iter().enumerate() {
-                if actor.talk_bound || !actor.base_edid.eq_ignore_ascii_case(&target.name) { continue; }
+                if actor.talk_bound || !actor.base_edid.eq_ignore_ascii_case(&target.edid) /* c-242: N4 made `name` the display name; bind by EditorID */ { continue; }
                 let dx = actor.position[0] - feet[0];
                 let dy = actor.position[1] - feet[1];
                 let dz = actor.position[2] - feet[2];
