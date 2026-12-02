@@ -109,6 +109,102 @@ impl InventoryTab {
         }
     }
 }
+/// Vanilla inventory tab names in their left-to-right menu order.
+/// The first tuple member is the concrete child tile name; the second is the
+/// text passed to the tab's text tile (Misc has a trailing period).
+pub const INVENTORY_TAB_LABELS: [(&str, &str); 5] = [
+    (InventoryTab::Weapons.tile_name(), InventoryTab::Weapons.label()),
+    (InventoryTab::Apparel.tile_name(), InventoryTab::Apparel.label()),
+    (InventoryTab::Aid.tile_name(), InventoryTab::Aid.label()),
+    (InventoryTab::Misc.tile_name(), InventoryTab::Misc.label()),
+    (InventoryTab::Ammo.tile_name(), InventoryTab::Ammo.label()),
+];
+
+/// Apply the native `Interface::InitializeTabline` spacing to existing tab
+/// children. `text_width` is supplied by the renderer so this crate does not
+/// depend on any font or graphics implementation.
+///
+/// The vanilla `TabButtonTemplate` uses `_horbuf` on both sides of its text;
+/// its rendered width is therefore measured text width plus two margins.
+/// The original then truncates each button width before accumulating it and
+/// before advancing the next button's position.
+pub fn layout_tabline(
+    menu: &mut MenuInstance,
+    tabline_path: &str,
+    labels: &[(&str, &str)],
+    text_width: &dyn Fn(&str) -> f32,
+) -> Result<(), String> {
+    let tabline = menu.tile_index(tabline_path).ok_or_else(|| {
+        format!("inventory tab line not found: {tabline_path}")
+    })?;
+    let line_width = menu
+        .trait_value(tabline_path, "width")
+        .and_then(|value| value.as_number())
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .ok_or_else(|| format!("inventory tab line has no finite width: {tabline_path}"))?;
+
+    let mut buttons = Vec::with_capacity(labels.len());
+    let mut total_width = 0i32;
+    for (tile_name, label) in labels.iter().copied() {
+        let path = format!("{tabline_path}/{tile_name}");
+        let button = menu.tile_index(&path).ok_or_else(|| {
+            format!("inventory tab button not found: {path}")
+        })?;
+        let horizontal_buffer = menu
+            .trait_value(&path, "_horbuf")
+            .and_then(|value| value.as_number())
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or_else(|| format!("inventory tab button has no finite _horbuf: {path}"))?;
+        let measured_width = text_width(label);
+        if !measured_width.is_finite() || measured_width < 0.0 {
+            return Err(format!("inventory tab text width is invalid for {label:?}"));
+        }
+        let width = measured_width + horizontal_buffer * 2.0;
+        if !width.is_finite() || width < 0.0 || f64::from(width) > f64::from(i32::MAX) {
+            return Err(format!("inventory tab button width is out of range: {path}"));
+        }
+        let integer_width = width.trunc() as i32;
+        if !menu.set_trait_index(button, "width", MenuValue::Number(f64::from(width))) {
+            return Err(format!("could not set inventory tab button width: {path}"));
+        }
+        total_width = total_width.wrapping_add(integer_width);
+        buttons.push((button, integer_width));
+    }
+
+    // nv-rs reproduces the original x87 subtract/divide followed by _ftol2:
+    // (tabline width - sum(truncated button widths)) / (count + 1).
+    let share = ((f64::from(line_width) - f64::from(total_width))
+        / (labels.len() as f64 + 1.0))
+        .trunc();
+    if !share.is_finite() || share < f64::from(i32::MIN) || share > f64::from(i32::MAX) {
+        return Err(format!("inventory tabline gap is out of range: {tabline_path}"));
+    }
+    let left_line_length = share as i32;
+    if !menu.set_trait_index(
+        tabline,
+        "_LeftLineLength",
+        MenuValue::Number(f64::from(left_line_length)),
+    ) || !menu.set_trait_index(
+        tabline,
+        "_ButtonCount",
+        MenuValue::Number(labels.len() as f64),
+    ) {
+        return Err(format!("could not set inventory tabline traits: {tabline_path}"));
+    }
+
+    let mut position = left_line_length;
+    for (button, integer_width) in buttons {
+        if !menu.set_trait_index(button, "x", MenuValue::Number(f64::from(position))) {
+            return Err(format!("could not set inventory tab button x: {tabline_path}"));
+        }
+        position = position
+            .wrapping_add(integer_width)
+            .wrapping_add(left_line_length);
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InventoryEntry {
@@ -1049,5 +1145,96 @@ mod tests {
         assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("75"));
         let effects = build.item_stats.roots[6].unwrap();
         assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+    }
+
+    #[test]
+    fn tabline_layout_uses_measured_widths_and_native_even_gaps() {
+        const XML: &str = r#"
+<menu name="InventoryMenu">
+  <rect name="GLOW_BRANCH">
+    <rect name="IM_Tabline">
+      <width>855</width><height>60</height>
+      <_buttoncount>0</_buttoncount><_leftlinelength>0</_leftlinelength>
+    </rect>
+  </rect>
+  <template name="TabButtonTemplate">
+    <hotrect name="TabButton">
+      <width>100</width><height>60</height><_horbuf>35</_horbuf>
+      <text name="TabButtonText">
+        <font>2</font><string><copy src="parent()" trait="string"/></string>
+      </text>
+    </hotrect>
+  </template>
+</menu>
+"#;
+        let mut menu = MenuInstance::load(
+            INVENTORY_MENU_FILE,
+            960.0,
+            544.0,
+            |path| {
+                if path.eq_ignore_ascii_case(INVENTORY_MENU_FILE) {
+                    Some((XML.as_bytes().to_vec(), "hand-built tabline layout fixture".to_owned()))
+                } else {
+                    None
+                }
+            },
+            &EmptyMenuEnvironment,
+        )
+        .unwrap();
+        for (index, (tile_name, label)) in INVENTORY_TAB_LABELS.iter().copied().enumerate() {
+            let button = menu
+                .add_template_instance(
+                    INVENTORY_TABLINE_PATH,
+                    INVENTORY_TAB_TEMPLATE,
+                    Some(tile_name),
+                )
+                .unwrap();
+            assert!(menu.set_trait_index(button, "listindex", MenuValue::Number(index as f64)));
+            assert!(menu.set_trait_index(button, "string", MenuValue::Text(label.to_owned())));
+        }
+
+        let fake_text_width = |label: &str| match label {
+            "Weapons" => 50.5,
+            "Apparel" => 60.8,
+            "Aid" => 20.25,
+            "Misc." => 32.5,
+            "Ammo" => 35.5,
+            _ => 0.0,
+        };
+        layout_tabline(
+            &mut menu,
+            INVENTORY_TABLINE_PATH,
+            &INVENTORY_TAB_LABELS,
+            &fake_text_width,
+        )
+        .unwrap();
+
+        assert_eq!(
+            menu.trait_value(INVENTORY_TABLINE_PATH, "_LeftLineLength")
+                .and_then(|value| value.as_number()),
+            Some(51.0),
+        );
+        assert_eq!(
+            menu.trait_value(INVENTORY_TABLINE_PATH, "_ButtonCount")
+                .and_then(|value| value.as_number()),
+            Some(5.0),
+        );
+        let expected_x = [51.0, 222.0, 403.0, 544.0, 697.0];
+        let mut previous_x = f64::NEG_INFINITY;
+        for ((tile_name, _), expected) in INVENTORY_TAB_LABELS.iter().zip(expected_x) {
+            let path = format!("{INVENTORY_TABLINE_PATH}/{tile_name}");
+            let x = menu
+                .trait_value(&path, "x")
+                .and_then(|value| value.as_number())
+                .unwrap();
+            let width = menu
+                .trait_value(&path, "width")
+                .and_then(|value| value.as_number())
+                .unwrap();
+            assert_eq!(x, expected, "wrong x for {path}");
+            assert!(x > previous_x, "tabs must move left-to-right: {path}");
+            assert!(x + width <= 855.0, "tab extends past tabline: {path}");
+            previous_x = x;
+        }
     }
 }

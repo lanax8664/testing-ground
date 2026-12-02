@@ -27,6 +27,13 @@ use crate::clock::Clock; // c-206
 use crate::actor_values::{ActorValueLayers, AV_HEALTH, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
 use crate::factions::FactionTable;
 use crate::reputation::ReputationTable;
+pub const OP_GET_BUTTON_PRESSED: u16 = 0x101F;
+pub const OP_GET_LEVEL: u16 = 0x1050;
+pub const OP_HAS_MAGIC_EFFECT: u16 = 0x10D6;
+pub const OP_IS_PS3: u16 = 0x120B;
+pub const OP_GET_REPUTATION: u16 = 0x123D;
+pub const OP_IS_ALWAYS_HARDCORE: u16 = 0x126B;
+pub const OP_IS_DLC_INSTALLED: u16 = 0x126F;
 // c-110 (GPT 37-B): faction commands
 pub const OP_GET_IN_FACTION: u16 = 0x1047;
 pub const OP_GET_FACTION_RANK: u16 = 0x1049;
@@ -197,6 +204,8 @@ pub fn register_script_commands(
                 CT1_REGISTRY_NAME,
                 command.needs_reference,
             )?;
+        } else if command.opcode == OP_GET_BUTTON_PRESSED || command.opcode == OP_IS_DLC_INSTALLED {
+            registry.register_host_set_expression_command(command.opcode, CT1_REGISTRY_NAME, command.needs_reference)?;
         } else {
             registry.register_host_command(
                 command.opcode,
@@ -717,6 +726,7 @@ pub struct GameState<'ct1, 'hooks> {
     operand_evaluator: Option<&'hooks mut dyn ParamOperandEvaluator>,
     stage_runner: Option<Rc<dyn StageScriptRunner + 'hooks>>,
     sound_sink: Option<&'hooks mut dyn SoundSink>,
+    actor_base_level_table: Option<&'hooks [u8]>,
     pub quests: QuestLog,
     pub factions: FactionTable,
     pub reputation: ReputationTable,
@@ -767,6 +777,9 @@ animation_request_count: usize,
     messages: [MessageEvent; MAX_MESSAGE_QUEUE],
     message_head: usize,
     message_count: usize,
+    message_buttons: [i32; MAX_MESSAGE_QUEUE],
+    message_button_head: usize,
+    message_button_count: usize,
     logs: [HostLogEvent; MAX_HOST_LOG_ENTRIES],
     log_head: usize,
     log_count: usize,
@@ -802,6 +815,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             operand_evaluator: Some(operand_evaluator),
             stage_runner: None,
             sound_sink: None,
+            actor_base_level_table: None,
             quests: QuestLog::with_capacity(cap.quests),
             factions: FactionTable::new(),
             reputation: ReputationTable::new(),
@@ -847,6 +861,9 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             messages: [MessageEvent::EMPTY; MAX_MESSAGE_QUEUE],
             message_head: 0,
             message_count: 0,
+            message_buttons: [0; MAX_MESSAGE_QUEUE],
+            message_button_head: 0,
+            message_button_count: 0,
             logs: [HostLogEvent { opcode: 0, kind: HostLogKind::UnknownCommand }; MAX_HOST_LOG_ENTRIES],
             log_head: 0,
             log_count: 0,
@@ -880,6 +897,30 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
 
     pub fn set_sound_sink(&mut self, sink: &'hooks mut dyn SoundSink) {
         self.sound_sink = Some(sink);
+    }
+
+    /// Borrow the packed, sorted QPK actor-base level rows for GetLevel.
+    pub fn set_actor_base_level_table(&mut self, rows: &'hooks [u8]) {
+        self.actor_base_level_table = Some(rows);
+    }
+
+    /// Queue the index of a Message-button selection for GetButtonPressed.
+    pub fn press_message_button(&mut self, button: i32) {
+        if self.message_button_count == MAX_MESSAGE_QUEUE {
+            self.message_button_head = (self.message_button_head + 1) % MAX_MESSAGE_QUEUE;
+            self.message_button_count -= 1;
+        }
+        let at = (self.message_button_head + self.message_button_count) % MAX_MESSAGE_QUEUE;
+        self.message_buttons[at] = button;
+        self.message_button_count += 1;
+    }
+
+    fn take_message_button(&mut self) -> i32 {
+        if self.message_button_count == 0 { return -1; }
+        let button = self.message_buttons[self.message_button_head];
+        self.message_button_head = (self.message_button_head + 1) % MAX_MESSAGE_QUEUE;
+        self.message_button_count -= 1;
+        button
     }
 
     pub fn command_table(&self) -> &CommandTable<'ct1> { &self.command_table }
@@ -946,6 +987,23 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             .or_else(|| self.world_reference(actor_ref_id).map(|r| r.base_form_id()))
             .filter(|id| *id != 0)
             .unwrap_or(actor_ref_id)
+    }
+    fn actor_base_level(&self, base_form_id: u32) -> Option<i16> {
+        let rows = self.actor_base_level_table?;
+        if rows.len() % 8 != 0 { return None; }
+        let mut low = 0usize;
+        let mut high = rows.len() / 8;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let row = rows.get(mid * 8..mid * 8 + 8)?;
+            let found = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+            match found.cmp(&base_form_id) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => return Some(i16::from_le_bytes([row[4], row[5]])),
+            }
+        }
+        None
     }
     /// Number of recorded deaths for one NPC_ / Creature base FormID.
     /// Counts are keyed by base, not by a placed actor reference.
@@ -2072,8 +2130,12 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     }
 
     fn expression_value(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        self.expression_value_in_context(call, false)
+    }
+
+    fn expression_value_in_context(&mut self, call: &mut ExpressionCommandCall<'_>, set_context: bool) -> Result<f64, VmError> {
         let command = self.command_table.lookup(call.opcode).ok_or(VmError::UnknownCommand)?;
-        if !command.is_condition { return Err(VmError::UnknownCommand); }
+        if !command.is_condition && !set_context { return Err(VmError::UnknownCommand); }
         if call.payload.is_empty() {
             match call.opcode {
                 OP_GET_CURRENT_TIME => return Ok(self.clock.current_time(&self.globals).unwrap_or(0.0)),
@@ -2087,6 +2149,41 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let params = self.params_for_expression(call)?;
         let target = call.target.and_then(|r| r.form_id);
         match call.opcode {
+            OP_GET_BUTTON_PRESSED => Ok(f64::from(self.take_message_button())),
+            OP_IS_DLC_INSTALLED => {
+                let _requested_dlc = param_string(&params, 0)?;
+                Ok(0.0)
+            }
+            OP_GET_LEVEL => {
+                let actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                if actor_ref == self.player_reference_id {
+                    Ok(1.0)
+                } else {
+                    let base_form_id = self.actor_base_form_id(actor_ref);
+                    let level = self.actor_base_level(base_form_id).unwrap_or(0);
+                    Ok(f64::from(level))
+                }
+            }
+            OP_HAS_MAGIC_EFFECT => {
+                let _actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                let _effect_setting = param_form(&params, 0)?;
+                Ok(0.0)
+            }
+            OP_IS_PS3 => Ok(0.0),
+            OP_GET_REPUTATION => {
+                let reputation_id = param_form(&params, 0)?;
+                let selector = param_i32(&params, 1)?;
+                let value = if selector == 1 {
+                    self.reputation.fame(reputation_id)
+                } else {
+                    self.reputation.infamy(reputation_id)
+                };
+                Ok(f64::from(value.unwrap_or(0.0)))
+            }
+            OP_IS_ALWAYS_HARDCORE => {
+                let _actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                Ok(0.0)
+            }
             OP_GET_DISTANCE => {
                 let other = param_form(&params, 0)?;
                 let this = target.ok_or(VmError::MissingCommandReference)?;
@@ -2869,6 +2966,17 @@ impl ScriptHost for GameState<'_, '_> {
 
     fn execute_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
         match self.expression_value(call) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if error == VmError::UnknownCommand {
+                    self.log_once(call.opcode, HostLogKind::UnknownCommand);
+                }
+                Err(error)
+            }
+        }
+    }
+    fn execute_set_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        match self.expression_value_in_context(call, true) {
             Ok(value) => Ok(value),
             Err(error) => {
                 if error == VmError::UnknownCommand {
@@ -3669,7 +3777,7 @@ mod tests {
 
     fn slice3_ct1() -> Vec<u8> {
         // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 10] = [
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 17] = [
             (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
             (OP_GET_TALKED_TO_PC as u32, "GetTalkedToPC", true, true, &[]),
             (OP_GET_DEAD_COUNT as u32, "GetDeadCount", false, true, &[(0x19, 0)]),
@@ -3680,7 +3788,16 @@ mod tests {
             (OP_IS_HARDCORE as u32, "IsHardcore", true, true, &[]),
             (OP_GET_CASINO_WINNINGS_LEVEL as u32, "GetCasinoWinningsLevel", false, true, &[(0x3d, 0)]),
             (OP_IS_PLAYER_IN_REGION as u32, "IsPlayerInRegion", false, true, &[(0x3d, 0)]),
+            (OP_GET_BUTTON_PRESSED as u32, "GetButtonPressed", false, false, &[]),
+            (OP_GET_LEVEL as u32, "GetLevel", true, true, &[]),
+            (OP_HAS_MAGIC_EFFECT as u32, "HasMagicEffect", true, true, &[(0x1f, 0)]),
+            (OP_IS_PS3 as u32, "IsPS3", false, true, &[]),
+            (OP_GET_REPUTATION as u32, "GetReputation", false, true, &[(0x3e, 0), (0x01, 0)]),
+            (OP_IS_ALWAYS_HARDCORE as u32, "IsAlwaysHardcore", true, true, &[]),
+            (OP_IS_DLC_INSTALLED as u32, "IsDLCInstalled", false, false, &[(0x00, 0)]),
         ];
+        let mut specs = specs;
+        specs.sort_by_key(|spec| spec.0); // CT1 tables are opcode-ordered (CommandTable::parse rejects anything else)
         let command_count = specs.len() as u16;
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
@@ -3769,6 +3886,78 @@ mod tests {
         assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_DEAD_COUNT));
         assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_HARDCORE));
         assert!(!crate::expr::ExprFunctions::is_known_function(&game, OP_ADD_SPECIAL_POINTS));
+    }
+    #[test]
+    fn get_button_pressed_is_set_only_and_returns_each_queued_index_once() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        game.press_message_button(4);
+        let mut registry = CommandRegistry::new();
+        register_script_commands(&game.command_table, &mut registry).unwrap();
+
+        let expression = [b'X', OP_GET_BUTTON_PRESSED as u8, (OP_GET_BUTTON_PRESSED >> 8) as u8, 0, 0];
+        let mut if_payload = Vec::new();
+        put_i16(&mut if_payload, 0);
+        put_i16(&mut if_payload, expression.len() as i16);
+        if_payload.extend_from_slice(&expression);
+        let mut if_code = Vec::new();
+        line(&mut if_code, crate::vm::OP_IF, &if_payload);
+        line(&mut if_code, crate::vm::OP_ENDIF, &[]);
+        let if_program = ScriptProgram { form_id: 0x0100_9002, code: &if_code, references: &[] };
+        let mut if_vm = ScriptVm::new();
+        let mut if_locals = ScriptLocals::new();
+        assert!(matches!(
+            if_vm.run(&if_program, &mut if_locals, &mut game, &mut registry),
+            Err(VmError::ExpressionFailed(crate::vm::ExprFailureReason::UnknownFunction { opcode }))
+                if opcode == OP_GET_BUTTON_PRESSED
+        ));
+
+        let mut slsd_first = [0u8; 0x18];
+        slsd_first[0..4].copy_from_slice(&7u32.to_le_bytes());
+        let mut slsd_second = [0u8; 0x18];
+        slsd_second[0..4].copy_from_slice(&8u32.to_le_bytes());
+        let first = crate::vm::LocalDef::from_slsd_scvr(&slsd_first, b"fButton\0").unwrap();
+        let second = crate::vm::LocalDef::from_slsd_scvr(&slsd_second, b"fNext\0").unwrap();
+        let mut locals = ScriptLocals::from_definitions(&[first, second]).unwrap();
+        let mut set_code = Vec::new();
+        for local_id in [7i16, 8i16] {
+            let mut payload = vec![b'f'];
+            put_i16(&mut payload, local_id);
+            put_i16(&mut payload, expression.len() as i16);
+            payload.extend_from_slice(&expression);
+            line(&mut set_code, crate::vm::OP_SET, &payload);
+        }
+        let set_program = ScriptProgram { form_id: 0x0100_9003, code: &set_code, references: &[] };
+        let mut set_vm = ScriptVm::new();
+        set_vm.run(&set_program, &mut locals, &mut game, &mut registry).unwrap();
+        assert_eq!(locals.get(7).unwrap().value, 4.0);
+        assert_eq!(locals.get(8).unwrap().value, -1.0);
+    }
+
+    #[test]
+    fn get_level_reads_the_referenced_npc_base_level_from_the_qpk_lookup() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let actor_base: u32 = 0x0100_7002;
+        let mut level_rows = Vec::new();
+        level_rows.extend_from_slice(&actor_base.to_le_bytes());
+        level_rows.extend_from_slice(&7i16.to_le_bytes());
+        level_rows.extend_from_slice(&0u16.to_le_bytes());
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_ref = 0x0100_7001;
+        assert!(game.register_reference(actor_ref, actor_base, 0, Vec3::new(0.0, 0.0, 0.0)));
+        game.set_actor_base_level_table(&level_rows);
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_LEVEL, &[], Some(ScriptReference::from_scro(actor_ref)), &[]).unwrap(),
+            7.0
+        );
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_LEVEL, &[], Some(ScriptReference::from_scro(PLAYER_FORM_ID)), &[]).unwrap(),
+            1.0
+        );
     }
     #[test]
     fn get_distance_uses_world_reference_fallback_and_rejects_another_cell() {

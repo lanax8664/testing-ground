@@ -3,9 +3,9 @@ pub mod actor_values;
 pub mod conditions;
 pub mod packages; // c-184 (52-A)
 pub mod dialogue;
+pub mod containers;
 pub mod inventory;
 pub mod quests;
-
 pub mod forms;
 pub mod vm;
 pub mod world;

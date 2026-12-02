@@ -12,10 +12,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use esm::plugin::Plugin;
-use esm::record::Record;
+use esm::record::{Record, Subrecord};
 use esm::RecordEntry;
 use esm::types::{sig, FourCC};
-
 use crate::sfx::{encode_vpc, DecodedAudio};
 
 const MAGIC: &[u8; 4] = b"MUS1";
@@ -53,7 +52,13 @@ const SIG_NAM9: FourCC = FourCC::new(b"NAM9");
 const SIG_NAM0: FourCC = FourCC::new(b"NAM0");
 const SIG_BNAM: FourCC = FourCC::new(b"BNAM");
 const SIG_CNAM_MSET: FourCC = FourCC::new(b"CNAM");
-
+const SIG_MMRK: FourCC = FourCC::new(b"MMRK");
+const SIG_DATA: FourCC = FourCC::new(b"DATA");
+const SIG_MNAM: FourCC = FourCC::new(b"MNAM");
+const SIG_NNAM: FourCC = FourCC::new(b"NNAM");
+const SIG_XSRF: FourCC = FourCC::new(b"XSRF");
+const SIG_XSRD: FourCC = FourCC::new(b"XSRD");
+const SIG_XCLC: FourCC = FourCC::new(b"XCLC");
 #[derive(Debug, Clone, PartialEq)]
 pub struct MusicTrackEntry {
     pub pcm_index: u32,
@@ -299,7 +304,312 @@ fn resolve_cell_source(
     let music_id = form_id(&world_record, SIG_ZNAM)?;
     musc_source(plugin, music_id)
 }
+// ---------------------------------------------------------------------------
+// Exterior audio-marker probe (64-E3)
+// ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+struct AudioMarkerProbe {
+    form_id: u32,
+    position: [f32; 3],
+    controller_form_id: u32,
+    // fopdoc leaves BNAM/XSRF/XSRD unnamed. Keep their source bytes intact;
+    // do not silently assign engine semantics to these fields.
+    bnam: Vec<u8>,
+    mnam: Option<f32>,
+    nnam: Option<f32>,
+    xsrf: Vec<u8>,
+    xsrd: Vec<u8>,
+}
+
+impl AudioMarkerProbe {
+    /// A diagnostic candidate only. GECK documents a radius field, but the
+    /// mapping from that field to REFR subrecords is not verified here.
+    fn bnam_radius_candidate(&self) -> Option<f32> {
+        if self.bnam.len() != 4 {
+            return None;
+        }
+        let value = f32_at(&self.bnam, 0)?;
+        (value.is_finite() && value > 0.0).then_some(value)
+    }
+}
+
+fn subrecord_bytes<'a>(subrecords: &'a [Subrecord], kind: FourCC) -> Option<&'a [u8]> {
+    subrecords
+        .iter()
+        .find(|sub| sub.kind == kind)
+        .map(|sub| sub.data.as_slice())
+}
+
+fn subrecord_form_id(subrecords: &[Subrecord], kind: FourCC) -> Option<u32> {
+    let id = u32_at(subrecord_bytes(subrecords, kind)?, 0)?;
+    (id != 0).then_some(id)
+}
+
+fn parse_audio_marker_record(reference: &Record) -> Option<AudioMarkerProbe> {
+    if reference.header.kind != sig::REFR {
+        return None;
+    }
+    let subrecords = &reference.subrecords;
+    // MMRK marks the placed reference as an audio marker. REFR DATA contains
+    // position XYZ followed by rotation XYZ; only position is used here.
+    if subrecord_bytes(subrecords, SIG_MMRK).is_none() {
+        return None;
+    }
+    let data = subrecord_bytes(subrecords, SIG_DATA)?;
+    let position = [f32_at(data, 0)?, f32_at(data, 4)?, f32_at(data, 8)?];
+    if position.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    Some(AudioMarkerProbe {
+        form_id: reference.header.form_id.0,
+        position,
+        controller_form_id: subrecord_form_id(subrecords, SIG_CNAM).unwrap_or(0),
+        bnam: subrecord_bytes(subrecords, SIG_BNAM).unwrap_or_default().to_vec(),
+        mnam: subrecord_bytes(subrecords, SIG_MNAM).and_then(|bytes| f32_at(bytes, 0)),
+        nnam: subrecord_bytes(subrecords, SIG_NNAM).and_then(|bytes| f32_at(bytes, 0)),
+        xsrf: subrecord_bytes(subrecords, SIG_XSRF).unwrap_or_default().to_vec(),
+        xsrd: subrecord_bytes(subrecords, SIG_XSRD).unwrap_or_default().to_vec(),
+    })
+}
+
+fn marker_distance_xy(marker: &AudioMarkerProbe, x: f32, y: f32) -> f32 {
+    let dx = marker.position[0] - x;
+    let dy = marker.position[1] - y;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Diagnostic candidate ranking only; this is not represented as the native
+/// selector. nv-rs translates list construction and the cached pointer reset,
+/// but not the code that updates `pClosestAudioMarkerInfo`.
+fn closest_marker_within_bnam_radius(
+    markers: &[AudioMarkerProbe],
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (index, marker) in markers.iter().enumerate() {
+        let Some(radius) = marker.bnam_radius_candidate() else {
+            continue;
+        };
+        let distance = marker_distance_xy(marker, x, y);
+        if distance > radius {
+            continue;
+        }
+        if best.map_or(true, |(_, best_distance)| distance < best_distance) {
+            best = Some((index, distance));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+fn aloc_location_mset_id(aloc: &Record) -> Option<u32> {
+    form_id(aloc, SIG_LNAM).or_else(|| form_id(aloc, SIG_HNAM))
+}
+
+fn marker_mset_summary(plugin: &Plugin, aloc_id: u32) -> Option<(u32, String, Vec<TrackSpec>)> {
+    let aloc_entry = find_record(plugin, aloc_id, FourCC::new(b"ALOC"))?;
+    let aloc = plugin.record(aloc_entry).ok()?;
+    let mset_id = aloc_location_mset_id(&aloc)?;
+    let mset_entry = find_record(plugin, mset_id, FourCC::new(b"MSET"))?;
+    let mset = plugin.record(mset_entry).ok()?;
+    Some((mset_id, record_editor_id(&mset), media_set_tracks(&mset)))
+}
+
+fn legacy_cell_music_source(
+    plugin: &Plugin,
+    cell_entry: &RecordEntry,
+    cell_record: &Record,
+) -> Option<MusicSource> {
+    // The executable caches CELL Music Type in pLastKnownMusicType. This
+    // diagnostic prints the same legacy chain already used by the baker.
+    if let Some(id) = form_id(cell_record, SIG_XCMO) {
+        if let Some(source) = musc_source(plugin, id) {
+            return Some(source);
+        }
+    }
+    for sub in cell_record.subrecords.iter().filter(|sub| sub.kind == SIG_XCLR) {
+        for chunk in sub.data.chunks_exact(4) {
+            let Some(region_id) = u32_at(chunk, 0).filter(|id| *id != 0) else {
+                continue;
+            };
+            if let Some(music_id) = region_music_id(plugin, region_id) {
+                if let Some(source) = musc_source(plugin, music_id) {
+                    return Some(source);
+                }
+            }
+        }
+    }
+    let world_id = cell_entry.world.map(|id| id.0)?;
+    let world_entry = find_record(plugin, world_id, sig::WRLD)?;
+    let world_record = plugin.record(world_entry).ok()?;
+    musc_source(plugin, form_id(&world_record, SIG_ZNAM)?)
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// Inspect every audio-marker REFR indexed under a worldspace at an XY point.
+/// The BNAM-as-radius ranking is explicitly provisional; unknown raw fields
+/// and resolved MSET layer paths are printed for real-ESM inspection.
+pub fn run_marker_probe(
+    plugin: &Plugin,
+    worldspace_edid: &str,
+    x: f32,
+    y: f32,
+) -> Result<(), String> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err("music-markers coordinates must be finite numbers".into());
+    }
+    let mut world_id = None;
+    for entry in plugin
+        .records()
+        .iter()
+        .filter(|entry| entry.header.kind == sig::WRLD)
+    {
+        let Ok(record) = plugin.record(entry) else {
+            continue;
+        };
+        if record_editor_id(&record) == worldspace_edid {
+            world_id = Some(entry.header.form_id);
+            break;
+        }
+    }
+    let world_id = world_id.ok_or_else(|| format!("worldspace {worldspace_edid:?} not found"))?;
+
+    let mut markers = Vec::new();
+    for entry in plugin.records().iter() {
+        if entry.header.kind != sig::REFR || entry.world != Some(world_id) {
+            continue;
+        }
+        let Ok(reference) = plugin.record(entry) else {
+            continue;
+        };
+        if let Some(marker) = parse_audio_marker_record(&reference) {
+            markers.push(marker);
+        }
+    }
+    markers.sort_by(|left, right| {
+        marker_distance_xy(left, x, y)
+            .partial_cmp(&marker_distance_xy(right, x, y))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let grid_x = (x / 4096.0).floor() as i32;
+    let grid_y = (y / 4096.0).floor() as i32;
+    println!(
+        "worldspace={worldspace_edid} form={:08X} point=({x:.1},{y:.1}) grid=({grid_x},{grid_y}) markers={}",
+        world_id.0,
+        markers.len()
+    );
+    println!("note: BNAM/XSRF/XSRD are raw fields; BNAM-as-radius and XY-only distance are unverified diagnostics, not confirmed exe semantics");
+
+    for marker in &markers {
+        let distance = marker_distance_xy(marker, x, y);
+        let radius = marker.bnam_radius_candidate();
+        let range = radius
+            .map(|value| if distance <= value { "in*" } else { "out*" })
+            .unwrap_or("unknown");
+        let media_text = if marker.controller_form_id != 0 {
+            match marker_mset_summary(plugin, marker.controller_form_id) {
+                Some((id, edid, tracks)) => {
+                    let track_text = tracks
+                        .iter()
+                        .map(|track| {
+                            format!(
+                                "L{}:{} {:.1}dB{}",
+                                track.layer,
+                                track.path,
+                                track.volume_db,
+                                if track.looping { " loop" } else { "" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    format!("MSET={id:08X}:{edid} tracks=[{track_text}]")
+                }
+                None => "MSET=unresolved".into(),
+            }
+        } else {
+            "MSET=no-controller".into()
+        };
+        println!(
+            "REFR={:08X} pos=({:.1},{:.1},{:.1}) dXY={:.1} BNAM_radius?={} BNAM={} MNAM={:?} NNAM={:?} XSRF={} XSRD={} CNAM={:08X} {}",
+            marker.form_id,
+            marker.position[0],
+            marker.position[1],
+            marker.position[2],
+            distance,
+            range,
+            hex_bytes(&marker.bnam),
+            marker.mnam,
+            marker.nnam,
+            hex_bytes(&marker.xsrf),
+            hex_bytes(&marker.xsrd),
+            marker.controller_form_id,
+            media_text
+        );
+    }
+
+    let candidate = closest_marker_within_bnam_radius(&markers, x, y);
+    if let Some(index) = candidate {
+        let marker = &markers[index];
+        println!(
+            "closest BNAM-radius candidate: REFR={:08X} CNAM={:08X} (PROVISIONAL; native pClosestAudioMarkerInfo selector not translated here)",
+            marker.form_id, marker.controller_form_id
+        );
+    } else {
+        println!("closest BNAM-radius candidate: none (or BNAM is not a four-byte radius)");
+    }
+
+    // `pLastKnownMusicType` is updated from CELL Music Type on cell changes.
+    // Only show this fallback when the diagnostic radius hypothesis found no
+    // candidate; that condition is not asserted to reproduce native fallback.
+    if candidate.is_none() {
+        let mut found_cell = false;
+        for entry in plugin.records().iter().filter(|entry| {
+            entry.header.kind == sig::CELL && entry.world == Some(world_id)
+        }) {
+            let Ok(cell_record) = plugin.record(entry) else {
+                continue;
+            };
+            let Some(xclc) = subrecord_bytes(&cell_record.subrecords, SIG_XCLC) else {
+                continue;
+            };
+            let (Some(cx), Some(cy)) = (u32_at(xclc, 0), u32_at(xclc, 4)) else {
+                continue;
+            };
+            if cx as i32 != grid_x || cy as i32 != grid_y {
+                continue;
+            }
+            found_cell = true;
+            let cell_edid = record_editor_id(&cell_record);
+            match legacy_cell_music_source(plugin, entry, &cell_record) {
+                Some(source) => println!(
+                    "cell Music Type candidate: CELL={:08X}:{cell_edid} music={:08X}:{} tracks={} (diagnostic fallback)",
+                    entry.header.form_id.0,
+                    source.music_form_id,
+                    source.editor_id,
+                    source.tracks.len()
+                ),
+                None => println!(
+                    "cell Music Type candidate: CELL={:08X}:{cell_edid} has no resolved legacy Music Type",
+                    entry.header.form_id.0
+                ),
+            }
+            break;
+        }
+        if !found_cell {
+            println!("cell Music Type candidate: no CELL matched grid ({grid_x},{grid_y})");
+        }
+    }
+    Ok(())
+}
 /// Convert a plugin path to a safe path rooted below Data/Music.
 pub fn normalize_music_path(path: &str) -> Option<String> {
     let trimmed = path.trim().trim_matches('"').trim_matches('\'');
@@ -518,6 +828,30 @@ fn bake_pcm_file(
     *total_pcm_bytes = total_pcm_bytes.saturating_add(encoded.len() as u64);
     cache.insert(cache_key, index);
     Ok(index)
+}
+
+/// Bake the vanilla title track to `music/title.pcm`.
+pub fn bake_title_track(data_dir: &Path, out_dir: &Path) -> Result<(), String> {
+    let source_file = resolve_case_insensitive(data_dir, "Music/Special/MainTitle.mp3")
+        .ok_or_else(|| "Music/Special/MainTitle.mp3 was not found in the Data directory".to_owned())?;
+    let decoded = decode_mp3(&source_file)?;
+    let pcm = resample_linear(&decoded, TARGET_RATE)?;
+    let encoded = encode_vpc(&pcm)
+        .map_err(|error| format!("encode {}: {error}", source_file.display()))?;
+    let music_dir = out_dir.join("music");
+    fs::create_dir_all(&music_dir)
+        .map_err(|error| format!("create {}: {error}", music_dir.display()))?;
+    let destination = music_dir.join("title.pcm");
+    fs::write(&destination, &encoded)
+        .map_err(|error| format!("write {}: {error}", destination.display()))?;
+    println!(
+        "title music: {} -> {} ({} bytes, {} Hz)",
+        source_file.display(),
+        destination.display(),
+        encoded.len(),
+        TARGET_RATE,
+    );
+    Ok(())
 }
 
 fn remove_old_pcm_files(music_dir: &Path) -> Result<(), String> {
@@ -814,5 +1148,142 @@ mod tests {
         assert_eq!(output.samples[1], 100);
         assert_eq!(output.samples[2], 2000);
         assert_eq!(output.samples[3], 2100);
+    }
+}
+#[cfg(test)]
+mod music_marker_tests {
+    use super::*;
+    use esm::FormId;
+    use esm::record::RecordHeader;
+
+    fn sub(kind: FourCC, data: &[u8]) -> Subrecord {
+        Subrecord { kind, data: data.to_vec() }
+    }
+
+    fn synthetic_record(kind: FourCC, form_id: u32, subrecords: Vec<Subrecord>) -> Record {
+        Record {
+            header: RecordHeader {
+                kind,
+                data_size: 0,
+                flags: 0,
+                form_id: FormId(form_id),
+                revision: 0,
+                version: 0,
+                unknown: 0,
+            },
+            subrecords,
+        }
+    }
+
+    fn float_bytes(value: f32) -> Vec<u8> {
+        value.to_le_bytes().to_vec()
+    }
+
+    fn refr_marker(
+        id: u32,
+        x: f32,
+        y: f32,
+        radius_candidate: f32,
+        controller: u32,
+    ) -> AudioMarkerProbe {
+        let mut data = Vec::new();
+        for value in [x, y, 0.0, 0.0, 0.0, 0.0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        let reference = synthetic_record(
+            sig::REFR,
+            id,
+            vec![
+                sub(SIG_MMRK, &[]),
+                sub(SIG_DATA, &data),
+                sub(SIG_CNAM, &controller.to_le_bytes()),
+                sub(SIG_BNAM, &float_bytes(radius_candidate)),
+                sub(SIG_MNAM, &float_bytes(0.65)),
+                sub(SIG_NNAM, &float_bytes(0.25)),
+                sub(SIG_XSRF, &[0xA1, 0xA2]),
+                sub(SIG_XSRD, &[0xB1, 0xB2, 0xB3]),
+            ],
+        );
+        parse_audio_marker_record(&reference).unwrap()
+    }
+
+    #[test]
+    fn hand_built_refr_keeps_position_controller_and_unknown_subrecords() {
+        let marker = refr_marker(0x0010_0100, -72000.0, 2000.0, 6000.0, 0x0010_0200);
+        assert_eq!(marker.position, [-72000.0, 2000.0, 0.0]);
+        assert_eq!(marker.controller_form_id, 0x0010_0200);
+        assert_eq!(marker.bnam_radius_candidate(), Some(6000.0));
+        assert_eq!(marker.mnam, Some(0.65));
+        assert_eq!(marker.nnam, Some(0.25));
+        assert_eq!(marker.xsrf, vec![0xA1, 0xA2]);
+        assert_eq!(marker.xsrd, vec![0xB1, 0xB2, 0xB3]);
+    }
+
+    #[test]
+    fn hand_built_refr_without_mmrk_is_not_an_audio_marker() {
+        let mut data = Vec::new();
+        for value in [0.0f32; 6] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+        let reference = synthetic_record(
+            sig::REFR,
+            1,
+            vec![sub(SIG_DATA, &data), sub(SIG_CNAM, &0x1234u32.to_le_bytes())],
+        );
+        assert!(parse_audio_marker_record(&reference).is_none());
+    }
+
+    #[test]
+    fn hand_built_aloc_prefers_location_mset_then_neutral_fallback() {
+        let aloc = synthetic_record(
+            FourCC::new(b"ALOC"),
+            0x0010_0300,
+            vec![
+                sub(SIG_LNAM, &0x0011_0001u32.to_le_bytes()),
+                sub(SIG_HNAM, &0x0011_0002u32.to_le_bytes()),
+            ],
+        );
+        assert_eq!(aloc_location_mset_id(&aloc), Some(0x0011_0001));
+        let neutral_only = synthetic_record(
+            FourCC::new(b"ALOC"),
+            0x0010_0301,
+            vec![sub(SIG_HNAM, &0x0011_0002u32.to_le_bytes())],
+        );
+        assert_eq!(aloc_location_mset_id(&neutral_only), Some(0x0011_0002));
+    }
+
+    #[test]
+    fn mset_summary_uses_day_and_night_layer_paths_in_record_order() {
+        let mset = synthetic_record(
+            FourCC::new(b"MSET"),
+            0x0011_0001,
+            vec![
+                sub(SIG_NAM1, &1u32.to_le_bytes()),
+                sub(SIG_PNAM, &[0x09]),
+                sub(SIG_NAM2, b"Music/LOC/Test_Day_1Low.mp3\0"),
+                sub(SIG_NAM8, &(-4.0f32).to_le_bytes()),
+                sub(SIG_NAM5, b"Music/LOC/Test_Night_1Low.mp3\0"),
+                sub(SIG_ANAM, &(-6.0f32).to_le_bytes()),
+            ],
+        );
+        let tracks = media_set_tracks(&mset);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].path, "Music/LOC/Test_Day_1Low.mp3");
+        assert_eq!(tracks[0].layer, 0);
+        assert_eq!(tracks[0].volume_db, -4.0);
+        assert_eq!(tracks[1].path, "Music/LOC/Test_Night_1Low.mp3");
+        assert_eq!(tracks[1].layer, 3);
+        assert_eq!(tracks[1].volume_db, -6.0);
+    }
+
+    #[test]
+    fn overlapping_markers_choose_nearest_candidate_and_ignore_out_of_radius() {
+        let markers = vec![
+            refr_marker(1, 0.0, 0.0, 100.0, 0x100),
+            refr_marker(2, 45.0, 0.0, 100.0, 0x200),
+            refr_marker(3, 500.0, 0.0, 10.0, 0x300),
+        ];
+        assert_eq!(closest_marker_within_bnam_radius(&markers, 40.0, 0.0), Some(1));
+        assert_eq!(closest_marker_within_bnam_radius(&markers, 200.0, 0.0), None);
     }
 }

@@ -221,8 +221,7 @@ struct MasterItemBake {
     name: String,
     icon: String,
 }
-
-fn master_item_kind_code(kind: &str) -> Option<u8> {
+pub(crate) fn master_item_kind_code(kind: &str) -> Option<u8> {
     match kind {
         "ALCH" => Some(1),
         "AMMO" => Some(2),
@@ -255,7 +254,7 @@ fn optional_f32(data: Option<&[u8]>, offset: usize) -> Option<f32> {
 
 /// Decode only the display fields needed by the Vita. All offsets are relative
 /// to the documented record-specific subrecord layouts, not one shared DATA layout.
-fn parse_master_item_fields(
+pub(crate) fn parse_master_item_fields(
     kind: &str,
     data: Option<&[u8]>,
     dat2: Option<&[u8]>,

@@ -219,14 +219,18 @@ struct HudPerf {
     reevaluate_us: u64,
     draw_us: u64,
     evaluated_tiles: u64,
+    rebuilt_tiles: u64,
 }
 pub struct HudMenu {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
     texture_indices: Vec<Option<u32>>,
+    texture_filenames: Vec<Option<String>>,
+    texture_resolved: Vec<bool>,
     text_values: Vec<Option<String>>,
     draw_visible: Vec<bool>,
     draw_positions: Vec<(f32, f32)>,
+    affected_tiles: Vec<usize>,
     last_inputs: Option<HudInputs>,
     last_compass: Option<HudCompassCache>,
     message_notifications: HudNotificationQueue,
@@ -286,9 +290,12 @@ impl HudMenu {
                 menu,
                 gmst_bytes,
                 texture_indices: Vec::with_capacity(tile_count),
+                texture_filenames: Vec::with_capacity(tile_count),
+                texture_resolved: Vec::with_capacity(tile_count),
                 text_values: Vec::with_capacity(tile_count),
                 draw_visible: Vec::with_capacity(tile_count),
                 draw_positions: Vec::with_capacity(tile_count),
+                affected_tiles: Vec::with_capacity(tile_count),
                 last_inputs: Some(initial_inputs),
                 last_compass: None,
                 message_notifications: HudNotificationQueue::default(),
@@ -382,12 +389,13 @@ impl HudMenu {
         if self.perf.frames == 60 {
             let frames = f64::from(self.perf.frames);
             crate::log_line(&format!(
-                "hud/60f ms/frame: update_hud={:.3}({}) update_hud_frame={:.3}({}) re_evaluate={:.3}({}) draw={:.3} eval_tiles/frame={:.1}",
+                "hud/60f ms/frame: update_hud={:.3}({}) update_hud_frame={:.3}({}) re_evaluate={:.3}({}) draw={:.3} eval_tiles/frame={:.1} rebuilt={:.1}",
                 self.perf.update_hud_us as f64 / (frames * 1000.0), self.perf.update_hud_calls,
                 self.perf.update_hud_frame_us as f64 / (frames * 1000.0), self.perf.update_hud_frame_calls,
                 self.perf.reevaluate_us as f64 / (frames * 1000.0), self.perf.reevaluations,
                 self.perf.draw_us as f64 / (frames * 1000.0),
                 self.perf.evaluated_tiles as f64 / frames,
+                self.perf.rebuilt_tiles as f64 / frames,
             ));
             self.perf = HudPerf::default();
         }
@@ -428,12 +436,18 @@ impl HudMenu {
         let environment = GmstMenuEnvironment { gmst };
         self.menu.evaluate_incremental(&environment);
         let next = self.menu.evaluated_tiles();
-        if self.text_values.len() == next.len() && self.menu.last_evaluated_tile_count() == 0 {
+        let full_rebuild = self.draw_visible.len() != next.len()
+            || self.draw_positions.len() != next.len()
+            || self.texture_indices.len() != next.len()
+            || self.texture_filenames.len() != next.len()
+            || self.texture_resolved.len() != next.len()
+            || self.text_values.len() != next.len();
+        if !full_rebuild && self.menu.last_evaluated_tile_count() == 0 {
             self.last_inputs = Some(inputs);
             return;
         }
-        let refresh_all_text = self.text_values.len() != next.len();
-        if refresh_all_text {
+
+        if full_rebuild {
             self.text_values.resize(next.len(), None);
             for (index, tile) in next.iter().enumerate() {
                 update_cached_text(&mut self.text_values[index], tile.string.as_ref());
@@ -445,22 +459,60 @@ impl HudMenu {
                 }
             }
         }
-        self.draw_visible.clear();
-        self.draw_positions.clear();
-        for index in 0..next.len() {
-            self.draw_visible.push(tile_is_visible(next, index));
-            self.draw_positions.push(tile_position(next, index));
-        }
+
+        self.draw_visible.resize(next.len(), false);
+        self.draw_positions.resize(next.len(), (0.0, 0.0));
         self.texture_indices.resize(next.len(), None);
-        self.textures_missing = 0;
-        for (index, tile) in next.iter().enumerate() {
-            let texture = if tile.kind.eq_ignore_ascii_case("image")
-                && self.draw_visible[index]
-            {
-                let filename = tile.filename.as_ref().and_then(value_as_str);
-                let found = filename.and_then(|path| renderer.texture_index(path));
+        self.texture_filenames.resize(next.len(), None);
+        self.texture_resolved.resize(next.len(), false);
+        if full_rebuild {
+            self.draw_visible.fill(false);
+            self.draw_positions.fill((0.0, 0.0));
+            self.texture_indices.fill(None);
+            self.texture_filenames.fill(None);
+            self.texture_resolved.fill(false);
+            self.textures_missing = 0;
+            self.affected_tiles.clear();
+            self.affected_tiles.extend(0..next.len());
+        } else {
+            affected_with_descendants(
+                next,
+                self.menu.last_evaluated_indices(),
+                &mut self.affected_tiles,
+            );
+        }
+
+        self.perf.rebuilt_tiles += self.affected_tiles.len() as u64;
+        for &index in &self.affected_tiles {
+            let tile = &next[index];
+            let was_visible = self.draw_visible[index];
+            let is_image = tile.kind.eq_ignore_ascii_case("image");
+            let was_missing = was_visible
+                && is_image
+                && self.texture_resolved[index]
+                && self.texture_indices[index].is_none();
+
+            self.draw_visible[index] = tile_is_visible(next, index);
+            self.draw_positions[index] = tile_position(next, index);
+
+            let current_filename = tile.filename.as_ref().and_then(value_as_str);
+            if self.texture_filenames[index].as_deref() != current_filename {
+                self.texture_filenames[index] = current_filename.map(str::to_owned);
+                self.texture_indices[index] = None;
+                self.texture_resolved[index] = false;
+            }
+
+            if !is_image {
+                self.texture_indices[index] = None;
+                self.texture_resolved[index] = true;
+            } else if self.draw_visible[index] && !self.texture_resolved[index] {
+                let filename = self.texture_filenames[index].as_deref();
+                let found = filename
+                    .filter(|path| !path.is_empty())
+                    .and_then(|path| renderer.texture_index(path));
+                self.texture_indices[index] = found;
+                self.texture_resolved[index] = true;
                 if found.is_none() {
-                    self.textures_missing += 1;
                     let shown = filename.unwrap_or("<unset filename>");
                     if self.missing_texture_names.len() < 5
                         && !self.missing_texture_names.iter().any(|name| name.as_str() == shown)
@@ -469,11 +521,17 @@ impl HudMenu {
                         eprintln!("hud menu: missing image texture '{shown}'");
                     }
                 }
-                found
-            } else {
-                None
-            };
-            self.texture_indices[index] = texture;
+            }
+
+            let is_missing = self.draw_visible[index]
+                && is_image
+                && self.texture_resolved[index]
+                && self.texture_indices[index].is_none();
+            match (was_missing, is_missing) {
+                (true, false) => self.textures_missing = self.textures_missing.saturating_sub(1),
+                (false, true) => self.textures_missing += 1,
+                _ => {}
+            }
         }
         self.last_inputs = Some(inputs);
     }
@@ -838,6 +896,33 @@ impl InventoryMenuView {
             gmst.get_string("sWeight"),
             gmst.get_string("sValue"),
         );
+        // `load` has no renderer argument. Lay out the tabs on the first
+        // renderer-backed rebuild, and repeat only on subsequent menu rebuilds
+        // (never in the steady-state draw pass).
+        let tab_font = {
+            let tab_prefix = format!("{}/", inventory_driver::INVENTORY_TABLINE_PATH);
+            self.menu
+                .evaluate(&environment)
+                .iter()
+                .find(|tile| {
+                    tile.kind.eq_ignore_ascii_case("text")
+                        && tile.path.starts_with(&tab_prefix)
+                        && tile.string.as_ref().map(MenuValue::as_text).as_deref()
+                            == Some(InventoryTab::Weapons.label())
+                })
+                .and_then(|tile| trait_number(tile, "font"))
+                .unwrap_or(1.0)
+                .trunc()
+                .clamp(1.0, 9.0) as u8
+        };
+        if let Err(error) = inventory_driver::layout_tabline(
+            &mut self.menu,
+            inventory_driver::INVENTORY_TABLINE_PATH,
+            &inventory_driver::INVENTORY_TAB_LABELS,
+            &|text| renderer.text_width(tab_font, text),
+        ) {
+            eprintln!("inventory tabline layout failed: {error}");
+        }
         let next = self.menu.evaluate(&environment).to_vec();
         self.texture_indices.clear();
         self.texture_indices.reserve(next.len());
@@ -1403,7 +1488,27 @@ fn tile_is_visible(tiles: &[EvaluatedTile], index: usize) -> bool {
     }
     true
 }
-
+/// Return changed tiles and all descendants whose inherited draw state can change.
+/// `out` doubles as the traversal queue, keeping the frame path allocation-free
+/// after `HudMenu::load` has reserved it for the menu's tile count.
+fn affected_with_descendants(tiles: &[EvaluatedTile], changed: &[usize], out: &mut Vec<usize>) {
+    out.clear();
+    for &index in changed {
+        if index < tiles.len() && !out.contains(&index) {
+            out.push(index);
+        }
+    }
+    let mut cursor = 0;
+    while cursor < out.len() {
+        let parent = out[cursor];
+        for (index, tile) in tiles.iter().enumerate() {
+            if tile.parent_index == Some(parent) && !out.contains(&index) {
+                out.push(index);
+            }
+        }
+        cursor += 1;
+    }
+}
 /// Tile x/y is local to its parent unless that parent has `locus != 0`.
 fn tile_position(tiles: &[EvaluatedTile], index: usize) -> (f32, f32) {
     let Some(tile) = tiles.get(index) else { return (0.0, 0.0) };
@@ -1572,6 +1677,20 @@ mod tests {
         tiles[0].traits.insert("locus".to_owned(), MenuValue::Number(0.0));
         tiles[0].traits.insert("visible".to_owned(), MenuValue::Number(1.0));
         assert_eq!(tile_position(&tiles, 1), (10.0, 20.0));
+    }
+    #[test]
+    fn changed_tiles_include_descendants_but_a_leaf_only_affects_itself() {
+        let tiles = vec![
+            tile("root", None, &[]),
+            tile("root/branch", Some(0), &[]),
+            tile("root/branch/leaf", Some(1), &[]),
+            tile("root/sibling", Some(0), &[]),
+        ];
+        let mut affected = Vec::new();
+        affected_with_descendants(&tiles, &[0], &mut affected);
+        assert_eq!(affected, vec![0, 1, 3, 2]);
+        affected_with_descendants(&tiles, &[2], &mut affected);
+        assert_eq!(affected, vec![2]);
     }
 }
 

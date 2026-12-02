@@ -6,6 +6,7 @@ mod dialogue_gem;
 mod talk;
 mod quests;
 mod items;
+mod containers;
 mod forms;
 mod opcode_scan;
 mod sound;
@@ -21,6 +22,9 @@ mod assetbake; // c-141 (45-A2)
 mod voice;
 mod sfx;
 mod music; // c-225: PC-only MP3 music baker.
+mod ui_sounds;
+mod loadscreens; // c-234 (68-B1)
+mod loadscreen_textures; // c-234 (68-B1 part 2)
 mod vis_harness;
 mod visibility;
 mod bake;
@@ -58,9 +62,10 @@ fn main() {
     let mut euler = "xyz".to_string();
     let mut cmd = String::new();
     let mut arg1 = String::new();
+    let mut arg2 = String::new();
+    let mut arg3 = String::new();
     let mut w = 960u32;
     let mut h = 544u32;
-
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -71,9 +76,14 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
-                if let Some(v) = args.next() {
+                if cmd == "music-markers" {
+                    // Coordinates may be negative; consume all three arguments verbatim (64-E3).
+                    arg1 = args.next().unwrap_or_default();
+                    arg2 = args.next().unwrap_or_default();
+                    arg3 = args.next().unwrap_or_default();
+                } else if let Some(v) = args.next() {
                     if !v.starts_with('-') || v.contains(',') { // c-192: grid args like -17,0 are values, not options (from 54-C)
                         arg1 = v;
                     }
@@ -86,7 +96,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music> [arg]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers> [args]");
         process::exit(2);
     }
     let result = match cmd.as_str() {
@@ -189,6 +199,22 @@ fn main() {
         })(),
         "quests" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = quests::bake_quests(&p)?; std::fs::write(out.join("quests.qst"), &b).map_err(|e| e.to_string())?; println!("quests.qst {} bytes", b.len()); let mut log = Box::new(game::quests::QuestLog::new()); log.load_qst1(&b).map_err(|e| e.to_string())?; println!("runtime QuestLog loaded {} quests", log.count); for q in &log.quests[..log.count] { println!("  quest {:08X}", q.quest_id); } Ok(()) })(),
         "items" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = items::bake_cell_items(&p, &arg1)?; std::fs::write(out.join(format!("{arg1}.items")), &b).map_err(|e| e.to_string())?; println!("{arg1}.items {} bytes", b.len()); Ok(()) })(),
+        "containers" => (|| -> Result<(), String> {
+            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let cells: Vec<&str> = if arg1.eq_ignore_ascii_case("goodsprings") {
+                vec!["GSDocMitchellHouse", "GSGeneralStore", "GSProspectorSaloonInterior", "WastelandNV_-18_0"]
+            } else {
+                vec![arg1.as_str()]
+            };
+            for cell in cells {
+                let (bytes, counts) = containers::bake_cell_containers(&plugin, cell)?;
+                std::fs::write(out.join(format!("{cell}.containers")), &bytes).map_err(|e| e.to_string())?;
+                println!("{cell}.containers: {} containers, {} CNTO rows ({} resolved, {} unresolved), {} bytes",
+                    counts.containers, counts.content_rows, counts.resolved_rows, counts.unresolved_rows, bytes.len());
+            }
+            Ok(())
+        })(),
         "forms" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let t = std::time::Instant::now(); let b = forms::bake_all_forms(&p)?; std::fs::write(out.join("forms.frm"), &b).map_err(|e| e.to_string())?; println!("forms.frm {} bytes in {} ms", b.len(), t.elapsed().as_millis()); let mut st = Box::new(game::forms::FormStore::new()); let n = st.load_frm1(&b, None).map_err(|e| e.to_string())?; println!("runtime FormStore loaded {n} forms"); if let Some(e) = st.find(0x00104C0C) { println!("  00104C0C -> kind {:?} eid {}", e.kind, st.editor_id(e)); } else { println!("  00104C0C not found"); } Ok(()) })(),
         "opcode-scan" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; opcode_scan::run(&p) })(),
         "cmdtable" => (|| -> Result<(), String> { cmdtable::run(&data, &out) })(),
@@ -276,6 +302,15 @@ fn main() {
         "voice" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Voices1.bsa"])?; voice::run(&p, &arch, &arg1, &out) })(),
         "sfx" => (|| -> Result<(), String> { let args: Vec<String> = if arg1.is_empty() { Vec::new() } else { vec!["--cell".to_string(), arg1.clone()] }; sfx::run_subcommand("sfx", &args, &data, &out).map(|_| ()) })(),
         "music" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; music::run(&p, &data, &out, &arg1) })(),
+        "ui-sounds" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?; ui_sounds::run(&p, &arch, &out, &arg1) })(), // c-234 (64-F3a)
+        "loadscreens" => (|| -> Result<(), String> { loadscreens::run(&data, &out)?; loadscreen_textures::run(&data, &out) })(), // c-234 (68-B1)
+        "title-music" => music::bake_title_track(&data, &out), // c-234 (68-B2)
+        "music-markers" => (|| -> Result<(), String> {
+            let x: f32 = arg2.parse().map_err(|_| format!("invalid x coordinate: {arg2:?}"))?;
+            let y: f32 = arg3.parse().map_err(|_| format!("invalid y coordinate: {arg3:?}"))?;
+            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            music::run_marker_probe(&p, &arg1, x, y)
+        })(),
         "forms-split" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let o = out.join("forms"); std::fs::create_dir_all(&o).map_err(|e| e.to_string())?; forms::bake_forms_split(&p, &o) })(),
         "sound-scan" => (|| -> Result<(), String> {
             let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;

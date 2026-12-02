@@ -754,16 +754,27 @@ unsafe fn create_buffers() -> Result<(c_uint, c_uint), String> {
 }
 
 impl Hud {
-    /// Read nine optional VFN1 files and the required VUI1 main-menu texture table,
-    /// then upload all atlas/UI textures once. Call with a current GL context.
+    /// Load the gameplay HUD's VUI1 texture bundle and nine optional VFN1 files.
     pub fn load(dir: &str) -> Result<Hud, String> {
-        let root = Path::new(dir);
-        let vui_path = root.join("hud_main_menu.vui");
-        let vui_bytes = fs::read(&vui_path)
-            .map_err(|e| format!("{}: {e}", vui_path.display()))?;
-        let ui_pixels = parse_vui1_textures(&vui_bytes)
-            .map_err(|e| format!("{}: {e}", vui_path.display()))?;
+        Self::load_with_vuis(dir, &["hud_main_menu.vui"])
+    }
 
+    /// Load multiple UI-bake VUI1 bundles into one renderer and one font table.
+    pub fn load_with_vuis(dir: &str, vui_files: &[&str]) -> Result<Hud, String> {
+        let root = Path::new(dir);
+        if vui_files.is_empty() {
+            return Err("HUD: at least one VUI1 input file is required".to_owned());
+        }
+        let mut ui_pixels = Vec::new();
+        for vui_file in vui_files {
+            let vui_path = root.join(*vui_file);
+            let vui_bytes = fs::read(&vui_path)
+                .map_err(|e| format!("{}: {e}", vui_path.display()))?;
+            ui_pixels.extend(
+                parse_vui1_textures(&vui_bytes)
+                    .map_err(|e| format!("{}: {e}", vui_path.display()))?,
+            );
+        }
         let mut assets: [Option<FontAsset>; 9] = std::array::from_fn(|_| None);
         for index in 1..=9 {
             let path = root.join(format!("font_{index}.vfn"));

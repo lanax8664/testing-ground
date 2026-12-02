@@ -52,10 +52,13 @@ const QPK_VERSION_V2: u16 = 2;
 const QPK_VERSION_V3: u16 = 3;
 const QPK_VERSION: u16 = 4;
 const QPK_VERSION_V5: u16 = 5;
+const QPK_VERSION_V6: u16 = 6;
 const QPK_V2_HEADER_SIZE: usize = 72;
 const QPK_V3_HEADER_SIZE: usize = 80;
 const QPK_HEADER_SIZE: usize = 108;
 const QPK_V5_HEADER_SIZE: usize = 132;
+const QPK_V6_FOOTER_SIZE: usize = 12;
+const ACTOR_BASE_LEVEL_SIZE: usize = 8;
 const QUEST_INDEX_SIZE: usize = 16;
 const GLOBAL_SIZE: usize = 12;
 const METADATA_SIZE: usize = 16;
@@ -280,6 +283,7 @@ pub struct QpackWriter {
     messages: Vec<QpackMessageOwned>,
     quest_names: Vec<(u32, String)>,
     objective_texts: Vec<(u32, u32, String)>,
+    actor_base_levels: Vec<(u32, i16)>,
 }
 
 impl QpackWriter {
@@ -338,6 +342,13 @@ impl QpackWriter {
             return Err(QpackError::InvalidWriterInput);
         }
         self.reputations.push(QpackReputation { form_id, editor_id, data });
+        Ok(())
+    }
+    /// Add one NPC_ base FormID and its ACBS level for GetLevel.
+    /// Rows are sorted and checked for duplicate FormIDs during finish.
+    pub fn add_actor_base_level(&mut self, base_form_id: u32, level: i16) -> Result<(), QpackError> {
+        if base_form_id == 0 { return Err(QpackError::InvalidWriterInput); }
+        self.actor_base_levels.push((base_form_id, level));
         Ok(())
     }
     /// Embed the complete GMS1 table produced by fnv-bake's GMST merger.
@@ -587,15 +598,17 @@ impl QpackWriter {
     /// mechanically; the v3 serializer above remains the single source of
     /// truth for the legacy tables and script encodings.
     pub fn finish(mut self) -> Result<Vec<u8>, QpackError> {
+        let needs_v6 = !self.actor_base_levels.is_empty();
         let needs_v5 = !self.messages.is_empty()
             || !self.quest_names.is_empty()
             || !self.objective_texts.is_empty();
         let v4 = self.finish_v4()?;
-        if !needs_v5 { return Ok(v4); }
+        if !needs_v5 && !needs_v6 { return Ok(v4); }
         self.messages.sort_by_key(|entry| entry.form_id);
         self.quest_names.sort_by_key(|entry| entry.0);
         self.objective_texts.sort_by_key(|entry| (entry.0, entry.1));
-        self.finish_v5(&v4)
+        let v5 = self.finish_v5(&v4)?;
+        if needs_v6 { self.finish_v6(&v5) } else { Ok(v5) }
     }
     fn finish_v4(&mut self) -> Result<Vec<u8>, QpackError> {
         self.named_globals.sort_by_key(|entry| entry.0);
@@ -829,6 +842,33 @@ impl QpackWriter {
         }
         Ok(out)
     }
+    fn finish_v6(&mut self, v5: &[u8]) -> Result<Vec<u8>, QpackError> {
+        self.actor_base_levels.sort_unstable_by_key(|entry| entry.0);
+        if self.actor_base_levels.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(QpackError::InvalidWriterInput);
+        }
+        let count = u32_len(self.actor_base_levels.len())?;
+        let table_at = v5.len();
+        let rows_len = self.actor_base_levels.len()
+            .checked_mul(ACTOR_BASE_LEVEL_SIZE)
+            .ok_or(QpackError::OffsetOverflow)?;
+        let footer_at = table_at.checked_add(rows_len).ok_or(QpackError::OffsetOverflow)?;
+        let total_len = footer_at.checked_add(QPK_V6_FOOTER_SIZE).ok_or(QpackError::OffsetOverflow)?;
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(v5);
+        for (form_id, level) in &self.actor_base_levels {
+            push_u32(&mut out, *form_id);
+            out.extend_from_slice(&level.to_le_bytes());
+            push_u16(&mut out, 0);
+        }
+        out.extend_from_slice(b"ABLV");
+        push_u32(&mut out, count);
+        push_u32(&mut out, u32_len(table_at)?);
+        if out.len() != total_len { return Err(QpackError::LengthMismatch); }
+        out[4..6].copy_from_slice(&QPK_VERSION_V6.to_le_bytes());
+        write_u32(&mut out, 68, u32_len(total_len)?)?;
+        Ok(out)
+    }
 }
 fn append_v5_text(pool: &mut Vec<u8>, pool_at: usize, text: &str) -> Result<(u32, u32), QpackError> {
     let at = pool_at.checked_add(pool.len()).ok_or(QpackError::OffsetOverflow)?;
@@ -990,6 +1030,8 @@ pub struct Qpack<'a> {
     quest_names_at: usize,
     objective_text_count: usize,
     objective_texts_at: usize,
+    actor_base_level_count: usize,
+    actor_base_levels_at: usize,
     #[allow(dead_code)] // validated in parse; kept for future direct blob access
     blobs_at: usize,
 }
@@ -1004,13 +1046,16 @@ impl<'a> Qpack<'a> {
             QPK_VERSION_V3 => QPK_V3_HEADER_SIZE,
             QPK_VERSION => QPK_HEADER_SIZE,
             QPK_VERSION_V5 => QPK_V5_HEADER_SIZE,
+            // v6 retains the v5 header and stores its table locator at EOF.
+            QPK_VERSION_V6 => QPK_V5_HEADER_SIZE,
             other => return Err(QpackError::UnsupportedVersion(other)),
         };
         if read_u16(bytes, 6) != Some(header_size as u16) || bytes.len() < header_size {
             return Err(QpackError::BadHeader);
         }
         // The first 72 bytes retain the QPK v2 fields; v3 adds INFO metadata;
-        // v4 adds named GLOBs/REPU/GMS1; v5 adds the three text-table spans.
+        // v4 adds named GLOBs/REPU/GMS1; v5 adds text-table spans; v6 appends
+        // actor-base levels and an ABLV trailer without moving v5 offsets.
         let counts = [8usize, 12, 16, 20, 24, 28, 32].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let offsets = [36usize, 40, 44, 48, 52, 56, 60, 64].map(|at| read_u32(bytes, at).unwrap_or(u32::MAX) as usize);
         let total_len = read_u32(bytes, 68).ok_or(QpackError::Truncated)? as usize;
@@ -1024,7 +1069,7 @@ impl<'a> Qpack<'a> {
             (0, blobs_at)
         };
         let (named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len) =
-            if version == QPK_VERSION || version == QPK_VERSION_V5 {
+            if version == QPK_VERSION || version == QPK_VERSION_V5 || version == QPK_VERSION_V6 {
                 (
                     read_u32(bytes, 80).ok_or(QpackError::Truncated)? as usize,
                     read_u32(bytes, 84).ok_or(QpackError::Truncated)? as usize,
@@ -1036,7 +1081,7 @@ impl<'a> Qpack<'a> {
                 )
             } else { (0, 0, 0, 0, 0, 0, 0) };
         let (message_count, messages_at, quest_name_count, quest_names_at, objective_text_count, objective_texts_at) =
-            if version == QPK_VERSION_V5 {
+            if version == QPK_VERSION_V5 || version == QPK_VERSION_V6 {
                 (
                     read_u32(bytes, 108).ok_or(QpackError::Truncated)? as usize,
                     read_u32(bytes, 112).ok_or(QpackError::Truncated)? as usize,
@@ -1046,6 +1091,18 @@ impl<'a> Qpack<'a> {
                     read_u32(bytes, 128).ok_or(QpackError::Truncated)? as usize,
                 )
             } else { (0, 0, 0, 0, 0, 0) };
+        let (actor_base_level_count, actor_base_levels_at) = if version == QPK_VERSION_V6 {
+            let trailer_at = total_len.checked_sub(QPK_V6_FOOTER_SIZE).ok_or(QpackError::BadHeader)?;
+            if bytes.get(trailer_at..trailer_at + 4) != Some(&b"ABLV"[..]) {
+                return Err(QpackError::BadHeader);
+            }
+            (
+                read_u32(bytes, trailer_at + 4).ok_or(QpackError::BadHeader)? as usize,
+                read_u32(bytes, trailer_at + 8).ok_or(QpackError::BadHeader)? as usize,
+            )
+        } else {
+            (0, total_len)
+        };
         let expected_globals = quest_index_at.checked_add(quest_count.checked_mul(QUEST_INDEX_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_metadata = globals_at.checked_add(global_count.checked_mul(GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
         let expected_facts = metadata_at.checked_add(metadata_count.checked_mul(METADATA_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
@@ -1067,7 +1124,7 @@ impl<'a> Qpack<'a> {
                     && blobs_at == expected_blobs
                     && gmst_at >= name_pool_at
             }
-            QPK_VERSION_V5 => {
+            QPK_VERSION_V5 | QPK_VERSION_V6 => {
                 let expected_reputations = named_globals_at.checked_add(named_global_count.checked_mul(NAMED_GLOBAL_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
                 let expected_pool = reputations_at.checked_add(reputation_count.checked_mul(REPUTATION_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
                 let expected_messages = messages_at.checked_add(message_count.checked_mul(MESSAGE_SIZE).ok_or(QpackError::OffsetOverflow)?).ok_or(QpackError::OffsetOverflow)?;
@@ -1096,6 +1153,7 @@ impl<'a> Qpack<'a> {
             quest_index_at, globals_at, metadata_at, facts_at, npcs_at, world_refs_at, world_cells_at,
             named_global_count, named_globals_at, reputation_count, reputations_at, name_pool_at, gmst_at, gmst_len,
             message_count, messages_at, quest_name_count, quest_names_at, objective_text_count, objective_texts_at,
+            actor_base_level_count, actor_base_levels_at,
             info_index_at, blobs_at };
         pack.validate_fixed_tables()?;
         let mut previous_end = blobs_at;
@@ -1112,6 +1170,7 @@ impl<'a> Qpack<'a> {
             previous_end = offset.checked_add(len).ok_or(QpackError::OffsetOverflow)?;
         }
         pack.validate_info_table(previous_end)?;
+        pack.validate_actor_base_levels()?;
         Ok(pack)
     }
 
@@ -1146,13 +1205,65 @@ impl<'a> Qpack<'a> {
             if !has_script { return Err(QpackError::InvalidInfoIndex); }
             previous_id = info_id;
         }
-        if previous_blob_end != self.bytes.len() { return Err(QpackError::LengthMismatch); }
+        let expected_end = if self.version == QPK_VERSION_V6 {
+            self.actor_base_levels_at
+        } else {
+            self.bytes.len()
+        };
+        if previous_blob_end != expected_end { return Err(QpackError::LengthMismatch); }
+        Ok(())
+    }
+    fn validate_actor_base_levels(&self) -> Result<(), QpackError> {
+        if self.version != QPK_VERSION_V6 { return Ok(()); }
+        let trailer_at = self.bytes.len().checked_sub(QPK_V6_FOOTER_SIZE).ok_or(QpackError::BadHeader)?;
+        let rows_len = self.actor_base_level_count.checked_mul(ACTOR_BASE_LEVEL_SIZE)
+            .ok_or(QpackError::OffsetOverflow)?;
+        if self.actor_base_level_count == 0
+            || self.actor_base_levels_at < self.blobs_at
+            || self.actor_base_levels_at.checked_add(rows_len) != Some(trailer_at)
+        {
+            return Err(QpackError::BadHeader);
+        }
+        let mut previous = 0u32;
+        for index in 0..self.actor_base_level_count {
+            let at = self.actor_base_levels_at + index * ACTOR_BASE_LEVEL_SIZE;
+            let form_id = read_u32(self.bytes, at).ok_or(QpackError::Truncated)?;
+            let _level = read_u16(self.bytes, at + 4).ok_or(QpackError::Truncated)?;
+            if form_id == 0 || (index != 0 && form_id <= previous)
+                || read_u16(self.bytes, at + 6) != Some(0)
+            {
+                return Err(QpackError::BadHeader);
+            }
+            previous = form_id;
+        }
         Ok(())
     }
     pub const fn world_ref_count(&self) -> usize { self.world_ref_count }
     pub const fn world_cell_count(&self) -> usize { self.world_cell_count }
     pub const fn info_count(&self) -> usize { self.info_count }
-
+    pub const fn actor_base_level_count(&self) -> usize { self.actor_base_level_count }
+    /// Read one NPC_ base record's ACBS level by FormID.
+    pub fn actor_base_level(&self, base_form_id: u32) -> Option<i16> {
+        let mut low = 0usize;
+        let mut high = self.actor_base_level_count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let at = self.actor_base_levels_at + mid * ACTOR_BASE_LEVEL_SIZE;
+            let found = read_u32(self.bytes, at)?;
+            match found.cmp(&base_form_id) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => return read_u16(self.bytes, at + 4).map(|value| value as i16),
+            }
+        }
+        None
+    }
+    /// Borrow the sorted on-disk actor-level rows (8 bytes each).
+    /// The caller can retain this slice for the lifetime of the QPK image.
+    pub fn actor_base_level_bytes(&self) -> &'a [u8] {
+        let Some(len) = self.actor_base_level_count.checked_mul(ACTOR_BASE_LEVEL_SIZE) else { return &[]; };
+        slice_at(self.bytes, self.actor_base_levels_at, len).unwrap_or(&[])
+    }
     /// Find a response's result scripts by INFO FormID.
     pub fn info_scripts(&self, info_id: u32) -> Option<QpackInfoView<'a>> {
         let mut lo = 0usize;
@@ -1227,10 +1338,10 @@ impl<'a> Qpack<'a> {
 
     fn validate_fixed_tables(&self) -> Result<(), QpackError> {
         self.validate_world_tables()?;
-        if self.version == QPK_VERSION || self.version == QPK_VERSION_V5 {
+        if self.version == QPK_VERSION || self.version == QPK_VERSION_V5 || self.version == QPK_VERSION_V6 {
             self.validate_v4_tables()?;
         }
-        if self.version == QPK_VERSION_V5 { self.validate_v5_tables()?; }
+        if self.version == QPK_VERSION_V5 || self.version == QPK_VERSION_V6 { self.validate_v5_tables()?; }
         let mut previous = 0u32;
         for index in 0..self.global_count {
             let at = self.globals_at + index * GLOBAL_SIZE;
@@ -1565,7 +1676,7 @@ impl<'a> Qpack<'a> {
         if self.version == QPK_VERSION && next_name != self.gmst_at {
             return Err(QpackError::BadHeader);
         }
-        if self.version == QPK_VERSION_V5 && next_name > self.messages_at {
+        if (self.version == QPK_VERSION_V5 || self.version == QPK_VERSION_V6) && next_name > self.messages_at {
             return Err(QpackError::BadHeader);
         }
         if self.gmst_len != 0 {
@@ -1955,6 +2066,15 @@ impl ScriptHost for CountingHost<'_> {
             return Ok(f64::from(FIXED_DT_SECONDS));
         }
         let result = self.inner.execute_expression_command(call);
+        if matches!(&result, Err(VmError::UnknownCommand)) {
+            self.counters.mark_unimplemented(opcode, true);
+        }
+        result
+    }
+    fn execute_set_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        let opcode = call.opcode;
+        self.counters.count(opcode);
+        let result = self.inner.execute_set_expression_command(call);
         if matches!(&result, Err(VmError::UnknownCommand)) {
             self.counters.mark_unimplemented(opcode, true);
         }
@@ -2359,6 +2479,7 @@ where
 {
     let (base_factions, _) = load_base_factions(pack);
     game.factions = *base_factions;
+    game.set_actor_base_level_table(pack.actor_base_level_bytes());
     game.reputation = ReputationTable::from_qpack(pack)
         .ok_or_else(|| "invalid or over-capacity QPK REPU/GMS1 data".to_owned())?;
     game.world = load_world_state(pack)?;
@@ -2505,6 +2626,7 @@ fn run_quest_with_factions<'p, 'ct1>(
         // GameState is intentionally boxed: on Vita its fixed reference,
         // inventory, quest and faction arrays are too large for the main stack.
         let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
+        game.set_actor_base_level_table(pack.actor_base_level_bytes());
         game.factions = (*base_factions).clone();
         game.reputation = ReputationTable::from_qpack(pack)
             .ok_or_else(|| "invalid or over-capacity QPK REPU/GMS1 data".to_owned())?;
@@ -3073,6 +3195,48 @@ mod tests {
         assert_eq!(pack.message(0x0100_9999), None);
         assert_eq!(pack.gmst_string("SACCEPT"), Some("Accept"));
         assert_eq!(pack.global_editor_id_at(0), Some((0x0100_0010, "GameHour")));
+    }
+    #[test]
+    fn qpk_v6_round_trips_actor_base_levels_after_realistic_v5_sections() {
+        let mut writer = QpackWriter::new();
+        writer.add_quest(QpackQuest::new(0x0100_0001, "TextQuest")).unwrap();
+        let info_id = 0x0100_0003;
+        writer.add_info(
+            info_id,
+            0x0100_0004,
+            0x0100_0001,
+            Some(QpackScript::new(info_id, vec![1], vec![0x11, 0, 0, 0])),
+            Some(QpackScript::new(info_id, vec![2], vec![0x11, 0, 0, 0])),
+        ).unwrap();
+        writer.add_global(0x0100_0010, 8.0).unwrap();
+        writer.add_global_editor_id(0x0100_0010, "GameHour").unwrap();
+        writer.add_reputation(0x0100_0020, "RepGood", 0.75).unwrap();
+        writer.set_gmst_blob(&tiny_gms1()).unwrap();
+        writer.add_message(0x0100_0102, "Second", "Text two", 2, 8, "Interface\\Icons\\two.dds").unwrap();
+        writer.add_message(0x0100_0101, "First", "Text one", 1, 5, "").unwrap();
+        writer.set_quest_name(0x0100_0001, "The final quest name").unwrap();
+        writer.add_objective_text(0x0100_0001, 10, "First objective").unwrap();
+        // Deliberately insert out of order; finish must sort by FormID.
+        writer.add_actor_base_level(0x0100_3333, 18).unwrap();
+        writer.add_actor_base_level(0x0100_0007, 7).unwrap();
+
+        let bytes = writer.finish().unwrap();
+        assert_eq!(read_u16(&bytes, 4), Some(QPK_VERSION_V6));
+        let pack = Qpack::parse(&bytes).unwrap();
+        assert_eq!(pack.actor_base_level_count(), 2);
+        assert_eq!(pack.actor_base_level(0x0100_0007), Some(7));
+        assert_eq!(pack.actor_base_level(0x0100_3333), Some(18));
+        assert_eq!(pack.actor_base_level(0x0100_9999), None);
+        assert_eq!(pack.message_count(), 2);
+        assert_eq!(pack.quest_name(0x0100_0001), Some("The final quest name"));
+        assert_eq!(pack.objective_text(0x0100_0001, 10), Some("First objective"));
+        assert!(pack.info_scripts(info_id).unwrap().begin_script().is_some());
+
+        // The trailer's reserved pad bytes are part of the v6 validation.
+        let mut corrupt = bytes;
+        let table_at = read_u32(&corrupt, corrupt.len() - 4).unwrap() as usize;
+        corrupt[table_at + 6] = 1;
+        assert!(matches!(Qpack::parse(&corrupt), Err(QpackError::BadHeader)));
     }
     #[test]
     fn qpk_v4_has_no_v5_text_tables_and_truncated_v5_tables_are_rejected() {

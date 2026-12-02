@@ -138,7 +138,7 @@ fn encode_actors_av1(records: &[ActorBaseRecord]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn build_actors_av1(plugin: &Plugin) -> Result<(Vec<u8>, usize, usize), String> {
+fn build_actors_av1(plugin: &Plugin) -> Result<(Vec<u8>, Vec<ActorBaseRecord>, usize), String> {
     let mut records = Vec::new();
     let mut skipped = 0usize;
     for entry in plugin.records_of_type(tag(*b"NPC_")) {
@@ -155,11 +155,9 @@ fn build_actors_av1(plugin: &Plugin) -> Result<(Vec<u8>, usize, usize), String> 
     if !records.iter().any(|record| record.form_id == PLAYER_NPC_FORM_ID) {
         return Err("NPC_ Player (FormID 00000007) is missing ACBS/DATA/DNAM or is absent".to_owned());
     }
-    let count = records.len();
     let bytes = encode_actors_av1(&records)?;
-    Ok((bytes, count, skipped))
+    Ok((bytes, records, skipped))
 }
-
 fn editor_id(record: &Record) -> Option<String> {
     find_subrecord(record, *b"EDID")
         .map(|s| String::from_utf8_lossy(cstring(&s.data)).into_owned())
@@ -777,6 +775,9 @@ fn build_runtime_metadata_cache(
         metadata.has_script = matches!(signature.as_str(),
             "QUST" | "REFR" | "ACHR" | "ACRE" | "PMIS" | "PGRE" | "PBEA" | "PFLA" | "PCBE");
         metadata.has_inventory = matches!(signature.as_str(), "CONT" | "NPC_" | "CREA" | "ACHR" | "ACRE");
+        // Script parameter type 0x1F is EffectSetting (MGEF); the runtime
+        // casts it through RTTI_TARGET_FORM_31.
+        metadata.rtti_target_31 = signature == "MGEF";
         if *id == PLAYER_REF_ID { metadata.has_script = true; metadata.has_inventory = true; }
         // TESContainer::ContainerCanHoldType (nv-rs tescontainer.rs, vcall 0xE8).
         metadata.container_can_hold = matches!(form_type,
@@ -1425,7 +1426,8 @@ fn read_quest_texts(
 pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let esm_path = data_dir.join("FalloutNV.esm");
     let plugin = Plugin::open(&esm_path).map_err(|e| format!("opening {}: {e}", esm_path.display()))?;
-    let (actors_av1, actor_base_count, actor_base_skipped) = build_actors_av1(&plugin)?;
+    let (actors_av1, actor_bases, actor_base_skipped) = build_actors_av1(&plugin)?;
+    let actor_base_count = actor_bases.len();
     let globals = read_globals(&plugin)?;
     let global_editor_ids = read_global_editor_ids(&plugin)?;
     let (gmst_blob, gmst_counts) = build_qpk_gmst_blob(data_dir, &plugin)?;
@@ -1436,6 +1438,10 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let metadata = build_metadata_for_quests(&plugin, &quests, &infos, &globals);
     let mut writer = QpackWriter::new();
     writer.set_gmst_blob(&gmst_blob).map_err(|e| format!("QPK GMST: {e}"))?;
+    for actor in &actor_bases {
+        writer.add_actor_base_level(actor.form_id, actor.level)
+            .map_err(|e| format!("QPK actor base level {:08X}: {e}", actor.form_id))?;
+    }
     for (id, value) in &globals {
         writer.add_global(*id, *value).map_err(|e| format!("QPK global: {e}"))?;
     }
@@ -1553,7 +1559,7 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     fs::write(&actors_path, &actors_av1)
         .map_err(|e| format!("writing {}: {e}", actors_path.display()))?;
     Ok(format!(
-        "Wrote {} (QPK v5) and {} (AV1): quests={} quest_names={} objective_texts={} MESG={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} NPC_actor_bases={} skipped_NPC_actor_bases={} qpk_bytes={} av1_bytes={}",
+        "Wrote {} (QPK v6) and {} (AV1): quests={} quest_names={} objective_texts={} MESG={} INFO_scripts={} INFO_bytes_added={} globals={} named_GLOBs={} REPU={} GMST={} form_metadata={} FACT_XNAM={fact_xnam} NPC_SNAM={npc_snam} malformed_faction_subrecords={bad} NPC_actor_bases={} skipped_NPC_actor_bases={} qpk_bytes={} av1_bytes={}",
         path.display(), actors_path.display(), quests.len(), quest_names.len(), objective_texts.len(), message_texts.len(), infos.len(), info_bytes_added, globals.len(), global_editor_ids.len(), reputation_count,
         gmst_counts.strings + gmst_counts.floats + gmst_counts.ints + gmst_counts.bools + gmst_counts.raw, metadata.len(), actor_base_count, actor_base_skipped, bytes.len(), actors_av1.len()
     ))

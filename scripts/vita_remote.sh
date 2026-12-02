@@ -36,11 +36,13 @@ sync_file(){ # <local> <remote path without ftp prefix>
   done; echo "FAILED $key"; SYNC_FAIL=$((SYNC_FAIL+1)); return 1; }
 mkd(){ curl -sS -q --ftp-method nocwd -Q "MKD /ux0:/data/fnvhouse/$1" "$FTP//ux0:/data/" >/dev/null 2>&1; }
 sync_all(){
-  for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/gmst.gms1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
+  for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn,containers} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/gmst.gms1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
   mkd voice; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")"; done
   mkd sfx; for f in logs/bake/sfx/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/sfx/$(basename "$f")"; done # c-213 (64C)
   if [ -n "${MUSIC:-}" ]; then mkd music; for f in logs/bake/music/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/music/$(basename "$f")"; done; fi # c-224 (64E): ~56 MB for Goodsprings, opt-in MUSIC=1
-  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
+  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic logs/bake/ui/loadscreens.bin logs/bake/ui/loadscreen_textures.bin; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
+  mkd ui_sounds; for f in logs/bake/ui_sounds/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui_sounds/$(basename "$f")"; done # c-234 (64-F3)
+  mkd music; [ -f logs/bake/music/title.pcm ] && sync_file logs/bake/music/title.pcm ux0:/data/fnvhouse/music/title.pcm # c-234 (68-B2 main menu)
   for d in $(cd logs/bake/ui && find menus -type d); do mkd "ui/$d"; done
   for f in $(cd logs/bake/ui && find menus -name "*.xml"); do sync_file "logs/bake/ui/$f" "ux0:/data/fnvhouse/ui/$f"; done
   echo "sync: $SYNC_UP sent+verified, $SYNC_SKIP unchanged$([ "${VERIFY:-0}" = 1 ] && echo ' (read back OK)'), $SYNC_FAIL FAILED"; [ "$SYNC_FAIL" = 0 ]; }

@@ -396,6 +396,11 @@ pub trait ScriptHost {
     fn get_global_value(&mut self, _global_form_id: u32) -> Result<f64, VmError> { Err(VmError::HostRejected) }
     fn get_reference_variable(&mut self, _target: ScriptReference, _variable_id: u16) -> Result<f64, VmError> { Err(VmError::HostRejected) }
     fn execute_expression_command(&mut self, _call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> { Err(VmError::HostRejected) }
+    /// Dispatch a CT1 command whose condition flag is clear, but only from a
+    /// SET right-hand-side expression. Existing hosts retain their old policy.
+    fn execute_set_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        self.execute_expression_command(call)
+    }
 }
 
 pub type CommandHandler = fn(&mut dyn ScriptHost, &mut CommandCall<'_>) -> Result<(), VmError>;
@@ -410,6 +415,7 @@ struct CommandEntry {
     requires_reference: bool,
     handler: CommandHandler,
     expression_handler: Option<ExpressionCommandHandler>,
+    set_expression: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError { Full, Duplicate, InvalidOpcode }
@@ -424,30 +430,34 @@ impl CommandRegistry {
     pub const fn new() -> Self {
         Self { entries: [None; MAX_COMMANDS], len: 0, unknown_function_ids: RefCell::new([0; MAX_UNKNOWN_COMMANDS]), unknown_function_count: Cell::new(0) }
     }
-    fn register_full(&mut self, opcode: u16, name: &'static str, requires_reference: bool, handler: CommandHandler, expression_handler: Option<ExpressionCommandHandler>) -> Result<(), RegistryError> {
+    fn register_full(&mut self, opcode: u16, name: &'static str, requires_reference: bool, handler: CommandHandler, expression_handler: Option<ExpressionCommandHandler>, set_expression: bool) -> Result<(), RegistryError> {
         if opcode < FIRST_COMMAND_OPCODE { return Err(RegistryError::InvalidOpcode); }
         if self.entries[..self.len].iter().flatten().any(|e| e.opcode == opcode) { return Err(RegistryError::Duplicate); }
         if self.len >= MAX_COMMANDS { return Err(RegistryError::Full); }
-        self.entries[self.len] = Some(CommandEntry { opcode, name, requires_reference, handler, expression_handler });
+        self.entries[self.len] = Some(CommandEntry { opcode, name, requires_reference, handler, expression_handler, set_expression });
         self.len += 1;
         Ok(())
     }
     pub fn register(&mut self, opcode: u16, name: &'static str, requires_reference: bool, handler: CommandHandler) -> Result<(), RegistryError> {
-        self.register_full(opcode, name, requires_reference, handler, None)
+        self.register_full(opcode, name, requires_reference, handler, None, false)
     }
     pub fn register_host_command(&mut self, opcode: u16, name: &'static str, requires_reference: bool) -> Result<(), RegistryError> {
         self.register(opcode, name, requires_reference, host_command_handler)
     }
     /// Register the same opcode for normal statement calls and expression calls.
     pub fn register_host_expression_command(&mut self, opcode: u16, name: &'static str, requires_reference: bool) -> Result<(), RegistryError> {
-        self.register_full(opcode, name, requires_reference, host_command_handler, Some(host_expression_command_handler))
+        self.register_full(opcode, name, requires_reference, host_command_handler, Some(host_expression_command_handler), false)
+    }
+    /// Register a CT1 non-condition command that is valid in a SET expression.
+    pub fn register_host_set_expression_command(&mut self, opcode: u16, name: &'static str, requires_reference: bool) -> Result<(), RegistryError> {
+        self.register_full(opcode, name, requires_reference, host_command_handler, None, true)
     }
     /// Register an expression-only callback alongside the normal host command path.
     pub fn register_expression_handler(&mut self, opcode: u16, name: &'static str, requires_reference: bool, handler: ExpressionCommandHandler) -> Result<(), RegistryError> {
-        self.register_full(opcode, name, requires_reference, host_command_handler, Some(handler))
+        self.register_full(opcode, name, requires_reference, host_command_handler, Some(handler), false)
     }
     pub fn register_with_handlers(&mut self, opcode: u16, name: &'static str, requires_reference: bool, command_handler: CommandHandler, expression_handler: ExpressionCommandHandler) -> Result<(), RegistryError> {
-        self.register_full(opcode, name, requires_reference, command_handler, Some(expression_handler))
+        self.register_full(opcode, name, requires_reference, command_handler, Some(expression_handler), false)
     }
     fn get(&self, opcode: u16) -> Option<CommandEntry> {
         self.entries[..self.len].iter().flatten().find(|e| e.opcode == opcode).copied()
@@ -468,6 +478,7 @@ struct VmExpressionAdapter<'a> {
     commands: &'a CommandRegistry,
     host: &'a mut dyn ScriptHost,
     line_number: u32,
+    set_context: bool,
 }
 impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
     fn global_value(&mut self, form_id: u32) -> Result<f64, ExprError> {
@@ -487,9 +498,10 @@ impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
         let entry = self.commands.get(func_id).ok_or(ExprError::EvaluationFailed(
             ExprFailureReason::FunctionNotImplemented { opcode: func_id },
         ))?;
-        let handler = entry.expression_handler.ok_or(ExprError::EvaluationFailed(
-            ExprFailureReason::FunctionNotImplemented { opcode: func_id },
-        ))?;
+        let handler = entry.expression_handler;
+        if handler.is_none() && (!self.set_context || !entry.set_expression) {
+            return Err(ExprError::EvaluationFailed(ExprFailureReason::FunctionNotImplemented { opcode: func_id }));
+        }
         if entry.requires_reference && target.is_none() {
             return Err(ExprError::EvaluationFailed(
                 ExprFailureReason::FunctionRequiresReference { opcode: func_id },
@@ -506,7 +518,11 @@ impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
             references: ctx.references,
             locals: ctx.locals,
         };
-        handler(self.host, &mut call).map_err(|error| {
+        let result = match handler {
+            Some(handler) => handler(self.host, &mut call),
+            None => self.host.execute_set_expression_command(&mut call),
+        };
+        result.map_err(|error| {
             let reason = match error {
                 VmError::UnknownCommand => ExprFailureReason::FunctionNotImplemented { opcode: func_id },
                 VmError::MissingCommandReference => ExprFailureReason::FunctionRequiresReference { opcode: func_id },
@@ -517,7 +533,9 @@ impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
         })
     }
     fn is_known_function(&self, func_id: u16) -> bool {
-        self.commands.get(func_id).and_then(|entry| entry.expression_handler).is_some()
+        self.commands.get(func_id).map_or(false, |entry| {
+            entry.expression_handler.is_some() || (self.set_context && entry.set_expression)
+        })
     }
     fn log_unknown_function_once(&mut self, func_id: u16) {
         self.commands.log_unknown_function_once(self.host, func_id);
@@ -553,12 +571,12 @@ impl ScriptVm {
             host.log_unknown_command_once(opcode);
         }
     }
-    fn expression_value(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, target: Option<ScriptReference>, line_number: u32, bytes: &[u8]) -> Result<f64, VmError> {
+    fn expression_value(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, target: Option<ScriptReference>, line_number: u32, bytes: &[u8], set_context: bool) -> Result<f64, VmError> {
         let context = ExprContext { script_form_id: program.form_id, line_reference: target, references: program.references, locals };
         let result = match mode {
             ExpressionMode::Override(expr) => expr.evaluate(bytes, &context),
             ExpressionMode::Integrated => {
-                let mut adapter = VmExpressionAdapter { commands, host, line_number };
+                let mut adapter = VmExpressionAdapter { commands, host, line_number, set_context };
                 let mut evaluator = Evaluator::new(&mut adapter);
                 evaluator.evaluate(bytes, &context)
             }
@@ -636,7 +654,7 @@ impl ScriptVm {
                     if self.if_stack[frame_index].branch_taken {
                         self.skip_remaining = skip_lines;
                     } else {
-                        let value = Self::expression_value(mode, program, locals, host, commands, effective_target, line_number, expr_bytes)?;
+                        let value = Self::expression_value(mode, program, locals, host, commands, effective_target, line_number, expr_bytes, false)?;
                         if value != 0.0 { self.if_stack[frame_index].branch_taken = true; } else { self.skip_remaining = skip_lines; }
                     }
                 }
@@ -690,7 +708,7 @@ impl ScriptVm {
         let expression = bytes.get(p..end).ok_or(VmError::InvalidSetPayload)?;
         if end != bytes.len() { return Err(VmError::InvalidSetPayload); }
         match kind { b'f' | b'l' | b's' | b'G' => {}, _ => return Err(VmError::InvalidSetType) }
-        let value = Self::expression_value(mode, program, locals, host, commands, line_reference, line_number, expression)?;
+        let value = Self::expression_value(mode, program, locals, host, commands, line_reference, line_number, expression, true)?;
         match kind {
             b'f' | b'l' | b's' => {
                 if let Some(target) = target_ref {

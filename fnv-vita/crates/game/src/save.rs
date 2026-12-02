@@ -9,7 +9,9 @@
 //! f32 permanent, f32 temporary, f32 damage}` rows. Rows are omitted when
 //! all modifier layers are zero and the base equals the flat saved value;
 //! unlisted values rebuild as base-only. v1 also rebuilds base-only layers.
+//! v3 appends a bounded table of per-container, per-CNTO remaining counts.
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
+use crate::containers::{ContainerTakeState, MAX_CONTAINER_TAKES};
 use crate::factions::FactionTable;
 use crate::host::{
     GameReferenceState, GameState, GlobalValue, ScriptVariable, Vec3, MAX_ACTOR_VALUES,
@@ -22,7 +24,7 @@ use crate::quests::{
 use crate::world::WorldState;
 use core::fmt;
 const MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -46,8 +48,8 @@ pub struct SaveExtra {
     pub player_name: String,
     pub player_level: u32,
     pub play_time_seconds: u64,
+    pub container_takes: ContainerTakeState,
 }
-
 impl Default for SaveExtra {
     fn default() -> Self {
         Self {
@@ -59,6 +61,7 @@ impl Default for SaveExtra {
             player_name: String::new(),
             player_level: 1,
             play_time_seconds: 0,
+            container_takes: ContainerTakeState::new(),
         }
     }
 }
@@ -372,11 +375,19 @@ fn write_save_version(
         put_f64(out, delay);
         put_f64(out, last);
     }
-
+    if version >= 3 {
+        let rows = extra.container_takes.entries();
+        put_u32(out, rows.len() as u32);
+        for row in rows {
+            put_u32(out, row.container_ref_id);
+            put_u16(out, row.item_index);
+            put_u16(out, 0);
+            put_i32(out, row.remaining_count);
+        }
+    }
     let checksum = crc32(out);
     put_u32(out, checksum);
 }
-
 /// Parse, validate and stage the entire file before mutating `game` or `extra`.
 pub fn read_save(
     bytes: &[u8],
@@ -398,7 +409,7 @@ pub fn read_save(
     let mut cursor = Cursor::new(&bytes[..data_len]);
     if cursor.take(8)? != MAGIC { return Err(SaveError::BadMagic); }
     let version = cursor.u16()?;
-    if version != 1 && version != VERSION {
+    if version != 1 && version != 2 && version != VERSION {
         return Err(SaveError::VersionMismatch(version));
     }
     if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
@@ -420,7 +431,7 @@ pub fn read_save(
     }
     let player_name = cursor.string(MAX_HEADER_STRING)?;
     let current_cell_name = cursor.string(MAX_HEADER_STRING)?;
-    let save_extra = SaveExtra {
+    let mut save_extra = SaveExtra {
         player_position,
         player_rotation,
         current_cell_name,
@@ -429,8 +440,8 @@ pub fn read_save(
         player_name,
         player_level,
         play_time_seconds,
+        container_takes: ContainerTakeState::new(),
     };
-
     let quest_count = cursor.count(MAX_QUEST_ROWS)?;
     let mut quests = Vec::with_capacity(quest_count);
     for _ in 0..quest_count {
@@ -690,8 +701,23 @@ pub fn read_save(
         }
         runtime_clocks.push(row);
     }
+    if version >= 3 {
+        let take_count = cursor.count(MAX_CONTAINER_TAKES)?;
+        for _ in 0..take_count {
+            let container_ref_id = cursor.u32()?;
+            let item_index = cursor.u16()?;
+            if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
+            let remaining_count = cursor.i32()?;
+            if remaining_count < 0
+                || save_extra.container_takes.entries().iter().any(|row|
+                    row.container_ref_id == container_ref_id && row.item_index == item_index)
+                || !save_extra.container_takes.set_remaining_count(container_ref_id, item_index, remaining_count)
+            {
+                return Err(SaveError::InvalidData);
+            }
+        }
+    }
     if !cursor.is_empty() { return Err(SaveError::InvalidData); }
-
     let parsed = ParsedSave {
         extra: save_extra,
         player_cell_id,
@@ -1031,7 +1057,8 @@ mod tests {
         source.tick(12.5).unwrap();
         assert_eq!(source.begin_script_run(QUEST_ID), 12.5);
         assert!(source.set_quest_processing_delay(QUEST_ID, 2.5));
-
+        let mut container_takes = ContainerTakeState::new();
+        assert!(container_takes.set_remaining_count(0x0100_7000, 2, 1));
         let extra = SaveExtra {
             player_position: Vec3::new(7.0, 8.0, 9.0),
             player_rotation: Vec3::new(0.1, 0.2, 0.3),
@@ -1041,6 +1068,7 @@ mod tests {
             player_name: "Courier".to_owned(),
             player_level: 6,
             play_time_seconds: 3600,
+            container_takes,
         };
         let mut bytes = Vec::new();
         write_save(&source, &extra, &mut bytes);
@@ -1052,8 +1080,8 @@ mod tests {
         assert!(target.register_quest_definition(QUEST_ID, &[10, 20], &[100, 200]));
         let mut loaded_extra = SaveExtra::default();
         read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
-
         assert_eq!(loaded_extra, extra);
+        assert_eq!(loaded_extra.container_takes.remaining_count(0x0100_7000, 2, 9), 1);
         assert_eq!(target.player_cell_id, 10);
         assert_eq!(target.player_position, extra.player_position);
         assert_eq!(target.player_xp, 1234);
@@ -1175,7 +1203,7 @@ mod tests {
         let extra = SaveExtra::default();
         let mut bytes = Vec::new();
         write_save(&source, &extra, &mut bytes);
-        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), VERSION); // c-234: the writer is v3 since 68-A (containers); layers must still round-trip
 
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);

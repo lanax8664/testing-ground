@@ -121,12 +121,12 @@ impl SounData {
     }
 }
 
-fn soun_path(fnam: &str) -> String {
+pub(crate) fn soun_path(fnam: &str) -> String {
     let f = fnam.trim_start_matches(['\\', '/']);
     format!("sound\\{}", f.to_ascii_lowercase().replace('/', "\\"))
 }
 
-fn sound_candidates(path: &str) -> Vec<String> {
+pub(crate) fn sound_candidates(path: &str) -> Vec<String> {
     let mut v = vec![path.to_string()];
     if let Some(stem) = path.rsplit_once('.').map(|(s, _)| s) {
         for ext in &["wav", "ogg", "mp3"] {
