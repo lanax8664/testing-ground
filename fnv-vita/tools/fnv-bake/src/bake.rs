@@ -955,10 +955,16 @@ pub fn run_bake(
                 }
                 actor_instances = instances;
                 eprintln!("actors: {} NPCs, {n_tris} tris", actors.len());
-                // c-076: <cell>.npcs = "BASE_EDID x y z" per actor (feet position) for the runtime look-at / dialogue lookup
-                let npcs: String = actors.iter().map(|a| format!("{} {} {} {}\n", a.base_edid, a.pos[0], a.pos[1], a.pos[2])).collect();
+                // NPCS2 keeps the dialogue EDID and display name separate. The
+                // Vita reader still accepts the original unversioned rows.
+                let mut npcs = String::from("NPCS2\n");
+                for a in &actors {
+                    let display_name = a.name.chars()
+                        .map(|ch| if matches!(ch, '\t' | '\r' | '\n') { ' ' } else { ch })
+                        .collect::<String>();
+                    npcs.push_str(&format!("{} {} {} {}\t{}\n", a.base_edid, a.pos[0], a.pos[1], a.pos[2], display_name));
+                }
                 fs::write(out.join(format!("{editor_id}.npcs")), npcs).map_err(|e| e.to_string())?;
-
                 // c-076: bake a DLG1 table for each unique NPC base EDID in this cell.
                 // DLG1's topic count is the second u32 in its body (file bytes 16..20).
                 let mut dialogue_seen = std::collections::HashSet::new();

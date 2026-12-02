@@ -998,7 +998,13 @@ mod tests {
         let report = build_report(
             Path::new("/a/nonexistent/data"),
             ["menus\\main\\hud_main_menu.xml"],
-            |_| Some((input.as_bytes().to_vec(), "test.bsa".to_owned())),
+            |path| {
+                if path == "menus\\main\\hud_main_menu.xml" {
+                    Some((input.as_bytes().to_vec(), "test.bsa".to_owned()))
+                } else {
+                    None
+                }
+            },
             None,
         ).unwrap();
         assert_eq!(report.files[0].stats.includes, vec!["missing_prefab.xml".to_owned()]);

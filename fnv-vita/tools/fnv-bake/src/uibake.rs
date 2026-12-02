@@ -123,6 +123,7 @@ fn texture_path(filename: &str) -> Option<String> {
             value => components.push(value.to_ascii_lowercase()),
         }
     }
+    let bare_name = components.len() == 1;
     let mut path = components.join("\\");
     loop {
         if let Some(rest) = path.strip_prefix("data\\textures\\") {
@@ -136,9 +137,11 @@ fn texture_path(filename: &str) -> Option<String> {
         }
     }
     if path.is_empty() || !path.ends_with(".dds") { return None; }
+    if bare_name {
+        path = format!("interface\\shared\\{path}");
+    }
     Some(format!("textures\\{path}"))
 }
-
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
     let b = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -1001,6 +1004,21 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    #[test]
+    fn texture_paths_resolve_bare_interface_and_prefixed_names() {
+        assert_eq!(
+            texture_path("solid.dds").as_deref(),
+            Some("textures\\interface\\shared\\solid.dds"),
+        );
+        assert_eq!(
+            texture_path(r"Interface\HUD\icon.dds").as_deref(),
+            Some("textures\\interface\\hud\\icon.dds"),
+        );
+        assert_eq!(
+            texture_path(r"textures\interface\hud\icon.dds").as_deref(),
+            Some("textures\\interface\\hud\\icon.dds"),
+        );
+    }
     #[test]
     fn items_it1_icon_paths_are_extracted_and_normalized_for_the_vui_cache() {
         let name = b"Test Item";

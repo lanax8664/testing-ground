@@ -36,6 +36,9 @@ pub struct Door {
     pub pos: [f32; 3],
     pub radius: f32,
     pub dest_cell: String,
+    /// Destination CELL FULL name, or the destination WRLD FULL name for exterior doors.
+    /// Older `.doors` sidecars fall back to `dest_cell`.
+    pub dest_name: String,
     pub dest_pos: [f32; 3],
     pub dest_yaw: f32,
 }
@@ -96,7 +99,7 @@ fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
             continue;
         }
         let parse_f = |s: &str| s.parse::<f32>().ok();
-        // field 4 is the destination cell name (not a number) — all three round-11 answers parsed it as f32
+        // Field 4 is the destination pack key; optional trailing fields carry its display name.
         let nums: Option<Vec<f32>> = parts[..4]
             .iter()
             .chain(parts[5..9].iter())
@@ -104,10 +107,16 @@ fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
             .collect();
         match nums {
             Some(n) if n.iter().all(|v| v.is_finite()) && n[3] > 0.0 => {
+                let dest_name = if parts.len() > 9 {
+                    parts[9..].join(" ")
+                } else {
+                    parts[4].to_string()
+                };
                 out.push(Door {
                     pos: [n[0], n[1], n[2]],
                     radius: n[3],
                     dest_cell: parts[4].to_string(),
+                    dest_name,
                     dest_pos: [n[4], n[5], n[6]],
                     dest_yaw: n[7],
                 });
@@ -441,7 +450,7 @@ mod tests {
     fn doors_parse_and_hit() {
         let text = "\
 # comment
-10 20 30 80 GSGeneralStore 1 2 3 1.57
+10 20 30 80 GSGeneralStore 1 2 3 1.57 Goodsprings General Store
 bad line
 40 50 60 5 OtherCell 0 0 0 0
 ";
@@ -449,6 +458,9 @@ bad line
         let mut log = |s: &str| logs.push(s.to_string());
         let doors = parse_doors(text, &mut log);
         assert_eq!(doors.len(), 2);
+        assert_eq!(doors[0].dest_cell, "GSGeneralStore");
+        assert_eq!(doors[0].dest_name, "Goodsprings General Store");
+        assert_eq!(doors[1].dest_name, "OtherCell"); // old nine-field lines remain valid
         assert!(logs.iter().any(|l| l.contains("skip")));
         let cell = Cell {
             name: "t".into(),

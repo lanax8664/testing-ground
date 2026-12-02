@@ -1,5 +1,5 @@
 //! <EDID>.doors — runtime load-door links for one CELL (round 11, GPT-6 base + Claude: DOOR base check, skip notes).
-//! One line per door: `pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad`; `#` lines are comments.
+//! One line per door: `pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad\tdest_display_name`; `#` lines are comments.
 //! Player lands at the XTEL marker position itself (not the destination door), yaw = XTEL rot Z (round 11 S-2, 3/3 agree).
 use esm::{FormId, FourCC};
 
@@ -15,7 +15,7 @@ pub fn doors_text(plugin: &esm::Plugin, cell_id: FormId) -> String {
 
 /// Same, for every door REFR the filter keeps (exterior: all refs of the worldspace inside the baked block).
 pub fn doors_text_where(plugin: &esm::Plugin, keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool) -> String {
-    let mut out = String::from("# pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad\n");
+    let mut out = String::from("# pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad\tdest_display_name\n");
     for entry in plugin.records() {
         if entry.header.kind != esm::sig::REFR || entry.header.flags & 0x20 != 0 {
             continue;
@@ -43,21 +43,43 @@ pub fn doors_text_where(plugin: &esm::Plugin, keep: &dyn Fn(&esm::RecordEntry, [
         if src_pos.iter().chain(dest_pos.iter()).any(|v| !v.is_finite()) || !dest_yaw.is_finite() {
             skip(&mut out, "non-finite position"); continue;
         }
-        // destination REFR → its CELL → EditorID (exterior cells usually have none: no exterior packs yet)
-        let dest_cell = plugin.get(dest_ref).and_then(|d| d.cell).and_then(|c| plugin.get(c))
-            .and_then(|c| plugin.editor_id_of(c).ok().flatten()).filter(|s| !s.is_empty());
+        // Destination REFR → CELL. Keep the EditorID as the runtime pack key,
+        // but carry the CELL FULL name separately for the activation prompt.
+        let dest_ref_entry = plugin.get(dest_ref);
+        let dest_cell_entry = dest_ref_entry
+            .and_then(|door_ref| door_ref.cell)
+            .and_then(|cell_id| plugin.get(cell_id));
+        let dest_cell_record = dest_cell_entry.and_then(|entry| plugin.record(entry).ok());
+        let dest_cell = dest_cell_record.as_ref()
+            .and_then(|record| record.editor_id())
+            .filter(|name| !name.trim().is_empty());
+        let dest_cell_full = dest_cell_record.as_ref()
+            .and_then(|record| record.full_name())
+            .filter(|name| !name.trim().is_empty());
+        let dest_world_entry = dest_ref_entry
+            .and_then(|door_ref| door_ref.world)
+            .and_then(|world_id| plugin.get(world_id));
+        let dest_world_record = dest_world_entry.and_then(|entry| plugin.record(entry).ok());
+        let dest_world_full = dest_world_record.as_ref()
+            .and_then(|record| record.full_name())
+            .filter(|name| !name.trim().is_empty());
+        let dest_world_eid = dest_world_entry
+            .and_then(|entry| plugin.editor_id_of(entry).ok().flatten());
         // [M-18] unnamed exterior cell → per-grid-cell exterior pack "<World>_<gx>_<gy>" (bake-ext with FNV_EXT_CELL)
         let dest_cell = dest_cell.or_else(|| {
-            let w = plugin.get(dest_ref)?.world?;
-            let wname = plugin.editor_id_of(plugin.get(w)?).ok().flatten()?;
-            Some(exterior_pack_name(&wname, dest_pos[0], dest_pos[1]))
+            let wname = dest_world_eid.as_deref()?;
+            Some(exterior_pack_name(wname, dest_pos[0], dest_pos[1]))
         });
         let Some(dest_cell) = dest_cell else {
             skip(&mut out, &format!("dest {:08X} has no named cell (exterior?) — dest {:.0} {:.0} {:.0}", dest_ref.0, dest_pos[0], dest_pos[1], dest_pos[2]));
             continue;
         };
+        // Interior CELL FULL wins; unnamed exterior cells use their parent WRLD FULL.
+        // If neither record has a FULL string, retain the pack key as a safe fallback.
+        let display_name = dest_cell_full.or(dest_world_full).unwrap_or_else(|| dest_cell.clone())
+            .replace('\t', " ").replace('\r', " ").replace('\n', " ");
         out.push_str(&format!(
-            "{:.3} {:.3} {:.3} {DOOR_RADIUS} {dest_cell} {:.3} {:.3} {:.3} {:.6}\n",
+            "{:.3} {:.3} {:.3} {DOOR_RADIUS} {dest_cell} {:.3} {:.3} {:.3} {:.6}\t{display_name}\n",
             src_pos[0], src_pos[1], src_pos[2], dest_pos[0], dest_pos[1], dest_pos[2], dest_yaw
         ));
     }

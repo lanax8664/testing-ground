@@ -133,21 +133,18 @@ pub fn bake_actors_where(
                 }
             }
         }
-
         if !keep(rec, pos) { continue; }
         if let Some(why) = skip {
             *skipped.entry(why).or_insert(0) += 1;
             continue;
         }
-
         let Some(base_fid_raw) = record.get(FourCC::new(b"NAME")).and_then(|s| read_u32(&s.data, 0)) else { continue };
         let base_fid = FormId(base_fid_raw);
-        let Some(npc) = resolve_npc(plugin, base_fid)? else { continue };
         let base_edid = plugin.get(base_fid)
             .and_then(|e| plugin.editor_id_of(e).ok().flatten())
             .unwrap_or_default();
-        let name = npc.full_name.clone();
-
+        let Some(npc) = resolve_npc(plugin, base_fid)? else { continue };
+        let name = npc_display_name(npc.full_name.as_deref(), &base_edid);
         let preferred_skeleton = if npc.is_female {
             "characters\\_female\\skeleton.nif"
         } else {
@@ -276,9 +273,14 @@ pub fn bake_actors_where(
     if !skipped.is_empty() { eprintln!("actors skipped: {skipped:?}"); }
     Ok(actors)
 }
-
+fn npc_display_name(full_name: Option<&str>, editor_id: &str) -> String {
+    full_name
+        .filter(|name| !name.is_empty())
+        .unwrap_or(editor_id)
+        .to_owned()
+}
 struct NpcInfo {
-    full_name: String,
+    full_name: Option<String>,
     is_female: bool,
     race_fid: Option<FormId>,
     hair_fid: Option<FormId>,
@@ -293,7 +295,7 @@ fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, Str
     if entry.header.kind != esm::sig::NPC_ { return Ok(None); }
     let rec = plugin.record(entry).map_err(|e| format!("reading NPC_ {fid:?}: {e:?}"))?;
     let mut info = NpcInfo {
-        full_name: String::new(),
+        full_name: rec.full_name().filter(|name| !name.is_empty()),
         is_female: false,
         race_fid: None,
         hair_fid: None,
@@ -302,10 +304,6 @@ fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, Str
         inventory: Vec::new(),
         template_fid: None,
     };
-
-    if let Some(full) = rec.get(FourCC::new(b"FULL")) {
-        info.full_name = zstring(&full.data);
-    }
     if let Some(acbs) = rec.get(FourCC::new(b"ACBS")) {
         if acbs.data.len() >= 4 {
             let flags = read_u32(&acbs.data, 0).unwrap_or(0);
@@ -340,7 +338,6 @@ fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, Str
                 if info.eyes_fid.is_none() { info.eyes_fid = tmpl.eyes_fid; }
                 if info.head_parts.is_empty() { info.head_parts = tmpl.head_parts; }
                 if info.inventory.is_empty() { info.inventory = tmpl.inventory; }
-                if info.full_name.is_empty() { info.full_name = tmpl.full_name; }
                 info.is_female = tmpl.is_female;
             }
         }
@@ -1172,7 +1169,39 @@ mod tests {
         esm::Subrecord { kind: FourCC::new(kind), data: data.to_vec() }
     }
     fn u32_bytes(v: u32) -> Vec<u8> { v.to_le_bytes().to_vec() }
+    fn hand_built_npc(full_name: Option<&[u8]>) -> esm::Record {
+        let mut subrecords = vec![sub(b"EDID", b"GSChet\0")];
+        if let Some(name) = full_name {
+            subrecords.push(sub(b"FULL", name));
+        }
+        let data_size = subrecords.iter()
+            .map(|subrecord| 6 + subrecord.data.len())
+            .sum::<usize>() as u32;
+        esm::Record {
+            header: esm::RecordHeader {
+                kind: esm::sig::NPC_,
+                data_size,
+                flags: 0,
+                form_id: FormId(0x0000_1234),
+                revision: 0,
+                version: 0,
+                unknown: 0,
+            },
+            subrecords,
+        }
+    }
+    #[test]
+    fn npc_display_name_uses_base_npc_full_or_edid() {
+        let named = hand_built_npc(Some(b"Chet\0"));
+        assert_eq!(named.header.kind, esm::sig::NPC_);
+        let named_edid = named.editor_id().unwrap();
+        assert_eq!(npc_display_name(named.full_name().as_deref(), &named_edid), "Chet");
 
+        let unnamed = hand_built_npc(None);
+        assert_eq!(unnamed.header.kind, esm::sig::NPC_);
+        let unnamed_edid = unnamed.editor_id().unwrap();
+        assert_eq!(npc_display_name(unnamed.full_name().as_deref(), &unnamed_edid), "GSChet");
+    }
     #[test]
     fn race_parts_select_correct_gender_and_keep_indexed_icon() {
         let subs = vec![

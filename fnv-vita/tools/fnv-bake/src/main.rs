@@ -230,8 +230,14 @@ fn main() {
                     counts.bools, counts.raw
                 );
             };
-            if let Some(path) = std::env::var_os("FNV_GMST_EXE") {
-                let path = PathBuf::from(path);
+            let exe_path = std::env::var_os("FNV_GMST_EXE")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    data.parent()
+                        .map(|directory| directory.join("FalloutNV.exe"))
+                        .filter(|path| path.is_file())
+                });
+            if let Some(path) = exe_path {
                 let exe = std::fs::read(&path)
                     .map_err(|error| format!("failed to read GMST executable {}: {error}", path.display()))?;
                 let table = gmst::read_exe_defaults(&exe)
@@ -253,6 +259,16 @@ fn main() {
             print_layer("esm", &esm_table);
             layers.push(esm_table);
             let table = gmst::merge(&layers);
+            for required in ["sTargetTypeTake", "sTargetTypeTalk", "sTargetTypeOpen"] {
+                if !table.entries.iter().any(|entry| {
+                    entry.name.eq_ignore_ascii_case(required)
+                        && matches!(&entry.value, gmst::GmstValue::String(_))
+                }) {
+                    return Err(format!(
+                        "GMST output is missing {required}; place FalloutNV.exe beside the Data directory or set FNV_GMST_EXE"
+                    ));
+                }
+            }
             print_layer("merged", &table);
             let bytes = gmst::encode_gms1(&table);
             std::fs::create_dir_all(&out)

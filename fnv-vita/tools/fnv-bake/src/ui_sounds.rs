@@ -20,7 +20,8 @@ const SIG_ZNAM: FourCC = FourCC::new(b"ZNAM");
 const SIG_ETYP: FourCC = FourCC::new(b"ETYP");
 const NO_CLIP: u16 = u16::MAX;
 const HEADER_BYTES: usize = 40;
-
+const ROW_V1_BYTES: usize = 8;
+const ROW_V2_BYTES: usize = 12;
 const UI_SOUND_EDIDS: [&str; 11] = [
     "UIItemGenericUp",
     "UIItemGenericDown",
@@ -34,20 +35,34 @@ const UI_SOUND_EDIDS: [&str; 11] = [
     "UIPipBoyAccessDown",
     "UIPipBoyHumLP",
 ];
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClipRange {
+    first: u16,
+    count: u16,
+}
+impl ClipRange {
+    fn none() -> Self {
+        Self { first: NO_CLIP, count: 0 }
+    }
+    fn single(clip: u16) -> Self {
+        if clip == NO_CLIP {
+            Self::none()
+        } else {
+            Self { first: clip, count: 1 }
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ItemSoundPair {
     up: Option<u32>,
     down: Option<u32>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UiSoundRow {
     base_form_id: u32,
-    up_clip: u16,
-    down_clip: u16,
+    up_clip: ClipRange,
+    down_clip: ClipRange,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UiSoundIndex {
     clip_count: u32,
@@ -268,6 +283,137 @@ fn clip_for_sound(
     }
     Err("archive_file_not_found")
 }
+/// Folder path normalization deliberately mirrors `sfx::list_under`, but adds
+/// a trailing separator so `ui\pickup` cannot also match `ui\pickup_old`.
+fn folder_prefix(path: &str) -> String {
+    let path = path.trim_end_matches(['\\', '/']).replace('/', "\\");
+    format!("{}\\", path.to_ascii_lowercase())
+}
+
+/// Enumerate folder descendants from the same ArchiveSet archive list used by
+/// the SFX baker. `ArchiveSet::read` below applies the archive/loose overlay
+/// priority when each selected path is actually decoded.
+fn archive_folder_paths(archives: &ArchiveSet, folder: &str) -> Vec<String> {
+    let prefix = folder_prefix(folder);
+    let mut paths = Vec::new();
+    for (_name, archive) in &archives.archives {
+        for file in archive.files() {
+            let path = file.path.to_ascii_lowercase().replace('/', "\\");
+            if path.starts_with(&prefix) {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Decode all decodable files found below one folder into a contiguous clip
+/// range. The reader closure keeps this helper testable with hand-built WAVs.
+fn bake_folder_paths<F>(
+    folder: &str,
+    paths: impl IntoIterator<Item = String>,
+    mut read: F,
+    clips: &mut Vec<Vec<u8>>,
+    failures: &mut BTreeMap<&'static str, usize>,
+) -> Result<ClipRange, &'static str>
+where
+    F: FnMut(&str) -> Option<Vec<u8>>,
+{
+    let prefix = folder_prefix(folder);
+    let mut members: Vec<String> = paths
+        .into_iter()
+        .map(|path| path.to_ascii_lowercase().replace('/', "\\"))
+        .filter(|path| path.starts_with(&prefix))
+        .collect();
+    members.sort();
+    members.dedup();
+    if members.is_empty() {
+        return Err("archive_file_not_found");
+    }
+
+    let first = clips.len();
+    for path in members {
+        let Some(raw_bytes) = read(&path) else {
+            *failures.entry("archive_read_none").or_insert(0) += 1;
+            continue;
+        };
+        if clips.len() >= usize::from(NO_CLIP) {
+            return Err("too_many_ui_sound_clips");
+        }
+        match sfx::decode_audio_bytes(&path, &raw_bytes).and_then(|decoded| sfx::encode_vpc(&decoded)) {
+            Ok(encoded) => clips.push(encoded),
+            Err(reason) => *failures.entry(reason).or_insert(0) += 1,
+        }
+    }
+    let count = clips.len().saturating_sub(first);
+    if count == 0 {
+        return Err("folder_no_decodable_files");
+    }
+    let first = u16::try_from(first).map_err(|_| "too_many_ui_sound_clips")?;
+    let count = u16::try_from(count).map_err(|_| "too_many_ui_sound_clips")?;
+    Ok(ClipRange { first, count })
+}
+
+fn clip_range_for_sound(
+    sound_form_id: u32,
+    sounds_by_id: &BTreeMap<u32, SounData>,
+    archives: &ArchiveSet,
+    file_clip_cache: &mut BTreeMap<String, Result<u16, &'static str>>,
+    folder_clip_cache: &mut BTreeMap<String, Result<ClipRange, &'static str>>,
+    clips: &mut Vec<Vec<u8>>,
+    failures: &mut BTreeMap<&'static str, usize>,
+) -> Result<ClipRange, &'static str> {
+    let sound = sounds_by_id.get(&sound_form_id).ok_or("soun_form_not_found")?;
+    if !sound.is_folder {
+        return clip_for_sound(sound_form_id, sounds_by_id, archives, file_clip_cache, clips)
+            .map(ClipRange::single);
+    }
+    let folder = folder_prefix(&sfx::soun_path(&sound.filename));
+    if let Some(cached) = folder_clip_cache.get(&folder) {
+        return *cached;
+    }
+    let paths = archive_folder_paths(archives, &folder);
+    let result = bake_folder_paths(
+        &folder,
+        paths,
+        |path| archives.read(path).map(|(bytes, _archive_name)| bytes),
+        clips,
+        failures,
+    );
+    folder_clip_cache.insert(folder, result);
+    result
+}
+
+fn clip_range_or_none(
+    sound_form_id: Option<u32>,
+    sounds_by_id: &BTreeMap<u32, SounData>,
+    archives: &ArchiveSet,
+    file_clip_cache: &mut BTreeMap<String, Result<u16, &'static str>>,
+    folder_clip_cache: &mut BTreeMap<String, Result<ClipRange, &'static str>>,
+    clips: &mut Vec<Vec<u8>>,
+    failures: &mut BTreeMap<&'static str, usize>,
+) -> ClipRange {
+    let Some(sound_form_id) = sound_form_id else {
+        return ClipRange::none();
+    };
+    match clip_range_for_sound(
+        sound_form_id,
+        sounds_by_id,
+        archives,
+        file_clip_cache,
+        folder_clip_cache,
+        clips,
+        failures,
+    ) {
+        Ok(range) => range,
+        Err(reason) => {
+            *failures.entry(reason).or_insert(0) += 1;
+            ClipRange::none()
+        }
+    }
+}
 
 fn clip_index_or_none(
     sound_form_id: Option<u32>,
@@ -288,6 +434,17 @@ fn clip_index_or_none(
         }
     }
 }
+fn valid_clip_range(range: ClipRange, clip_count: u32) -> bool {
+    if range.count == 0 {
+        return range.first == NO_CLIP;
+    }
+    if range.first == NO_CLIP {
+        return false;
+    }
+    u32::from(range.first)
+        .checked_add(u32::from(range.count))
+        .map_or(false, |end| end <= clip_count && end <= u32::from(NO_CLIP))
+}
 
 fn encode_index(index: &UiSoundIndex) -> Result<Vec<u8>, String> {
     let item_count = u32::try_from(index.rows.len())
@@ -299,11 +456,11 @@ fn encode_index(index: &UiSoundIndex) -> Result<Vec<u8>, String> {
     }
     let mut out = Vec::with_capacity(
         HEADER_BYTES
-            .checked_add(index.rows.len().saturating_mul(8))
+            .checked_add(index.rows.len().saturating_mul(ROW_V2_BYTES))
             .ok_or_else(|| "ui_sounds index size overflow".to_owned())?,
     );
     out.extend_from_slice(b"UIS1");
-    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
     out.extend_from_slice(&item_count.to_le_bytes());
     out.extend_from_slice(&index.clip_count.to_le_bytes());
     for clip in index.named_clips {
@@ -311,31 +468,34 @@ fn encode_index(index: &UiSoundIndex) -> Result<Vec<u8>, String> {
     }
     out.extend_from_slice(&0u16.to_le_bytes());
     for row in &index.rows {
-        for clip in [row.up_clip, row.down_clip] {
-            if clip != NO_CLIP && u32::from(clip) >= index.clip_count {
-                return Err(format!("item clip index {clip} exceeds clip_count"));
-            }
+        if !valid_clip_range(row.up_clip, index.clip_count)
+            || !valid_clip_range(row.down_clip, index.clip_count)
+        {
+            return Err(format!("item clip range for {:08X} exceeds clip_count", row.base_form_id));
         }
         out.extend_from_slice(&row.base_form_id.to_le_bytes());
-        out.extend_from_slice(&row.up_clip.to_le_bytes());
-        out.extend_from_slice(&row.down_clip.to_le_bytes());
+        out.extend_from_slice(&row.up_clip.first.to_le_bytes());
+        out.extend_from_slice(&row.up_clip.count.to_le_bytes());
+        out.extend_from_slice(&row.down_clip.first.to_le_bytes());
+        out.extend_from_slice(&row.down_clip.count.to_le_bytes());
     }
     Ok(out)
 }
-
 fn parse_index(data: &[u8]) -> Result<UiSoundIndex, String> {
     if data.len() < HEADER_BYTES || &data[..4] != b"UIS1" {
         return Err("bad UIS1 header".into());
     }
-    if read_u32_at(data, 4) != Some(1) {
+    let version = read_u32_at(data, 4).ok_or("missing UIS1 version")?;
+    if version != 1 && version != 2 {
         return Err("unsupported UIS1 version".into());
     }
     let item_count = read_u32_at(data, 8).ok_or("missing UIS1 item_count")? as usize;
     let clip_count = read_u32_at(data, 12).ok_or("missing UIS1 clip_count")?;
+    let row_bytes = if version == 1 { ROW_V1_BYTES } else { ROW_V2_BYTES };
     let expected_len = HEADER_BYTES
         .checked_add(
             item_count
-                .checked_mul(8)
+                .checked_mul(row_bytes)
                 .ok_or_else(|| "UIS1 item table size overflow".to_owned())?,
         )
         .ok_or_else(|| "UIS1 total size overflow".to_owned())?;
@@ -362,19 +522,27 @@ fn parse_index(data: &[u8]) -> Result<UiSoundIndex, String> {
     let mut offset = HEADER_BYTES;
     for _ in 0..item_count {
         let base_form_id = read_u32_at(data, offset).ok_or("truncated UIS1 row")?;
-        let up_clip = read_u16_at(data, offset + 4).ok_or("truncated UIS1 up clip")?;
-        let down_clip = read_u16_at(data, offset + 6).ok_or("truncated UIS1 down clip")?;
-        for clip in [up_clip, down_clip] {
-            if clip != NO_CLIP && u32::from(clip) >= clip_count {
-                return Err(format!("UIS1 row clip {clip} is out of range"));
-            }
+        let (up_clip, down_clip) = if version == 1 {
+            let up = read_u16_at(data, offset + 4).ok_or("truncated UIS1 up clip")?;
+            let down = read_u16_at(data, offset + 6).ok_or("truncated UIS1 down clip")?;
+            (ClipRange::single(up), ClipRange::single(down))
+        } else {
+            (
+                ClipRange {
+                    first: read_u16_at(data, offset + 4).ok_or("truncated UIS1 pickup range start")?,
+                    count: read_u16_at(data, offset + 6).ok_or("truncated UIS1 pickup range count")?,
+                },
+                ClipRange {
+                    first: read_u16_at(data, offset + 8).ok_or("truncated UIS1 putdown range start")?,
+                    count: read_u16_at(data, offset + 10).ok_or("truncated UIS1 putdown range count")?,
+                },
+            )
+        };
+        if !valid_clip_range(up_clip, clip_count) || !valid_clip_range(down_clip, clip_count) {
+            return Err("UIS1 item clip range is out of range".into());
         }
-        rows.push(UiSoundRow {
-            base_form_id,
-            up_clip,
-            down_clip,
-        });
-        offset += 8;
+        rows.push(UiSoundRow { base_form_id, up_clip, down_clip });
+        offset += row_bytes;
     }
     if rows.windows(2).any(|pair| pair[0].base_form_id >= pair[1].base_form_id) {
         return Err("UIS1 item rows are not strictly sorted by base_form_id".into());
@@ -399,9 +567,9 @@ pub fn run(
             .get(&UI_SOUND_EDIDS[index].to_ascii_lowercase())
             .copied()
     });
-
     let mut clips = Vec::<Vec<u8>>::new();
     let mut file_clip_cache = BTreeMap::<String, Result<u16, &'static str>>::new();
+    let mut folder_clip_cache = BTreeMap::<String, Result<ClipRange, &'static str>>::new();
     let mut failures = BTreeMap::<&'static str, usize>::new();
     let mut named_clips = [NO_CLIP; 11];
     for index in 0..named_clips.len() {
@@ -424,19 +592,21 @@ pub fn run(
             .record(entry)
             .map_err(|error| format!("item base {base_form_id:08X}: {error}"))?;
         let pair = resolve_item_sound(entry.header.kind, &record, &named_sound_ids);
-        let up_clip = clip_index_or_none(
+        let up_clip = clip_range_or_none(
             pair.up,
             &sounds_by_id,
             archives,
             &mut file_clip_cache,
+            &mut folder_clip_cache,
             &mut clips,
             &mut failures,
         );
-        let down_clip = clip_index_or_none(
+        let down_clip = clip_range_or_none(
             pair.down,
             &sounds_by_id,
             archives,
             &mut file_clip_cache,
+            &mut folder_clip_cache,
             &mut clips,
             &mut failures,
         );
@@ -586,20 +756,68 @@ mod tests {
             rows: vec![
                 UiSoundRow {
                     base_form_id: 0x0000_1000,
-                    up_clip: 0,
-                    down_clip: NO_CLIP,
+                    up_clip: ClipRange { first: 0, count: 1 },
+                    down_clip: ClipRange::none(),
                 },
                 UiSoundRow {
                     base_form_id: 0x0000_2000,
-                    up_clip: 4,
-                    down_clip: 5,
+                    up_clip: ClipRange { first: 4, count: 2 },
+                    down_clip: ClipRange { first: 6, count: 1 },
                 },
             ],
         };
         let bytes = encode_index(&original).expect("encode UIS1");
-        assert_eq!(bytes.len(), HEADER_BYTES + 2 * 8);
+        assert_eq!(bytes.len(), HEADER_BYTES + 2 * ROW_V2_BYTES);
         assert_eq!(&bytes[..4], b"UIS1");
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
         assert_eq!(parse_index(&bytes).expect("parse UIS1"), original);
+    }
+
+    fn tiny_pcm_wav(sample: i16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&38u32.to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&8000u32.to_le_bytes());
+        out.extend_from_slice(&16000u32.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&sample.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn folder_with_three_archive_files_bakes_three_contiguous_clips() {
+        let folder = "sound\\ui\\pickup";
+        let members = vec![
+            "sound\\ui\\pickup\\c.wav".to_owned(),
+            "sound\\ui\\pickup\\a.wav".to_owned(),
+            "sound\\ui\\pickup\\b.wav".to_owned(),
+            "sound\\ui\\pickup_old\\not-a-member.wav".to_owned(),
+        ];
+        let mut clips = Vec::<Vec<u8>>::new();
+        let mut failures = BTreeMap::<&'static str, usize>::new();
+        let range = bake_folder_paths(
+            folder,
+            members,
+            |path| match path.rsplit('\\').next() {
+                Some("a.wav") => Some(tiny_pcm_wav(100)),
+                Some("b.wav") => Some(tiny_pcm_wav(200)),
+                Some("c.wav") => Some(tiny_pcm_wav(300)),
+                _ => None,
+            },
+            &mut clips,
+            &mut failures,
+        )
+        .expect("folder clips");
+        assert_eq!(range, ClipRange { first: 0, count: 3 });
+        assert_eq!(clips.len(), 3);
+        assert!(clips.iter().all(|clip| &clip[..4] == b"VPC1"));
+        assert_eq!(failures.get("archive_read_none"), None);
     }
 }

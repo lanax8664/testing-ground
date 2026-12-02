@@ -22,6 +22,8 @@ pub const INVENTORY_MENU_FILE: &str = "menus\\main\\inventory_menu.xml";
 pub const INVENTORY_LIST_PATH: &str =
     "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_InventoryList";
 pub const INVENTORY_TABLINE_PATH: &str = "InventoryMenu/GLOW_BRANCH/IM_Tabline";
+pub const INVENTORY_BUTTON_RECT_PATH: &str =
+    "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_ButtonRect";
 pub const INVENTORY_ROW_TEMPLATE: &str = "IM_InventoryListTemplate";
 pub const INVENTORY_TAB_TEMPLATE: &str = "TabButtonTemplate";
 pub const MAX_VISIBLE_ROWS: usize = 14;
@@ -236,6 +238,22 @@ impl std::ops::Deref for ListRows {
     type Target = [RowBinding];
     fn deref(&self) -> &Self::Target { &self.rows }
 }
+#[derive(Debug, Clone, Copy, Default)]
+struct InventoryButtonBindings {
+    equip: Option<usize>,
+    drop_item: Option<usize>,
+    repair: Option<usize>,
+    hotkey: Option<usize>,
+}
+fn inventory_button_bindings(menu: &MenuInstance) -> InventoryButtonBindings {
+    let path = |name: &str| format!("{INVENTORY_BUTTON_RECT_PATH}/{name}");
+    InventoryButtonBindings {
+        equip: menu.tile_index(&path("IM_EquipButton")),
+        drop_item: menu.tile_index(&path("IM_DropButton")),
+        repair: menu.tile_index(&path("IM_RepairButton")),
+        hotkey: menu.tile_index(&path("IM_HotkeyButton")),
+    }
+}
 /// Renderer-independent row payload. The caller owns the names and counts.
 #[derive(Debug, Clone, Copy)]
 pub struct ListRowData<'a> {
@@ -254,6 +272,7 @@ pub struct InventoryMenuBuild {
     weight_value: Option<usize>,
     item_value: Option<usize>,
     item_stats: ItemStatsBindings,
+    buttons: InventoryButtonBindings,
 }
 
 /// Clone the vanilla row template under the list container and discover the
@@ -398,6 +417,7 @@ pub fn create_inventory_menu(
             warnings.push(format!("inventory item stat card tile not found: {card_name}"));
         }
     }
+    let buttons = inventory_button_bindings(menu);
     // The native card filler has not been ported yet. Start with every card
     // hidden so an XML default or a previous selection cannot expose stale data.
     for root in item_stats_roots.iter().flatten().copied() {
@@ -424,6 +444,7 @@ pub fn create_inventory_menu(
             weight_value,
             item_value,
             item_stats: ItemStatsBindings { roots: item_stats_roots },
+            buttons,
         },
         warnings,
     ))
@@ -552,8 +573,21 @@ pub fn update_inventory_menu(
         .map(|entry| ListRowData { name: &entry.name, count: entry.count })
         .collect();
     update_list_rows(menu, &build.rows, &row_entries, Some(selected));
-
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
+    // The current InventoryEntry payload has no native CanUse, worn, health,
+    // or repair-group fields. Keep this category gate explicit; replace these
+    // two derived flags when those original-data inputs are added to the item
+    // runtime. Drop and Hot Key are enabled for every selected item by vanilla.
+    let can_use = selected_entry.map_or(false, |entry| matches!(
+        entry.category,
+        InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid
+    ));
+    let repairable = selected_entry.map_or(false, |entry| matches!(
+        entry.category,
+        InventoryTab::Weapons | InventoryTab::Apparel
+    ));
+    let button_state = inventory_button_state(selected_entry.is_some(), can_use, repairable);
+    apply_inventory_button_state(menu, build.buttons, button_state);
     if let Some(entry) = selected_entry {
         if let Some(index) = build.weight_value {
             menu.set_trait_index(
@@ -592,7 +626,44 @@ pub fn update_inventory_menu(
     }
     selected
 }
-
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct InventoryButtonState {
+    equip: bool,
+    drop_item: bool,
+    repair: bool,
+    hotkey: bool,
+}
+fn inventory_button_state(selected: bool, can_use: bool, repairable: bool) -> InventoryButtonState {
+    if !selected {
+        return InventoryButtonState::default();
+    }
+    InventoryButtonState {
+        equip: can_use,
+        drop_item: true,
+        repair: repairable,
+        hotkey: true,
+    }
+}
+fn apply_inventory_button_state(
+    menu: &mut MenuInstance,
+    buttons: InventoryButtonBindings,
+    state: InventoryButtonState,
+) {
+    for (index, visible) in [
+        (buttons.equip, state.equip),
+        (buttons.drop_item, state.drop_item),
+        (buttons.repair, state.repair),
+        (buttons.hotkey, state.hotkey),
+    ] {
+        if let Some(index) = index {
+            menu.set_trait_index(
+                index,
+                "visible",
+                MenuValue::Number(if visible { 1.0 } else { 0.0 }),
+            );
+        }
+    }
+}
 /// Fill the stats cards backed by the current item catalog. Other cards stay
 /// hidden until their source data is added to the baked item/runtime tables.
 /// `weight_title` and `value_title` are the original sWeight/sValue GMST strings.

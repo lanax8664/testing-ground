@@ -734,14 +734,13 @@ fn compass_marker_x(
         return None;
     }
     let bearing = dy.atan2(dx);
-    // c-227: clockwise-positive like the game heading (a target to the right of the view gets a larger x).
-    // bearing - yaw was counter-clockwise: left targets were drawn on the right and moved right when turning right.
-    let mut relative = camera_yaw - bearing;
-    if relative <= -std::f32::consts::PI {
-        relative += std::f32::consts::TAU;
-    } else if relative > std::f32::consts::PI {
-        relative -= std::f32::consts::TAU;
-    }
+    // `cam.yaw` is accumulated by the camera controls and is not kept within
+    // one revolution. Normalize the full difference, not just one +/- 2*pi
+    // step, before applying the game's signed compass angle.
+    let relative = (camera_yaw.rem_euclid(std::f32::consts::TAU) - bearing
+        + std::f32::consts::PI)
+        .rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
     let mut angle_degrees = relative.to_degrees() * COMPASS_ANGLE_SCALE;
     if clamp_to_edge {
         angle_degrees = angle_degrees.clamp(-half_angle_degrees, half_angle_degrees);
@@ -981,6 +980,7 @@ fn x87_round_to_i32(value: f64) -> i32 {
 mod hud_driver_tests {
     use super::{compass_marker_x, compass_strip_offset, create_hud, reticle_prompt_text, update_hud, HudEnv, HudInputs, HudNotification, HudNotificationQueue};
     use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
+    use crate::gmst::GmstView;
     #[test]
     fn corner_message_queue_is_fifo_and_uses_supplied_clock() {
         let mut queue = HudNotificationQueue::default();
@@ -998,6 +998,30 @@ mod hud_driver_tests {
     fn reticle_prompt_uses_game_verb_for_item_and_npc_targets() {
         assert_eq!(reticle_prompt_text("Take", "Sunset Sarsaparilla"), "Take Sunset Sarsaparilla");
         assert_eq!(reticle_prompt_text("Talk", "Doc Mitchell"), "Talk Doc Mitchell");
+    }
+    #[test]
+    fn container_reticle_prompt_uses_open_game_setting() {
+        // Hand-build the exact one-entry GMS1 layout: header, 20-byte row, pool.
+        let name = "sTargetTypeOpen";
+        let value = "Open";
+        let mut bytes = b"GMS1".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&20u16.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&((name.len() + value.len()) as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.push(1); // string
+        bytes.extend_from_slice(&[0, 0, 0]);
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+
+        let gmst = GmstView::parse(&bytes).unwrap();
+        let verb = gmst.get_string("sTargetTypeOpen").unwrap();
+        assert_eq!(reticle_prompt_text(verb, "Dresser"), "Open Dresser");
+        assert_eq!(gmst.get_string("sOpen"), None);
     }
     fn test_menu() -> MenuInstance {
         let xml = br#"
@@ -1110,17 +1134,27 @@ mod hud_driver_tests {
 mod compass_side_tests {
     use super::*;
     #[test]
-    fn marker_to_the_right_of_the_view_is_drawn_right_of_centre() {
-        // Looking along +Y (maths yaw = pi/2). +X is then to the player's right, -X to the left.
+    fn marker_thirty_degrees_right_is_visible_tracks_turns_and_wraps_yaw() {
+        // Looking along +Y (maths yaw = pi/2); +X is camera-right.
         let yaw = std::f32::consts::FRAC_PI_2;
         let width = 85.0;
-        let centre = width; // the strip maps [-half,+half] onto [0, 2*width]
-        let right = compass_marker_x([100.0, 100.0, 0.0], [0.0; 3], yaw, width, 90.0, false).unwrap();
-        let left = compass_marker_x([-100.0, 100.0, 0.0], [0.0; 3], yaw, width, 90.0, false).unwrap();
-        assert!(right > centre, "right marker x={right}");
-        assert!(left < centre, "left marker x={left}");
-        // Turning right (yaw decreases) moves a fixed marker to the left on the compass.
-        let after_turn = compass_marker_x([100.0, 100.0, 0.0], [0.0; 3], yaw - 0.2, width, 90.0, false).unwrap();
+        let centre = width; // [-70,+70] degrees maps to [0, 2*width]
+        let marker = [50.0, 86.60254, 0.0]; // 30 degrees to the right of +Y
+        let right = compass_marker_x(marker, [0.0; 3], yaw, width, 70.0, false).unwrap();
+        let expected = centre + width * (30.0 / 70.0);
+        assert!((right - expected).abs() < 0.01, "right marker x={right}, expected {expected}");
+
+        // The game camera turns right by decreasing yaw; the marker must move left.
+        let after_turn = compass_marker_x(marker, [0.0; 3], yaw - 0.2, width, 70.0, false).unwrap();
         assert!(after_turn < right, "turning right moved the marker from {right} to {after_turn}");
+
+        // Main-loop camera yaw is unbounded, so multiple full turns must preserve the bearing.
+        let after_full_turns = compass_marker_x(
+            marker, [0.0; 3], yaw + std::f32::consts::TAU * 3.0, width, 70.0, false,
+        ).unwrap();
+        assert!((after_full_turns - right).abs() < 0.01, "multi-turn yaw changed x from {right} to {after_full_turns}");
+
+        let behind = compass_marker_x([0.0, -100.0, 0.0], [0.0; 3], yaw, width, 70.0, false);
+        assert_eq!(behind, None, "a marker behind the camera must be hidden");
     }
 }

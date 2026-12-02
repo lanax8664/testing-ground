@@ -2,11 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"UIS1";
-const VERSION: u32 = 1;
+const VERSION_V1: u32 = 1;
+const VERSION_V2: u32 = 2;
 const HEADER_BYTES: usize = 40;
-const ROW_BYTES: usize = 8;
+const ROW_V1_BYTES: usize = 8;
+const ROW_V2_BYTES: usize = 12;
 const NO_CLIP: u16 = u16::MAX;
 
 const GENERIC_UP: usize = 0;
@@ -14,12 +18,24 @@ const GENERIC_DOWN: usize = 1;
 const PIP_BOY_ACCESS_UP: usize = 8;
 const PIP_BOY_ACCESS_DOWN: usize = 9;
 const PIP_BOY_HUM: usize = 10;
-
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipRange {
+    first: u16,
+    count: u16,
+}
+impl ClipRange {
+    fn none() -> Self {
+        Self { first: NO_CLIP, count: 0 }
+    }
+    fn single(clip: u16) -> Self {
+        if clip == NO_CLIP { Self::none() } else { Self { first: clip, count: 1 } }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UiSoundRow {
     base_form_id: u32,
-    up_clip: u16,
-    down_clip: u16,
+    up_clip: ClipRange,
+    down_clip: ClipRange,
 }
 
 /// UIS1 lookup table plus the directory containing its numbered PCM clips.
@@ -27,8 +43,8 @@ pub struct UiSounds {
     dir: PathBuf,
     named_clips: [u16; 11],
     rows: Vec<UiSoundRow>,
+    random_state: AtomicU32,
 }
-
 impl UiSounds {
     /// Load `dir/index.bin`. The caller owns the single failure log line.
     pub fn load(dir: impl AsRef<Path>) -> Option<Self> {
@@ -36,19 +52,22 @@ impl UiSounds {
         let bytes = fs::read(dir.join("index.bin")).ok()?;
         Self::from_bytes(&bytes, dir).ok()
     }
-
     fn from_bytes(data: &[u8], dir: &Path) -> Result<Self, &'static str> {
+        Self::from_bytes_seeded(data, dir, random_seed())
+    }
+    fn from_bytes_seeded(data: &[u8], dir: &Path, seed: u32) -> Result<Self, &'static str> {
         if data.len() < HEADER_BYTES || data.get(..4) != Some(&MAGIC[..]) {
             return Err("bad UIS1 header");
         }
-        if read_u32_at(data, 4) != Some(VERSION) {
+        let version = read_u32_at(data, 4).ok_or("missing UIS1 version")?;
+        if version != VERSION_V1 && version != VERSION_V2 {
             return Err("unsupported UIS1 version");
         }
-
         let item_count = usize::try_from(read_u32_at(data, 8).ok_or("missing UIS1 item_count")?)
             .map_err(|_| "UIS1 item_count does not fit usize")?;
         let clip_count = read_u32_at(data, 12).ok_or("missing UIS1 clip_count")?;
-        let rows_bytes = item_count.checked_mul(ROW_BYTES).ok_or("UIS1 item table size overflow")?;
+        let row_bytes = if version == VERSION_V1 { ROW_V1_BYTES } else { ROW_V2_BYTES };
+        let rows_bytes = item_count.checked_mul(row_bytes).ok_or("UIS1 item table size overflow")?;
         let expected_len = HEADER_BYTES.checked_add(rows_bytes).ok_or("UIS1 total size overflow")?;
         if data.len() != expected_len {
             return Err("UIS1 length mismatch");
@@ -70,39 +89,51 @@ impl UiSounds {
         let mut offset = HEADER_BYTES;
         for _ in 0..item_count {
             let base_form_id = read_u32_at(data, offset).ok_or("truncated UIS1 row")?;
-            let up_clip = read_u16_at(data, offset + 4).ok_or("truncated UIS1 up clip")?;
-            let down_clip = read_u16_at(data, offset + 6).ok_or("truncated UIS1 down clip")?;
-            for clip in [up_clip, down_clip] {
-                if clip != NO_CLIP && u32::from(clip) >= clip_count {
-                    return Err("UIS1 row clip is out of range");
+            let (up_clip, down_clip) = if version == VERSION_V1 {
+                let up = read_u16_at(data, offset + 4).ok_or("truncated UIS1 up clip")?;
+                let down = read_u16_at(data, offset + 6).ok_or("truncated UIS1 down clip")?;
+                (ClipRange::single(up), ClipRange::single(down))
+            } else {
+                (
+                    ClipRange {
+                        first: read_u16_at(data, offset + 4).ok_or("truncated UIS1 pickup range start")?,
+                        count: read_u16_at(data, offset + 6).ok_or("truncated UIS1 pickup range count")?,
+                    },
+                    ClipRange {
+                        first: read_u16_at(data, offset + 8).ok_or("truncated UIS1 putdown range start")?,
+                        count: read_u16_at(data, offset + 10).ok_or("truncated UIS1 putdown range count")?,
+                    },
+                )
+            };
+            for range in [up_clip, down_clip] {
+                if !valid_clip_range(range, clip_count) {
+                    return Err("UIS1 row clip range is out of range");
                 }
             }
             rows.push(UiSoundRow { base_form_id, up_clip, down_clip });
-            offset += ROW_BYTES;
+            offset += row_bytes;
         }
         if rows.windows(2).any(|pair| pair[0].base_form_id >= pair[1].base_form_id) {
             return Err("UIS1 item rows are not strictly sorted by base_form_id");
         }
-
-        Ok(Self { dir: dir.to_path_buf(), named_clips, rows })
+        Ok(Self { dir: dir.to_path_buf(), named_clips, rows, random_state: AtomicU32::new(seed.max(1)) })
     }
 
     /// Pickup sound: item-specific row when present; generic named clip if absent.
     pub fn pickup(&self, base_form_id: u32) -> Option<String> {
-        let clip = match self.rows.binary_search_by_key(&base_form_id, |row| row.base_form_id) {
+        let range = match self.rows.binary_search_by_key(&base_form_id, |row| row.base_form_id) {
             Ok(index) => self.rows[index].up_clip,
-            Err(_) => self.named_clips[GENERIC_UP],
+            Err(_) => ClipRange::single(self.named_clips[GENERIC_UP]),
         };
-        self.clip_path(clip)
+        self.clip_path(self.pick_clip(range)?)
     }
-
     /// Put-down sound: item-specific row when present; generic named clip if absent.
     pub fn putdown(&self, base_form_id: u32) -> Option<String> {
-        let clip = match self.rows.binary_search_by_key(&base_form_id, |row| row.base_form_id) {
+        let range = match self.rows.binary_search_by_key(&base_form_id, |row| row.base_form_id) {
             Ok(index) => self.rows[index].down_clip,
-            Err(_) => self.named_clips[GENERIC_DOWN],
+            Err(_) => ClipRange::single(self.named_clips[GENERIC_DOWN]),
         };
-        self.clip_path(clip)
+        self.clip_path(self.pick_clip(range)?)
     }
 
     pub fn pip_boy_access_up(&self) -> Option<String> {
@@ -116,7 +147,24 @@ impl UiSounds {
     pub fn pip_boy_hum(&self) -> Option<String> {
         self.clip_path(self.named_clips[PIP_BOY_HUM])
     }
-
+    fn pick_clip(&self, range: ClipRange) -> Option<u16> {
+        if range.count == 0 {
+            return None;
+        }
+        let mut state = self.random_state.load(Ordering::Relaxed);
+        loop {
+            let next = next_random_state(state);
+            match self.random_state.compare_exchange_weak(
+                state,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(range.first + (next % u32::from(range.count)) as u16),
+                Err(observed) => state = observed,
+            }
+        }
+    }
     fn clip_path(&self, clip: u16) -> Option<String> {
         if clip == NO_CLIP {
             return None;
@@ -130,13 +178,39 @@ fn read_u16_at(data: &[u8], offset: usize) -> Option<u16> {
     let bytes = data.get(offset..end)?;
     Some(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
-
 fn read_u32_at(data: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let bytes = data.get(offset..end)?;
     Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
+fn valid_clip_range(range: ClipRange, clip_count: u32) -> bool {
+    if range.count == 0 {
+        return range.first == NO_CLIP;
+    }
+    if range.first == NO_CLIP {
+        return false;
+    }
+    u32::from(range.first)
+        .checked_add(u32::from(range.count))
+        .map_or(false, |end| end <= clip_count && end <= u32::from(NO_CLIP))
+}
 
+fn random_seed() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| (duration.as_nanos() as u32).max(1))
+        .unwrap_or(0xA341_316C)
+}
+
+fn next_random_state(mut value: u32) -> u32 {
+    if value == 0 {
+        value = 0xA341_316C;
+    }
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    value
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,7 +234,23 @@ mod tests {
         data.extend_from_slice(&0u16.to_le_bytes());
         data
     }
-
+    fn test_index_v2() -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"UIS1");
+        data.extend_from_slice(&2u32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&8u32.to_le_bytes());
+        for _ in 0..11 {
+            data.extend_from_slice(&NO_CLIP.to_le_bytes());
+        }
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0x0100_0001u32.to_le_bytes());
+        data.extend_from_slice(&2u16.to_le_bytes());
+        data.extend_from_slice(&3u16.to_le_bytes());
+        data.extend_from_slice(&5u16.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data
+    }
     #[test]
     fn parses_realistic_header_rows_and_missing_named_clip() {
         let dir = Path::new("ux0:data/fnvhouse/ui_sounds");
@@ -175,5 +265,23 @@ mod tests {
         assert_eq!(sounds.pip_boy_access_up().as_deref(), Some("ux0:data/fnvhouse/ui_sounds/8.pcm"));
         assert_eq!(sounds.pip_boy_access_down().as_deref(), Some("ux0:data/fnvhouse/ui_sounds/9.pcm"));
         assert_eq!(sounds.pip_boy_hum(), None);
+    }
+
+    #[test]
+    fn v2_pickup_range_selects_a_seeded_clip_each_time() {
+        let dir = Path::new("ux0:data/fnvhouse/ui_sounds");
+        let first = UiSounds::from_bytes_seeded(&test_index_v2(), dir, 0x1234_5678).unwrap();
+        let second = UiSounds::from_bytes_seeded(&test_index_v2(), dir, 0x1234_5678).unwrap();
+        let mut selected = [false; 3];
+        for _ in 0..16 {
+            let a = first.pickup(0x0100_0001).unwrap();
+            let b = second.pickup(0x0100_0001).unwrap();
+            assert_eq!(a, b);
+            let clip_name = Path::new(&a).file_name().and_then(|name| name.to_str()).unwrap();
+            let clip_number = clip_name.strip_suffix(".pcm").unwrap().parse::<usize>().unwrap();
+            assert!((2..=4).contains(&clip_number));
+            selected[clip_number - 2] = true;
+        }
+        assert_eq!(selected, [true, true, true], "selection should visit each clip in the range");
     }
 }

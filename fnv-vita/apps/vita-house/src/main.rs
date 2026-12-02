@@ -398,7 +398,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -1071,26 +1071,67 @@ struct PlacedItem {
 struct NpcTarget {
     form_id: u32,
     pos: [f32; 3],
+    edid: String,
     name: String,
     actor_index: Option<usize>,
 }
-
-/// c-076: `<cell>.npcs` ("BASE_EDID x y z" per line) → current-cell talk targets.
+/// Parse one NPC sidecar row. NPCS2 stores `EDID x y z<TAB>display name`;
+/// legacy rows contain only `EDID x y z` and use the EDID as the display name.
+fn parse_npc_sidecar_line(line: &str, version2: bool) -> Option<(String, String, [f32; 3])> {
+    let (coordinates, display_name) = if version2 {
+        line.split_once('\t').unwrap_or((line, ""))
+    } else {
+        (line, "")
+    };
+    let mut fields = coordinates.split_whitespace();
+    let edid = fields.next()?;
+    let x = fields.next()?.parse::<f32>().ok()?;
+    let y = fields.next()?.parse::<f32>().ok()?;
+    let z = fields.next()?.parse::<f32>().ok()?;
+    let name = if version2 && !display_name.trim().is_empty() {
+        display_name.trim().to_owned()
+    } else {
+        edid.to_owned()
+    };
+    Some((edid.to_owned(), name, [x, y, z]))
+}
+/// c-076: `<cell>.npcs` → current-cell talk targets; accepts NPCS2 and legacy rows.
 /// DLG1 is checked for existence here, but parsed only when the player starts talking.
 fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
     let mut out = Vec::new();
     let Ok(txt) = fs::read_to_string(Path::new(DATA_DIR).join(format!("{cell_name}.npcs"))) else { return out };
-    for line in txt.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 4 { continue; }
-        let (Ok(x), Ok(y), Ok(z)) = (f[1].parse::<f32>(), f[2].parse::<f32>(), f[3].parse::<f32>()) else { continue };
-        if !Path::new(DATA_DIR).join(format!("{}.dialogue", f[0])).exists() {
-            log_line(&format!("npc {}: no dialogue", f[0]));
+    let mut lines = txt.lines();
+    let version2 = lines.next() == Some("NPCS2");
+    if !version2 { lines = txt.lines(); }
+    for line in lines {
+        let Some((edid, name, [x, y, z])) = parse_npc_sidecar_line(line, version2) else { continue };
+        if !Path::new(DATA_DIR).join(format!("{edid}.dialogue")).exists() {
+            log_line(&format!("npc {edid}: no dialogue"));
             continue;
         }
-        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], name: f[0].to_string(), actor_index: None });
+        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], edid, name, actor_index: None });
     }
     out
+}
+#[cfg(test)]
+mod npc_sidecar_tests {
+    use super::parse_npc_sidecar_line;
+
+    #[test]
+    fn npcs2_keeps_dialogue_edid_separate_from_display_name() {
+        let (edid, name, pos) = parse_npc_sidecar_line("GSChet 1.0 2.0 3.0\tChet of Goodsprings", true).unwrap();
+        assert_eq!(edid, "GSChet");
+        assert_eq!(name, "Chet of Goodsprings");
+        assert_eq!(pos, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn legacy_npcs_rows_keep_using_the_edid_for_display() {
+        let (edid, name, pos) = parse_npc_sidecar_line("GSChet 1.0 2.0 3.0", false).unwrap();
+        assert_eq!(edid, "GSChet");
+        assert_eq!(name, "GSChet");
+        assert_eq!(pos, [1.0, 2.0, 3.0]);
+    }
 }
 
 const DIALOGUE_CACHE_CAPACITY: usize = 8;
@@ -1172,11 +1213,12 @@ fn start_topic_dialogue(
     };
     if started { Some((dialogue_index, info_said)) } else { None }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LookTarget {
+#[derive(Clone, Copy, Debug)]
+enum LookTarget<'a> {
     Item(usize),
     Container(usize),
     Npc(usize),
+    Door(&'a cells::Door),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UiMode {
@@ -1378,14 +1420,15 @@ fn parse_container_sidecar(path: &Path) -> game::containers::ContainerTable {
         Err(error) => { log_line(&format!("containers sidecar {}: {error}", path.display())); game::containers::ContainerTable::default() }
     }
 }
-fn find_look_target(
+fn find_look_target<'a>(
     cam: &Camera,
     items: &[PlacedItem],
     containers: &[game::containers::ContainerRecord],
     npcs: &[NpcTarget],
-) -> Option<LookTarget> {
+    doors: impl IntoIterator<Item = &'a cells::Door>,
+) -> Option<LookTarget<'a>> {
     let fwd = cam.forward();
-    let mut best: Option<(f32, LookTarget)> = None;
+    let mut best: Option<(f32, LookTarget<'a>)> = None;
     for (i, it) in items.iter().enumerate() {
         if it.picked || it.kind_code == 9 { continue; }
         let dx = it.pos[0] - cam.pos[0];
@@ -1424,9 +1467,40 @@ fn find_look_target(
             }
         }
     }
+    for door in doors {
+        let dx = door.pos[0] - cam.pos[0];
+        let dy = door.pos[1] - cam.pos[1];
+        let dz = door.pos[2] - cam.pos[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if dist > 1.0 && dist <= LOOK_MAX_DIST {
+            let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
+            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
+                best = Some((dist, LookTarget::Door(door)));
+            }
+        }
+    }
     best.map(|(_, t)| t)
 }
+fn door_prompt_text(verb: &str, door: &cells::Door) -> String {
+    hud_menu::reticle_prompt_text(verb, &door.dest_name)
+}
+#[cfg(test)]
+mod door_prompt_tests {
+    use super::door_prompt_text;
 
+    #[test]
+    fn door_prompt_uses_the_destination_full_name() {
+        let door = cells::Door {
+            pos: [0.0, 0.0, 0.0],
+            radius: 80.0,
+            dest_cell: "GoodspringsSaloon".to_owned(),
+            dest_name: "Goodsprings Saloon".to_owned(),
+            dest_pos: [1.0, 2.0, 3.0],
+            dest_yaw: 0.0,
+        };
+        assert_eq!(door_prompt_text("Open", &door), "Open Goodsprings Saloon");
+    }
+}
 // ---------------------------------------------------------------------------
 // Main (runs on a large-stack thread)
 // ---------------------------------------------------------------------------
@@ -1645,7 +1719,9 @@ fn real_main() {
     if walk {
         cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
     }
-    let mut in_door = false; // v10: log / travel once per door entry
+    // A selected door is queued here and consumed at the start of the next
+    // frame, before the existing transition/loading-screen path runs.
+    let mut pending_door_travel: Option<(String, Option<([f32; 3], f32)>)> = None;
     let mut last_frame = Instant::now();
     let mut move_us_acc = 0.0f32;
     // v20 (c-036): neighbour exterior cells stream in around the player; one long-lived collision scratch (0 allocs per move)
@@ -1950,7 +2026,6 @@ fn real_main() {
             };
             vz = 0.0;
             on_ground = false;
-            in_door = cells::door_hit(&cell, feet).is_some();
             if let Some(state) = quest_game.as_mut() {
                 let cell_id = state.player_cell_id;
                 state.set_player_location(cell_id, position);
@@ -2294,26 +2369,15 @@ fn real_main() {
             log_line(&format!("fog far={} near={}", fog.far, fog.near));
         }
         if false { log_line(&format!("fog values: near {} far {} enabled {}", fog.near, fog.far, fog.enabled)); }
-        // v10: SQUARE = next cell (stress test for unload → GC frames → load); doors travel when the dest pack exists
+        // SQUARE remains the cell-cycle stress test. Doors travel only after X activation.
         let mut travel: Option<(String, Option<([f32; 3], f32)>)> = None;
         if let Some(c) = auto_goto.take() { log_line(&format!("autopilot: goto {c}")); travel = Some((c, None)); }
         if pressed(SCE_CTRL_SQUARE) {
             cell_idx = (cell_idx + 1) % CELL_CYCLE.len();
             travel = Some((CELL_CYCLE[cell_idx].to_string(), None));
         }
-        let hit = cells::door_hit(&cell, feet).or_else(|| stream.as_ref().and_then(|s| s.cells().find_map(|c| cells::door_hit(c, feet)))).map(|d| (d.dest_cell.clone(), d.dest_pos, d.dest_yaw));
-        match (hit, in_door) {
-            (Some((dest, pos, yaw)), false) if walk => {
-                in_door = true;
-                if Path::new(DATA_DIR).join(format!("{dest}.vpak")).exists() {
-                    log_line(&format!("door → {dest} at {pos:?} yaw {yaw:.2}"));
-                    travel = Some((dest, Some((pos, yaw))));
-                } else {
-                    log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
-                }
-            }
-            (None, true) => in_door = false,
-            _ => {}
+        if let Some(request) = pending_door_travel.take() {
+            travel = Some(request);
         }
         if let Some((dest, place)) = travel {
             let old_name = cell.name.clone();
@@ -2445,7 +2509,6 @@ fn real_main() {
             vz = 0.0;
             on_ground = false;
             walk = cell.world.is_some();
-            in_door = cells::door_hit(&cell, feet).is_some(); // don't bounce straight back through the arrival door
             // v21 (owner): hold a loading screen until the streamed neighbours are on the GPU, then hand control back
             if let Some(s) = stream.as_mut() {
                 let mut present_hold_loading_screen = || {
@@ -2682,7 +2745,13 @@ fn real_main() {
         }
         actor_set.update_talk_targets(&mut cell_npcs);
         let look_target = if ui_mode == UiMode::None {
-            find_look_target(&cam, &cell_items, &cell_containers.containers, &cell_npcs)
+            find_look_target(
+                &cam,
+                &cell_items,
+                &cell_containers.containers,
+                &cell_npcs,
+                cell.doors.iter(),
+            )
         } else { None };
         if ui_mode == UiMode::Dialogue {
             if let Some(dlg_idx) = active_dialogue_idx {
@@ -2844,7 +2913,7 @@ fn real_main() {
                 }
                 Some(LookTarget::Npc(idx)) => {
                     active_dialogue_idx = None;
-                    if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].name) {
+                    if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].edid) {
                         if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
                             let speaker_ref = cell_npcs[idx].actor_index
                                 .and_then(|actor_index| actor_set.actors.get(actor_index))
@@ -2918,6 +2987,18 @@ fn real_main() {
                         }
                     } else {
                         log_line(&format!("container {ref_form_id:08X} locked (level {lock_level})"));
+                    }
+                }
+                Some(LookTarget::Door(door)) => {
+                    let dest = door.dest_cell.clone();
+                    if Path::new(DATA_DIR).join(format!("{dest}.vpak")).exists() {
+                        log_line(&format!(
+                            "door activated: {} → {dest} at {:?} yaw {:.2}",
+                            door.dest_name, door.dest_pos, door.dest_yaw,
+                        ));
+                        pending_door_travel = Some((dest, Some((door.dest_pos, door.dest_yaw))));
+                    } else {
+                        log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
                     }
                 }
                 None => if walk && on_ground { vz = JUMP_V0; on_ground = false; },
@@ -3314,14 +3395,17 @@ fn real_main() {
         let reticle_prompt = if ui_mode == UiMode::None {
             match look_target {
                 Some(LookTarget::Item(index)) => gmst_view.as_ref()
-                    .and_then(|view| view.get_string("sTake"))
+                    .and_then(|view| view.get_string("sTargetTypeTake"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_items[index].name)),
                 Some(LookTarget::Npc(index)) => gmst_view.as_ref()
-                    .and_then(|view| view.get_string("sTalk"))
+                    .and_then(|view| view.get_string("sTargetTypeTalk"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_npcs[index].name)),
                 Some(LookTarget::Container(index)) => gmst_view.as_ref()
-                    .and_then(|view| view.get_string("sOpen"))
+                    .and_then(|view| view.get_string("sTargetTypeOpen"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_containers.containers[index].name)),
+                Some(LookTarget::Door(door)) => gmst_view.as_ref()
+                    .and_then(|view| view.get_string("sTargetTypeOpen")) // c-240: same verb tile as containers (N1)
+                    .map(|verb| door_prompt_text(verb, door)),
                 None => None,
             }
         } else {
