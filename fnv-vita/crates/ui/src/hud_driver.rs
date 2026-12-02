@@ -8,6 +8,38 @@
 use std::collections::VecDeque;
 use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
 
+/// c-P1: the trait writes the per-frame HUD functions perform. Implemented by
+/// `MenuInstance` (string paths, full evaluator) and by
+/// `menu_retained::RetainedMenu` (cached integer slots, compiled operator chains),
+/// so `update_hud`, `update_hud_frame`, `update_hud_prompt` and
+/// `update_hud_notifications` run unchanged against either.
+pub trait HudTileWriter {
+    fn tile_index(&self, path: &str) -> Option<usize>;
+    fn set_trait(&mut self, tile_path: &str, trait_name: &str, value: MenuValue) -> bool;
+    fn set_trait_index(&mut self, index: usize, trait_name: &str, value: MenuValue) -> bool;
+    fn set_trait_text(&mut self, tile_path: &str, trait_name: &str, value: &str) -> bool;
+    fn set_trait_text_index(&mut self, index: usize, trait_name: &str, value: &str) -> bool;
+    fn trait_value(&self, tile_path: &str, trait_name: &str) -> Option<MenuValue>;
+}
+impl HudTileWriter for MenuInstance {
+    fn tile_index(&self, path: &str) -> Option<usize> { MenuInstance::tile_index(self, path) }
+    fn set_trait(&mut self, tile_path: &str, trait_name: &str, value: MenuValue) -> bool {
+        MenuInstance::set_trait(self, tile_path, trait_name, value)
+    }
+    fn set_trait_index(&mut self, index: usize, trait_name: &str, value: MenuValue) -> bool {
+        MenuInstance::set_trait_index(self, index, trait_name, value)
+    }
+    fn set_trait_text(&mut self, tile_path: &str, trait_name: &str, value: &str) -> bool {
+        MenuInstance::set_trait_text(self, tile_path, trait_name, value)
+    }
+    fn set_trait_text_index(&mut self, index: usize, trait_name: &str, value: &str) -> bool {
+        MenuInstance::set_trait_text_index(self, index, trait_name, value)
+    }
+    fn trait_value(&self, tile_path: &str, trait_name: &str) -> Option<MenuValue> {
+        MenuInstance::trait_value(self, tile_path, trait_name)
+    }
+}
+
 /// Gamebryo Tile::eTileValue IDs used by the implemented HUD paths.
 ///
 /// All IDs below are from xNVSE's `Tile::eTileValue` in `nvse/GameTiles.h`:
@@ -580,7 +612,7 @@ fn set_condition_arrow_geometry(
 /// Important: the original's tile-slot routing is preserved even though it
 /// appears counterintuitive: 0x0c writes the meter in ActionPoints (slot 7 / +0x44),
 /// while 0x10 writes the meter in HitPoints (menu +0x2c).
-pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
+pub fn update_hud<M: HudTileWriter + ?Sized>(menu: &mut M, inputs: &HudInputs) {
     let health_max = if inputs.health_max < 0.0 { 0.0 } else { inputs.health_max };
     let health_current = if inputs.health < 0.0 { 0.0 } else { inputs.health };
     let mut health_fraction = if health_max != 0.0 {
@@ -613,7 +645,7 @@ pub fn update_hud(menu: &mut MenuInstance, inputs: &HudInputs) {
 /// writes `_Heading`, `_Distance`, `visible`, `alpha`, and `filename` on the
 /// icon tiles. The retained menu has no scene-object handle, so this stores
 /// the normalized strip value as `_StripOffset` for a future scene renderer.
-pub fn update_hud_frame(menu: &mut MenuInstance, frame: &HudFrame<'_>) {
+pub fn update_hud_frame<M: HudTileWriter + ?Sized>(menu: &mut M, frame: &HudFrame<'_>) {
     update_hud_prompt(menu, frame.prompt);
     // c-217: the strip uses the game heading (clockwise from north, +Y); camera_yaw is CCW from +X (owner: compass inverted)
     let camera_yaw = quantize_compass_yaw(frame.camera_yaw);
@@ -750,7 +782,7 @@ fn compass_marker_x(
     Some(((angle_degrees + half_angle_degrees) / (2.0 * half_angle_degrees)) * (2.0 * display_width))
 }
 /// Write the original Info/justify_center_hotrect target prompt.
-pub fn update_hud_prompt(menu: &mut MenuInstance, prompt: Option<&str>) {
+pub fn update_hud_prompt<M: HudTileWriter + ?Sized>(menu: &mut M, prompt: Option<&str>) {
     let parent = "HUDMainMenu/Info/justify_center_hotrect";
     set_tile_number(menu, parent, "visible", if prompt.is_some() { 1.0 } else { 0.0 });
     let path = "HUDMainMenu/Info/justify_center_hotrect/justify_center_text";
@@ -758,30 +790,30 @@ pub fn update_hud_prompt(menu: &mut MenuInstance, prompt: Option<&str>) {
         let visible = prompt.is_some();
         let _ = menu.set_trait_index(index, "visible", MenuValue::Number(if visible { 1.0 } else { 0.0 }));
         if let Some(text) = prompt {
-            let _ = menu.set_trait_index(index, "string", MenuValue::Text(text.to_owned()));
+            let _ = menu.set_trait_text_index(index, "string", text);
             let _ = menu.set_trait_index(index, "alpha", MenuValue::Number(255.0));
         }
     }
 }
-fn set_tile_number(menu: &mut MenuInstance, path: &str, name: &str, value: f64) {
+fn set_tile_number<M: HudTileWriter + ?Sized>(menu: &mut M, path: &str, name: &str, value: f64) {
     if let Some(index) = menu.tile_index(path) {
         let _ = menu.set_trait_index(index, name, MenuValue::Number(value));
     }
 }
-fn set_tile_text(menu: &mut MenuInstance, path: &str, value: &str) {
+fn set_tile_text<M: HudTileWriter + ?Sized>(menu: &mut M, path: &str, value: &str) {
     if let Some(index) = menu.tile_index(path) {
-        let _ = menu.set_trait_index(index, "string", MenuValue::Text(value.to_owned()));
+        let _ = menu.set_trait_text_index(index, "string", value);
         let _ = menu.set_trait_index(index, "visible", MenuValue::Number(1.0));
         let _ = menu.set_trait_index(index, "alpha", MenuValue::Number(255.0));
     }
 }
-fn hide_tile(menu: &mut MenuInstance, path: &str) {
+fn hide_tile<M: HudTileWriter + ?Sized>(menu: &mut M, path: &str) {
     set_tile_number(menu, path, "visible", 0.0);
 }
 /// Update Messages, QuestAdded and QuestStages independently; the game keeps
 /// corner messages and quest notices in separate queues.
-pub fn update_hud_notifications(
-    menu: &mut MenuInstance,
+pub fn update_hud_notifications<M: HudTileWriter + ?Sized>(
+    menu: &mut M,
     message: Option<&HudNotification>,
     quest: Option<&HudNotification>,
 ) {
@@ -801,7 +833,7 @@ pub fn update_hud_notifications(
         set_tile_number(menu, message_icon, "alpha", 255.0);
         if !notice.icon_path.is_empty() {
             if let Some(index) = menu.tile_index(message_icon) {
-                let _ = menu.set_trait_index(index, "filename", MenuValue::Text(notice.icon_path.clone()));
+                let _ = menu.set_trait_text_index(index, "filename", &notice.icon_path);
             }
         }
         set_tile_number(menu, message_bracket, "visible", 1.0);
@@ -898,8 +930,8 @@ fn set_text(
     }
 }
 
-fn update_meter(
-    menu: &mut MenuInstance,
+fn update_meter<M: HudTileWriter + ?Sized>(
+    menu: &mut M,
     tile_path: &str,
     mut fraction: f32,
     anchor: i32,

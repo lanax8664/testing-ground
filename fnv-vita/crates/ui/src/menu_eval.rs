@@ -201,22 +201,36 @@ pub struct EvaluatedTile {
 }
 
 #[derive(Debug, Clone)]
-struct TraitSource {
-    nodes: Vec<XmlNode>,
+pub(crate) struct TraitSource {
+    pub(crate) nodes: Vec<XmlNode>,
 }
 
 #[derive(Debug, Clone)]
-struct Tile {
-    name: Option<String>,
-    kind: String,
-    parent: Option<usize>,
-    children: Vec<usize>,
-    path: String,
-    source_traits: BTreeMap<String, TraitSource>,
+pub(crate) struct Tile {
+    pub(crate) name: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) parent: Option<usize>,
+    pub(crate) children: Vec<usize>,
+    pub(crate) path: String,
+    pub(crate) source_traits: BTreeMap<String, TraitSource>,
+}
+
+/// c-P1: read-only view of the retained tree for `menu_retained::RetainedMenu`'s compiler.
+pub(crate) struct RetainedParts<'a> {
+    pub(crate) tiles: &'a [Tile],
+    pub(crate) main_root_index: usize,
+    pub(crate) main_tile_count: usize,
+    pub(crate) globals_root_index: Option<usize>,
+    pub(crate) screen_width: f64,
+    pub(crate) screen_height: f64,
+    pub(crate) base_values: &'a [BTreeMap<String, MenuValue>],
+    pub(crate) runtime_values: &'a [BTreeMap<String, MenuValue>],
+    /// Fixed-point values of the last `evaluate`/`evaluate_incremental` (all tiles, globals included).
+    pub(crate) current_values: &'a [BTreeMap<String, MenuValue>],
 }
 
 #[derive(Debug, Clone)]
-enum SourceRef {
+pub(crate) enum SourceRef {
     Tile(usize),
     Screen,
     Io,
@@ -397,6 +411,28 @@ impl MenuInstance {
             self.dirty_tiles[index] = true;
         }
         true
+    }
+    /// Index form of `set_trait_text` (c-P1: the HUD prompt/notification text writes).
+    pub fn set_trait_text_index(&mut self, index: usize, trait_name: &str, value: &str) -> bool {
+        if index >= self.main_tile_count || index >= self.runtime_values.len() { return false; }
+        if set_trait_map_text(&mut self.runtime_values[index], trait_name, value) {
+            self.dirty_tiles[index] = true;
+        }
+        true
+    }
+    /// c-P1: borrow the retained tree for the retained draw-list compiler.
+    pub(crate) fn retained_parts(&self) -> RetainedParts<'_> {
+        RetainedParts {
+            tiles: &self.tiles,
+            main_root_index: self.main_root_index,
+            main_tile_count: self.main_tile_count,
+            globals_root_index: self.globals_root_index,
+            screen_width: self.screen_width,
+            screen_height: self.screen_height,
+            base_values: &self.base_values,
+            runtime_values: &self.runtime_values,
+            current_values: &self.current_values,
+        }
     }
     /// Read a raw seed/runtime trait value without running the operator fold.
     /// The HUD meter's `_TotalWidth`, `_ImageWidth`, and `_OriginalX` are
@@ -1296,9 +1332,9 @@ fn set_attribute(node: &mut XmlNode, key: &str, value: &str) {
     }
 }
 
-fn is_tile_tag(name: &str) -> bool { TILE_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
-fn is_operator_tag(name: &str) -> bool { OPERATOR_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
-fn canonical_operator(name: &str) -> &str {
+pub(crate) fn is_tile_tag(name: &str) -> bool { TILE_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
+pub(crate) fn is_operator_tag(name: &str) -> bool { OPERATOR_TAGS.iter().any(|tag| name.eq_ignore_ascii_case(tag)) }
+pub(crate) fn canonical_operator(name: &str) -> &str {
     OPERATOR_TAGS.iter().copied().find(|tag| name.eq_ignore_ascii_case(tag)).unwrap_or(name)
 }
 fn flatten_tile_tree(node: &XmlNode, parent: Option<usize>, tiles: &mut Vec<Tile>) -> usize {
@@ -1657,7 +1693,7 @@ fn default_tile_trait(
     }
     None
 }
-fn resolve_source(
+pub(crate) fn resolve_source(
     source: &str,
     current: usize,
     tiles: &[Tile],
@@ -1795,7 +1831,7 @@ fn parse_source_function(source: &str) -> (&str, Option<&str>) {
     }
     (source.trim(), None)
 }
-fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvironment) -> Option<MenuValue> {
+pub(crate) fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvironment) -> Option<MenuValue> {
     if name.eq_ignore_ascii_case("width") || name.eq_ignore_ascii_case("screenwidth") {
         Some(MenuValue::Number(width))
     } else if name.eq_ignore_ascii_case("height") || name.eq_ignore_ascii_case("screenheight") {
@@ -1811,7 +1847,7 @@ fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvir
 /// Fallout_default.ini [Interface] iSafeZoneX = iSafeZoneY = iSafeZoneXWide = iSafeZoneYWide = 15.
 const DEFAULT_SAFE_ZONE: f64 = 15.0;
 
-fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
+pub(crate) fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
     match (left.as_number(), right.as_number()) {
         (Some(a), Some(b)) => match op {
             "eq" => a == b, "neq" => a != b, "lt" => a < b, "gt" => a > b, "lte" => a <= b, "gte" => a >= b, _ => false,
@@ -1825,13 +1861,13 @@ fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
     }
 }
 
-fn parse_value(input: &str) -> MenuValue {
+pub(crate) fn parse_value(input: &str) -> MenuValue {
     let trimmed = input.trim();
     if let Ok(value) = trimmed.parse::<f64>() { MenuValue::Number(value) }
     else { MenuValue::Text(trimmed.to_owned()) }
 }
 
-fn resolve_entities<'a>(input: &'a str, environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> Cow<'a, str> {
+pub(crate) fn resolve_entities<'a>(input: &'a str, environment: &dyn MenuEnvironment, warnings: &mut Vec<String>) -> Cow<'a, str> {
     let bytes = input.as_bytes();
     if !bytes.contains(&b'&') {
         return Cow::Borrowed(input);
