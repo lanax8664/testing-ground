@@ -1,10 +1,10 @@
-//! apps/vita-house/src/audio.rs — 8-channel mixer for PS Vita.
+//! apps/vita-house/src/audio.rs — 10-channel mixer for PS Vita.
 //!
 //! Output: SCE_AUDIO_OUT_PORT_TYPE_MAIN, 48 kHz stereo, grain 1024 frames
 //! (multiple of SCE_AUDIO_MIN_LEN = 64). `sceAudioOutOutput` blocks one grain,
 //! which paces the feeder thread.
 //!
-//! Channels: 1 voice (ch 0), 6 sound effects (ch 1..=6), 1 music (ch 7).
+//! Channels: 1 voice (ch 0), 6 sound effects (ch 1..=6), 3 music layers (ch 7..=9).
 //! Every clip is resampled to 48 kHz with linear interpolation (Q32.32 step).
 //! Per-channel gain, 3D attenuation (linear rolloff between min/max distance)
 //! and equal-power pan from the listener yaw. Priorities only matter for SFX:
@@ -30,7 +30,9 @@ use std::os::raw::{c_int, c_void};
 pub const OUT_RATE: u32 = 24_000; // c-087: 48 kHz stuttered on device (thunder had the same; fixed with 24 kHz) — voices are 24 kHz → no resampling
 pub const GRAIN_FRAMES: usize = 1024; // multiple of 64
 pub const NUM_SFX: usize = 6;
-pub const NUM_CHANNELS: usize = 1 + NUM_SFX + 1; // voice + sfx + music
+pub const MUSIC_LAYERS: usize = 3;
+pub const MUSIC_FIRST_CHANNEL: usize = 1 + NUM_SFX;
+pub const NUM_CHANNELS: usize = 1 + NUM_SFX + MUSIC_LAYERS; // voice + sfx + three music layers
 pub const MASTER_DEFAULT: f32 = 0.90; // c-088: owner: too quiet — v42 applied 30 % twice (mix × port = 9 %)
 const MAX_CLIP_FRAMES: usize = 1 << 22; // 4 M frames cap (8 MB mono i16)
 
@@ -436,19 +438,36 @@ impl Audio {
         }
         mask
     }
-    /// Play music on the dedicated music channel. VPC2 is stereo; VPC1 is
+    /// Play the primary music stream on layer zero. VPC2 is stereo; VPC1 is
     /// accepted and upmixed to dual-mono by the mixer.
     pub fn play_music(&self, path: &str, looping: bool) -> bool {
+        self.play_music_layer(0, path, looping, 1.0)
+    }
+    /// Play or replace one of the three location-music layers.
+    pub fn play_music_layer(&self, layer: usize, path: &str, looping: bool, gain: f32) -> bool {
+        if layer >= MUSIC_LAYERS { return false; }
         let Some(clip) = load_clip(path) else { return false; };
         let mut st = self.shared.lock().unwrap();
         let age = st.next_age();
-        st.channels[7].set_clip(clip, 1.0, looping, age);
-        st.channels[7].spatial = false;
+        let channel = MUSIC_FIRST_CHANNEL + layer;
+        st.channels[channel].set_clip(clip, gain.clamp(0.0, 1.0), looping, age);
+        st.channels[channel].spatial = false;
         true
     }
-
+    /// Update the gain of an already-playing location-music layer.
+    pub fn set_music_layer_gain(&self, layer: usize, gain: f32) {
+        if layer >= MUSIC_LAYERS { return; }
+        self.shared.lock().unwrap().channels[MUSIC_FIRST_CHANNEL + layer].gain = gain.clamp(0.0, 1.0);
+    }
+    pub fn stop_music_layer(&self, layer: usize) {
+        if layer >= MUSIC_LAYERS { return; }
+        self.shared.lock().unwrap().channels[MUSIC_FIRST_CHANNEL + layer].stop();
+    }
     pub fn stop_music(&self) {
-        self.shared.lock().unwrap().channels[7].stop();
+        let mut st = self.shared.lock().unwrap();
+        for layer in 0..MUSIC_LAYERS {
+            st.channels[MUSIC_FIRST_CHANNEL + layer].stop();
+        }
     }
 
     /// Update the listener for the next grain.

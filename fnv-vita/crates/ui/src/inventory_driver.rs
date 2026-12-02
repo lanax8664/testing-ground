@@ -217,27 +217,43 @@ pub struct InventoryEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RowBinding {
-    root: usize,
-    name: Option<usize>,
-    count: Option<usize>,
-    marker: Option<usize>,
+pub struct RowBinding {
+    pub root: usize,
+    pub name: Option<usize>,
+    pub count: Option<usize>,
+    pub marker: Option<usize>,
 }
-
+/// A fixed set of instantiated rows shared by InventoryMenu and ContainerMenu.
+/// The XML remains authoritative for each row's geometry and child structure.
+#[derive(Debug, Clone)]
+pub struct ListRows {
+    pub row_roots: Vec<usize>,
+    rows: Vec<RowBinding>,
+    row_y: f64,
+    row_height: f64,
+}
+impl std::ops::Deref for ListRows {
+    type Target = [RowBinding];
+    fn deref(&self) -> &Self::Target { &self.rows }
+}
+/// Renderer-independent row payload. The caller owns the names and counts.
+#[derive(Debug, Clone, Copy)]
+pub struct ListRowData<'a> {
+    pub name: &'a str,
+    pub count: i32,
+}
 #[derive(Debug, Clone)]
 pub struct InventoryMenuBuild {
     /// Root tile indices returned by AddTileFromTemplate, in row order.
     /// These are intentionally indices rather than paths: vanilla repeats the
     /// same `IM_InventoryListTemplateRect` name for every row.
     pub row_roots: Vec<usize>,
-    rows: Vec<RowBinding>,
+    rows: ListRows,
     tabline: usize,
     tab_labels: [Option<usize>; 5],
     weight_value: Option<usize>,
     item_value: Option<usize>,
     item_stats: ItemStatsBindings,
-    row_y: f64,
-    row_height: f64,
 }
 
 /// Clone the vanilla row template under the list container and discover the
@@ -257,43 +273,13 @@ pub fn create_inventory_menu(
         ));
     }
 
-    // Add one row first so its own local Y and height can seed the repeated
-    // slots. The list parent's Y is inherited separately when `locus != 0`.
-    let first = menu.add_template_instance(
+    let (rows, mut warnings) = create_list_rows(
+        menu,
         INVENTORY_LIST_PATH,
         INVENTORY_ROW_TEMPLATE,
-        None,
+        MAX_VISIBLE_ROWS,
     )?;
-    let first_evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-    let row_y = first_evaluated
-        .get(first)
-        .and_then(|tile| tile.y.as_ref())
-        .and_then(MenuValue::as_number)
-        .unwrap_or(0.0);
-    let row_height = first_evaluated
-        .get(first)
-        .and_then(|tile| tile.height.as_ref())
-        .and_then(MenuValue::as_number)
-        .filter(|height| height.is_finite() && *height > 1.0)
-        .or_else(|| {
-            menu.trait_value(INVENTORY_LIST_PATH, "_scroll_delta")
-                .and_then(|value| value.as_number())
-                .filter(|height| height.is_finite() && *height > 1.0)
-        })
-        .unwrap_or(24.0);
-
-    let mut row_roots = Vec::with_capacity(MAX_VISIBLE_ROWS);
-    row_roots.push(first);
-    for _ in 1..MAX_VISIBLE_ROWS {
-        let root = menu.add_template_instance(
-            INVENTORY_LIST_PATH,
-            INVENTORY_ROW_TEMPLATE,
-            None,
-        )?;
-        row_roots.push(root);
-    }
-
-    let mut warnings = Vec::new();
+    let row_roots = rows.row_roots.clone();
     let tabline = menu.tile_index(INVENTORY_TABLINE_PATH).ok_or_else(|| {
         format!("InventoryMenu tab line not found: {INVENTORY_TABLINE_PATH}")
     })?;
@@ -341,35 +327,6 @@ pub fn create_inventory_menu(
     }
 
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-    let mut rows = Vec::with_capacity(row_roots.len());
-    for (row_number, root) in row_roots.iter().copied().enumerate() {
-        let descendants = descendant_indices(&evaluated, root);
-        let name = find_descendant(&evaluated, &descendants, |tile| {
-            is_text(tile)
-                && tile.name.as_deref().map_or(false, |name| {
-                    name.eq_ignore_ascii_case("ListItemText")
-                })
-        })
-        .or_else(|| find_descendant(&evaluated, &descendants, |tile| {
-            is_text(tile) && name_contains(tile, &["itemname", "item_name", "name"])
-        }))
-        .or_else(|| first_text(&evaluated, &descendants, 0));
-        let count = find_descendant(&evaluated, &descendants, |tile| {
-            is_text(tile) && name_contains(tile, &["count", "quantity", "stack"])
-        });
-        let marker = find_descendant(&evaluated, &descendants, |tile| {
-            name_contains(tile, &["itemmarker", "item_marker", "marker"])
-        });
-        if name.is_none() {
-            warnings.push(format!(
-                "inventory row {row_number}: no text child matched the item-name binding"
-            ));
-        }
-        // The vanilla template has one `ListItemText` child. Its string is
-        // copied from the row root; a separate count child is not required.
-        rows.push(RowBinding { root, name, count, marker });
-        menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
-    }
     let mut tab_labels = [None; 5];
     for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
         let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
@@ -467,13 +424,113 @@ pub fn create_inventory_menu(
             weight_value,
             item_value,
             item_stats: ItemStatsBindings { roots: item_stats_roots },
-            row_y,
-            row_height,
         },
         warnings,
     ))
 }
-
+/// Instantiate a reusable set of list rows beneath any menu list container.
+/// The first instance supplies the XML-authored row Y and height; subsequent
+/// instances retain the same vertical step, matching the inventory driver.
+pub fn create_list_rows(
+    menu: &mut MenuInstance,
+    list_path: &str,
+    template_name: &str,
+    capacity: usize,
+) -> Result<(ListRows, Vec<String>), String> {
+    if menu.tile_index(list_path).is_none() {
+        return Err(format!("list container not found: {list_path}"));
+    }
+    let mut row_roots = Vec::with_capacity(capacity);
+    if capacity == 0 {
+        return Ok((ListRows { row_roots, rows: Vec::new(), row_y: 0.0, row_height: 24.0 }, Vec::new()));
+    }
+    let first = menu.add_template_instance(list_path, template_name, None)?;
+    let first_evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let row_y = first_evaluated
+        .get(first)
+        .and_then(|tile| tile.y.as_ref())
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0);
+    let row_height = first_evaluated
+        .get(first)
+        .and_then(|tile| tile.height.as_ref())
+        .and_then(MenuValue::as_number)
+        .filter(|height| height.is_finite() && *height > 1.0)
+        .or_else(|| {
+            menu.trait_value(list_path, "_scroll_delta")
+                .and_then(|value| value.as_number())
+                .filter(|height| height.is_finite() && *height > 1.0)
+        })
+        .unwrap_or(24.0);
+    row_roots.push(first);
+    for _ in 1..capacity {
+        row_roots.push(menu.add_template_instance(list_path, template_name, None)?);
+    }
+    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let mut rows = Vec::with_capacity(row_roots.len());
+    let mut warnings = Vec::new();
+    for (row_number, root) in row_roots.iter().copied().enumerate() {
+        let descendants = descendant_indices(&evaluated, root);
+        let name = find_descendant(&evaluated, &descendants, |tile| {
+            is_text(tile) && tile.name.as_deref().map_or(false, |name| name.eq_ignore_ascii_case("ListItemText"))
+        })
+        .or_else(|| find_descendant(&evaluated, &descendants, |tile| {
+            is_text(tile) && name_contains(tile, &["itemname", "item_name", "name"])
+        }))
+        .or_else(|| first_text(&evaluated, &descendants, 0));
+        let count = find_descendant(&evaluated, &descendants, |tile| {
+            is_text(tile) && name_contains(tile, &["count", "quantity", "stack"])
+        });
+        let marker = find_descendant(&evaluated, &descendants, |tile| {
+            name_contains(tile, &["itemmarker", "item_marker", "marker"])
+        });
+        if name.is_none() {
+            warnings.push(format!("list row {row_number}: no text child matched the item-name binding"));
+        }
+        rows.push(RowBinding { root, name, count, marker });
+        menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
+    }
+    Ok((ListRows { row_roots, rows, row_y, row_height }, warnings))
+}
+/// Update an existing row set. `selected == None` leaves every row unselected;
+/// otherwise the index is relative to the complete `entries` slice.
+pub fn update_list_rows(
+    menu: &mut MenuInstance,
+    rows: &ListRows,
+    entries: &[ListRowData<'_>],
+    selected: Option<usize>,
+) -> usize {
+    let selected = match selected {
+        Some(index) if !entries.is_empty() => Some(index.min(entries.len() - 1)),
+        _ => None,
+    };
+    let page_start = selected.map_or(0, |index| (index / rows.rows.len().max(1)) * rows.rows.len());
+    for (slot, row) in rows.rows.iter().enumerate() {
+        let entry = entries.get(page_start + slot);
+        menu.set_trait_index(row.root, "visible", MenuValue::Number(if entry.is_some() { 1.0 } else { 0.0 }));
+        menu.set_trait_index(row.root, "y", MenuValue::Number(rows.row_y + rows.row_height * slot as f64));
+        if let Some(entry) = entry {
+            let display_name = if entry.count > 1 { format!("{} ({})", entry.name, entry.count) } else { entry.name.to_owned() };
+            if row.count.is_some() {
+                if let Some(index) = row.name {
+                    menu.set_trait_index(index, "string", MenuValue::Text(entry.name.to_owned()));
+                }
+            }
+            menu.set_trait_index(row.root, "string", MenuValue::Text(display_name));
+            if let Some(index) = row.count {
+                let count_text = if entry.count > 1 { format!("x{}", entry.count) } else { String::new() };
+                menu.set_trait_index(index, "string", MenuValue::Text(count_text));
+            }
+            let is_selected = selected == Some(page_start + slot);
+            if let Some(index) = row.marker {
+                menu.set_trait_index(index, "visible", MenuValue::Number(if is_selected { 1.0 } else { 0.0 }));
+            } else {
+                menu.set_trait_index(row.root, "alpha", MenuValue::Number(if is_selected { 255.0 } else { 190.0 }));
+            }
+        }
+    }
+    selected.unwrap_or(0)
+}
 /// Fill the already-created row slots for one category. `selected` is the
 /// category-local item index, matching the menu's highlighted list item.
 /// Returns the clamped selected index (zero when the category is empty).
@@ -490,63 +547,11 @@ pub fn update_inventory_menu(
     } else {
         selected.min(category_count - 1)
     };
-    let page_start = (selected / MAX_VISIBLE_ROWS) * MAX_VISIBLE_ROWS;
-
-    for (slot, row) in build.rows.iter().enumerate() {
-        let entry = entries
-            .iter()
-            .filter(|entry| entry.category == tab)
-            .nth(page_start + slot);
-        menu.set_trait_index(
-            row.root,
-            "visible",
-            MenuValue::Number(if entry.is_some() { 1.0 } else { 0.0 }),
-        );
-        menu.set_trait_index(
-            row.root,
-            "y",
-            MenuValue::Number(build.row_y + build.row_height * slot as f64),
-        );
-        if let Some(entry) = entry {
-            // The engine selects COUNT_FORMAT or MOD_COUNT_FORMAT based on item mods;
-            // that native format selector is not exposed by InventoryEntry.
-            let display_name = if entry.count > 1 {
-                format!("{} ({})", entry.name, entry.count)
-            } else {
-                entry.name.clone()
-            };
-            // Vanilla writes the combined display name to the row root. The
-            // real `ListItemText` copies this parent `string` trait.
-            if row.count.is_some() {
-                if let Some(index) = row.name {
-                    menu.set_trait_index(index, "string", MenuValue::Text(entry.name.clone()));
-                }
-            }
-            menu.set_trait_index(row.root, "string", MenuValue::Text(display_name));
-            if let Some(index) = row.count {
-                let count_text = if entry.count > 1 {
-                    format!("x{}", entry.count)
-                } else {
-                    String::new()
-                };
-                menu.set_trait_index(index, "string", MenuValue::Text(count_text));
-            }
-            let is_selected = page_start + slot == selected;
-            if let Some(index) = row.marker {
-                menu.set_trait_index(
-                    index,
-                    "visible",
-                    MenuValue::Number(if is_selected { 1.0 } else { 0.0 }),
-                );
-            } else {
-                menu.set_trait_index(
-                    row.root,
-                    "alpha",
-                    MenuValue::Number(if is_selected { 255.0 } else { 190.0 }),
-                );
-            }
-        }
-    }
+    let row_entries: Vec<ListRowData<'_>> = entries.iter()
+        .filter(|entry| entry.category == tab)
+        .map(|entry| ListRowData { name: &entry.name, count: entry.count })
+        .collect();
+    update_list_rows(menu, &build.rows, &row_entries, Some(selected));
 
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
     if let Some(entry) = selected_entry {

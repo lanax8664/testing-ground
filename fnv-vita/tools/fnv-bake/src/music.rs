@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-
+pub(crate) mod marker_ext;
+use marker_ext::MusicMarkerEntry;
 use esm::plugin::Plugin;
 use esm::record::{Record, Subrecord};
 use esm::RecordEntry;
@@ -18,7 +19,8 @@ use esm::types::{sig, FourCC};
 use crate::sfx::{encode_vpc, DecodedAudio};
 
 const MAGIC: &[u8; 4] = b"MUS1";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const VERSION_V1: u32 = 1;
 const HEADER_BYTES: usize = 20;
 const CELL_BYTES: usize = 44;
 const TRACK_BYTES: usize = 24;
@@ -58,6 +60,7 @@ const SIG_MNAM: FourCC = FourCC::new(b"MNAM");
 const SIG_NNAM: FourCC = FourCC::new(b"NNAM");
 const SIG_XSRF: FourCC = FourCC::new(b"XSRF");
 const SIG_XSRD: FourCC = FourCC::new(b"XSRD");
+const SIG_XRDS: FourCC = FourCC::new(b"XRDS");
 const SIG_XCLC: FourCC = FourCC::new(b"XCLC");
 #[derive(Debug, Clone, PartialEq)]
 pub struct MusicTrackEntry {
@@ -88,8 +91,9 @@ pub struct MusicCellEntry {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MusicIndex {
     pub cells: Vec<MusicCellEntry>,
+    markers: Vec<MusicMarkerEntry>, // child module marker_ext can still read it
+    pub(super) cell_worldspaces: Vec<(u32, u32)>,
 }
-
 #[derive(Debug, Clone)]
 struct TrackSpec {
     path: String,
@@ -313,24 +317,19 @@ struct AudioMarkerProbe {
     form_id: u32,
     position: [f32; 3],
     controller_form_id: u32,
-    // fopdoc leaves BNAM/XSRF/XSRD unnamed. Keep their source bytes intact;
-    // do not silently assign engine semantics to these fields.
+    base_form_id: u32,
+    use_controller: bool,
+    xrds_radius: Option<f32>,
+    // Preserve raw marker chunks while decoding BNAM and XRDS semantics.
     bnam: Vec<u8>,
     mnam: Option<f32>,
     nnam: Option<f32>,
     xsrf: Vec<u8>,
     xsrd: Vec<u8>,
 }
-
 impl AudioMarkerProbe {
-    /// A diagnostic candidate only. GECK documents a radius field, but the
-    /// mapping from that field to REFR subrecords is not verified here.
-    fn bnam_radius_candidate(&self) -> Option<f32> {
-        if self.bnam.len() != 4 {
-            return None;
-        }
-        let value = f32_at(&self.bnam, 0)?;
-        (value.is_finite() && value > 0.0).then_some(value)
+    fn radius_candidate(&self) -> Option<f32> {
+        self.xrds_radius.filter(|value| value.is_finite())
     }
 }
 
@@ -351,11 +350,22 @@ fn parse_audio_marker_record(reference: &Record) -> Option<AudioMarkerProbe> {
         return None;
     }
     let subrecords = &reference.subrecords;
-    // MMRK marks the placed reference as an audio marker. REFR DATA contains
-    // position XYZ followed by rotation XYZ; only position is used here.
-    if subrecord_bytes(subrecords, SIG_MMRK).is_none() {
-        return None;
+    // AudioMarkerData::Load requires this exact consecutive chunk sequence.
+    let marker_at = subrecords.iter().position(|sub| sub.kind == SIG_MMRK)?;
+    let marker_chunks = [
+        SIG_MMRK,
+        FourCC::new(b"FULL"),
+        SIG_CNAM,
+        SIG_BNAM,
+        SIG_MNAM,
+        SIG_NNAM,
+    ];
+    for (offset, expected) in marker_chunks.iter().enumerate() {
+        if subrecords.get(marker_at + offset).map(|sub| sub.kind) != Some(*expected) {
+            return None;
+        }
     }
+    // REFR DATA contains position XYZ followed by rotation XYZ.
     let data = subrecord_bytes(subrecords, SIG_DATA)?;
     let position = [f32_at(data, 0)?, f32_at(data, 4)?, f32_at(data, 8)?];
     if position.iter().any(|value| !value.is_finite()) {
@@ -365,6 +375,10 @@ fn parse_audio_marker_record(reference: &Record) -> Option<AudioMarkerProbe> {
         form_id: reference.header.form_id.0,
         position,
         controller_form_id: subrecord_form_id(subrecords, SIG_CNAM).unwrap_or(0),
+        base_form_id: subrecord_form_id(subrecords, sig::NAME).unwrap_or(0),
+        use_controller: subrecord_bytes(subrecords, SIG_BNAM)
+            .and_then(|bytes| u32_at(bytes, 0)) == Some(1),
+        xrds_radius: subrecord_bytes(subrecords, SIG_XRDS).and_then(|bytes| f32_at(bytes, 0)),
         bnam: subrecord_bytes(subrecords, SIG_BNAM).unwrap_or_default().to_vec(),
         mnam: subrecord_bytes(subrecords, SIG_MNAM).and_then(|bytes| f32_at(bytes, 0)),
         nnam: subrecord_bytes(subrecords, SIG_NNAM).and_then(|bytes| f32_at(bytes, 0)),
@@ -379,17 +393,16 @@ fn marker_distance_xy(marker: &AudioMarkerProbe, x: f32, y: f32) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-/// Diagnostic candidate ranking only; this is not represented as the native
-/// selector. nv-rs translates list construction and the cached pointer reset,
-/// but not the code that updates `pClosestAudioMarkerInfo`.
-fn closest_marker_within_bnam_radius(
+/// Diagnostic candidate ranking only; runtime selection is implemented in
+/// part 2 using the native three-dimensional squared-distance rule.
+fn closest_marker_within_radius(
     markers: &[AudioMarkerProbe],
     x: f32,
     y: f32,
 ) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (index, marker) in markers.iter().enumerate() {
-        let Some(radius) = marker.bnam_radius_candidate() else {
+        let Some(radius) = marker.radius_candidate() else {
             continue;
         };
         let distance = marker_distance_xy(marker, x, y);
@@ -455,8 +468,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 /// Inspect every audio-marker REFR indexed under a worldspace at an XY point.
-/// The BNAM-as-radius ranking is explicitly provisional; unknown raw fields
-/// and resolved MSET layer paths are printed for real-ESM inspection.
+/// The XRDS radius and resolved MSET layer paths are printed for real-ESM inspection.
 pub fn run_marker_probe(
     plugin: &Plugin,
     worldspace_edid: &str,
@@ -507,11 +519,10 @@ pub fn run_marker_probe(
         world_id.0,
         markers.len()
     );
-    println!("note: BNAM/XSRF/XSRD are raw fields; BNAM-as-radius and XY-only distance are unverified diagnostics, not confirmed exe semantics");
-
+    println!("note: BNAM is the use-controller flag; XRDS is the placed radius. Probe distance is XY-only; runtime selection uses 3D squared distance.");
     for marker in &markers {
         let distance = marker_distance_xy(marker, x, y);
-        let radius = marker.bnam_radius_candidate();
+        let radius = marker.radius_candidate();
         let range = radius
             .map(|value| if distance <= value { "in*" } else { "out*" })
             .unwrap_or("unknown");
@@ -556,15 +567,15 @@ pub fn run_marker_probe(
         );
     }
 
-    let candidate = closest_marker_within_bnam_radius(&markers, x, y);
+    let candidate = closest_marker_within_radius(&markers, x, y);
     if let Some(index) = candidate {
         let marker = &markers[index];
         println!(
-            "closest BNAM-radius candidate: REFR={:08X} CNAM={:08X} (PROVISIONAL; native pClosestAudioMarkerInfo selector not translated here)",
+            "closest XRDS-radius candidate: REFR={:08X} CNAM={:08X} (diagnostic XY ranking)",
             marker.form_id, marker.controller_form_id
         );
     } else {
-        println!("closest BNAM-radius candidate: none (or BNAM is not a four-byte radius)");
+        println!("closest XRDS-radius candidate: none");
     }
 
     // `pLastKnownMusicType` is updated from CELL Music Type on cell changes.
@@ -879,7 +890,7 @@ pub fn run(plugin: &Plugin, data_dir: &Path, out_dir: &Path, selection: &str) ->
     let mut total_pcm_bytes = 0u64;
     let mut missing_paths = 0usize;
     let runtime_names = crate::sfx::collect_runtime_cell_names(plugin); // c-224: exterior names like WastelandNV_-18_0 have no EDID
-
+    let mut marker_cells = Vec::with_capacity(cell_names.len());
     for cell_name in cell_names {
         let by_edid = plugin.find_by_editor_id(cell_name, Some(sig::CELL))
             .map_err(|error| format!("find CELL {cell_name}: {error}"))?;
@@ -892,6 +903,7 @@ pub fn run(plugin: &Plugin, data_dir: &Path, out_dir: &Path, selection: &str) ->
         };
         let cell_record = plugin.record(cell_entry)
             .map_err(|error| format!("decode CELL {cell_name}: {error}"))?;
+        marker_cells.push(marker_ext::CellReach::from_cell(cell_entry, &cell_record));
         let source = resolve_cell_source(plugin, cell_entry, &cell_record);
         let mut cell = MusicCellEntry {
             cell_form_id: cell_entry.header.form_id.0,
@@ -939,12 +951,24 @@ pub fn run(plugin: &Plugin, data_dir: &Path, out_dir: &Path, selection: &str) ->
         }
         index.cells.push(cell);
     }
-
+    index.markers = marker_ext::bake_for_cells(
+        plugin,
+        data_dir,
+        &music_dir,
+        &marker_cells,
+        &mut pcm_cache,
+        &mut total_pcm_bytes,
+        &mut missing_paths,
+    )?;
+    index.cell_worldspaces = marker_cells.iter().map(|cell| cell.worldspace_pair()).collect();
     let index_bytes = encode_index(&index)?;
     fs::write(music_dir.join("index.bin"), &index_bytes)
         .map_err(|error| format!("write {}/index.bin: {error}", music_dir.display()))?;
-    println!("music bake: cells={} pcm_files={} tracks={} pcm_bytes={} ({:.2} MiB) index_bytes={} missing_paths={} decoder=symphonia-0.6.1",
-        index.cells.len(), pcm_cache.len(), index.cells.iter().map(|cell| cell.tracks.len()).sum::<usize>(),
+    let marker_tracks = index.markers.iter().map(|marker| marker.tracks.len()).sum::<usize>();
+    println!("music bake: cells={} cell_tracks={} markers={} marker_tracks={} pcm_files={} tracks={} pcm_bytes={} ({:.2} MiB) index_bytes={} missing_paths={} decoder=symphonia-0.6.1",
+        index.cells.len(), index.cells.iter().map(|cell| cell.tracks.len()).sum::<usize>(),
+        index.markers.len(), marker_tracks, pcm_cache.len(),
+        index.cells.iter().map(|cell| cell.tracks.len()).sum::<usize>() + marker_tracks,
         total_pcm_bytes, total_pcm_bytes as f64 / (1024.0 * 1024.0), index_bytes.len(), missing_paths);
     Ok(())
 }
@@ -995,8 +1019,9 @@ pub fn encode_index(index: &MusicIndex) -> Result<Vec<u8>, String> {
         first_track = first_track.checked_add(cell.tracks.len() as u32)
             .ok_or_else(|| "MUS1 track range overflow".to_string())?;
     }
+    let marker_extension = marker_ext::encode_extension(&index.markers, &mut pool)?;
     let pool_len = u32::try_from(pool.len()).map_err(|_| "MUS1 string pool exceeds u32".to_string())?;
-    let mut out = Vec::with_capacity(HEADER_BYTES + cell_records.len() + track_records.len() + pool.len());
+    let mut out = Vec::with_capacity(HEADER_BYTES + cell_records.len() + track_records.len() + pool.len() + marker_extension.len());
     out.extend_from_slice(MAGIC);
     put_u32(&mut out, VERSION);
     put_u32(&mut out, cell_count);
@@ -1005,6 +1030,14 @@ pub fn encode_index(index: &MusicIndex) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&cell_records);
     out.extend_from_slice(&track_records);
     out.extend_from_slice(&pool);
+    out.extend_from_slice(&marker_extension);
+    out.extend_from_slice(b"WSP2");
+    put_u32(&mut out, u32::try_from(index.cell_worldspaces.len())
+        .map_err(|_| "MUS1 worldspace map exceeds u32".to_string())?);
+    for (cell_form_id, worldspace_form_id) in &index.cell_worldspaces {
+        put_u32(&mut out, *cell_form_id);
+        put_u32(&mut out, *worldspace_form_id);
+    }
     Ok(out)
 }
 
@@ -1019,7 +1052,8 @@ pub fn parse_index(bytes: &[u8]) -> Result<MusicIndex, String> {
     if bytes.len() < HEADER_BYTES || bytes.get(..4) != Some(&MAGIC[..]) {
         return Err("invalid or truncated MUS1 header".into());
     }
-    if u32_at(bytes, 4) != Some(VERSION) { return Err("unsupported MUS1 version".into()); }
+    let version = u32_at(bytes, 4).ok_or_else(|| "truncated MUS1 version".to_string())?;
+    if version != VERSION_V1 && version != VERSION { return Err("unsupported MUS1 version".into()); }
     let cell_count = u32_at(bytes, 8).ok_or_else(|| "truncated MUS1 cell count".to_string())? as usize;
     let track_count = u32_at(bytes, 12).ok_or_else(|| "truncated MUS1 track count".to_string())? as usize;
     let pool_len = u32_at(bytes, 16).ok_or_else(|| "truncated MUS1 pool length".to_string())? as usize;
@@ -1027,10 +1061,11 @@ pub fn parse_index(bytes: &[u8]) -> Result<MusicIndex, String> {
     let tracks_bytes = track_count.checked_mul(TRACK_BYTES).ok_or_else(|| "MUS1 track table overflow".to_string())?;
     let track_start = HEADER_BYTES.checked_add(cells_bytes).ok_or_else(|| "MUS1 track offset overflow".to_string())?;
     let pool_start = track_start.checked_add(tracks_bytes).ok_or_else(|| "MUS1 pool offset overflow".to_string())?;
-    let expected_len = pool_start.checked_add(pool_len).ok_or_else(|| "MUS1 length overflow".to_string())?;
-    if expected_len != bytes.len() { return Err(format!("MUS1 length mismatch: expected {expected_len}, got {}", bytes.len())); }
-    let pool = &bytes[pool_start..];
-
+    let pool_end = pool_start.checked_add(pool_len).ok_or_else(|| "MUS1 length overflow".to_string())?;
+    if pool_end > bytes.len() || (version == VERSION_V1 && pool_end != bytes.len()) {
+        return Err(format!("MUS1 length mismatch: pool ends at {pool_end}, file has {} bytes", bytes.len()));
+    }
+    let pool = &bytes[pool_start..pool_end];
     let mut flat_tracks = Vec::with_capacity(track_count);
     for index in 0..track_count {
         let start = track_start + index * TRACK_BYTES;
@@ -1067,7 +1102,12 @@ pub fn parse_index(bytes: &[u8]) -> Result<MusicIndex, String> {
             tracks,
         });
     }
-    Ok(MusicIndex { cells })
+    let (markers, cell_worldspaces) = if version == VERSION {
+        marker_ext::parse_extension(&bytes[pool_end..], pool)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(MusicIndex { cells, markers, cell_worldspaces })
 }
 
 /// Select a random local track index without immediately repeating `previous`.
@@ -1105,6 +1145,33 @@ mod tests {
                     MusicTrackEntry { pcm_index: 1, source_path: "Music/LOC/Interior/Night.mp3".into(), volume_db: -6.0, layer: 3, looping: false },
                 ],
             }],
+            markers: vec![MusicMarkerEntry {
+                worldspace_form_id: 0x0001_0001,
+                reference_form_id: 0x0015_2433,
+                controller_form_id: 0x0014_E8AD,
+                media_set_form_id: 0x0011_0001,
+                position: [-70849.0, 3430.0, 9501.0],
+                radius: 5000.0,
+                use_controller: true,
+                second_layer_percent: 0.33,
+                third_layer_percent: 0.67,
+                location_delay: 12.5,
+                day_start: 6,
+                night_start: 18,
+                retrigger_delay: 45.0,
+                cell_form_id: 0x0010_0001,
+                layer_boundaries: [1.0, 0.5, 0.25, 1.0, 0.5, 0.25],
+                crossfade_seconds: 1.0,
+                tracks: vec![
+                    MusicTrackEntry { pcm_index: 2, source_path: "Music/LOC/Desert/DayOuter.mp3".into(), volume_db: -4.0, layer: 0, looping: false },
+                    MusicTrackEntry { pcm_index: 3, source_path: "Music/LOC/Desert/DayMiddle.mp3".into(), volume_db: -5.0, layer: 1, looping: false },
+                    MusicTrackEntry { pcm_index: 4, source_path: "Music/LOC/Desert/DayInner.mp3".into(), volume_db: -6.0, layer: 2, looping: false },
+                    MusicTrackEntry { pcm_index: 5, source_path: "Music/LOC/Desert/NightOuter.mp3".into(), volume_db: -6.0, layer: 3, looping: false },
+                    MusicTrackEntry { pcm_index: 6, source_path: "Music/LOC/Desert/NightMiddle.mp3".into(), volume_db: -7.0, layer: 4, looping: false },
+                    MusicTrackEntry { pcm_index: 7, source_path: "Music/LOC/Desert/NightInner.mp3".into(), volume_db: -8.0, layer: 5, looping: false },
+                ],
+            }],
+            cell_worldspaces: vec![(0x0010_0001, 0x0001_0001)],
         };
         let bytes = encode_index(&index).unwrap();
         assert_eq!(parse_index(&bytes).unwrap(), index);
@@ -1118,8 +1185,30 @@ mod tests {
                 cell_editor_id: "NoMusicCell".into(), music_editor_id: String::new(),
                 volume_db: 0.0, source_kind: SRC_NONE, tracks: Vec::new(),
             }],
+            markers: Vec::new(),
+            cell_worldspaces: Vec::new(),
         };
         assert_eq!(parse_index(&encode_index(&index).unwrap()).unwrap(), index);
+    }
+    #[test]
+    fn index_v1_without_marker_trailer_remains_readable() {
+        let index = MusicIndex {
+            cells: vec![MusicCellEntry {
+                cell_form_id: 7, music_form_id: 8, controller_form_id: 0,
+                cell_editor_id: "InteriorWithNoOptionalMusicName".into(),
+                music_editor_id: String::new(), volume_db: 0.0,
+                source_kind: SRC_NONE, tracks: Vec::new(),
+            }],
+            markers: Vec::new(),
+            cell_worldspaces: Vec::new(),
+        };
+        let mut bytes = encode_index(&index).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), VERSION);
+        let pool_start = HEADER_BYTES + CELL_BYTES;
+        let pool_end = pool_start + u32_at(&bytes, 16).unwrap() as usize;
+        bytes.truncate(pool_end);
+        bytes[4..8].copy_from_slice(&VERSION_V1.to_le_bytes());
+        assert_eq!(parse_index(&bytes).unwrap(), index);
     }
 
     #[test]
@@ -1194,12 +1283,14 @@ mod music_marker_tests {
             sig::REFR,
             id,
             vec![
-                sub(SIG_MMRK, &[]),
                 sub(SIG_DATA, &data),
+                sub(SIG_MMRK, &[]),
+                sub(FourCC::new(b"FULL"), b"Goodsprings Audio Marker\0"),
                 sub(SIG_CNAM, &controller.to_le_bytes()),
-                sub(SIG_BNAM, &float_bytes(radius_candidate)),
+                sub(SIG_BNAM, &1u32.to_le_bytes()),
                 sub(SIG_MNAM, &float_bytes(0.65)),
                 sub(SIG_NNAM, &float_bytes(0.25)),
+                sub(SIG_XRDS, &float_bytes(radius_candidate)),
                 sub(SIG_XSRF, &[0xA1, 0xA2]),
                 sub(SIG_XSRD, &[0xB1, 0xB2, 0xB3]),
             ],
@@ -1212,7 +1303,7 @@ mod music_marker_tests {
         let marker = refr_marker(0x0010_0100, -72000.0, 2000.0, 6000.0, 0x0010_0200);
         assert_eq!(marker.position, [-72000.0, 2000.0, 0.0]);
         assert_eq!(marker.controller_form_id, 0x0010_0200);
-        assert_eq!(marker.bnam_radius_candidate(), Some(6000.0));
+        assert_eq!(marker.radius_candidate(), Some(6000.0));
         assert_eq!(marker.mnam, Some(0.65));
         assert_eq!(marker.nnam, Some(0.25));
         assert_eq!(marker.xsrf, vec![0xA1, 0xA2]);
@@ -1283,7 +1374,7 @@ mod music_marker_tests {
             refr_marker(2, 45.0, 0.0, 100.0, 0x200),
             refr_marker(3, 500.0, 0.0, 10.0, 0x300),
         ];
-        assert_eq!(closest_marker_within_bnam_radius(&markers, 40.0, 0.0), Some(1));
-        assert_eq!(closest_marker_within_bnam_radius(&markers, 200.0, 0.0), None);
+        assert_eq!(closest_marker_within_radius(&markers, 40.0, 0.0), Some(1));
+        assert_eq!(closest_marker_within_radius(&markers, 200.0, 0.0), None);
     }
 }

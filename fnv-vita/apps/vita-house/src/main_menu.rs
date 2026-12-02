@@ -11,7 +11,7 @@ const SCREEN_H: f32 = 544.0;
 const VIRTUAL_H: f32 = 960.0;
 const VIRTUAL_W: f32 = VIRTUAL_H * SCREEN_W / SCREEN_H;
 const VIRTUAL_TO_SCREEN: f32 = SCREEN_H / VIRTUAL_H;
-const MENU_FILE: &str = "menus\\main\\start_menu.xml";
+const MENU_FILE: &str = "menus\\options\\start_menu.xml"; // c-236: the real path (was main\\, not found → blank screen)
 const GMST_FILE: &str = "gmst.gms1";
 const ITEM_LABELS: [&str; 7] = ["Continue", "New", "Load", "Settings", "Credits", "Downloadable Content", "Quit"];
 

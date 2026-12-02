@@ -10,8 +10,9 @@
 //! all modifier layers are zero and the base equals the flat saved value;
 //! unlisted values rebuild as base-only. v1 also rebuilds base-only layers.
 //! v3 appends a bounded table of per-container, per-CNTO remaining counts.
+//! v4 appends the rolled contents of containers that have been opened.
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
-use crate::containers::{ContainerTakeState, MAX_CONTAINER_TAKES};
+use crate::containers::{ContainerRollState, ContainerTakeState, MAX_CONTAINER_ROLLS, MAX_CONTAINER_ROLL_ITEMS, MAX_CONTAINER_TAKES};
 use crate::factions::FactionTable;
 use crate::host::{
     GameReferenceState, GameState, GlobalValue, ScriptVariable, Vec3, MAX_ACTOR_VALUES,
@@ -24,7 +25,7 @@ use crate::quests::{
 use crate::world::WorldState;
 use core::fmt;
 const MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -49,6 +50,7 @@ pub struct SaveExtra {
     pub player_level: u32,
     pub play_time_seconds: u64,
     pub container_takes: ContainerTakeState,
+    pub container_rolls: ContainerRollState,
 }
 impl Default for SaveExtra {
     fn default() -> Self {
@@ -62,6 +64,7 @@ impl Default for SaveExtra {
             player_level: 1,
             play_time_seconds: 0,
             container_takes: ContainerTakeState::new(),
+            container_rolls: ContainerRollState::new(),
         }
     }
 }
@@ -385,6 +388,19 @@ fn write_save_version(
             put_i32(out, row.remaining_count);
         }
     }
+    if version >= 4 {
+        let rows = extra.container_rolls.entries();
+        put_u32(out, rows.len() as u32);
+        for row in rows {
+            put_u32(out, row.container_ref_id);
+            put_u16(out, row.item_count);
+            put_u16(out, 0);
+            for item in extra.container_rolls.items(row) {
+                put_u32(out, item.item_id);
+                put_i32(out, item.count);
+            }
+        }
+    }
     let checksum = crc32(out);
     put_u32(out, checksum);
 }
@@ -409,7 +425,7 @@ pub fn read_save(
     let mut cursor = Cursor::new(&bytes[..data_len]);
     if cursor.take(8)? != MAGIC { return Err(SaveError::BadMagic); }
     let version = cursor.u16()?;
-    if version != 1 && version != 2 && version != VERSION {
+    if version != 1 && version != 2 && version != 3 && version != VERSION {
         return Err(SaveError::VersionMismatch(version));
     }
     if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
@@ -441,6 +457,7 @@ pub fn read_save(
         player_level,
         play_time_seconds,
         container_takes: ContainerTakeState::new(),
+        container_rolls: ContainerRollState::new(),
     };
     let quest_count = cursor.count(MAX_QUEST_ROWS)?;
     let mut quests = Vec::with_capacity(quest_count);
@@ -713,6 +730,28 @@ pub fn read_save(
                     row.container_ref_id == container_ref_id && row.item_index == item_index)
                 || !save_extra.container_takes.set_remaining_count(container_ref_id, item_index, remaining_count)
             {
+                return Err(SaveError::InvalidData);
+            }
+        }
+    }
+    if version >= 4 {
+        let roll_count = cursor.count(MAX_CONTAINER_ROLLS)?;
+        for _ in 0..roll_count {
+            let container_ref_id = cursor.u32()?;
+            let item_count = usize::from(cursor.u16()?);
+            if cursor.u16()? != 0 || container_ref_id == 0 || item_count > MAX_CONTAINER_ROLL_ITEMS {
+                return Err(SaveError::InvalidData);
+            }
+            let mut rows = Vec::with_capacity(item_count);
+            for _ in 0..item_count {
+                let item_id = cursor.u32()?;
+                let count = cursor.i32()?;
+                if item_id == 0 || count <= 0 || rows.iter().any(|row: &(u32, i32)| row.0 == item_id) {
+                    return Err(SaveError::InvalidData);
+                }
+                rows.push((item_id, count));
+            }
+            if !save_extra.container_rolls.set_roll(container_ref_id, &rows) {
                 return Err(SaveError::InvalidData);
             }
         }
@@ -1058,6 +1097,8 @@ mod tests {
         assert_eq!(source.begin_script_run(QUEST_ID), 12.5);
         assert!(source.set_quest_processing_delay(QUEST_ID, 2.5));
         let mut container_takes = ContainerTakeState::new();
+        let mut container_rolls = ContainerRollState::new();
+        assert!(container_rolls.set_roll(0x0100_7001, &[(0x0100_9003, 2)]));
         assert!(container_takes.set_remaining_count(0x0100_7000, 2, 1));
         let extra = SaveExtra {
             player_position: Vec3::new(7.0, 8.0, 9.0),
@@ -1069,6 +1110,7 @@ mod tests {
             player_level: 6,
             play_time_seconds: 3600,
             container_takes,
+            container_rolls,
         };
         let mut bytes = Vec::new();
         write_save(&source, &extra, &mut bytes);
@@ -1082,6 +1124,7 @@ mod tests {
         read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
         assert_eq!(loaded_extra, extra);
         assert_eq!(loaded_extra.container_takes.remaining_count(0x0100_7000, 2, 9), 1);
+        assert_eq!(loaded_extra.container_rolls.items_for(0x0100_7001).unwrap()[0].count, 2);
         assert_eq!(target.player_cell_id, 10);
         assert_eq!(target.player_position, extra.player_position);
         assert_eq!(target.player_xp, 1234);
@@ -1172,7 +1215,22 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(output_extra, prior_extra);
     }
-
+    #[test]
+    fn version_three_saves_still_load_without_container_rolls() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        let extra = SaveExtra::default();
+        let mut bytes = Vec::new();
+        write_save_version(&source, &extra, &mut bytes, 3);
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        let mut loaded = SaveExtra::default();
+        read_save(&bytes, &mut target, &mut loaded).unwrap();
+        assert!(loaded.container_rolls.entries().is_empty());
+    }
     fn install_actor_value_base(game: &mut GameState<'_, '_>) {
         game.register_reference(PLAYER_ID, PLAYER_ID, 10, Vec3::new(7.0, 8.0, 9.0));
         let mut values = [0.0; ACTOR_VALUE_COUNT];
@@ -1203,8 +1261,7 @@ mod tests {
         let extra = SaveExtra::default();
         let mut bytes = Vec::new();
         write_save(&source, &extra, &mut bytes);
-        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), VERSION); // c-234: the writer is v3 since 68-A (containers); layers must still round-trip
-
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), VERSION); // v4: opened-container rolls are saved alongside the existing state
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);
         install_base_world(&mut target);

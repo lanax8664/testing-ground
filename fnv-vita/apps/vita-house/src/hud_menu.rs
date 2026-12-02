@@ -19,6 +19,8 @@ use ui::hud_driver::{create_hud, update_hud, update_hud_frame, update_hud_notifi
 use ui::menu_eval::{EvaluatedTile, MenuInstance, MenuValue};
 use ui::dialog_driver::{self, DialogView};
 use ui::inventory_driver::{self, InventoryEntry, InventoryMenuBuild, InventoryTab}; // c-208 (58-A3b)
+use ui::container_driver::{self, ContainerListSide, ContainerMenuBuild};
+use ui::inventory_driver::ListRowData;
 use ui::icons::{IconCache, IconFile, ICON_HEIGHT, ICON_WIDTH};
 use game::inventory::Inventory;
 use game::items::{ItemTable, ItemType};
@@ -972,6 +974,394 @@ impl InventoryMenuView {
         self.dirty = false;
     }
 }
+#[derive(Debug, Clone)]
+struct ContainerMenuEntry {
+    name: String,
+    count: i32,
+    /// Index in ContainerRecord::items; filtered zero-count rows must not
+    /// change the index passed to game::containers::take_one.
+    source_index: usize,
+}
+
+/// Retained renderer for the vanilla ContainerMenu and its two native list
+/// boxes. All parsing, VUI uploads, and row instantiation happen at load; the
+/// ordinary draw path reuses cached evaluated tiles and text strings.
+pub struct ContainerMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    build: ContainerMenuBuild,
+    texture_bindings: Vec<DialogTextureBinding>,
+    player_items: Vec<ContainerMenuEntry>,
+    container_items: Vec<ContainerMenuEntry>,
+    title: String,
+    side: ContainerListSide,
+    selected: usize,
+    evaluated: Vec<EvaluatedTile>,
+    texture_indices: Vec<Option<u32>>,
+    text_values: Vec<Option<String>>,
+    textures_missing: usize,
+    dirty: bool,
+}
+
+impl ContainerMenuView {
+    pub fn load(data_dir: &str, renderer: &mut Hud) -> Result<(Self, Vec<String>), String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes)
+            .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(
+            container_driver::CONTAINER_MENU_FILE,
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested),
+            &environment,
+        )?;
+
+        // The translated native code identifies ITEM_TEMPLATE_NAME by an
+        // address but does not publish the string. Prefer the stock UI
+        // community-documented list_item_template only when it is actually
+        // present in this menu's expanded XML; never instantiate a missing
+        // or similarly named template as a silent fallback.
+        let available_templates: Vec<String> = menu.template_names().map(str::to_owned).collect();
+        let item_template_name = available_templates
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))
+            .cloned()
+            .ok_or_else(|| format!(
+                "ContainerMenu item-row template candidate '{}' is absent; available templates: {:?}. The native ITEM_TEMPLATE_NAME string is still unverified",
+                container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE,
+                available_templates,
+            ))?;
+        let (build, mut warnings) =
+            container_driver::create_container_menu(&mut menu, &item_template_name)?;
+
+        let vui_path = root.join("ui").join("container_menu.vui");
+        let vui_bytes = fs::read(&vui_path)
+            .map_err(|error| format!("{}: {error}", vui_path.display()))?;
+        let vui_textures = parse_dialog_vui_textures(&vui_bytes)
+            .map_err(|error| format!("{}: {error}", vui_path.display()))?;
+        let mut texture_bindings = Vec::with_capacity(vui_textures.len());
+        for texture in &vui_textures {
+            let texture_index = renderer.reserve_dynamic_textures::<1>()?[0];
+            renderer.update_dynamic_texture(
+                texture_index,
+                texture.width,
+                texture.height,
+                &texture.rgba,
+            )?;
+            if !texture.source_path.is_empty() {
+                texture_bindings.push(DialogTextureBinding {
+                    normalized_path: normalize_dialog_texture_path(&texture.source_path),
+                    texture_index,
+                });
+            }
+        }
+        warnings.extend(menu.warnings().iter().cloned());
+        Ok((Self {
+            menu,
+            gmst_bytes,
+            build,
+            texture_bindings,
+            player_items: Vec::with_capacity(64),
+            container_items: Vec::new(),
+            title: String::new(),
+            side: ContainerListSide::Container,
+            selected: 0,
+            evaluated: Vec::new(),
+            texture_indices: Vec::new(),
+            text_values: Vec::new(),
+            textures_missing: 0,
+            dirty: true,
+        }, warnings))
+    }
+
+    /// Snapshot both sides on open and after a successful transfer.
+    pub fn refresh(
+        &mut self,
+        inventory: &Inventory,
+        container: &game::containers::ContainerRecord,
+        catalog: Option<&ItemTable<'_>>,
+    ) {
+        self.player_items.clear();
+        let slot_count = inventory.slot_count.min(inventory.slots.len());
+        for (source_index, slot) in inventory.slots[..slot_count].iter().enumerate() {
+            if slot.count <= 0 { continue; }
+            let name = catalog
+                .and_then(|table| table.get(slot.item_id))
+                .map(|item| item.name.to_owned())
+                .unwrap_or_else(|| format!("ITEM {:08X}", slot.item_id));
+            self.player_items.push(ContainerMenuEntry {
+                name,
+                count: slot.count,
+                source_index,
+            });
+        }
+        self.container_items.clear();
+        for (source_index, item) in container.items.iter().enumerate() {
+            if item.count <= 0 { continue; }
+            let name = if item.name.is_empty() {
+                format!("ITEM {:08X}", item.item_id)
+            } else {
+                item.name.clone()
+            };
+            self.container_items.push(ContainerMenuEntry {
+                name,
+                count: item.count,
+                source_index,
+            });
+        }
+        self.title.clone_from(&container.name);
+        let count = match self.side {
+            ContainerListSide::Player => self.player_items.len(),
+            ContainerListSide::Container => self.container_items.len(),
+        };
+        self.selected = self.selected.min(count.saturating_sub(1));
+        self.dirty = true;
+    }
+
+    /// D-pad left/right switches the focused list; up/down moves within it.
+    pub fn navigate(&mut self, up: bool, down: bool, left: bool, right: bool) {
+        let old_side = self.side;
+        let old_selected = self.selected;
+        if left {
+            self.side = ContainerListSide::Player;
+        } else if right {
+            self.side = ContainerListSide::Container;
+        }
+        if old_side != self.side { self.selected = 0; }
+        let count = match self.side {
+            ContainerListSide::Player => self.player_items.len(),
+            ContainerListSide::Container => self.container_items.len(),
+        };
+        if up && self.selected > 0 { self.selected -= 1; }
+        if down && self.selected + 1 < count { self.selected += 1; }
+        if old_side != self.side || old_selected != self.selected { self.dirty = true; }
+    }
+
+    pub fn active_side(&self) -> ContainerListSide { self.side }
+
+    /// Return the underlying ContainerRecord::items index of the selected
+    /// visible row. This remains correct when zero-count rows are filtered.
+    pub fn selected_container_item(&self) -> Option<usize> {
+        if self.side != ContainerListSide::Container { return None; }
+        self.container_items.get(self.selected).map(|entry| entry.source_index)
+    }
+
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty { self.rebuild(renderer); }
+        let mut stats = HudDrawStats {
+            tiles_drawn: 0,
+            textures_missing: self.textures_missing,
+        };
+        for (index, tile) in self.evaluated.iter().enumerate() {
+            if !tile_is_visible(&self.evaluated, index) { continue; }
+            if tile.kind.eq_ignore_ascii_case("image")
+                && self.texture_indices.get(index).copied().flatten().is_none()
+            {
+                continue;
+            }
+            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let x = virtual_x_to_screen(virtual_x);
+            let y = virtual_y * VIRTUAL_TO_SCREEN;
+            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
+            let rgb = [
+                trait_channel(tile, "red"),
+                trait_channel(tile, "green"),
+                trait_channel(tile, "blue"),
+            ];
+            if tile.kind.eq_ignore_ascii_case("image") {
+                let Some(texture) = self.texture_indices.get(index).copied().flatten() else { continue; };
+                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
+                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
+                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
+                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 { continue; }
+                renderer.quad(&HudQuad {
+                    texture,
+                    x,
+                    y,
+                    w: width * zoom * VIRTUAL_TO_SCREEN,
+                    h: height * zoom * VIRTUAL_TO_SCREEN,
+                    alpha,
+                    rgb,
+                });
+                stats.tiles_drawn += 1;
+            } else if tile.kind.eq_ignore_ascii_case("text") {
+                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else { continue; };
+                if text.is_empty() { continue; }
+                let font = trait_number(tile, "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
+                if renderer.line_height(font) <= 0.0 { continue; }
+                let justify = trait_number(tile, "justify").unwrap_or(1.0).trunc() as u8;
+                renderer.text(&HudText { font, x, y, text, alpha, rgb, justify });
+                stats.tiles_drawn += 1;
+            }
+        }
+        stats
+    }
+
+    fn rebuild(&mut self, renderer: &Hud) {
+        let player_rows: Vec<ListRowData<'_>> = self.player_items.iter()
+            .map(|entry| ListRowData { name: &entry.name, count: entry.count })
+            .collect();
+        let container_rows: Vec<ListRowData<'_>> = self.container_items.iter()
+            .map(|entry| ListRowData { name: &entry.name, count: entry.count })
+            .collect();
+        container_driver::set_container_title(&mut self.menu, &self.build, &self.title);
+        container_driver::update_container_menu(
+            &mut self.menu,
+            &self.build,
+            &player_rows,
+            &container_rows,
+            self.side,
+            self.selected,
+        );
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
+            .expect("GMS1 bytes changed after successful ContainerMenu load");
+        let environment = GmstMenuEnvironment { gmst };
+        let next = self.menu.evaluate(&environment).to_vec();
+        self.texture_indices.clear();
+        self.texture_indices.reserve(next.len());
+        self.text_values.clear();
+        self.text_values.reserve(next.len());
+        self.textures_missing = 0;
+        for (index, tile) in next.iter().enumerate() {
+            let texture = if tile.kind.eq_ignore_ascii_case("image") && tile_is_visible(&next, index) {
+                let filename = tile.filename.as_ref().and_then(value_as_str);
+                let found = filename.filter(|path| !path.is_empty()).and_then(|path| {
+                    renderer.texture_index(path).or_else(|| {
+                        let normalized = normalize_dialog_texture_path(path);
+                        self.texture_bindings.iter()
+                            .find(|binding| binding.normalized_path.as_str() == normalized.as_str())
+                            .map(|binding| binding.texture_index)
+                    })
+                });
+                if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
+                    self.textures_missing += 1;
+                }
+                found
+            } else { None };
+            self.texture_indices.push(texture);
+            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+        }
+        self.evaluated = next;
+        self.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod container_menu_tests {
+    use super::*;
+    use game::containers::{ContainerItem, ContainerRecord, ContainerTakeState};
+    use ui::menu_eval::EmptyMenuEnvironment;
+
+    const XML: &str = r#"
+<menu name="ContainerMenu">
+  <rect name="NOGLOW_BRANCH">
+    <rect name="CM_ItemsRect">
+      <hotrect name="CM_Items_InventoryList"><_scroll_delta>24</_scroll_delta></hotrect>
+    </rect>
+    <rect name="CM_ContainerRect">
+      <text name="CM_ContainerTitle"><string>Old title</string></text>
+      <hotrect name="CM_Container_InventoryList"><_scroll_delta>24</_scroll_delta></hotrect>
+    </rect>
+  </rect>
+  <template name="SyntheticContainerRow">
+    <image name="ContainerRow"><height>20</height>
+      <image name="ContainerRowMarker"><visible>0</visible></image>
+      <text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>
+    </image>
+  </template>
+</menu>
+"#;
+
+    fn fixture() -> ContainerMenuView {
+        let mut menu = MenuInstance::load(
+            container_driver::CONTAINER_MENU_FILE,
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |path| {
+                path.eq_ignore_ascii_case(container_driver::CONTAINER_MENU_FILE)
+                    .then(|| (XML.as_bytes().to_vec(), "hand-built ContainerMenu fixture".to_owned()))
+            },
+            &EmptyMenuEnvironment,
+        ).unwrap();
+        let (build, warnings) = container_driver::create_container_menu(
+            &mut menu,
+            "SyntheticContainerRow",
+        ).unwrap();
+        assert!(warnings.is_empty(), "unexpected row warnings: {warnings:?}");
+        ContainerMenuView {
+            menu,
+            gmst_bytes: Vec::new(),
+            build,
+            texture_bindings: Vec::new(),
+            player_items: Vec::new(),
+            container_items: Vec::new(),
+            title: String::new(),
+            side: ContainerListSide::Container,
+            selected: 0,
+            evaluated: Vec::new(),
+            texture_indices: Vec::new(),
+            text_values: Vec::new(),
+            textures_missing: 0,
+            dirty: true,
+        }
+    }
+
+    #[test]
+    fn navigation_and_take_operations_refresh_both_sides() {
+        let mut view = fixture();
+        let mut inventory = Inventory::new();
+        assert!(inventory.add_item(0x10, 1, 0.5, 2));
+        let mut container = ContainerRecord {
+            ref_form_id: 0x100,
+            base_form_id: 0x200,
+            pos: [0.0, 0.0, 0.0],
+            lock_level: 0,
+            respawns: false,
+            name: "Abandoned Shack Safe".to_owned(),
+            items: vec![
+                ContainerItem { item_id: 0x20, count: 2, unit_weight: 1.0, unit_value: 10, kind_code: 0, flags: 0, name: "Stimpak".to_owned() },
+                ContainerItem { item_id: 0x30, count: 3, unit_weight: 0.0, unit_value: 0, kind_code: 0, flags: game::containers::CONTAINER_ITEM_UNRESOLVED, name: "Unresolved leveled item".to_owned() },
+                ContainerItem { item_id: 0x40, count: 0, unit_weight: 0.0, unit_value: 0, kind_code: 0, flags: 0, name: "Empty row".to_owned() },
+            ],
+            disabled: false,
+        };
+        let mut takes = ContainerTakeState::new();
+        view.refresh(&inventory, &container, None);
+        assert_eq!(view.title, "Abandoned Shack Safe");
+        assert_eq!(view.player_items.len(), 1);
+        assert_eq!(view.container_items.len(), 2);
+        assert_eq!(view.selected_container_item(), Some(0));
+
+        // The D-pad switches to the player list and back without conflating
+        // visible row positions with the source CNTO index.
+        view.navigate(false, false, true, false);
+        assert_eq!(view.active_side(), ContainerListSide::Player);
+        assert_eq!(view.selected_container_item(), None);
+        view.navigate(false, false, false, true);
+        assert_eq!(view.active_side(), ContainerListSide::Container);
+
+        assert!(game::containers::take_one(&mut takes, &mut container, 0, &mut inventory));
+        view.refresh(&inventory, &container, None);
+        assert_eq!(view.player_items.len(), 2);
+        assert_eq!(view.container_items[0].count, 1);
+
+        // Take-all moves the remaining resolved unit but keeps the unresolved
+        // row visible and mapped to its original item index (1).
+        assert_eq!(game::containers::take_all(&mut takes, &mut container, &mut inventory), 1);
+        view.refresh(&inventory, &container, None);
+        assert_eq!(view.player_items.iter().find(|row| row.name == "ITEM 00000020").map(|row| row.count), Some(2));
+        assert_eq!(view.container_items.len(), 1);
+        assert_eq!(view.container_items[0].source_index, 1);
+        assert_eq!(view.selected_container_item(), Some(1));
+    }
+}
+
 struct DialogVuiTexture {
     width: u32,
     height: u32,

@@ -406,7 +406,11 @@ impl MenuInstance {
         self.runtime_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned()
             .or_else(|| self.base_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned())
     }
-
+    /// Names of XML template definitions retained from the expanded menu and
+    /// its globals include. Names are canonical lower-case map keys.
+    pub fn template_names(&self) -> impl Iterator<Item = &str> {
+        self.templates.keys().map(|name| name.as_str())
+    }
     /// Add a concrete template instance under a path in the main menu tree.
     pub fn add_template_instance(
         &mut self,

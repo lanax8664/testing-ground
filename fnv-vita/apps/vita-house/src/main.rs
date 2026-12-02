@@ -5,6 +5,8 @@
 use vitagl_sys as _; // links libvitaGL + deps via its build script
 mod audio;
 mod sfx_runtime;
+mod ui_sounds;
+mod music_runtime; // c-237 (64-E4 part 2)
 mod translucent;
 mod main_menu; // c-234 (68-B2)
 mod hud; // c-164 (50-C): game fonts + HUD textures
@@ -396,7 +398,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -413,7 +415,36 @@ fn log_line(msg: &str) {
         }
     }
 }
-
+fn play_ui_sfx(audio: &audio::Audio, path: Option<String>) -> Option<usize> {
+    let path = path?;
+    audio.play_sfx(&path, None, 0.0, 0.0, u8::MAX)
+}
+fn open_pipboy_audio(
+    audio: &audio::Audio,
+    sounds: Option<&ui_sounds::UiSounds>,
+    hum_slot: &mut Option<usize>,
+) {
+    if let Some(sounds) = sounds {
+        let _ = play_ui_sfx(audio, sounds.pip_boy_access_up());
+        if hum_slot.is_none() {
+            *hum_slot = sounds.pip_boy_hum().and_then(|path| {
+                audio.play_sfx_looping(&path, None, 0.0, 0.0, u8::MAX)
+            });
+        }
+    }
+}
+fn close_pipboy_audio(
+    audio: &audio::Audio,
+    sounds: Option<&ui_sounds::UiSounds>,
+    hum_slot: &mut Option<usize>,
+) {
+    if let Some(sounds) = sounds {
+        let _ = play_ui_sfx(audio, sounds.pip_boy_access_down());
+    }
+    if let Some(slot) = hum_slot.take() {
+        audio.stop_sfx(slot);
+    }
+}
 fn log_free_mem(tag: &str) {
     let mut info = SceKernelFreeMemorySizeInfo { size: std::mem::size_of::<SceKernelFreeMemorySizeInfo>() as c_int, size_user: 0, size_cdram: 0, size_phycont: 0 };
     let rc = unsafe { sceKernelGetFreeMemorySize(&mut info) };
@@ -1576,6 +1607,9 @@ fn real_main() {
     let game_ini = fs::read_to_string(Path::new(DATA_DIR).join("Fallout.ini"))
         .or_else(|_| fs::read_to_string(Path::new(DATA_DIR).join("fallout.ini")))
         .unwrap_or_default();
+    let mut loadscreen_settings = loadscreen::LoadScreenSettings::default();
+    loadscreen_settings.apply_ini_overrides(&game_ini);
+    log_line(&format!("loadscreen: iMaxScreens={} iNumLocationSpecificScreens={} fLoadingBkgdUpdateInterval={}ms", loadscreen_settings.max_screens, loadscreen_settings.location_specific_screens, loadscreen_settings.background_interval_ms));
     let camera_base_fov = ini_f32_in_section(&game_ini, "Display", "fDefaultFOV")
         .unwrap_or(70.0).clamp(30.0, 110.0);
     // FNV has no documented dialogue-world-FOV GMST. Use the shipped first-
@@ -1751,7 +1785,7 @@ fn real_main() {
                 for warning in warnings {
                     log_line(&format!("StartMenu: {warning}"));
                 }
-                log_line("StartMenu: loaded menus/main/start_menu.xml");
+                log_line("StartMenu: loaded menus/options/start_menu.xml");
                 view
             }
             Err(error) => {
@@ -1765,6 +1799,16 @@ fn real_main() {
     // Start audio once here and retain the same handle for gameplay.
     let (voice, voice_msg) = audio::Audio::start();
     log_line(&voice_msg);
+    let ui_sounds = match ui_sounds::UiSounds::load(Path::new(DATA_DIR).join("ui_sounds")) {
+        Some(sounds) => {
+            log_line("ui sounds: loaded ui_sounds/index.bin");
+            Some(sounds)
+        }
+        None => {
+            log_line("ui sounds: index unavailable; pickup and Pip-Boy sounds disabled");
+            None
+        }
+    };
     voice.set_listener(cam.pos, cam.yaw);
     let title_music_path = format!("{DATA_DIR}/music/title.pcm");
     if voice.play_music(&title_music_path, true) {
@@ -1912,7 +1956,7 @@ fn real_main() {
                 state.set_player_location(cell_id, position);
             }
             if let Some(stream) = stream.as_mut() {
-                loading_hold(&mut gl, stream, feet, &cell.name);
+                loading_hold(&mut gl, stream, feet, &cell.name, &mut || false); // quicksave restore: plain hold (no LSCR chosen yet)
             }
             last_frame = Instant::now();
             log_line(&format!("quicksave: resumed {} at [{:.1},{:.1},{:.1}]", cell.name, feet[0], feet[1], feet[2]));
@@ -1946,6 +1990,7 @@ fn real_main() {
         }
     }
     let mut cell_containers = parse_container_sidecar(&Path::new(DATA_DIR).join(format!("{}.containers", cell.name)));
+    cell_containers.apply_saved_rolls(&save_extra.container_rolls);
     cell_containers.apply_saved_takes(&save_extra.container_takes);
     if let Some(state) = quest_game.as_ref() {
         for container in &mut cell_containers.containers {
@@ -1977,6 +2022,7 @@ fn real_main() {
     let mut dlg_session = DialogueSession::new();
     let mut pending_info_end: Option<u32> = None;
     let mut ui_mode = UiMode::None;
+    let mut pipboy_hum_slot: Option<usize> = None;
     let mut menu_cursor: usize = 0;
     let mut start_was_held_long = false;
     let mut save_notice_until: Option<Instant> = None;
@@ -2035,6 +2081,24 @@ fn real_main() {
         }
     };
     let mut inventory_menu_reported = false;
+    // ContainerMenu uses its own XML and VUI1 texture bundle.
+    let mut container_menu_view = if let Some(renderer) = hud.as_mut() {
+        match hud_menu::ContainerMenuView::load(DATA_DIR, renderer) {
+            Ok((menu, warnings)) => {
+                for warning in warnings { log_line(&format!("container menu: {warning}")); }
+                log_line("container menu: loaded menus/container_menu.xml and container_menu.vui");
+                Some(menu)
+            }
+            Err(error) => {
+                log_line(&format!("container menu: {error} (original container menu disabled)"));
+                None
+            }
+        }
+    } else {
+        log_line("container menu: HUD renderer unavailable (original container menu disabled)");
+        None
+    };
+    let mut container_menu_reported = container_menu_view.is_none();
     // Load the original DialogMenu and its separate VUI1 textures once.
     let mut dialog_menu_view = if let Some(renderer) = hud.as_mut() {
         match hud_menu::DialogMenuView::load(DATA_DIR, renderer) {
@@ -2070,6 +2134,19 @@ fn real_main() {
             sfx_runtime::SfxRuntime::empty()
         }
     };
+    let music_dir = Path::new(DATA_DIR).join("music");
+    let music_index_path = music_dir.join("index.bin");
+    let mut music_runtime = match music_runtime::MusicRuntime::load(&music_index_path, &music_dir) {
+        Ok(runtime) => {
+            log_line("music: loaded MUS1 location marker index");
+            runtime
+        }
+        Err(error) => {
+            log_line(&format!("music: {error}; location music disabled"));
+            music_runtime::MusicRuntime::empty(&music_dir)
+        }
+    };
+    music_runtime.on_cell_changed(&voice, &cell.name);
     sfx_runtime.begin_frame(&voice);
     if let Some(started) = sfx_runtime.touch_cell(&voice, &cell.name, save_extra.game_hours) {
         log_line(&format!("sfx: {started} placed sounds started in {}", cell.name));
@@ -2146,9 +2223,12 @@ fn real_main() {
                 ui_mode = if opening_inventory { UiMode::Inventory } else { UiMode::None };
                 menu_cursor = 0;
                 if opening_inventory {
+                    open_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                     if let Some(menu) = inventory_menu_view.as_mut() {
                         menu.set_inventory(&inventory, item_catalog.as_ref());
                     }
+                } else {
+                    close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                 }
             }
             start_held = 0;
@@ -2270,8 +2350,12 @@ fn real_main() {
                 sync_stream(&mut gl, &mut stream, &dest);
                 log_heap("cell transition: streamed cells and worker dropped");
             }
-            let selected_loading_screen = match loadscreen_runtime.as_ref() {
-                Some(runtime) => match runtime.prepare_for_cell(&dest) {
+            let transition_started = Instant::now();
+            let mut loadscreen_selection = loadscreen_runtime.as_ref().map(|runtime| {
+                runtime.select_for_cell(&dest, pad.timeStamp, &loadscreen_settings)
+            });
+            let mut current_loading_screen = match (loadscreen_runtime.as_ref(), loadscreen_selection.as_ref()) {
+                (Some(runtime), Some(selection)) => match runtime.prepare_current(selection) {
                     Ok(Some(screen)) => {
                         log_line(&format!("loadscreen: selected LSCR {:08X} for {dest} ({}x{})", screen.form_id, screen.width, screen.height));
                         Some(screen)
@@ -2285,7 +2369,7 @@ fn real_main() {
                         None
                     }
                 },
-                None => None,
+                _ => None,
             };
             let mut loading_texture_attempted = false;
             let mut loading_image_ready = false;
@@ -2293,7 +2377,7 @@ fn real_main() {
                 draw_loading_screen(
                     &mut hud,
                     loadscreen_texture,
-                    selected_loading_screen.as_ref(),
+                    current_loading_screen.as_ref(),
                     &mut loading_texture_attempted,
                     &mut loading_image_ready,
                 );
@@ -2307,6 +2391,7 @@ fn real_main() {
             drop(present_loading_screen);
             let Some(c) = loaded else { log_line("FATAL: cannot reload any cell"); break };
             cell = c;
+            music_runtime.on_cell_changed(&voice, &cell.name);
             physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |m| log_line(m)) {
                 Ok(scene) => scene,
                 Err(error) => { log_line(&format!("physics load failed: {error}")); None }
@@ -2328,6 +2413,7 @@ fn real_main() {
             sync_stream(&mut gl, &mut stream, &cell.name);
             cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
             cell_containers = parse_container_sidecar(&Path::new(DATA_DIR).join(format!("{}.containers", cell.name)));
+            cell_containers.apply_saved_rolls(&save_extra.container_rolls);
             cell_containers.apply_saved_takes(&save_extra.container_takes);
             if let Some(state) = quest_game.as_ref() {
                 for container in &mut cell_containers.containers {
@@ -2361,7 +2447,34 @@ fn real_main() {
             walk = cell.world.is_some();
             in_door = cells::door_hit(&cell, feet).is_some(); // don't bounce straight back through the arrival door
             // v21 (owner): hold a loading screen until the streamed neighbours are on the GPU, then hand control back
-            if let Some(s) = stream.as_mut() { loading_hold(&mut gl, s, feet, &cell.name); }
+            if let Some(s) = stream.as_mut() {
+                let mut present_hold_loading_screen = || {
+                    if let (Some(runtime), Some(selection)) = (loadscreen_runtime.as_ref(), loadscreen_selection.as_mut()) {
+                        let elapsed_ms = transition_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        if selection.advance_if_due(elapsed_ms) {
+                            current_loading_screen = match runtime.prepare_current(selection) {
+                                Ok(screen) => screen,
+                                Err(error) => {
+                                    log_line(&format!("loadscreen: {error}"));
+                                    None
+                                }
+                            };
+                            loading_texture_attempted = false;
+                            loading_image_ready = false;
+                        }
+                    }
+                    let should_present = current_loading_screen.is_some() && hud.is_some();
+                    draw_loading_screen(
+                        &mut hud,
+                        loadscreen_texture,
+                        current_loading_screen.as_ref(),
+                        &mut loading_texture_attempted,
+                        &mut loading_image_ready,
+                    );
+                    should_present
+                };
+                loading_hold(&mut gl, s, feet, &cell.name, &mut present_hold_loading_screen);
+            }
             cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
             last_frame = Instant::now(); // the load hitch must not become one giant dt step
         }
@@ -2644,6 +2757,7 @@ fn real_main() {
             }
         } else if ui_mode == UiMode::Inventory {
             if pressed(SCE_CTRL_CIRCLE) {
+                close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                 ui_mode = UiMode::None;
             } else if let Some(menu) = inventory_menu_view.as_mut() {
                 menu.navigate(
@@ -2662,12 +2776,59 @@ fn real_main() {
             } else if pressed(SCE_CTRL_CIRCLE) {
                 ui_mode = UiMode::None;
                 active_container_idx = None;
+            } else if let Some(menu) = container_menu_view.as_mut() {
+                menu.navigate(
+                    pressed(SCE_CTRL_UP),
+                    pressed(SCE_CTRL_DOWN),
+                    pressed(SCE_CTRL_LEFT),
+                    pressed(SCE_CTRL_RIGHT),
+                );
+                if pressed(SCE_CTRL_CROSS)
+                    && menu.active_side() == ::ui::container_driver::ContainerListSide::Container
+                {
+                    if let (Some(container_index), Some(item_index)) =
+                        (active_container_idx, menu.selected_container_item())
+                    {
+                        let taken = game::containers::take_one(
+                            &mut save_extra.container_takes,
+                            &mut cell_containers.containers[container_index],
+                            item_index,
+                            &mut inventory,
+                        );
+                        if taken {
+                            menu.refresh(
+                                &inventory,
+                                &cell_containers.containers[container_index],
+                                item_catalog.as_ref(),
+                            );
+                        }
+                    }
+                } else if pressed(SCE_CTRL_TRIANGLE) {
+                    if let Some(container_index) = active_container_idx {
+                        let moved = game::containers::take_all(
+                            &mut save_extra.container_takes,
+                            &mut cell_containers.containers[container_index],
+                            &mut inventory,
+                        );
+                        if moved != 0 {
+                            menu.refresh(
+                                &inventory,
+                                &cell_containers.containers[container_index],
+                                item_catalog.as_ref(),
+                            );
+                        }
+                    }
+                }
             }
         } else if pressed(SCE_CTRL_CROSS) {
             match look_target {
                 Some(LookTarget::Item(idx)) => {
                     let mut it = cell_items[idx].clone();
                     if !it.picked && inventory.add_item(it.base_fid, 1, it.weight, it.value) {
+                        let _ = play_ui_sfx(
+                            &voice,
+                            ui_sounds.as_ref().and_then(|sounds| sounds.pickup(it.base_fid)),
+                        );
                         let dynamic_base = physics.as_ref().and_then(|scene| scene.reference_base_form(it.form_id));
                         let physics_removed = physics.as_mut().map_or(false, |scene| scene.remove_reference(&mut gl, it.form_id));
                         let ledger_disabled = quest_game.as_mut().map_or(false, |state| {
@@ -2724,13 +2885,39 @@ fn real_main() {
                     }
                 }
                 Some(LookTarget::Container(idx)) => {
-                    let container = &cell_containers.containers[idx];
-                    if game::containers::can_open(container.lock_level) {
-                        active_container_idx = Some(idx);
-                        menu_cursor = 0;
-                        ui_mode = UiMode::Container;
+                    let lock_level = cell_containers.containers[idx].lock_level;
+                    let ref_form_id = cell_containers.containers[idx].ref_form_id;
+                    if game::containers::can_open(lock_level) {
+                        let mut rng_state = ref_form_id
+                            ^ (frame as u32).wrapping_mul(0x9E37_79B9)
+                            ^ 0xA341_316C;
+                        if rng_state == 0 { rng_state = 1; }
+                        let mut roll_rng = || {
+                            rng_state ^= rng_state << 13;
+                            rng_state ^= rng_state >> 17;
+                            rng_state ^= rng_state << 5;
+                            rng_state
+                        };
+                        let global_value = |form_id: u32| {
+                            quest_game.as_ref()
+                                .and_then(|state| state.globals.iter()
+                                    .find(|row| row.used && row.form_id == form_id))
+                                .map_or(0.0, |row| row.value as f64)
+                        };
+                        if cell_containers.roll_container_with_globals(
+                            idx, 1, &mut roll_rng, &mut save_extra.container_rolls, &global_value,
+                        ) {
+                            if let Some(menu) = container_menu_view.as_mut() { // 68-A2: fill both lists before the menu opens
+                                menu.refresh(&inventory, &cell_containers.containers[idx], item_catalog.as_ref());
+                            }
+                            active_container_idx = Some(idx);
+                            menu_cursor = 0;
+                            ui_mode = UiMode::Container;
+                        } else {
+                            log_line(&format!("container {ref_form_id:08X}: roll-state capacity exhausted"));
+                        }
                     } else {
-                        log_line(&format!("container {:08X} locked (level {})", container.ref_form_id, container.lock_level));
+                        log_line(&format!("container {ref_form_id:08X} locked (level {lock_level})"));
                     }
                 }
                 None => if walk && on_ground { vz = JUMP_V0; on_ground = false; },
@@ -2848,6 +3035,26 @@ fn real_main() {
             }
         }
         sfx_runtime.end_frame(&voice);
+        let mut music_loaded_cells = [""; 8];
+        let mut music_loaded_count = 0usize;
+        music_loaded_cells[music_loaded_count] = cell.name.as_str();
+        music_loaded_count += 1;
+        if let Some(streamed) = stream.as_ref() {
+            for streamed_cell in streamed.cells().take(7) {
+                music_loaded_cells[music_loaded_count] = streamed_cell.name.as_str();
+                music_loaded_count += 1;
+            }
+        }
+        if let Some(change) = music_runtime.update(
+            &voice,
+            &cell.name,
+            &music_loaded_cells[..music_loaded_count],
+            feet,
+            save_extra.game_hours,
+            dt,
+        ) {
+            log_line(&format!("music: {change}"));
+        }
         prof.mark(5);
         // draw
         let render = render_size();
@@ -3246,7 +3453,22 @@ fn real_main() {
                     say(&mut ui_batch, &mut hud, 1, 136.0, 104.0, "Check ui/menus/main/inventory_menu.xml and gmst.gms1", [230, 235, 240, 255]);
                 }
             }
-            UiMode::Container => {}
+            UiMode::Container => {
+                if let (Some(menu), Some(renderer)) = (container_menu_view.as_mut(), hud.as_mut()) {
+                    let stats = menu.draw(renderer);
+                    if stats.textures_missing != 0 && !container_menu_reported {
+                        log_line(&format!(
+                            "container menu: {} image tiles have no loaded texture",
+                            stats.textures_missing,
+                        ));
+                        container_menu_reported = true;
+                    }
+                } else {
+                    ui_batch.push_rect(80.0, 80.0, 800.0, 120.0, [16, 18, 24, 230]);
+                    say(&mut ui_batch, &mut hud, 1, 104.0, 96.0, "CONTAINER MENU UNAVAILABLE", [255, 220, 110, 255]);
+                    say(&mut ui_batch, &mut hud, 1, 104.0, 124.0, "Check ui/menus/container_menu.xml and ui/container_menu.vui", [230, 235, 240, 255]);
+                }
+            }
         }
         if let Some(until) = save_notice_until {
             if Instant::now() < until {
@@ -3366,17 +3588,28 @@ fn sync_stream(gl: &mut VitaGl, stream: &mut Option<cells::stream::ExteriorStrea
     }
 }
 
-/// v21: loading screen after a door into an exterior: feed the streamer a big upload budget and present plain frames
-/// until every wanted neighbour is GPU-ready (or known missing), at most 20 s. Later: the game's own loading art (round 16).
-fn loading_hold(gl: &mut VitaGl, s: &mut cells::stream::ExteriorStreamer, feet: [f32; 3], name: &str) {
+/// v21: load-screen-aware hold after a door into an exterior. Feed the streamer
+/// its upload budget and let `present` draw the selected loading screen each frame.
+fn loading_hold<F>(
+    gl: &mut VitaGl,
+    s: &mut cells::stream::ExteriorStreamer,
+    feet: [f32; 3],
+    name: &str,
+    present: &mut F,
+)
+where
+    F: FnMut() -> bool,
+{
     let t0 = Instant::now();
     let mut frames = 0u32;
     unsafe { glClearColor(0.05, 0.05, 0.05, 1.0); }
     while !s.settled() && t0.elapsed().as_secs() < 20 {
         s.update(gl, feet, cells::stream::StreamBudget { max_chunks: 64, max_textures: 32 }, &mut |m: &str| log_line(m));
-        unsafe {
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            vglSwapBuffers(0);
+        if !present() {
+            unsafe {
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                vglSwapBuffers(0);
+            }
         }
         frames += 1;
     }

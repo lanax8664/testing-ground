@@ -4,12 +4,12 @@
 //! (LST1 v1). The texture file is indexed without copying all RGBA payloads;
 //! only the selected screen's mip-0 pixels are read during a cell transition.
 //!
-//! Door-transition selection currently takes the first location-specific row
-//! in baked plugin order, then the first generic row if no location row matches.
-//! This mirrors the original location-first / generic-second candidate passes,
-//! but not the engine's random selection, GMST candidate limits, or configured
-//! default-screen list. Those remain explicit follow-up work for exact parity.
-
+//! Door-transition selection builds a location-specific candidate pool first,
+//! then a generic pool, and selects up to the [Loading] screen limits. The
+//! chosen sequence can advance on the configured background-update interval.
+//! RANDOM_INDEX's executable leaf body is not translated in nv-rs; the seeded
+//! xorshift indexer below is a deterministic compatibility fallback, not an
+//! assertion of bit-identical FalloutNV.exe RNG behavior.
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,12 @@ const LOCATION_CELL: u8 = 0;
 const LOCATION_WORLDSPACE: u8 = 1;
 const LOCATION_ANY: u8 = 2;
 const MAX_RUNTIME_RGBA_BYTES: usize = 32 * 1024 * 1024;
-
+/// Fallout_default.ini [Loading] default: `iMaxScreens=4`.
+pub const DEFAULT_I_MAX_SCREENS: usize = 4;
+/// Fallout_default.ini [Loading] default: `iNumLocationSpecificScreens=1`.
+pub const DEFAULT_I_NUM_LOCATION_SPECIFIC_SCREENS: usize = 1;
+/// Fallout_default.ini [Loading] default: `fLoadingBkgdUpdateInterval=10.0000`.
+pub const DEFAULT_F_LOADING_BKGD_UPDATE_INTERVAL_SECONDS: f32 = 10.0;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Location {
     kind: u8,
@@ -67,6 +72,156 @@ pub struct LoadScreenRuntime {
     screens: Vec<Screen>,
     textures: Vec<TextureMeta>,
     texture_file: PathBuf,
+}
+/// Runtime values read from the game's `[Loading]` INI section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadScreenSettings {
+    pub max_screens: usize,
+    pub location_specific_screens: usize,
+    pub background_interval_ms: u64,
+}
+impl Default for LoadScreenSettings {
+    fn default() -> Self {
+        Self {
+            max_screens: DEFAULT_I_MAX_SCREENS,
+            location_specific_screens: DEFAULT_I_NUM_LOCATION_SPECIFIC_SCREENS,
+            background_interval_ms: (DEFAULT_F_LOADING_BKGD_UPDATE_INTERVAL_SECONDS * 1000.0) as u64,
+        }
+    }
+}
+impl LoadScreenSettings {
+    /// Parse the shipped defaults or a user INI. Only `[Loading]` keys used by
+    /// normal door transitions are consumed; unrelated keys are ignored.
+    pub fn from_ini_text(text: &str) -> Self {
+        let mut settings = Self::default();
+        settings.apply_ini_overrides(text);
+        settings
+    }
+
+    /// Apply a later INI on top of defaults, allowing Fallout.ini to override
+    /// Fallout_default.ini just as the game's settings layer does.
+    pub fn apply_ini_overrides(&mut self, text: &str) {
+        let mut in_loading = false;
+        for raw_line in text.lines() {
+            let line = raw_line.split(';').next().unwrap_or("").trim();
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_loading = line[1..line.len() - 1].trim().eq_ignore_ascii_case("Loading");
+                continue;
+            }
+            if !in_loading {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim();
+            if key.trim().eq_ignore_ascii_case("iMaxScreens") {
+                if let Ok(parsed) = value.parse::<i32>() {
+                    self.max_screens = parsed.max(0) as usize;
+                }
+            } else if key.trim().eq_ignore_ascii_case("iNumLocationSpecificScreens") {
+                if let Ok(parsed) = value.parse::<i32>() {
+                    self.location_specific_screens = parsed.max(0) as usize;
+                }
+            } else if key.trim().eq_ignore_ascii_case("fLoadingBkgdUpdateInterval") {
+                if let Ok(seconds) = value.parse::<f32>() {
+                    if seconds.is_finite() {
+                        let millis = (f64::from(seconds) * 1000.0).trunc();
+                        self.background_interval_ms = if millis <= 0.0 {
+                            0
+                        } else if millis >= u64::MAX as f64 {
+                            u64::MAX
+                        } else {
+                            millis as u64
+                        };
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Selected LSCR row indices in the order they will be displayed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadScreenSelection {
+    screen_indices: Vec<usize>,
+    current: usize,
+    interval_ms: u64,
+    next_swap_ms: u64,
+}
+impl LoadScreenSelection {
+    fn new(screen_indices: Vec<usize>, interval_ms: u64) -> Self {
+        Self { screen_indices, current: 0, interval_ms, next_swap_ms: interval_ms }
+    }
+
+    pub fn len(&self) -> usize {
+        self.screen_indices.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.screen_indices.is_empty()
+    }
+
+    pub fn current_screen_index(&self) -> Option<usize> {
+        self.screen_indices.get(self.current).copied()
+    }
+
+    /// Advance once when the elapsed transition time reaches the next swap.
+    /// The original schedules from its current timer value and truncates its
+    /// INI seconds to milliseconds; zero/negative intervals therefore advance
+    /// on the next presentation callback.
+    pub fn advance_if_due(&mut self, elapsed_ms: u64) -> bool {
+        if self.screen_indices.len() <= 1 || elapsed_ms < self.next_swap_ms {
+            return false;
+        }
+        self.current = (self.current + 1) % self.screen_indices.len();
+        self.next_swap_ms = elapsed_ms.saturating_add(self.interval_ms);
+        true
+    }
+}
+
+/// Small deterministic source for the candidate-index calls. The executable
+/// helper at 0x005A00A0 is a leaf in nv-rs, so this must not be mistaken for an
+/// exact port of its internal generator.
+struct SeededIndex {
+    state: u32,
+}
+impl SeededIndex {
+    fn new(seed: u64) -> Self {
+        let folded = seed as u32 ^ (seed >> 32) as u32;
+        Self { state: if folded == 0 { 0x6d2b_79f5 } else { folded } }
+    }
+
+    fn next_index(&mut self, length: usize) -> usize {
+        debug_assert!(length != 0);
+        let mut value = self.state;
+        value ^= value << 13;
+        value ^= value >> 17;
+        value ^= value << 5;
+        self.state = value;
+        (value as usize) % length
+    }
+}
+
+fn take_random_candidates(
+    candidates: &mut Vec<usize>,
+    screens: &[Screen],
+    selected: &mut Vec<usize>,
+    total_limit: usize,
+    random: &mut SeededIndex,
+) {
+    while selected.len() < total_limit && !candidates.is_empty() {
+        let candidate_slot = random.next_index(candidates.len());
+        let candidate = candidates.remove(candidate_slot);
+        let candidate_form_id = screens[candidate].form_id;
+        // The original checks LSCR names. LSC1 currently carries FormID but
+        // not EDID, so this prevents repeated forms only; see MISSING above.
+        if selected.iter().all(|&index| screens[index].form_id != candidate_form_id) {
+            selected.push(candidate);
+        }
+    }
 }
 
 struct SliceReader<'a> {
@@ -337,13 +492,67 @@ impl LoadScreenRuntime {
         let textures = read_lst1_index(&texture_file)?;
         Ok(Self { screens, textures, texture_file })
     }
+    /// Build the original two candidate passes: matching locations first,
+    /// then screens with no locations. Each pass removes a random candidate
+    /// until its limit is reached or its candidate pool is empty.
+    pub fn select_for_cell(
+        &self,
+        cell_name: &str,
+        tick_seed: u64,
+        settings: &LoadScreenSettings,
+    ) -> LoadScreenSelection {
+        let mut location_candidates = Vec::new();
+        let mut generic_candidates = Vec::new();
+        for (index, screen) in self.screens.iter().enumerate() {
+            if screen.locations.iter().any(|location| location.kind == LOCATION_ANY) {
+                generic_candidates.push(index);
+            } else if screen.locations.iter().any(|location| location_matches(location, cell_name)) {
+                location_candidates.push(index);
+            }
+        }
+        let mut random = SeededIndex::new(tick_seed);
+        let mut selected = Vec::with_capacity(settings.max_screens.min(self.screens.len()));
+        let location_limit = settings.location_specific_screens.min(settings.max_screens);
+        take_random_candidates(
+            &mut location_candidates,
+            &self.screens,
+            &mut selected,
+            location_limit,
+            &mut random,
+        );
+        take_random_candidates(
+            &mut generic_candidates,
+            &self.screens,
+            &mut selected,
+            settings.max_screens,
+            &mut random,
+        );
+        LoadScreenSelection::new(selected, settings.background_interval_ms)
+    }
 
-    /// Select location-specific first, generic second, preserving baked row order.
+    /// Prepare the currently selected row; only that row's RGBA payload is
+    /// loaded, keeping the complete LST1 image pool on disk.
+    pub fn prepare_current(
+        &self,
+        selection: &LoadScreenSelection,
+    ) -> Result<Option<PreparedLoadScreen>, String> {
+        match selection.current_screen_index() {
+            Some(index) => self.prepare_index(index),
+            None => Ok(None),
+        }
+    }
+
+    /// Compatibility wrapper for callers that need only one selected screen.
     pub fn prepare_for_cell(&self, cell_name: &str) -> Result<Option<PreparedLoadScreen>, String> {
-        let Some(index) = select_screen(&self.screens, cell_name) else {
+        let settings = LoadScreenSettings::default();
+        let selection = self.select_for_cell(cell_name, 1, &settings);
+        self.prepare_current(&selection)
+    }
+
+    fn prepare_index(&self, index: usize) -> Result<Option<PreparedLoadScreen>, String> {
+        let Some(screen) = self.screens.get(index) else {
             return Ok(None);
         };
-        let screen = &self.screens[index];
         let mut width = 0;
         let mut height = 0;
         let mut rgba = Vec::new();
@@ -384,6 +593,98 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn candidate_test_screen(form_id: u32, locations: Vec<Location>) -> Screen {
+        Screen {
+            form_id,
+            texture_path: String::new(),
+            text: String::new(),
+            locations,
+            record_flags: 0,
+            wmi1_form_id: 0,
+            screen_type: 0,
+        }
+    }
+    fn candidate_test_runtime() -> LoadScreenRuntime {
+        LoadScreenRuntime {
+            screens: vec![
+                candidate_test_screen(0x101, vec![Location { kind: LOCATION_CELL, name: "WastelandNV_10_-4".to_owned() }]),
+                candidate_test_screen(0x102, vec![Location { kind: LOCATION_WORLDSPACE, name: "WastelandNV_*".to_owned() }]),
+                candidate_test_screen(0x202, vec![Location { kind: LOCATION_ANY, name: String::new() }]),
+                candidate_test_screen(0x203, vec![Location { kind: LOCATION_ANY, name: String::new() }]),
+                candidate_test_screen(0x204, vec![Location { kind: LOCATION_ANY, name: String::new() }]),
+            ],
+            textures: Vec::new(),
+            texture_file: PathBuf::new(),
+        }
+    }
+    #[test]
+    fn settings_read_loading_keys_and_keep_fallout_default_ini_defaults() {
+        let defaults = LoadScreenSettings::default();
+        assert_eq!(defaults.max_screens, 4);
+        assert_eq!(defaults.location_specific_screens, 1);
+        assert_eq!(defaults.background_interval_ms, 10_000);
+
+        let mut settings = LoadScreenSettings::from_ini_text(
+            "[Display]\niMaxScreens=99\n[Loading]\niMaxScreens=3\niNumLocationSpecificScreens=2\nfLoadingBkgdUpdateInterval=1.25\n",
+        );
+        assert_eq!(settings.max_screens, 3);
+        assert_eq!(settings.location_specific_screens, 2);
+        assert_eq!(settings.background_interval_ms, 1_250);
+        settings.apply_ini_overrides("[Loading]\niMaxScreens=5\n");
+        assert_eq!(settings.max_screens, 5);
+        assert_eq!(settings.location_specific_screens, 2);
+    }
+    #[test]
+    fn builds_location_candidates_before_generic_candidates_and_obeys_limits() {
+        let runtime = candidate_test_runtime();
+        let settings = LoadScreenSettings { location_specific_screens: 2, ..LoadScreenSettings::default() };
+        let selection = runtime.select_for_cell("WastelandNV_10_-4", 1, &settings);
+        let selected_form_ids: Vec<u32> = selection.screen_indices.iter()
+            .map(|&index| runtime.screens[index].form_id)
+            .collect();
+        assert_eq!(selected_form_ids.len(), 4);
+        assert_eq!(selected_form_ids.iter().filter(|id| **id == 0x101 || **id == 0x102).count(), 2);
+        assert_eq!(selected_form_ids.iter().filter(|id| **id >= 0x200).count(), 2);
+        assert!(selected_form_ids[..2].iter().all(|id| *id == 0x101 || *id == 0x102));
+        assert!(selected_form_ids[2..].iter().all(|id| *id >= 0x200));
+    }
+    #[test]
+    fn default_limit_selects_one_location_screen_then_three_generic_screens() {
+        let runtime = candidate_test_runtime();
+        let selection = runtime.select_for_cell(
+            "WastelandNV_10_-4",
+            0x1234_5678,
+            &LoadScreenSettings::default(),
+        );
+        let selected_form_ids: Vec<u32> = selection.screen_indices.iter()
+            .map(|&index| runtime.screens[index].form_id)
+            .collect();
+        assert_eq!(selected_form_ids.len(), 4);
+        assert!(selected_form_ids[0] == 0x101 || selected_form_ids[0] == 0x102);
+        assert!(selected_form_ids[1..].iter().all(|id| *id >= 0x200));
+    }
+    #[test]
+    fn fixed_tick_seed_produces_a_repeatable_candidate_sequence() {
+        let runtime = candidate_test_runtime();
+        let settings = LoadScreenSettings::default();
+        let a = runtime.select_for_cell("WastelandNV_10_-4", 0x1234_5678, &settings);
+        let b = runtime.select_for_cell("WastelandNV_10_-4", 0x1234_5678, &settings);
+        assert_eq!(a.screen_indices, b.screen_indices);
+        assert_eq!(a.current_screen_index(), b.current_screen_index());
+    }
+    #[test]
+    fn advances_through_selected_screens_at_interval_and_wraps() {
+        let mut selection = LoadScreenSelection::new(vec![4, 7, 9], 10_000);
+        assert_eq!(selection.current_screen_index(), Some(4));
+        assert!(!selection.advance_if_due(9_999));
+        assert!(selection.advance_if_due(10_000));
+        assert_eq!(selection.current_screen_index(), Some(7));
+        assert!(!selection.advance_if_due(19_999));
+        assert!(selection.advance_if_due(20_000));
+        assert_eq!(selection.current_screen_index(), Some(9));
+        assert!(selection.advance_if_due(30_000));
+        assert_eq!(selection.current_screen_index(), Some(4));
+    }
     fn push_string(out: &mut Vec<u8>, value: &str) {
         out.extend_from_slice(&(value.len() as u16).to_le_bytes());
         out.extend_from_slice(value.as_bytes());
