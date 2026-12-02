@@ -2,11 +2,13 @@
 //! GL work goes through the `Gl` trait so PC unit tests can mock it.
 
 pub mod stream;
+pub mod timing;
 use std::fs;
 use std::path::Path;
 
 use collide::World;
 use vpak::{f32_from_f16, MaterialEntry, Pak};
+use timing::{CellLoadTimings, StepTimer};
 
 /// Minimal GL surface used by the cell loader.
 pub trait Gl {
@@ -197,13 +199,30 @@ pub fn load_cell(
     name: &str,
     log: &mut dyn FnMut(&str),
 ) -> Result<Cell, String> {
+    load_cell_timed(gl, dir, name, log, &mut CellLoadTimings::default())
+}
+
+/// Timed variant used by the app's transition profiler. The original entry
+/// point remains intact for all existing callers.
+pub fn load_cell_timed(
+    gl: &mut dyn Gl,
+    dir: &str,
+    name: &str,
+    log: &mut dyn FnMut(&str),
+    timings: &mut CellLoadTimings,
+) -> Result<Cell, String> {
     let base = Path::new(dir).join(name);
     log(&format!("load_cell {}", base.display()));
-
     // --- vpak ---
     let vpak_path = base.with_extension("vpak");
-    let bytes = fs::read(&vpak_path).map_err(|e| format!("read {}: {e}", vpak_path.display()))?;
-    let pak = Pak::parse(&bytes).map_err(|e| format!("parse vpak: {e:?}"))?;
+    let timer = StepTimer::start();
+    let read_result = fs::read(&vpak_path);
+    timings.file_read += timer.elapsed();
+    let bytes = read_result.map_err(|e| format!("read {}: {e}", vpak_path.display()))?;
+    let timer = StepTimer::start();
+    let parse_result = Pak::parse(&bytes);
+    timings.parse += timer.elapsed();
+    let pak = parse_result.map_err(|e| format!("parse vpak: {e:?}"))?;
     log(&format!(
         "  vpak: {} tex, {} mat, {} chunks",
         pak.textures.len(),
@@ -223,17 +242,21 @@ pub fn load_cell(
         doors: Vec::new(),
         aabb: ([0.0; 3], [0.0; 3]),
     };
-    if let Err(e) = upload_all(gl, &pak, &mut cell) {
+    if let Err(e) = upload_all(gl, &pak, &mut cell, timings) {
         log(&format!("  load failed ({e}); rolling back"));
         unload_cell(gl, cell);
         return Err(e);
     }
     drop(bytes);
-    load_side_files(&base, &mut cell, log);
+    load_side_files(&base, &mut cell, log, timings);
     Ok(cell)
 }
-
-fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String> {
+fn upload_all(
+    gl: &mut dyn Gl,
+    pak: &Pak,
+    cell: &mut Cell,
+    timings: &mut CellLoadTimings,
+) -> Result<(), String> {
     // textures — level 0 only (per-level compressed uploads corrupt vitaGL heap)
     let textures = &mut cell.textures;
     for (i, te) in pak.textures.iter().enumerate() {
@@ -250,7 +273,10 @@ fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String>
             } else {
                 data
             };
-            gl.upload_rgba(id, te.width as u32, te.height as u32, slice)?;
+            let timer = StepTimer::start();
+            let result = gl.upload_rgba(id, te.width as u32, te.height as u32, slice);
+            timings.gl_rgba += timer.elapsed();
+            result?;
         } else {
             // DXT1/3/5 — level 0 size
             let block = if &fourcc == b"DXT1" { 8 } else { 16 };
@@ -262,7 +288,10 @@ fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String>
             } else {
                 data
             };
-            gl.upload_dxt_level0(id, fourcc, te.width as u32, te.height as u32, slice)?;
+            let timer = StepTimer::start();
+            let result = gl.upload_dxt_level0(id, fourcc, te.width as u32, te.height as u32, slice);
+            timings.gl_dxt += timer.elapsed();
+            result?;
         }
     }
 
@@ -279,6 +308,7 @@ fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String>
         if ibytes.chunks_exact(2).any(|b| u16::from_le_bytes([b[0], b[1]]) as u32 >= ch.vertex_count) {
             return Err(format!("chunk {ci}: index >= vertex_count"));
         }
+        let upload_timer = StepTimer::start();
         let vbo = gl.gen_buffer();
         let ibo = gl.gen_buffer();
         cell.chunks.push(GpuChunk {
@@ -298,6 +328,7 @@ fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String>
         });
         gl.buffer_data(false, vbo, &vbytes);
         gl.buffer_data(true, ibo, &ibytes);
+        timings.gl_mesh += upload_timer.elapsed();
         for i in 0..3 {
             amin[i] = amin[i].min(ch.aabb_min[i]);
             amax[i] = amax[i].max(ch.aabb_max[i]);
@@ -310,9 +341,18 @@ fn upload_all(gl: &mut dyn Gl, pak: &Pak, cell: &mut Cell) -> Result<(), String>
 }
 
 /// .vcol / .spawn / .doors are optional: a missing or bad file is logged, never fatal.
-fn load_side_files(base: &Path, cell: &mut Cell, log: &mut dyn FnMut(&str)) {
+fn load_side_files(
+    base: &Path,
+    cell: &mut Cell,
+    log: &mut dyn FnMut(&str),
+    timings: &mut CellLoadTimings,
+) {
     let p = base.with_extension("vcol");
-    cell.world = match fs::read(&p) {
+    let timer = StepTimer::start();
+    let vcol_result = fs::read(&p);
+    timings.file_read += timer.elapsed();
+    let timer = StepTimer::start();
+    cell.world = match vcol_result {
         Ok(b) => match World::from_bytes(&b) {
             Ok(w) => {
                 log(&format!("  vcol: {} tris", w.tri_count()));
@@ -328,14 +368,27 @@ fn load_side_files(base: &Path, cell: &mut Cell, log: &mut dyn FnMut(&str)) {
             None
         }
     };
-    cell.spawn = fs::read_to_string(base.with_extension("spawn")).ok().and_then(|t| parse_spawn(&t));
-    cell.doors = match fs::read_to_string(base.with_extension("doors")) {
+    timings.physics += timer.elapsed();
+
+    let timer = StepTimer::start();
+    let spawn_result = fs::read_to_string(base.with_extension("spawn"));
+    timings.file_read += timer.elapsed();
+    let timer = StepTimer::start();
+    cell.spawn = spawn_result.ok().and_then(|t| parse_spawn(&t));
+    timings.sidecars += timer.elapsed();
+
+    let timer = StepTimer::start();
+    let doors_result = fs::read_to_string(base.with_extension("doors"));
+    timings.file_read += timer.elapsed();
+    let timer = StepTimer::start();
+    cell.doors = match doors_result {
         Ok(t) => parse_doors(&t, log),
         Err(_) => {
             log("  no .doors");
             Vec::new()
         }
     };
+    timings.sidecars += timer.elapsed();
     log(&format!("  spawn: {:?}, doors: {}", cell.spawn, cell.doors.len()));
 }
 

@@ -201,6 +201,20 @@ pub const OP_COMPLETE_QUEST: u16 = 0x1071;
 pub const OP_ADD_ITEM_HEALTH_PERCENT: u16 = 0x11bc;
 pub const OP_CAST_IMMEDIATE_ON_SELF: u16 = 0x11d9;
 pub const OP_REWARD_KARMA: u16 = 0x1204;
+pub const OP_ADD_TOPIC: u16 = 0x1058;
+pub const OP_PLAY_SOUND_3D: u16 = 0x10b2;
+pub const OP_GET_WEAPON_ANIM_TYPE: u16 = 0x106c;
+pub const OP_HAS_BEEN_EATEN: u16 = 0x107f;
+pub const OP_GET_IS_CURRENT_PACKAGE: u16 = 0x10a1;
+pub const OP_SET_CELL_OWNERSHIP: u16 = 0x1119;
+pub const OP_DISPEL_ALL_SPELLS: u16 = 0x1148;
+pub const OP_SET_IGNORE_FRIENDLY_HITS: u16 = 0x1151;
+pub const OP_ADD_NOTE: u16 = 0x117c;
+pub const OP_REMOVE_NOTE: u16 = 0x117d;
+pub const OP_MARK_FOR_DELETE: u16 = 0x11bb;
+pub const OP_GET_WEAPON_HEALTH_PERC: u16 = 0x11f4;
+pub const OP_ADD_REPUTATION_EXACT: u16 = 0x123b;
+pub const OP_MOVE_TO_MARKER_WITH_FADE: u16 = 0x124f;
 // Zero-based slot in actor_values::ACTOR_VALUE_NAMES.
 const AV_KARMA: i32 = 23;
 // Host-local world-effect kinds appended after world_effect::{1..=6}.
@@ -209,6 +223,17 @@ const AV_KARMA: i32 = 23;
 const EFFECT_OPEN_STATE: u16 = 7;
 const EFFECT_UNCONSCIOUS: u16 = 8;
 const EFFECT_CAST_IMMEDIATE_ON_SELF: u16 = 9;
+const EFFECT_CELL_OWNERSHIP: u16 = 10;
+const EFFECT_DISPEL_ALL_SPELLS: u16 = 11;
+const EFFECT_IGNORE_FRIENDLY_HITS: u16 = 12;
+const EFFECT_MOVE_TO_MARKER_WITH_FADE: u16 = 13;
+const EFFECT_MARK_FOR_DELETE: u16 = 14;
+const EFFECT_TOPIC_ADDED: u16 = 15;
+const EFFECT_HAS_BEEN_EATEN: u16 = 16;
+const EFFECT_WEAPON_ANIM_TYPE: u16 = 17;
+const EFFECT_WEAPON_HEALTH_PERCENT_BITS: u16 = 18;
+// Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
+const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. This host has no runtime i-GMST lookup yet.
 const KARMA_MIN: f32 = -1000.0;
 const KARMA_MAX: f32 = 1000.0;
@@ -2373,6 +2398,37 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                     .map_or(false, |state| state.value != 0);
                 Ok(if has_note { 1.0 } else { 0.0 })
             }
+            OP_GET_WEAPON_ANIM_TYPE => {
+                let actor = target.ok_or(VmError::MissingCommandReference)?;
+                let anim_type = self.world.effects
+                    .get(EFFECT_WEAPON_ANIM_TYPE, actor)
+                    .map_or(0, |state| state.value)
+                    .clamp(0, 11);
+                Ok(f64::from(anim_type))
+            }
+            OP_HAS_BEEN_EATEN => {
+                let actor = target.ok_or(VmError::MissingCommandReference)?;
+                let eaten = self.world.effects
+                    .get(EFFECT_HAS_BEEN_EATEN, actor)
+                    .map_or(false, |state| state.value != 0);
+                Ok(if eaten { 1.0 } else { 0.0 })
+            }
+            OP_GET_IS_CURRENT_PACKAGE => {
+                let actor = target.ok_or(VmError::MissingCommandReference)?;
+                let package = param_form(&params, 0)?;
+                let current = self.reference_runtime_state(actor)
+                    .and_then(|state| state.script_package_id);
+                Ok(if current == Some(package) { 1.0 } else { 0.0 })
+            }
+            OP_GET_WEAPON_HEALTH_PERC => {
+                let actor = target.ok_or(VmError::MissingCommandReference)?;
+                let health = self.world.effects
+                    .get(EFFECT_WEAPON_HEALTH_PERCENT_BITS, actor)
+                    .map(|state| f32::from_bits(state.value as u32))
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                Ok(f64::from(health))
+            }
             OP_GET_DETECTED => {
                 let _detected_target = param_form(&params, 0)?;
                 let _calling_actor = target.ok_or(VmError::MissingCommandReference)?;
@@ -3162,6 +3218,124 @@ OP_COMPLETE_QUEST => {
                 self.log_once(call.opcode, HostLogKind::PlaceAtMeStub);
                 Ok(())
             }
+            OP_SET_CELL_OWNERSHIP => {
+                let cell = param_form(&params, 0)?;
+                let owner = optional_form(&params, 1, PLAYER_BASE_FORM_ID)?;
+                if self.world.effects.set(EFFECT_CELL_OWNERSHIP, cell, owner as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_PLAY_SOUND_3D => {
+                let sound = param_form(&params, 0)?;
+                let source = Self::target_form_id(call.target)?;
+                self.play_sound(sound, Some(source), false, call.opcode)
+            }
+            OP_DISPEL_ALL_SPELLS => {
+                let actor = Self::target_form_id(call.target)?;
+                // The spell runtime consumes this request when that system is added.
+                if self.world.effects.set(EFFECT_DISPEL_ALL_SPELLS, actor, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_MOVE_TO_MARKER_WITH_FADE => {
+                let actor = Self::target_form_id(call.target)?;
+                let marker = param_form(&params, 0)?;
+                let offsets = Vec3::new(
+                    optional_f32(&params, 1, 0.0)?,
+                    optional_f32(&params, 2, 0.0)?,
+                    optional_f32(&params, 3, 0.0)?,
+                );
+                // Validate the same references used by move_reference_to before
+                // recording the request, so a failed move leaves no stale event.
+                if self.reference(marker).is_none()
+                    || (actor != self.player_reference_id && self.reference(actor).is_none())
+                {
+                    return Err(VmError::HostRejected);
+                }
+                if !self.world.effects.set(
+                    EFFECT_MOVE_TO_MARKER_WITH_FADE,
+                    actor,
+                    1,
+                    marker as i32,
+                    0,
+                ) {
+                    return Err(VmError::HostRejected);
+                }
+                // Movement is supported; the fade-out/fade-in renderer is not.
+                self.move_reference_to(actor, marker, offsets)
+            }
+            OP_SET_IGNORE_FRIENDLY_HITS => {
+                let actor = Self::target_form_id(call.target)?;
+                let ignore = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(EFFECT_IGNORE_FRIENDLY_HITS, actor, ignore as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_REPUTATION_EXACT => {
+                let reputation = param_form(&params, 0)?;
+                let fame_infamy = param_i32(&params, 1)?;
+                let amount = param_f32(&params, 2)?;
+                if !amount.is_finite() {
+                    return Err(VmError::InvalidCommandParameter);
+                }
+                let current = match fame_infamy {
+                    0 => self.reputation.infamy(reputation),
+                    1 => self.reputation.fame(reputation),
+                    _ => None,
+                }.ok_or(VmError::HostRejected)?;
+                // AddReputationExact accepts signed exact deltas. Like the
+                // existing AddReputation path, the stored lane cannot go below 0.
+                let updated = (current + amount).max(0.0);
+                if self.reputation.set_reputation(reputation, fame_infamy, updated) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_NOTE => {
+                let note = param_form(&params, 0)?;
+                // GetHasNote reads this same key. The note UI and AddNote corner
+                // message are not implemented yet; ownership is still save-visible.
+                if self.world.effects.set(world_effect::NOTE_OWNED, note, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_REMOVE_NOTE => {
+                let note = param_form(&params, 0)?;
+                if self.world.effects.set(world_effect::NOTE_OWNED, note, 0, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_MARK_FOR_DELETE => {
+                let reference = Self::target_form_id(call.target)?;
+                // Deferred reference cleanup consumes this marker; deletion is
+                // deliberately not simulated by SetDestroyed.
+                if self.world.effects.set(EFFECT_MARK_FOR_DELETE, reference, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_TOPIC => {
+                let topic = param_form(&params, 0)?;
+                // The dialogue Add Topic list is not modeled yet. Retain the
+                // requested Topic and the originating script as a ledger event.
+                if self.world.effects.set(EFFECT_TOPIC_ADDED, topic, 1, call.script_form_id as i32, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
             _ => Err(self.log_unknown_and_reject(call.opcode)),
         }
     }
@@ -3461,15 +3635,25 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_COMPLETE_QUEST
             | OP_ADD_ITEM_HEALTH_PERCENT
             | OP_REWARD_KARMA
+            | OP_SET_CELL_OWNERSHIP
+            | OP_PLAY_SOUND_3D
+            | OP_DISPEL_ALL_SPELLS
+            | OP_MOVE_TO_MARKER_WITH_FADE
+            | OP_SET_IGNORE_FRIENDLY_HITS
+            | OP_ADD_REPUTATION_EXACT
+            | OP_ADD_NOTE
+            | OP_REMOVE_NOTE
+            | OP_MARK_FOR_DELETE
+            | OP_ADD_TOPIC
     )
 }
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::params::ImmediateOperandEvaluator;
     use crate::vm::{ScriptLocals, ScriptProgram, ScriptVm, OP_ENDIF, OP_IF, OP_REF_PREFIX};
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
     fn put_i16(out: &mut Vec<u8>, value: i16) { out.extend_from_slice(&value.to_le_bytes()); }
@@ -3515,7 +3699,7 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 21 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 35 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
@@ -3523,20 +3707,34 @@ mod tests {
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
+            (OP_ADD_TOPIC as u32, "AddTopic", false, false, &[(0x3d, 0)]),
+            (OP_GET_WEAPON_ANIM_TYPE as u32, "GetWeaponAnimType", true, true, &[]),
             (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
             (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
+            (OP_HAS_BEEN_EATEN as u32, "HasBeenEaten", true, true, &[]),
+            (OP_GET_IS_CURRENT_PACKAGE as u32, "GetIsCurrentPackage", true, true, &[(0x3d, 0)]),
+            (OP_PLAY_SOUND_3D as u32, "PlaySound3D", true, false, &[(0x3d, 0)]),
             (OP_SET_OPEN_STATE as u32, "SetOpenState", true, false, &[(0x01, 0)]),
             (OP_SET_UNCONSCIOUS as u32, "SetUnconscious", true, false, &[(0x01, 0)]),
             (OP_GET_UNCONSCIOUS as u32, "GetUnconscious", true, true, &[]),
             (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
             (OP_ENABLE_FAST_TRAVEL as u32, "EnableFastTravel", false, false, &[(0x01, 0), (0x01, 0), (0x01, 0)]),
             (OP_PLAY_BINK as u32, "PlayBink", false, false, &[(0x00, 0), (0x01, 1), (0x01, 1), (0x01, 1), (0x01, 1)]),
+            (OP_SET_CELL_OWNERSHIP as u32, "SetCellOwnership", false, false, &[(0x3d, 0), (0x3d, 1)]),
+            (OP_DISPEL_ALL_SPELLS as u32, "DispelAllSpells", true, false, &[]),
+            (OP_SET_IGNORE_FRIENDLY_HITS as u32, "SetIgnoreFriendlyHits", true, false, &[(0x01, 0)]),
+            (OP_ADD_NOTE as u32, "AddNote", false, false, &[(0x28, 0)]),
+            (OP_REMOVE_NOTE as u32, "RemoveNote", false, false, &[(0x28, 0)]),
             (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
             (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
+            (OP_MARK_FOR_DELETE as u32, "MarkForDelete", true, false, &[]),
             (OP_ADD_ITEM_HEALTH_PERCENT as u32, "AddItemHealthPercent", true, false, &[(0x3d, 0), (0x01, 0), (0x02, 0), (0x01, 0)]),
             (OP_CAST_IMMEDIATE_ON_SELF as u32, "CastImmediateOnSelf", true, false, &[(0x3d, 0)]),
+            (OP_GET_WEAPON_HEALTH_PERC as u32, "GetWeaponHealthPerc", true, true, &[]),
             (OP_REWARD_KARMA as u32, "RewardKarma", false, false, &[(0x01, 0)]),
+            (OP_ADD_REPUTATION_EXACT as u32, "AddReputationExact", false, false, &[(0x3d, 0), (0x01, 0), (0x02, 0)]),
+            (OP_MOVE_TO_MARKER_WITH_FADE as u32, "MoveToMarkerWithFade", true, false, &[(0x3d, 0), (0x02, 1), (0x02, 1), (0x02, 1)]),
         ];
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
@@ -3630,6 +3828,22 @@ mod tests {
             line_number: 0,
             references,
             locals,
+        };
+        game.expression_value(&mut call)
+    }
+    fn run_expression_payload(
+        game: &mut GameState<'_, '_>,
+        opcode: u16,
+        name: &'static str,
+        payload: &[u8],
+        target: Option<ScriptReference>,
+        references: &[ScriptReference],
+        locals: &ScriptLocals,
+    ) -> Result<f64, VmError> {
+        let mut call = ExpressionCommandCall {
+            opcode, name, payload,
+            params: crate::vm::CommandParameterReader::new(payload),
+            target, script_form_id: 0x0100_9000, line_number: 0, references, locals,
         };
         game.expression_value(&mut call)
     }
@@ -4465,6 +4679,7 @@ mod tests {
         let actor_id = 0x0100_7501;
         let item_id = 0x0100_7502;
         assert!(game.register_reference(actor_id, actor_id, 0x0100_7500, Vec3::new(0.0, 0.0, 0.0)));
+        assert!(game.register_form(FormMetadata::new(item_id, 0x28))); // c-245: the validator needs a known form (WEAP)
         assert!(game.reference_mut(actor_id).unwrap().inventory.add_item(item_id, 1, 0.5, 10));
         assert_eq!(game.reference(actor_id).unwrap().inventory.count_of(item_id), 1);
         assert_eq!(
@@ -4498,6 +4713,7 @@ mod tests {
         let actor_id = 0x0100_7601;
         let perk_id = 0x0100_7602;
         assert!(game.register_reference(actor_id, actor_id, 0x0100_7600, Vec3::new(0.0, 0.0, 0.0)));
+        assert!(game.register_form(FormMetadata::new(perk_id, 0x56))); // c-245: known form (PERK)
         assert_eq!(
             eval_slice3(
                 &mut game,
@@ -4873,5 +5089,185 @@ mod tests {
             .expect("added item stack");
         assert_eq!(slot.count, 2);
         assert!(game.pop_message().is_none());
+    }
+
+    #[test]
+    fn set_cell_ownership_records_cell_and_defaults_owner_to_player_base() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            run_statement(game, OP_SET_CELL_OWNERSHIP, "SetCellOwnership", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_CELL_OWNERSHIP, references[1].form_id.unwrap()).unwrap().value, PLAYER_BASE_FORM_ID as i32);
+        });
+    }
+
+    #[test]
+    fn play_sound_3d_routes_the_calling_reference_to_the_sound_sink() {
+        struct RecordingSoundSink(Rc<Cell<Option<(u32, Option<u32>, bool)>>>);
+        impl SoundSink for RecordingSoundSink {
+            fn play_sound(&mut self, sound_form_id: u32, source_ref: Option<u32>, system_sound: bool) {
+                self.0.set(Some((sound_form_id, source_ref, system_sound)));
+            }
+        }
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let recorded = Rc::new(Cell::new(None));
+        let mut sink = RecordingSoundSink(Rc::clone(&recorded));
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        game.set_sound_sink(&mut sink);
+        let actor_id = 0x0100_4444;
+        let sound_id = 0x0100_5555;
+        assert!(game.register_form(FormMetadata::new(actor_id, 0x3b)));
+        assert!(game.register_form(FormMetadata::new(sound_id, 0x3d)));
+        assert!(game.register_reference(actor_id, actor_id, 1, Vec3::default()));
+        let references = [ScriptReference::from_scro(sound_id)];
+        let mut locals = ScriptLocals::new();
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        ref_param(&mut payload, 1);
+        run_statement(&mut game, OP_PLAY_SOUND_3D, "PlaySound3D", &payload, Some(ScriptReference::from_scro(actor_id)), &references, &mut locals).unwrap();
+        assert_eq!(recorded.get(), Some((sound_id, Some(actor_id), false)));
+    }
+
+    #[test]
+    fn dispel_all_spells_records_an_actor_scoped_request() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let payload = [0, 0];
+            run_statement(game, OP_DISPEL_ALL_SPELLS, "DispelAllSpells", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_DISPEL_ALL_SPELLS, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn move_to_marker_with_fade_moves_and_records_the_fade_request() {
+        with_actor_fixture(|game, references, locals, actor_id, marker_id| {
+            assert!(game.register_reference(marker_id, marker_id, 2, Vec3::new(10.0, 20.0, 30.0)));
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 4);
+            ref_param(&mut payload, 2);
+            float_operand(&mut payload, 1.0);
+            float_operand(&mut payload, -2.0);
+            float_operand(&mut payload, 3.0);
+            run_statement(game, OP_MOVE_TO_MARKER_WITH_FADE, "MoveToMarkerWithFade", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.reference(actor_id).unwrap().position, Vec3::new(11.0, 18.0, 33.0));
+            assert_eq!(game.world.effects.get(EFFECT_MOVE_TO_MARKER_WITH_FADE, actor_id).unwrap().aux1 as u32, marker_id);
+        });
+    }
+
+    #[test]
+    fn set_ignore_friendly_hits_records_the_requested_actor_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_IGNORE_FRIENDLY_HITS, "SetIgnoreFriendlyHits", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_IGNORE_FRIENDLY_HITS, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn add_reputation_exact_applies_a_signed_float_delta() {
+        with_actor_fixture(|game, references, locals, _actor_id, reputation_id| {
+            assert!(game.reputation.add_record(reputation_id, 100.0));
+            assert!(game.reputation.set_reputation(reputation_id, 1, 4.0));
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 3);
+            ref_param(&mut payload, 2);
+            numeric(&mut payload, 1);
+            float_operand(&mut payload, -1.25);
+            run_statement(game, OP_ADD_REPUTATION_EXACT, "AddReputationExact", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.reputation.fame(reputation_id), Some(2.75));
+        });
+    }
+
+    #[test]
+    fn add_note_sets_the_same_ownership_key_used_by_get_has_note() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let note_id = 0x0100_6666;
+            assert!(game.register_form(FormMetadata::new(note_id, 0x31)));
+            let note_refs = [references[0], references[1], ScriptReference::from_scro(note_id)];
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 3);
+            run_statement(game, OP_ADD_NOTE, "AddNote", &payload, None, &note_refs, locals).unwrap();
+            assert_eq!(game.world.effects.get(world_effect::NOTE_OWNED, note_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn remove_note_clears_the_get_has_note_ownership_key() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let note_id = 0x0100_6666;
+            assert!(game.register_form(FormMetadata::new(note_id, 0x31)));
+            assert!(game.world.effects.set(world_effect::NOTE_OWNED, note_id, 1, 0, 0));
+            let note_refs = [references[0], references[1], ScriptReference::from_scro(note_id)];
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 3);
+            run_statement(game, OP_REMOVE_NOTE, "RemoveNote", &payload, None, &note_refs, locals).unwrap();
+            assert_eq!(game.world.effects.get(world_effect::NOTE_OWNED, note_id).unwrap().value, 0);
+        });
+    }
+
+    #[test]
+    fn mark_for_delete_records_a_deferred_cleanup_marker() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let payload = [0, 0];
+            run_statement(game, OP_MARK_FOR_DELETE, "MarkForDelete", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_MARK_FOR_DELETE, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn add_topic_records_the_topic_and_originating_script() {
+        with_actor_fixture(|game, references, locals, _actor_id, topic_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            run_statement(game, OP_ADD_TOPIC, "AddTopic", &payload, None, &references, locals).unwrap();
+            let state = game.world.effects.get(EFFECT_TOPIC_ADDED, topic_id).unwrap();
+            assert_eq!(state.value, 1);
+            assert_eq!(state.aux1 as u32, 0x0100_9000);
+        });
+    }
+
+    #[test]
+    fn get_weapon_anim_type_reads_the_recorded_actor_animation_kind() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            assert!(game.world.effects.set(EFFECT_WEAPON_ANIM_TYPE, actor_id, 5, 0, 0));
+            assert_eq!(run_expression(game, OP_GET_WEAPON_ANIM_TYPE, "GetWeaponAnimType", Some(references[0]), &references, locals).unwrap(), 5.0);
+        });
+    }
+
+    #[test]
+    fn has_been_eaten_defaults_false_and_reads_the_actor_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            assert_eq!(run_expression(game, OP_HAS_BEEN_EATEN, "HasBeenEaten", Some(references[0]), &references, locals).unwrap(), 0.0);
+            assert!(game.world.effects.set(EFFECT_HAS_BEEN_EATEN, actor_id, 1, 0, 0));
+            assert_eq!(run_expression(game, OP_HAS_BEEN_EATEN, "HasBeenEaten", Some(references[0]), &references, locals).unwrap(), 1.0);
+        });
+    }
+
+    #[test]
+    fn get_is_current_package_compares_the_calling_actors_script_package() {
+        with_actor_fixture(|game, references, locals, actor_id, package_id| {
+            game.reference_runtime_mut(actor_id).unwrap().script_package_id = Some(package_id);
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            assert_eq!(run_expression_payload(game, OP_GET_IS_CURRENT_PACKAGE, "GetIsCurrentPackage", &payload, Some(references[0]), &references, locals).unwrap(), 1.0);
+            game.reference_runtime_mut(actor_id).unwrap().script_package_id = None;
+            assert_eq!(run_expression_payload(game, OP_GET_IS_CURRENT_PACKAGE, "GetIsCurrentPackage", &payload, Some(references[0]), &references, locals).unwrap(), 0.0);
+        });
+    }
+
+    #[test]
+    fn get_weapon_health_perc_reads_a_finite_percent_value() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            assert!(game.world.effects.set(EFFECT_WEAPON_HEALTH_PERCENT_BITS, actor_id, 72.5f32.to_bits() as i32, 0, 0));
+            assert_eq!(run_expression(game, OP_GET_WEAPON_HEALTH_PERC, "GetWeaponHealthPerc", Some(references[0]), &references, locals).unwrap(), 72.5);
+        });
     }
 }

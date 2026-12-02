@@ -229,6 +229,58 @@ fn mat_id_for(map: &mut BTreeMap<MatKey, u32>, list: &mut Vec<MatKey>, k: MatKey
     id
 }
 
+// Opaque chunks can share a material across spatial buckets. Keep LOD class,
+// XL building group and far/near tier separate; translucent chunks retain
+// their original spatial buckets for sorting and depth-order behaviour.
+fn chunk_bucket_key(
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    mat_id: u32,
+    class: u8,
+    group: u16,
+    far: bool,
+    translucent: bool,
+) -> (i32, i32, i32, u32, u8, u16, bool) {
+    if translucent {
+        (cx, cy, cz, mat_id, class, group, far)
+    } else {
+        (0, 0, 0, mat_id, class, group, far)
+    }
+}
+
+fn estimated_merged_chunk_count(
+    chunks: &[ChunkEntry],
+    materials: &[MaterialEntry],
+) -> usize {
+    let mut grouped = BTreeMap::<(u32, u8, u16, u8), usize>::new();
+    let mut after = 0usize;
+    for chunk in chunks {
+        let flags = materials[chunk.material as usize].flags;
+        if flags & (1 << 5) != 0 {
+            after += 1;
+            continue;
+        }
+        let key = (chunk.material, chunk.size_class, chunk.far_group, chunk.flags);
+        *grouped.entry(key).or_default() += chunk.vertex_count as usize;
+    }
+    for vertices in grouped.values() {
+        after += (vertices + 65_534) / 65_535;
+    }
+    after
+}
+
+pub fn run_chunk_stats(path: &str) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let pak = Pak::parse(&bytes).map_err(|e| format!("parsing {path}: {e}"))?;
+    let after = estimated_merged_chunk_count(&pak.chunks, &pak.materials);
+    println!("pack: {path}");
+    println!("chunks_before: {}", pak.chunks.len());
+    println!("chunks_after_estimated: {after}");
+    println!("draw_calls_saved_estimated: {}", pak.chunks.len().saturating_sub(after));
+    Ok(())
+}
+
 /// [c-022] texel density: world units covered by one UV unit, sqrt(world area / uv area) per triangle.
 fn add_density(d: &mut BTreeMap<String, Vec<f32>>, path: &str, v: &[BakedVert; 3]) {
     if path.is_empty() { return; }
@@ -454,7 +506,8 @@ pub fn run_bake(
     let mut tex_map: BTreeMap<String, u32> = BTreeMap::new(); // path → tex id
     let mut writer = PakWriter::new();
 
-    // collect all world-space triangles grouped by (mat, spatial cell)
+    // Collect world-space triangles. Opaque material groups are merged after
+    // collection; translucent geometry keeps spatial chunk boundaries.
     struct Tri {
         verts: [BakedVert; 3],
         mat_id: u32,
@@ -1126,7 +1179,18 @@ pub fn run_bake(
         let cx = ((t.verts[0].pos[0] + t.verts[1].pos[0] + t.verts[2].pos[0]) / 3.0 / chunk_size).floor() as i32;
         let cy = ((t.verts[0].pos[1] + t.verts[1].pos[1] + t.verts[2].pos[1]) / 3.0 / chunk_size).floor() as i32;
         let cz = ((t.verts[0].pos[2] + t.verts[1].pos[2] + t.verts[2].pos[2]) / 3.0 / chunk_size).floor() as i32;
-        chunk_map.entry((cx, cy, cz, t.mat_id, t.class, if t.class == 3 { t.group } else { vpak::FAR_NONE }, t.far)).or_default().push(ti);
+        let translucent = mat_list[t.mat_id as usize].flags & (1 << 5) != 0;
+        let key = chunk_bucket_key(
+            cx,
+            cy,
+            cz,
+            t.mat_id,
+            t.class,
+            if t.class == 3 { t.group } else { vpak::FAR_NONE },
+            t.far,
+            translucent,
+        );
+        chunk_map.entry(key).or_default().push(ti);
     }
     // within a chunk: LOD0-only, shared, LOD1-only → LOD0 and LOD1 are two contiguous index ranges
     let order = |l: u8| match l { 1 => 0, 3 => 1, _ => 2 };
@@ -1136,6 +1200,7 @@ pub fn run_bake(
     let mut idx_buf = Vec::new();
     let mut total_verts = 0u32;
     let mut total_idx = 0u32;
+    let mut emitted_chunks = 0usize;
 
     for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far), tri_indices) in &chunk_map {
         // split at 65535 verts
@@ -1214,6 +1279,7 @@ pub fn run_bake(
                 far_group: *ch_group,
                 group_center: center,
             });
+            emitted_chunks += 1;
             start = end;
         }
     }
@@ -1267,7 +1333,7 @@ pub fn run_bake(
     report.push_str(&format!("textures: {}\n", tex_map.len()));
     report.push_str(&format!("materials: {}\n", mat_map.len()));
     report.push_str(&format!("triangles: {} (hunt removed {})\n", all_tris.len(), hunt_removed));
-    report.push_str(&format!("chunks: {}\n", chunk_map.len()));
+    report.push_str(&format!("chunks: {emitted_chunks}\n"));
     report.push_str(&format!("pack bytes: {}\n", pak_bytes.len()));
     report.push_str(&format!(
         "under_80mib: {}\n",

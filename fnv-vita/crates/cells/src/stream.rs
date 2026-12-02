@@ -7,9 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{Cell, Door, Gl, GpuChunk, GC_FRAMES};
+use crate::timing::{CellLoadTimings, StepTimer};
 
 const MAX_WANTED_CELLS: usize = 4;
 const MAX_CELLS: usize = MAX_WANTED_CELLS + 1;
@@ -120,6 +121,7 @@ pub struct CpuCell {
     pub spawn: Option<[f32; 3]>,
     pub doors: Vec<Door>,
     pub actor_data: Vec<u8>,
+    timings: CellLoadTimings,
     estimated_bytes: usize,
     retained_estimated_bytes: usize,
 }
@@ -139,6 +141,19 @@ struct Partial {
     chunks: Vec<GpuChunk>,
     texture_at: usize,
     chunk_at: usize,
+    timings: CellLoadTimings,
+}
+
+/// Work performed by one call to `update_profiled` on the main thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StreamFrameTimings {
+    pub worker_receive: Duration,
+    pub gl_delete: Duration,
+    pub gl_rgba: Duration,
+    pub gl_dxt: Duration,
+    pub gl_mesh: Duration,
+    pub upload_total: Duration,
+    pub update_total: Duration,
 }
 struct Slot {
     key: Option<Key>,
@@ -202,15 +217,23 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
 {
     let base = key.name(world);
     // Whole-file reads keep card I/O sequential rather than random 4 KB reads.
+    let timer = StepTimer::start();
     let vpak = read_sidecar(dir, &base, "vpak", false)?;
     let vcol = read_sidecar(dir, &base, "vcol", false)?;
     let doors_b = read_sidecar(dir, &base, "doors", true)?;
     let spawn_b = read_sidecar(dir, &base, "spawn", true)?;
     let actor_data = read_sidecar(dir, &base, "act1", true)?;
+    let file_read = timer.elapsed();
+    let timer = StepTimer::start();
     let render = decoder.decode_vpak(&vpak)?;
+    let parse = timer.elapsed();
+    let timer = StepTimer::start();
     let world = collide::World::from_bytes(&vcol).map_err(|e| format!("vcol: {e}"))?;
+    let physics = timer.elapsed();
+    let timer = StepTimer::start();
     let doors = decoder.decode_doors(&doors_b)?;
     let spawn = decoder.decode_spawn(&spawn_b)?;
+    let sidecars = timer.elapsed();
 
     // A conservative resident estimate: decoded texture and mesh payloads,
     // plus a multiplier for the collision representation built from .vcol.
@@ -245,7 +268,14 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
         .saturating_add(actor_data.len())
         .saturating_add(spawn_b.len());
 
-    Ok(CpuCell { render, world, doors, spawn, actor_data, estimated_bytes, retained_estimated_bytes })
+    let timings = CellLoadTimings {
+        file_read,
+        parse,
+        physics,
+        sidecars,
+        ..CellLoadTimings::default()
+    };
+    Ok(CpuCell { render, world, doors, spawn, actor_data, timings, estimated_bytes, retained_estimated_bytes })
 }
 fn cell_distance_sq(p: [f32; 3], key: Key) -> f32 {
     let min_x = key.gx as f32 * CELL_UNITS;
@@ -405,11 +435,13 @@ impl ExteriorStreamer {
                         Ok(cpu) => {
                             let nt = cpu.render.textures.len();
                             let nc = cpu.render.chunks.len();
+                            let timings = cpu.timings;
                             self.slots[i].estimated_bytes = cpu.estimated_bytes;
                             self.slots[i].partial = Some(Partial {
                                 cpu, textures: Vec::with_capacity(nt),
                                 chunks: Vec::with_capacity(nc),
                                 texture_at: 0, chunk_at: 0,
+                                timings,
                             });
                             log("CPU pack ready; GPU upload queued");
                         }
@@ -478,23 +510,42 @@ impl ExteriorStreamer {
         }
     }
     fn upload(&mut self, gl: &mut dyn Gl, budget: StreamBudget,
-              log: &mut dyn FnMut(&str)) -> Duration {
-        let upload_started = Instant::now();
+              log: &mut dyn FnMut(&str)) -> StreamFrameTimings {
+        let upload_started = StepTimer::start();
+        let mut timings = StreamFrameTimings::default();
         let mut tex_left = budget.max_textures;
         let mut chunk_left = budget.max_chunks;
         for s in &mut self.slots {
-            if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
+            if upload_started.elapsed() >= UPLOAD_BUDGET {
+                timings.upload_total = upload_started.elapsed();
+                return timings;
+            }
             let Some(p) = s.partial.as_mut() else { continue; };
             while tex_left > 0 && p.texture_at < p.cpu.render.textures.len() {
-                if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
+                if upload_started.elapsed() >= UPLOAD_BUDGET {
+                    timings.upload_total = upload_started.elapsed();
+                    return timings;
+                }
                 let t = &p.cpu.render.textures[p.texture_at];
                 let id = gl.gen_texture();
+                let timer = StepTimer::start();
                 let result = match t {
                     CpuTexture::Dxt { fmt, width, height, bytes } =>
                         gl.upload_dxt_level0(id, fmt.to_le_bytes(), *width, *height, bytes),
                     CpuTexture::Rgba { width, height, bytes } =>
                         gl.upload_rgba(id, *width, *height, bytes),
                 };
+                let elapsed = timer.elapsed();
+                match t {
+                    CpuTexture::Dxt { .. } => {
+                        timings.gl_dxt += elapsed;
+                        p.timings.gl_dxt += elapsed;
+                    }
+                    CpuTexture::Rgba { .. } => {
+                        timings.gl_rgba += elapsed;
+                        p.timings.gl_rgba += elapsed;
+                    }
+                }
                 if let Err(e) = result {
                     gl.delete_texture(id); s.failed = true; log(&e); break;
                 }
@@ -502,12 +553,19 @@ impl ExteriorStreamer {
             }
             if s.failed { continue; }
             while chunk_left > 0 && p.chunk_at < p.cpu.render.chunks.len() {
-                if upload_started.elapsed() >= UPLOAD_BUDGET { return upload_started.elapsed(); }
+                if upload_started.elapsed() >= UPLOAD_BUDGET {
+                    timings.upload_total = upload_started.elapsed();
+                    return timings;
+                }
                 let c = &p.cpu.render.chunks[p.chunk_at];
+                let timer = StepTimer::start();
                 let vbo = gl.gen_buffer();
                 let ibo = gl.gen_buffer();
                 gl.buffer_data(false, vbo, &c.vertices);
                 gl.buffer_data(true, ibo, &c.indices);
+                let elapsed = timer.elapsed();
+                timings.gl_mesh += elapsed;
+                p.timings.gl_mesh += elapsed;
                 p.chunks.push(GpuChunk {
                     vbo, ibo, index_count: c.index_count, material: c.material,
                     aabb_min: c.aabb_min, aabb_max: c.aabb_max,
@@ -523,6 +581,16 @@ impl ExteriorStreamer {
                 let p = s.partial.take().unwrap();
                 s.estimated_bytes = p.cpu.retained_estimated_bytes;
                 let name = s.key.unwrap().name(&self.world);
+                log(&format!(
+                    "stream-cell {name} file_read={:.2}ms parse={:.2}ms physics={:.2}ms actors=deferred sidecars={:.2}ms gl_rgba={:.2}ms gl_dxt={:.2}ms gl_mesh={:.2}ms audio=deferred",
+                    p.timings.file_read.as_secs_f64() * 1000.0,
+                    p.timings.parse.as_secs_f64() * 1000.0,
+                    p.timings.physics.as_secs_f64() * 1000.0,
+                    p.timings.sidecars.as_secs_f64() * 1000.0,
+                    p.timings.gl_rgba.as_secs_f64() * 1000.0,
+                    p.timings.gl_dxt.as_secs_f64() * 1000.0,
+                    p.timings.gl_mesh.as_secs_f64() * 1000.0,
+                ));
                 s.ready = Some(Cell {
                     name, textures: p.textures, materials: p.cpu.render.materials,
                     chunks: p.chunks, world: Some(p.cpu.world), spawn: p.cpu.spawn,
@@ -532,7 +600,8 @@ impl ExteriorStreamer {
                 log("exterior cell GPU-ready");
             }
         }
-        upload_started.elapsed()
+        timings.upload_total = upload_started.elapsed();
+        timings
     }
 
     fn cleanup_failed(&mut self, gl: &mut dyn Gl) {
@@ -564,15 +633,35 @@ impl ExteriorStreamer {
     /// Main-thread call once per frame. No GL call occurs on the worker.
     pub fn update(&mut self, gl: &mut dyn Gl, player: [f32; 3],
                   budget: StreamBudget, log: &mut dyn FnMut(&str)) -> Duration {
+        self.update_profiled(gl, player, budget, log).upload_total
+    }
+
+    /// Same update and upload budget as `update`, with fixed-size timings for
+    /// the app's streaming-frame peak report.
+    pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
+                           budget: StreamBudget, log: &mut dyn FnMut(&str)) -> StreamFrameTimings {
+        let update_started = StepTimer::start();
+        let mut timings = StreamFrameTimings::default();
         self.frame = self.frame.wrapping_add(1);
         self.make_wanted(player);
+        let timer = StepTimer::start();
         self.drain_worker(log);
+        timings.worker_receive = timer.elapsed();
         self.retire_unwanted(player);
+        let timer = StepTimer::start();
         self.collect_retired(gl);
+        timings.gl_delete += timer.elapsed();
         self.schedule_one(log);
-        let upload_elapsed = self.upload(gl, budget, log);
+        let upload = self.upload(gl, budget, log);
+        timings.gl_rgba = upload.gl_rgba;
+        timings.gl_dxt = upload.gl_dxt;
+        timings.gl_mesh = upload.gl_mesh;
+        timings.upload_total = upload.upload_total;
+        let timer = StepTimer::start();
         self.cleanup_failed(gl);
-        upload_elapsed
+        timings.gl_delete += timer.elapsed();
+        timings.update_total = update_started.elapsed();
+        timings
     }
     /// c-036: the app already holds this grid cell (entered by a door); never load it here.
     pub fn set_exclude(&mut self, gx_gy: Option<(i32, i32)>) { self.exclude = gx_gy.map(|(gx, gy)| Key { gx, gy }); }

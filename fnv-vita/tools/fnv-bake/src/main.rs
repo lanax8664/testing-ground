@@ -45,6 +45,7 @@ mod navmesh_bake;
 #[allow(dead_code)]
 mod verify;
 mod dxt;
+mod tex_stats;
 mod glb;
 mod raster;
 mod physics_scan;
@@ -76,7 +77,7 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
@@ -96,7 +97,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers> [args]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats> [args]");
         process::exit(2);
     }
     let result = match cmd.as_str() {
@@ -354,6 +355,7 @@ fn main() {
             let path = if requested.is_absolute() || requested.exists() { requested } else { out.join(requested) };
             bake::run_asset_inspect(&path)
         }
+        "tex-stats" => tex_stats::run(&arg1, &out),
         "voice" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Voices1.bsa"])?; voice::run(&p, &arch, &arg1, &out) })(),
         "sfx" => (|| -> Result<(), String> { let args: Vec<String> = if arg1.is_empty() { Vec::new() } else { vec!["--cell".to_string(), arg1.clone()] }; sfx::run_subcommand("sfx", &args, &data, &out).map(|_| ()) })(),
         "music" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; music::run(&p, &data, &out, &arg1) })(),
@@ -449,6 +451,7 @@ fn main() {
         })(),
         "card-test" => bake::run_card_test(&data),
         "check" => bake::run_check(&arg1),
+        "chunk-stats" => bake::run_chunk_stats(&arg1),
         "render" => raster::run_render(&arg1, &out, w, h),
         "scan-scene" => bake::run_scan_scene(&data),
         "physics-scan" => physics_scan::run(&data, &arg1, std::env::var("FNV_SCAN_WORLD_N").ok().and_then(|v| v.parse().ok())), // c-192 (53-A2)

@@ -383,6 +383,8 @@ pub fn node_name(nif: &Nif, block: &[u8]) -> Option<String> {
     }
     nif.strings.get(idx as usize).cloned()
 }
+
 pub mod scene;
 pub mod kf; // c-136 (45-B)
 pub mod spt; // c-151 (48-A) SpeedTree reader
+pub mod anim;

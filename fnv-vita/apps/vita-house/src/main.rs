@@ -24,6 +24,10 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use game::dialogue_timer::{
+    DialogueLineAdvance, DialogueLineTimer, GMST_DIALOG_SPEECH_DELAY_SECONDS,
+    GMST_NOTICE_TEXT_TIME_PER_CHARACTER,
+};
 use game::conditions::World as GameWorld;
 use game::dialogue::{DialogueHooks, DialogueSession, DialogueTable};
 use game::inventory::Inventory;
@@ -422,7 +426,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v89: doors + containers targetable again (occlusion test stops short of the target), no Button Text placeholder under the prompt, chunks merged per material (Doc house 272 → 119 draws), 9 more quest commands (questrun 372/436), load-step timing log, KF sampler, dialogue line timer; v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -654,17 +658,22 @@ impl Gl for VitaGl {
 }
 
 /// Load a cell, logging timing and free memory around it. None = failed (already rolled back by cells).
-fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
+fn load_timed(gl: &mut VitaGl, name: &str) -> Option<(Cell, cells::timing::CellLoadTimings, Duration)> {
     log_free_mem(&format!("before load {name}"));
-    let t = Instant::now();
-    let r = cells::load_cell(gl, DATA_DIR, name, &mut |s: &str| log_line(s));
+    let t = cells::timing::StepTimer::start();
+    let mut timings = cells::timing::CellLoadTimings::default();
+    let r = cells::load_cell_timed(gl, DATA_DIR, name, &mut |s: &str| log_line(s), &mut timings);
+    let elapsed = t.elapsed();
     match &r {
-        Ok(c) => log_line(&format!("loaded {name}: {} tex, {} chunks in {} ms", c.textures.len(), c.chunks.len(), t.elapsed().as_millis())),
+        Ok(c) => log_line(&format!("loaded {name}: {} tex, {} chunks in {} ms", c.textures.len(), c.chunks.len(), elapsed.as_millis())),
         Err(e) => log_line(&format!("FAIL load {name}: {e}")),
     }
     log_free_mem(&format!("after load {name}"));
     log_heap(&format!("after load {name}"));
-    r.ok()
+    r.ok().map(|cell| (cell, timings, elapsed))
+}
+fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
+    load_timed(gl, name).map(|(cell, _, _)| cell)
 }
 fn copy_inventory(dst: &mut Inventory, src: &Inventory) {
     dst.slots = src.slots;
@@ -747,17 +756,20 @@ fn switch_with_loading_screen<F: FnMut()>(
     cell: Cell,
     name: &str,
     show: &mut F,
-) -> Option<Cell> {
-    let t = Instant::now();
+) -> Option<(Cell, cells::timing::CellLoadTimings, Duration, Duration)> {
+    let t = cells::timing::StepTimer::start();
     let old = cell.name.clone();
     cells::unload_cell(gl, cell);
-    log_line(&format!("unloaded {old} in {} ms", t.elapsed().as_millis()));
+    let unload_elapsed = t.elapsed();
+    log_line(&format!("unloaded {old} in {} ms", unload_elapsed.as_millis()));
     log_free_mem(&format!("after unload {old}"));
     log_heap(&format!("after unload {old}"));
     // unload_cell presents GC_FRAMES blank frames; replace them before the
     // synchronous cell loader starts its texture and geometry uploads.
     show();
-    load(gl, name)
+    load_timed(gl, name).map(|(cell, timings, load_elapsed)| {
+        (cell, timings, unload_elapsed, load_elapsed)
+    })
 }
 
 fn wrap_loading_description(renderer: &hud::Hud, text: &str, max_width: f32) -> String {
@@ -1562,7 +1574,14 @@ fn find_look_target<'a>(
             LookTarget::Npc(i) => [npcs[i].pos[0], npcs[i].pos[1], npcs[i].pos[2] + 15.0],
             LookTarget::Door(door) => [door.pos[0], door.pos[1], door.pos[2] + 90.0],
         };
-        if world.map_or(true, |collision| !collision.segment_occluded(cam.pos, endpoint)) {
+        // c-245: stop short of the target so its own collision (box lid, door panel, counter) does not hide it (v88: doors and
+        // containers stopped working after the occlusion test was added). Margin by kind: doors 70, containers 45, NPCs 30, items 12.
+        let margin = match target { LookTarget::Door(_) => 70.0, LookTarget::Container(_) => 45.0, LookTarget::Npc(_) => 30.0, LookTarget::Item(_) => 12.0 };
+        let d = [endpoint[0] - cam.pos[0], endpoint[1] - cam.pos[1], endpoint[2] - cam.pos[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let keep = if len > margin { (len - margin) / len } else { 0.0 };
+        let endpoint = [cam.pos[0] + d[0] * keep, cam.pos[1] + d[1] * keep, cam.pos[2] + d[2] * keep];
+        if keep == 0.0 || world.map_or(true, |collision| !collision.segment_occluded(cam.pos, endpoint)) {
             return Some(target);
         }
     }
@@ -1851,6 +1870,10 @@ fn real_main() {
         quest_pack.as_ref().and_then(|pack| pack.gmst_f32(name))
             .or_else(|| gmst_view.as_ref().and_then(|view| view.get_f32(name)))
     };
+    let dialog_speech_delay_seconds = gmst_f32(GMST_DIALOG_SPEECH_DELAY_SECONDS)
+        .unwrap_or(game::dialogue_timer::DEFAULT_DIALOG_SPEECH_DELAY_SECONDS);
+    let notice_text_time_per_character = gmst_f32(GMST_NOTICE_TEXT_TIME_PER_CHARACTER)
+        .unwrap_or(game::dialogue_timer::DEFAULT_NOTICE_TEXT_TIME_PER_CHARACTER);
     let dialog_zoom_in_seconds = gmst_f32("fDialogZoomInSeconds").unwrap_or(1.5).clamp(0.0, 10.0);
     let dialog_zoom_out_seconds = gmst_f32("fDialogZoomOutSeconds").unwrap_or(0.5).clamp(0.0, 10.0);
     let dialog_focal_depth_strength = gmst_f32("fDialogFocalDepthStrength").unwrap_or(0.65);
@@ -2359,7 +2382,9 @@ fn real_main() {
     }
     sfx_runtime.end_frame(&voice);
     let mut voice_key: (Option<usize>, usize) = (None, 0);
-    let mut line_end: Option<Instant> = None; // c-106: auto-advance when the shown response's voice (or text timer) ends
+    let mut line_timer = DialogueLineTimer::new(
+        dialog_speech_delay_seconds, notice_text_time_per_character,
+    );
     cell_npcs = load_cell_npcs(&cell.name); // c-076
     actor_set.bind_talk_targets(&mut cell_npcs);
     let mut npc_key: Option<(i32, i32)> = None; // c-162
@@ -2528,7 +2553,7 @@ fn real_main() {
             for event in &mut pending_dialogue_events { *event = None; }
             pending_dialogue_count = 0;
             voice_key = (None, 0);
-            line_end = None;
+            line_timer.cancel();
             ui_mode = UiMode::None;
             menu_cursor = 0;
             log_heap("cell transition: dialogue cache and pending conversation state dropped");
@@ -2570,7 +2595,12 @@ fn real_main() {
                     &mut loading_image_ready,
                 );
             };
-            let loaded = switch_with_loading_screen(&mut gl, cell, &dest, &mut present_loading_screen).or_else(|| {
+            let loaded = switch_with_loading_screen(&mut gl, cell, &dest, &mut present_loading_screen)
+                .map(|(c, timings, unload, show)| { // c-245: T4 timings logged at the caller
+                    log_line(&format!("load timing {dest}: unload={unload:?} show={show:?} {timings:?}"));
+                    c
+                })
+                .or_else(|| {
                 log_line(&format!("falling back to {old_name}"));
                 // A failed destination load can itself have presented blank GC frames.
                 present_loading_screen();
@@ -2787,7 +2817,7 @@ fn real_main() {
                         active_dialogue_idx = Some(dialogue_index);
                         menu_cursor = 0;
                         voice_key = (None, 0);
-                        line_end = None;
+                        line_timer.cancel();
                         dialogue_speaker_ref = Some(request.speaker_ref);
                         ui_mode = UiMode::Dialogue;
                     } else {
@@ -2806,7 +2836,7 @@ fn real_main() {
         }
         let move_speed = 400.0 * dt;
         let look_speed = 2.0 * dt;
-        // c-083: speak the shown dialogue response (baked voice/<INFO>_<page+1>.pcm); stop when leaving dialogue
+        // c-083: time the shown response from its voice clip, or text length if unvoiced.
         if ui_mode == UiMode::Dialogue {
             if let Some(dlg_idx) = active_dialogue_idx {
                 if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
@@ -2815,29 +2845,35 @@ fn real_main() {
                         voice_key = key;
                         if let Some(i) = key.0 {
                             let p = format!("ux0:data/fnvhouse/voice/{:08X}_{}.pcm", dlg_table.infos[i].form_id, key.1 + 1);
-                            let secs = match voice.play_voice(&p) {
-                                Some(s) => { log_line(&format!("voice {p} {s:.1}s")); s + 0.3 }
-                                None => {
-                                    log_line(&format!("voice missing {p}"));
-                                    // no voice: text-length timer (estimate, not yet the original GMST)
-                                    let n = dlg_session.active_response(dlg_table).map_or(0, |r| dlg_table.response_text(r).len());
-                                    2.0 + n as f32 * 0.06
-                                }
+                            let voice_seconds = voice.play_voice(&p);
+                            match voice_seconds {
+                                Some(seconds) => log_line(&format!("voice {p} {seconds:.1}s")),
+                                None => log_line(&format!("voice missing {p}")),
                             };
-                            line_end = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
-                        } else { line_end = None; }
+                            let text_characters = dlg_session
+                                .active_response(dlg_table)
+                                .map_or(0, |response| dlg_table.response_text(response).chars().count());
+                            line_timer.start(voice_seconds, text_characters);
+                        } else {
+                            line_timer.cancel();
+                        }
                     }
-                    // c-106: line finished → next response of the same INFO (only if there is one; menus stay)
-                    if line_end.is_some_and(|t| Instant::now() >= t) {
-                        line_end = None;
-                        if !dlg_session.next_page(dlg_table) {
-                            if let Some(info_id) = pending_info_end.take() {
-                                if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
-                                        log_line(&format!("quest-runtime: INFO End failed: {error}"));
-                                    }
-                                    if let Some(source_inventory) = state.player_inventory() {
-                                        copy_inventory(&mut inventory, source_inventory);
+                    let has_next_response =
+                        dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                    if let Some(advance) = line_timer.tick(dt, has_next_response) {
+                        match advance {
+                            DialogueLineAdvance::NextResponse => {
+                                let _ = dlg_session.next_page(dlg_table);
+                            }
+                            DialogueLineAdvance::TopicList => {
+                                if let Some(info_id) = pending_info_end.take() {
+                                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                            log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                        }
+                                        if let Some(source_inventory) = state.player_inventory() {
+                                            copy_inventory(&mut inventory, source_inventory);
+                                        }
                                     }
                                 }
                             }
@@ -2850,7 +2886,13 @@ fn real_main() {
             } else {
                 ui_mode = UiMode::None;
             }
-        } else if voice_key.0.is_some() { voice.stop_voice(); voice_key = (None, 0); line_end = None; }
+        } else {
+            if voice_key.0.is_some() {
+                voice.stop_voice();
+                voice_key = (None, 0);
+            }
+            line_timer.cancel();
+        }
         // c-162: outdoors the talk list follows the player: NPCs of the grid cell under the feet + its 8 neighbours
         // (was: only the door-entry cell, so walking from Doc's house to the saloon street never loaded Easy Pete).
         if ext_key(&cell.name).is_some() && ui_mode == UiMode::None {
@@ -2884,21 +2926,28 @@ fn real_main() {
                     if pressed(SCE_CTRL_UP) && menu_cursor > 0 { menu_cursor -= 1; }
                     if pressed(SCE_CTRL_DOWN) && menu_cursor + 1 < dlg_session.available_topic_count { menu_cursor += 1; }
                     if pressed(SCE_CTRL_CROSS) {
-                        if line_end.is_some() {
+                        if line_timer.is_active() {
                             // c-166: X while the NPC speaks skips to its next line (or ends the line so the options show)
                             voice.stop_voice();
-                            if !dlg_session.next_page(dlg_table) {
-                                line_end = None;
-                                if let Some(info_id) = pending_info_end.take() {
-                                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
-                                            log_line(&format!("quest-runtime: INFO End failed: {error}"));
-                                        }
-                                        if let Some(source_inventory) = state.player_inventory() {
-                                            copy_inventory(&mut inventory, source_inventory);
+                            let has_next_response =
+                                dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                            match line_timer.skip(has_next_response) {
+                                Some(DialogueLineAdvance::NextResponse) => {
+                                    let _ = dlg_session.next_page(dlg_table);
+                                }
+                                Some(DialogueLineAdvance::TopicList) => {
+                                    if let Some(info_id) = pending_info_end.take() {
+                                        if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                                log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                            }
+                                            if let Some(source_inventory) = state.player_inventory() {
+                                                copy_inventory(&mut inventory, source_inventory);
+                                            }
                                         }
                                     }
                                 }
+                                None => {}
                             }
                         } else if dlg_session.next_page(dlg_table) {
                             // advanced response page
@@ -3595,7 +3644,7 @@ fn real_main() {
                         topic_labels[slot] = dlg_session.menu_label(dlg_table, slot);
                     }
                     // Keep the text branch active across consecutive response pages.
-                    let showing_text = line_end.is_some()
+                    let showing_text = line_timer.is_active()
                         || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
                     let speaker_text = if showing_text {
                         dlg_session
@@ -3667,7 +3716,7 @@ fn real_main() {
                         }
                         // c-166: your options appear only once the NPC has finished speaking (the original hides them meanwhile)
                         // c-167: also "speaking" while more response pages follow (no options flash between lines)
-                        let speaking = line_end.is_some() || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
+                        let speaking = line_timer.is_active() || dlg_session.response_page + 1 < dlg_session.active_response_count(dlg_table);
                         for slot in 0..if speaking { 0 } else { dlg_session.available_topic_count.min(6) } {
                             let prefix = if slot == menu_cursor { "> " } else { "  " };
                             let col = if slot == menu_cursor { [255, 220, 110, 255] } else { [210, 215, 225, 255] };

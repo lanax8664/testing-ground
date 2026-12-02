@@ -1023,6 +1023,11 @@ fn compass_marker_x(
 pub fn update_hud_prompt<M: HudTileWriter + ?Sized>(menu: &mut M, prompt: Option<&str>) {
     let parent = "HUDMainMenu/Info/justify_center_hotrect";
     set_tile_number(menu, parent, "visible", if prompt.is_some() { 1.0 } else { 0.0 });
+    // c-245: the box's own string (text_box.xml default " Button Text ") is copied by its button_text child and was
+    // drawn under the prompt; the prompt itself is shown by justify_center_text below, so blank the placeholder.
+    if let Some(index) = menu.tile_index(parent) {
+        let _ = menu.set_trait_text_index(index, "string", "");
+    }
     let path = "HUDMainMenu/Info/justify_center_hotrect/justify_center_text";
     if let Some(index) = menu.tile_index(path) {
         let visible = prompt.is_some();
