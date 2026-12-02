@@ -51,7 +51,7 @@ pull(){ curl -sS -q --ftp-method nocwd -o logs/vita_house_latest.log "$FTP//ux0:
 case "${1:-ping}" in
   ping) vc version ;;
   selftest) take; f=$(mktemp); if [ "${2:-on}" = on ]; then up "$f" "ux0:/data/fnvhouse/selftest_on" && echo "selftest ON (next launch logs quest-selftest totals)"; else curl -sS -q --ftp-method nocwd -Q "DELE /ux0:/data/fnvhouse/selftest_on" "$FTP//ux0:/data/" >/dev/null && echo "selftest OFF"; fi; rm -f "$f"; give ;;
-  vpk) take; : "${VER:?set VER=N}"; up dist/fnvhouse.vpk "ux0:/vpk/fnvhouse_v$VER.vpk" && readback_ok dist/fnvhouse.vpk "ux0:/vpk/fnvhouse_v$VER.vpk" && echo "md5 verified" && echo "copied → ux0:vpk/fnvhouse_v$VER.vpk (owner installs in VitaShell)"; give ;;
+  vpk) take; : "${VER:?set VER=N}"; N=$(find fnv-vita/apps/vita-house/src fnv-vita/crates -name "*.rs" -newer dist/fnvhouse.vpk | head -3); if [ -n "$N" ]; then echo "REFUSED: dist/fnvhouse.vpk is older than the sources ($N …) — the last build failed? (c-244)"; exit 1; fi; up dist/fnvhouse.vpk "ux0:/vpk/fnvhouse_v$VER.vpk" && readback_ok dist/fnvhouse.vpk "ux0:/vpk/fnvhouse_v$VER.vpk" && echo "md5 verified" && echo "copied → ux0:vpk/fnvhouse_v$VER.vpk (owner installs in VitaShell)"; give ;;
   install) take; T=$(mktemp -d); unzip -q dist/fnvhouse.vpk -d "$T" || exit 1
     # folders first (the plugin needs MKD; --ftp-create-dirs + nocwd does not create nested dirs), then files
     curl -sS -q --ftp-method nocwd -Q "MKD /ux0:/data/pkg_fnvhouse" "$FTP//ux0:/data/" >/dev/null 2>&1

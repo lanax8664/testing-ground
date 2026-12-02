@@ -646,7 +646,7 @@ impl InventoryMenuView {
             |requested| read_menu_file(&menu_root, requested),
             &environment,
         )?;
-        let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu)?;
+        let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu, &environment)?;
         inventory_driver::update_inventory_menu(
             &mut menu,
             &[],
@@ -1003,8 +1003,7 @@ impl ContainerMenuView {
                 available_templates,
             ))?;
         let (build, mut warnings) =
-            container_driver::create_container_menu(&mut menu, &item_template_name)?;
-
+            container_driver::create_container_menu(&mut menu, &item_template_name, &environment)?;
         let vui_path = root.join("ui").join("container_menu.vui");
         let vui_bytes = fs::read(&vui_path)
             .map_err(|error| format!("{}: {error}", vui_path.display()))?;
@@ -1258,6 +1257,7 @@ mod container_menu_tests {
         let (build, warnings) = container_driver::create_container_menu(
             &mut menu,
             "SyntheticContainerRow",
+            &EmptyMenuEnvironment,
         ).unwrap();
         assert!(warnings.is_empty(), "unexpected row warnings: {warnings:?}");
         ContainerMenuView {

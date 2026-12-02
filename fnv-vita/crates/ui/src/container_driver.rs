@@ -1,8 +1,7 @@
 //! ContainerMenu runtime writes layered over the original container_menu.xml.
 //! Both list boxes use the shared row implementation in inventory_driver.
 use crate::inventory_driver::{self, ListRowData, ListRows, MAX_VISIBLE_ROWS};
-use crate::menu_eval::{MenuInstance, MenuValue};
-
+use crate::menu_eval::{MenuEnvironment, MenuInstance, MenuValue};
 pub const CONTAINER_MENU_FILE: &str = "menus\\container_menu.xml";
 pub const PLAYER_LIST_PATH: &str =
     "ContainerMenu/NOGLOW_BRANCH/CM_ItemsRect/CM_Items_InventoryList";
@@ -33,12 +32,13 @@ pub struct ContainerMenuBuild {
 pub fn create_container_menu(
     menu: &mut MenuInstance,
     item_template_name: &str,
+    environment: &dyn MenuEnvironment,
 ) -> Result<(ContainerMenuBuild, Vec<String>), String> {
     let (player_rows, mut warnings) = inventory_driver::create_list_rows(
-        menu, PLAYER_LIST_PATH, item_template_name, MAX_VISIBLE_ROWS,
+        menu, PLAYER_LIST_PATH, item_template_name, MAX_VISIBLE_ROWS, environment,
     )?;
     let (container_rows, container_warnings) = inventory_driver::create_list_rows(
-        menu, CONTAINER_LIST_PATH, item_template_name, MAX_VISIBLE_ROWS,
+        menu, CONTAINER_LIST_PATH, item_template_name, MAX_VISIBLE_ROWS, environment,
     )?;
     warnings.extend(container_warnings);
     let container_title = menu.tile_index(CONTAINER_TITLE_PATH)
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn creates_rows_under_both_container_menu_list_paths() {
         let mut menu = fixture();
-        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow").unwrap();
+        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow", &EmptyMenuEnvironment).unwrap();
         assert_eq!(build.player_rows.row_roots.len(), MAX_VISIBLE_ROWS);
         assert_eq!(build.container_rows.row_roots.len(), MAX_VISIBLE_ROWS);
         assert!(build.player_rows.row_roots.iter().all(|index| !build.container_rows.row_roots.contains(index)));
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn title_and_both_lists_update_after_container_counts_change() {
         let mut menu = fixture();
-        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow").unwrap();
+        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow", &EmptyMenuEnvironment).unwrap();
         assert!(warnings.is_empty(), "unexpected row binding warnings: {warnings:?}");
         set_container_title(&mut menu, &build, "Abandoned Shack Safe");
         let player = [ListRowData { name: "Service Rifle", count: 1 }];

@@ -292,6 +292,11 @@ const CND_ARROWS_X_OFFSET: f64 = 8.0; // 0x010240b0
 const ACTOR_METER_Y: f64 = 41.0; // 0x010733ec (f32 in .rdata)
 // nv-rs reads 0x0101_1590 as `half`; its value is not declared in that unit.
 const HUD_HALF_DIVISOR: f64 = 2.0;
+const HUD_MESSAGES_Y_OFFSET: f64 = 75.0; // 0x0107_31a8
+const HUD_RIGHT_EDGE_GAP: f64 = 20.0; // 0x0102_fc70
+const HUD_ENEMY_HEALTH_Y_OFFSET: f64 = 40.0; // 0x0103_5810
+const HUD_HOTKEYS_X_OFFSET: f64 = 15.0; // 0x0101_5a38
+const HUD_XP_METER_Y_OFFSET: f64 = 80.0; // 0x0107_2310
 /// Construct the HP/AP-related portion of the HUDMainMenu tile tree.
 ///
 /// The order and template names follow nv-rs `create_action_points` and
@@ -377,24 +382,53 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
     set_number(menu, ap_meter_background, "y", 0x50 as f64 + AP_VATS_Y_OFFSET, &mut warnings);
     set_condition_arrow_geometry(menu, ap_text_left, ap_secondary_meter, ap_meter_background, &mut warnings);
     if let Some((screen_width, screen_height)) = screen {
-
-        // create_radiation_enemy_quest: retain the known top inset while the
-        // right-edge gap (EXE global 0x0102_fc70) remains unavailable.
+        // create_radiation_enemy_quest: right-align RadiationMeter with the
+        // 20-unit gap read from EXE global 0x0102_fc70.
+        let radiation_x = if let Some((width, _)) =
+            evaluated_tile_size(menu, "HUDMainMenu/RadiationMeter")
+        {
+            Some(
+                f64::from(screen_width.wrapping_sub(env.bracket_w.wrapping_mul(2)))
+                    - width
+                    - HUD_RIGHT_EDGE_GAP,
+            )
+        } else {
+            warnings.push("HUD RadiationMeter dimensions could not be evaluated; horizontal placement was skipped".to_owned());
+            None
+        };
         set_layout_values(
             menu,
             "HUDMainMenu/RadiationMeter",
-            None,
+            radiation_x,
             Some(f64::from(env.bracket_h.wrapping_mul(2))),
             false,
             None,
             &mut warnings,
         );
-        if let Some((width, _)) = evaluated_tile_size(menu, "HUDMainMenu/EnemyHealth") {
-            let x = f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR;
-            set_layout_values(menu, "HUDMainMenu/EnemyHealth", Some(x), None, true, None, &mut warnings);
+        let hp_y = menu
+            .trait_value(HIT_POINTS_PATH, "y")
+            .and_then(|value| value.as_number());
+        let enemy_x = if let Some((width, _)) =
+            evaluated_tile_size(menu, "HUDMainMenu/EnemyHealth")
+        {
+            Some(f64::from(screen_width / 2) - width / HUD_HALF_DIVISOR)
         } else {
             warnings.push("HUD EnemyHealth dimensions could not be evaluated; horizontal placement was skipped".to_owned());
+            None
+        };
+        let enemy_y = hp_y.map(|y| y + HUD_ENEMY_HEALTH_Y_OFFSET);
+        if enemy_y.is_none() {
+            warnings.push("HUD HitPoints y could not be evaluated; EnemyHealth vertical placement was skipped".to_owned());
         }
+        set_layout_values(
+            menu,
+            "HUDMainMenu/EnemyHealth",
+            enemy_x,
+            enemy_y,
+            true,
+            None,
+            &mut warnings,
+        );
         // QuestReminder has no locus write in the original; preserve its XML
         // locus while positioning its QuestAdded and QuestStages children.
         set_layout_values(
@@ -406,14 +440,17 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
             None,
             &mut warnings,
         );
-
-        // create_region_reticle_sneak_messages: Messages.x is fixed; its y
-        // remains HP.y minus the unknown global at 0x0107_31a8.
+        // create_region_reticle_sneak_messages: Messages sits 75 units above
+        // the HitPoints root (EXE global 0x0107_31a8).
+        let messages_y = hp_y.map(|y| y - HUD_MESSAGES_Y_OFFSET);
+        if messages_y.is_none() {
+            warnings.push("HUD HitPoints y could not be evaluated; Messages vertical placement was skipped".to_owned());
+        }
         set_layout_values(
             menu,
             "HUDMainMenu/Messages",
             Some(f64::from(env.bracket_w.wrapping_mul(2).wrapping_add(0x0f))),
-            None,
+            messages_y,
             false,
             None,
             &mut warnings,
@@ -465,15 +502,52 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         } else {
             warnings.push("HUD Subtitles dimensions or Info position could not be evaluated; code placement was skipped".to_owned());
         }
-
-        // create_hotkeys_xp_breath_explosives: the Hotkeys root has a fixed
-        // locus bit, but its position and XPMeter.y use unpublished globals.
-        set_layout_values(menu, "HUDMainMenu/Hotkeys", None, None, true, None, &mut warnings);
+        // create_hotkeys_xp_breath_explosives: Hotkeys is offset from AP and
+        // bottom-aligned using the HP/Hotkeys heights and the 20-unit gap.
+        let hotkeys_x = menu
+            .trait_value(ACTION_POINTS_PATH, "x")
+            .and_then(|value| value.as_number())
+            .map(|x| x + HUD_HOTKEYS_X_OFFSET);
+        if hotkeys_x.is_none() {
+            warnings.push("HUD ActionPoints x could not be evaluated; Hotkeys horizontal placement was skipped".to_owned());
+        }
+        let hotkeys_y = match (
+            evaluated_tile_size(menu, HIT_POINTS_PATH),
+            evaluated_tile_size(menu, "HUDMainMenu/Hotkeys"),
+        ) {
+            (Some((_, hp_height)), Some((_, hotkeys_height))) => Some(
+                f64::from(screen_height.wrapping_sub(env.bracket_h.wrapping_mul(2)))
+                    - hp_height
+                    - hotkeys_height
+                    - HUD_RIGHT_EDGE_GAP,
+            ),
+            _ => {
+                warnings.push("HUD HitPoints/Hotkeys dimensions could not be evaluated; Hotkeys vertical placement was skipped".to_owned());
+                None
+            }
+        };
+        set_layout_values(
+            menu,
+            "HUDMainMenu/Hotkeys",
+            hotkeys_x,
+            hotkeys_y,
+            true,
+            None,
+            &mut warnings,
+        );
+        // XPMeter is positioned relative to the SneakMeter root.
+        let xp_y = menu
+            .trait_value("HUDMainMenu/SneakMeter", "y")
+            .and_then(|value| value.as_number())
+            .map(|y| y + HUD_XP_METER_Y_OFFSET);
+        if xp_y.is_none() {
+            warnings.push("HUD SneakMeter y could not be evaluated; XPMeter vertical placement was skipped".to_owned());
+        }
         set_layout_values(
             menu,
             "HUDMainMenu/XPMeter",
             Some(f64::from(screen_width / 2)),
-            None,
+            xp_y,
             false,
             None,
             &mut warnings,
@@ -578,7 +652,7 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
         "compass marker tiles are created; the native NiAVObject strip from create_scene is not rendered by the tile-only Vita HUD".to_owned(),
     );
     warnings.push(
-        "remaining HUD placements need EXE globals not defined in nv-rs: Messages.y (0x0107_31a8), RadiationMeter.x and Hotkeys.y (0x0102_fc70), EnemyHealth.y (0x0103_5810), Hotkeys.x (0x0101_5a38), XPMeter.y (0x0107_2310), dynamic crippled-limb child geometry, and DDT/hardcore layout".to_owned(),
+        "remaining HUD placements not yet represented: dynamic crippled-limb child geometry and DDT/hardcore layout".to_owned(),
     );
     warnings
 }
@@ -1330,8 +1404,7 @@ mod hud_driver_tests {
             bracket_w: 15,
             bracket_h: 15,
         };
-        let _warnings = create_hud(&mut menu, &env);
-
+        let warnings = create_hud(&mut menu, &env);
         // The game uses a 1694x960 HUD coordinate space for a 960x544 target.
         let info_x = menu.trait_value("HUDMainMenu/Info", "x").and_then(|v| v.as_number());
         let info_y = menu.trait_value("HUDMainMenu/Info", "y").and_then(|v| v.as_number());

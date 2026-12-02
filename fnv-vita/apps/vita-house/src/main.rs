@@ -49,6 +49,16 @@ static RENDER_WIDTH: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_SIZE.width);
 static RENDER_HEIGHT: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_SIZE.height);
 static FRAME_GL_DRAWS: AtomicU32 = AtomicU32::new(0);
 static FRAME_GL_TEX_BINDS: AtomicU32 = AtomicU32::new(0);
+type OpaqueDraw = (f32, u32, u8, u16, i32, i32);
+
+fn sort_opaque_by_texture(draws: &mut [OpaqueDraw]) {
+    draws.sort_unstable_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+}
 
 fn parse_render_size(value: &str) -> RenderSize {
     match value.trim() {
@@ -129,11 +139,9 @@ pub(crate) fn frame_gl_counts() -> (u32, u32) {
         FRAME_GL_TEX_BINDS.load(Ordering::Relaxed),
     )
 }
-
 #[cfg(test)]
 mod render_size_tests {
-    use super::{parse_render_size, RenderSize, DEFAULT_RENDER_SIZE};
-
+    use super::{parse_render_size, sort_opaque_by_texture, OpaqueDraw, RenderSize, DEFAULT_RENDER_SIZE};
     #[test]
     fn parser_accepts_only_supported_sizes_and_defaults_other_input() {
         assert_eq!(parse_render_size("960x544\n"), RenderSize { width: 960, height: 544 });
@@ -149,6 +157,22 @@ mod render_size_tests {
         let mapped = RenderSize { width: 720, height: 408 }
             .map_hud_rect([120.0, 80.0, 240.0, 160.0], 960.0, 544.0);
         assert_eq!(mapped, [90.0, 60.0, 180.0, 120.0]);
+    }
+
+    #[test]
+    fn opaque_draws_are_grouped_by_texture_without_changing_their_ranges() {
+        let mut draws: [OpaqueDraw; 4] = [
+            (9.0, 7, 0, 0, 2, 6),
+            (2.0, 3, 0, 1, 4, 9),
+            (1.0, 7, 1, 0, 8, 12),
+            (4.0, 3, 1, 1, 6, 3),
+        ];
+        sort_opaque_by_texture(&mut draws);
+        assert_eq!(draws.map(|draw| draw.1), [3, 3, 7, 7]);
+        assert_eq!(draws[0], (2.0, 3, 0, 1, 4, 9));
+        assert_eq!(draws[1], (4.0, 3, 1, 1, 6, 3));
+        assert_eq!(draws[2], (1.0, 7, 1, 0, 8, 12));
+        assert_eq!(draws[3], (9.0, 7, 0, 0, 2, 6));
     }
 }
 
@@ -398,7 +422,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless "Play At Random"; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -1451,15 +1475,34 @@ fn parse_container_sidecar(path: &Path) -> game::containers::ContainerTable {
         Err(error) => { log_line(&format!("containers sidecar {}: {error}", path.display())); game::containers::ContainerTable::default() }
     }
 }
+const LOOK_OCCLUSION_CANDIDATES: usize = 4;
+
+fn push_look_candidate<'a>(
+    candidates: &mut [Option<(f32, LookTarget<'a>)>; LOOK_OCCLUSION_CANDIDATES],
+    dist: f32,
+    target: LookTarget<'a>,
+) {
+    let insert_at = candidates
+        .iter()
+        .position(|entry| (*entry).map_or(true, |(existing, _)| dist < existing));
+    let Some(insert_at) = insert_at else { return; };
+    for index in (insert_at + 1..LOOK_OCCLUSION_CANDIDATES).rev() {
+        candidates[index] = candidates[index - 1];
+    }
+    candidates[insert_at] = Some((dist, target));
+}
+
 fn find_look_target<'a>(
     cam: &Camera,
+    world: Option<&collide::World>,
     items: &[PlacedItem],
     containers: &[game::containers::ContainerRecord],
     npcs: &[NpcTarget],
     doors: impl IntoIterator<Item = &'a cells::Door>,
 ) -> Option<LookTarget<'a>> {
     let fwd = cam.forward();
-    let mut best: Option<(f32, LookTarget<'a>)> = None;
+    let mut candidates: [Option<(f32, LookTarget<'a>)>; LOOK_OCCLUSION_CANDIDATES] =
+        [None; LOOK_OCCLUSION_CANDIDATES];
     for (i, it) in items.iter().enumerate() {
         if it.picked || it.kind_code == 9 { continue; }
         let dx = it.pos[0] - cam.pos[0];
@@ -1468,8 +1511,8 @@ fn find_look_target<'a>(
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         if dist > 1.0 && dist <= LOOK_MAX_DIST {
             let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
-            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
-                best = Some((dist, LookTarget::Item(i)));
+            if cos_a >= LOOK_COS_20_DEG {
+                push_look_candidate(&mut candidates, dist, LookTarget::Item(i));
             }
         }
     }
@@ -1481,8 +1524,8 @@ fn find_look_target<'a>(
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         if dist > 1.0 && dist <= LOOK_MAX_DIST {
             let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
-            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
-                best = Some((dist, LookTarget::Container(i)));
+            if cos_a >= LOOK_COS_20_DEG {
+                push_look_candidate(&mut candidates, dist, LookTarget::Container(i));
             }
         }
     }
@@ -1493,8 +1536,8 @@ fn find_look_target<'a>(
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         if dist > 1.0 && dist <= LOOK_MAX_DIST {
             let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
-            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
-                best = Some((dist, LookTarget::Npc(i)));
+            if cos_a >= LOOK_COS_20_DEG {
+                push_look_candidate(&mut candidates, dist, LookTarget::Npc(i));
             }
         }
     }
@@ -1507,12 +1550,23 @@ fn find_look_target<'a>(
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         if dist > 1.0 && dist <= LOOK_MAX_DIST + door.radius.max(0.0) {
             let cos_a = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
-            if cos_a >= LOOK_COS_20_DEG && best.map_or(true, |(bd, _)| dist < bd) {
-                best = Some((dist, LookTarget::Door(door)));
+            if cos_a >= LOOK_COS_20_DEG {
+                push_look_candidate(&mut candidates, dist, LookTarget::Door(door));
             }
         }
     }
-    best.map(|(_, t)| t)
+    for (_, target) in candidates.into_iter().flatten() {
+        let endpoint = match target {
+            LookTarget::Item(i) => items[i].pos,
+            LookTarget::Container(i) => containers[i].pos,
+            LookTarget::Npc(i) => [npcs[i].pos[0], npcs[i].pos[1], npcs[i].pos[2] + 15.0],
+            LookTarget::Door(door) => [door.pos[0], door.pos[1], door.pos[2] + 90.0],
+        };
+        if world.map_or(true, |collision| !collision.segment_occluded(cam.pos, endpoint)) {
+            return Some(target);
+        }
+    }
+    None
 }
 fn door_prompt_text(verb: &str, door: &cells::Door) -> String {
     hud_menu::reticle_prompt_text(verb, &door.dest_name)
@@ -1740,7 +1794,7 @@ fn real_main() {
     let mut camera_fov = camera_base_fov;
     let mut dialogue_camera = DialogueCamera::new();
     let mut frustum_cull = true; // v2: on by default (long SELECT toggles)
-    let mut opaque_q: Vec<(f32, u8, u16, i32, i32)> = Vec::with_capacity(1024); // c-070
+    let mut opaque_q: Vec<OpaqueDraw> = Vec::with_capacity(1024); // c-070
     let budget_on = std::fs::read_to_string("ux0:data/fnvhouse/budget_off").is_err(); // c-070: file present = budget off
     let mut cull_mode: u32 = 2; // v2: 0 off, 1 CW, 2 CCW (TRIANGLE cycles); c-221: owner found CCW correct (CW = see-through, off = too dark) → default CCW
     let mut prev_buttons: u32 = 0;
@@ -2817,6 +2871,7 @@ fn real_main() {
         let look_target = if ui_mode == UiMode::None {
             find_look_target(
                 &cam,
+                cell.world.as_ref(),
                 &cell_items,
                 &cell_containers.containers,
                 &cell_npcs,
@@ -3240,14 +3295,22 @@ fn real_main() {
         }
         translucent.reserve_for_resident_chunks(resident_chunks); // allocates only when residency grows (cell load)
         translucent.clear();
+        // These caches cover all world draws in this frame, including dynamic and translucent meshes.
+        let mut bound_texture: Option<u32> = None;
+        let mut cull_enabled: Option<bool> = None;
+        let mut front_face: Option<c_uint> = None;
+        let mut cull_face_initialized = false;
         let mut draw = |dc: &Cell, ch: &cells::GpuChunk, mat: &vpak::MaterialEntry, pass_b: bool, range: (i32, i32)| unsafe {
             let tex_id = if mat.diffuse_tex != u32::MAX { dc.textures.get(mat.diffuse_tex as usize).copied().unwrap_or(0) } else { 0 };
             let alpha_test = (mat.flags & 1) != 0;
             let alpha_blend = (mat.flags & 2) != 0;
             let two_sided = (mat.flags & 4) != 0;
             glUniform1f(u_resist, chunk_resist(ch, &fog));
-            count_gl_bind_texture();
-            glBindTexture(GL_TEXTURE_2D, tex_id);
+            if bound_texture != Some(tex_id) {
+                count_gl_bind_texture();
+                glBindTexture(GL_TEXTURE_2D, tex_id);
+                bound_texture = Some(tex_id);
+            }
             // v18: blended materials discard nearly transparent texels (ref 8/255) so they do not hide what is behind them
             let (at, aref) = if alpha_blend && !alpha_test { (true, 8.0 / 255.0) } else { (alpha_test, mat.alpha_ref as f32 / 255.0) };
             glUniform1i(u_alpha_test, if at { 1 } else { 0 });
@@ -3267,12 +3330,21 @@ fn real_main() {
                 glDepthMask(1);
             }
             // v2: cull_mode 0 = off (default), 1 = front CW (D3D convention), 2 = front CCW; TRIANGLE cycles
-            if two_sided || cull_mode == 0 {
-                glDisable(GL_CULL_FACE);
-            } else {
-                glEnable(GL_CULL_FACE);
-                glCullFace(GL_BACK);
-                glFrontFace(if cull_mode == 1 { GL_CW } else { GL_CCW });
+            let want_cull = !two_sided && cull_mode != 0;
+            if cull_enabled != Some(want_cull) {
+                if want_cull { glEnable(GL_CULL_FACE); } else { glDisable(GL_CULL_FACE); }
+                cull_enabled = Some(want_cull);
+            }
+            if want_cull {
+                if !cull_face_initialized {
+                    glCullFace(GL_BACK);
+                    cull_face_initialized = true;
+                }
+                let wanted_front_face = if cull_mode == 1 { GL_CW } else { GL_CCW };
+                if front_face != Some(wanted_front_face) {
+                    glFrontFace(wanted_front_face);
+                    front_face = Some(wanted_front_face);
+                }
             }
             glBindBuffer(GL_ARRAY_BUFFER, ch.vbo);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ch.ibo);
@@ -3322,8 +3394,9 @@ fn real_main() {
                     let _ = translucent.push_bounded(translucent::DrawItem { cell_slot: slot as u8, chunk_index: ci as u16, center: c, flags: mat.flags, alpha_ref: mat.alpha_ref, sort_distance2: 0.0 });
                     continue;
                 }
+                let tex_id = if mat.diffuse_tex != u32::MAX { dc.textures.get(mat.diffuse_tex as usize).copied().unwrap_or(0) } else { 0 };
                 let dd = (c[0] - cam.pos[0]).powi(2) + (c[1] - cam.pos[1]).powi(2) + (c[2] - cam.pos[2]).powi(2);
-                opaque_q.push((dd, slot as u8, ci as u16, range.0, range.1)); // c-070: drawn after the triangle budget pass
+                opaque_q.push((dd, tex_id, slot as u8, ci as u16, range.0, range.1)); // c-070: drawn after the triangle budget pass
             }
         }
         // c-070 (round 25, DeepSeek): triangle budget — nearest chunks first; once the frame passes TRI_BUDGET,
@@ -3331,16 +3404,25 @@ fn real_main() {
         opaque_q.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut budget_acc = 0u32;
         let mut budget_lod1 = 0u32;
-        for &(_, slot, ci, off, cnt) in opaque_q.iter() {
+        for item in opaque_q.iter_mut() {
+            let (_, _, slot, ci, off, cnt) = *item;
             let Some(dc) = dcells[slot as usize] else { continue };
             let Some(ch) = dc.chunks.get(ci as usize) else { continue };
-            let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
             let mut range = (off, cnt);
             if budget_on && budget_acc + cnt as u32 / 3 > TRI_BUDGET && ch.lod1_count > 0 && ch.lod1_count < cnt && off != ch.lod1_offset {
                 range = (ch.lod1_offset, ch.lod1_count);
                 budget_lod1 += 1;
             }
             budget_acc += range.1 as u32 / 3;
+            item.4 = range.0;
+            item.5 = range.1;
+        }
+        sort_opaque_by_texture(&mut opaque_q);
+        for &(_, _, slot, ci, off, cnt) in opaque_q.iter() {
+            let Some(dc) = dcells[slot as usize] else { continue };
+            let Some(ch) = dc.chunks.get(ci as usize) else { continue };
+            let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
+            let range = (off, cnt);
             draw(dc, ch, mat, false, range);
         }
         opaque_q.clear();

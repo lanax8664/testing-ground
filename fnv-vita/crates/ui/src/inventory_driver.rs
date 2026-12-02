@@ -15,9 +15,7 @@
 //! functions that are not part of this renderer. We bind the stable row data
 //! (display name and stack count) while leaving art and marker assets in XML
 //! tile names. Missing optional bindings are reported as warnings, not guessed.
-
-use crate::menu_eval::{EmptyMenuEnvironment, EvaluatedTile, MenuInstance, MenuValue};
-
+use crate::menu_eval::{EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
 pub const INVENTORY_MENU_FILE: &str = "menus\\main\\inventory_menu.xml";
 pub const INVENTORY_LIST_PATH: &str =
     "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_InventoryList";
@@ -280,6 +278,7 @@ pub struct InventoryMenuBuild {
 /// and category changes; it is not rebuilt in the frame draw path.
 pub fn create_inventory_menu(
     menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
 ) -> Result<(InventoryMenuBuild, Vec<String>), String> {
     if menu.tile_index(INVENTORY_LIST_PATH).is_none() {
         return Err(format!(
@@ -297,6 +296,7 @@ pub fn create_inventory_menu(
         INVENTORY_LIST_PATH,
         INVENTORY_ROW_TEMPLATE,
         MAX_VISIBLE_ROWS,
+        environment,
     )?;
     let row_roots = rows.row_roots.clone();
     let tabline = menu.tile_index(INVENTORY_TABLINE_PATH).ok_or_else(|| {
@@ -344,8 +344,7 @@ pub fn create_inventory_menu(
             warnings.push(format!("inventory tab tile not found: {path}"));
         }
     }
-
-    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let evaluated = menu.evaluate(environment).to_vec();
     let mut tab_labels = [None; 5];
     for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
         let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
@@ -457,6 +456,7 @@ pub fn create_list_rows(
     list_path: &str,
     template_name: &str,
     capacity: usize,
+    environment: &dyn MenuEnvironment,
 ) -> Result<(ListRows, Vec<String>), String> {
     if menu.tile_index(list_path).is_none() {
         return Err(format!("list container not found: {list_path}"));
@@ -466,7 +466,7 @@ pub fn create_list_rows(
         return Ok((ListRows { row_roots, rows: Vec::new(), row_y: 0.0, row_height: 24.0 }, Vec::new()));
     }
     let first = menu.add_template_instance(list_path, template_name, None)?;
-    let first_evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let first_evaluated = menu.evaluate(environment).to_vec();
     let row_y = first_evaluated
         .get(first)
         .and_then(|tile| tile.y.as_ref())
@@ -487,7 +487,7 @@ pub fn create_list_rows(
     for _ in 1..capacity {
         row_roots.push(menu.add_template_instance(list_path, template_name, None)?);
     }
-    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let evaluated = menu.evaluate(environment).to_vec();
     let mut rows = Vec::with_capacity(row_roots.len());
     let mut warnings = Vec::new();
     for (row_number, root) in row_roots.iter().copied().enumerate() {
@@ -791,7 +791,7 @@ fn first_text(tiles: &[EvaluatedTile], descendants: &[usize], ordinal: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use crate::menu_eval::EmptyMenuEnvironment;
     const FIXTURE_XML: &str = r#"
 <menu name="InventoryMenu">
   <rect name="GLOW_BRANCH">
@@ -950,7 +950,7 @@ mod tests {
     #[test]
     fn vanilla_single_text_row_displays_names_and_stack_counts() {
         let mut menu = vanilla_row_fixture_menu();
-        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        let (build, warnings) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         assert!(!warnings.iter().any(|warning| {
             warning.contains("item-name binding") || warning.contains("count binding")
         }), "row binding warnings: {warnings:?}");
@@ -990,7 +990,7 @@ mod tests {
     #[test]
     fn creates_template_rows_and_binds_three_items_with_stable_positions() {
         let mut menu = fixture_menu();
-        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        let (build, warnings) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         assert_eq!(build.row_roots.len(), MAX_VISIBLE_ROWS);
         assert!(warnings.is_empty(), "unexpected fixture warnings: {warnings:?}");
         let items = vec![
@@ -1026,7 +1026,7 @@ mod tests {
     #[test]
     fn category_selection_and_empty_categories_are_bounded() {
         let mut menu = fixture_menu();
-        let (build, _) = create_inventory_menu(&mut menu).unwrap();
+        let (build, _) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         let items = vec![entry("Stimpak", InventoryTab::Aid, 75)];
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 99, InventoryTab::Aid), 0);
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons), 0);
@@ -1101,8 +1101,7 @@ mod tests {
             &EmptyMenuEnvironment,
         )
         .unwrap();
-
-        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        let (build, warnings) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         assert!(!warnings.iter().any(|warning| {
             warning.contains("tab tile not found")
                 || warning.contains("could not instantiate")
@@ -1168,7 +1167,7 @@ mod tests {
     #[test]
     fn item_stats_fill_gmst_weight_value_and_hide_unbaked_type_cards() {
         let mut menu = fixture_menu();
-        let (build, warnings) = create_inventory_menu(&mut menu).unwrap();
+        let (build, warnings) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         assert!(
             !warnings.iter().any(|warning| warning.contains("item stat card tile not found")),
             "stats card bindings: {warnings:?}"

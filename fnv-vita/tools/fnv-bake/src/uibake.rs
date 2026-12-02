@@ -1048,7 +1048,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     let mut inventory_probe = false;
     let mut inventory_probe_roots = Vec::new();
     if is_inventory_menu {
-        let (layout, mut warnings) = ui::inventory_driver::create_inventory_menu(&mut menu_instance)?;
+        let (layout, mut warnings) = ui::inventory_driver::create_inventory_menu(&mut menu_instance, &menu_eval::EmptyMenuEnvironment)?;
         inventory_warnings.append(&mut warnings);
         inventory_probe = std::env::var("FNV_INV").map_or(false, |value| value == "1");
         if inventory_probe {

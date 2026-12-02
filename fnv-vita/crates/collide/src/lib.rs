@@ -336,6 +336,45 @@ impl World {
         }
         hit
     }
+    /// True when a collision triangle crosses the open segment `(from, to)`.
+    /// Uses the existing XY grid and 3D triangle AABBs; the bounded scratch
+    /// buffer is stack-owned and overflow falls back to the full triangle
+    /// list in `for_each_triangle_aabb`, so this query never misses on overflow.
+    /// Intersections within 0.5 units of `to` are ignored so a target whose
+    /// marker lies on its own collision surface does not occlude itself.
+    pub fn segment_occluded(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        if from.iter().chain(to.iter()).any(|v| !finite(*v)) {
+            return false;
+        }
+        let delta = sub(to, from);
+        let length = len2(delta).sqrt();
+        if !finite(length) || length <= EPS + 0.5 {
+            return false;
+        }
+        let direction = mul(delta, 1.0 / length);
+        let min = [
+            from[0].min(to[0]),
+            from[1].min(to[1]),
+            from[2].min(to[2]),
+        ];
+        let max = [
+            from[0].max(to[0]),
+            from[1].max(to[1]),
+            from[2].max(to[2]),
+        ];
+        let mut scratch = [0u32; 1024];
+        let mut blocked = false;
+        self.for_each_triangle_aabb(min, max, &mut scratch, &mut |triangle| {
+            if let Some((distance, _)) = ray_tri(from, direction, triangle) {
+                if distance > EPS && distance < length - 0.5 {
+                    blocked = true;
+                    return false;
+                }
+            }
+            true
+        });
+        blocked
+    }
 }
 fn closest_triangle(p:[f32;3],v:[[f32;3];3])->([f32;3],f32){
     let a=v[0];let b=v[1];let c=v[2];let ab=sub(b,a);let ac=sub(c,a);let ap=sub(p,a);
@@ -407,4 +446,37 @@ fn aabbs(tris: &[CollTri]) -> Vec<[f32; 6]> {
         for v in &t.v { for k in 0..3 { b[k] = b[k].min(v[k]); b[k + 3] = b[k + 3].max(v[k]); } }
         b
     }).collect()
+}
+
+#[cfg(test)]
+mod segment_occlusion_tests {
+    use super::{CollTri, World};
+
+    fn wall() -> [CollTri; 2] {
+        [
+            CollTri { v: [[5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [5.0, 5.0, 10.0]] },
+            CollTri { v: [[5.0, -5.0, 0.0], [5.0, 5.0, 10.0], [5.0, -5.0, 10.0]] },
+        ]
+    }
+
+    #[test]
+    fn wall_between_camera_and_target_blocks_segment() {
+        let world = World::build(&wall(), 8.0);
+        assert!(world.segment_occluded([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]));
+    }
+
+    #[test]
+    fn clear_segment_is_not_occluded() {
+        let world = World::build(&wall(), 8.0);
+        assert!(!world.segment_occluded([0.0, 8.0, 5.0], [10.0, 8.0, 5.0]));
+
+        let empty = World::build(&[], 8.0);
+        assert!(!empty.segment_occluded([0.0, 0.0, 5.0], [10.0, 0.0, 5.0]));
+    }
+
+    #[test]
+    fn intersection_only_at_target_endpoint_does_not_block() {
+        let world = World::build(&wall(), 8.0);
+        assert!(!world.segment_occluded([0.0, 0.0, 5.0], [5.0, 0.0, 5.0]));
+    }
 }

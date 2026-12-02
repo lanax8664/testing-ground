@@ -1218,6 +1218,47 @@ mod defaults_tests {
     }
 
     #[test]
+    fn previous_sources_build_menu_gmst_without_optional_fnv_exe_layer() {
+        // FO3 executable defaults are the first pre-existing layer.
+        let fo3 = GmstTable {
+            entries: vec![
+                GmstEntry {
+                    name: "sAccept".to_owned(),
+                    value: GmstValue::String("Accept".to_owned()),
+                },
+            ],
+        };
+        // The FNV defaults list is the second pre-existing layer.
+        let fnv_list = read_defaults_tsv(concat!(
+            "sTargetTypeTake\tstring\tTake\tFNV defaults list\n",
+            "sTargetTypeTalk\tstring\tTalk\tFNV defaults list\n",
+            "sTargetTypeOpen\tstring\tOpen\tFNV defaults list\n",
+        ))
+        .unwrap();
+        // ESM values remain the final override layer.
+        let esm = GmstTable {
+            entries: vec![GmstEntry {
+                name: "sTargetTypeTake".to_owned(),
+                value: GmstValue::String("Take (ESM override)".to_owned()),
+            }],
+        };
+
+        // Deliberately omit the optional FalloutNV.exe initializer layer.
+        let merged = merge(&[fo3, fnv_list, esm]);
+        for required in ["sTargetTypeTake", "sTargetTypeTalk", "sTargetTypeOpen"] {
+            assert!(merged.entries.iter().any(|entry| {
+                entry.name.eq_ignore_ascii_case(required)
+                    && matches!(&entry.value, GmstValue::String(_))
+            }), "missing {required}");
+        }
+        assert!(merged.entries.iter().any(|entry| entry.name == "sAccept"));
+        let take = merged.entries.iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case("sTargetTypeTake"))
+            .unwrap();
+        assert_eq!(take.value, GmstValue::String("Take (ESM override)".to_owned()));
+    }
+
+    #[test]
     fn merge_uses_later_layers_and_case_insensitive_names() {
         let first = GmstTable { entries: vec![
             GmstEntry { name: "sAccept".to_owned(), value: GmstValue::String("Default".to_owned()) },

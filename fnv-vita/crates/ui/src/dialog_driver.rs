@@ -26,7 +26,10 @@ pub const DIALOG_TOPIC_TEMPLATE: &str = "DM_TopicTemplate";
 /// Used only when a menu replacement does not expose a measurable viewport.
 pub const FALLBACK_VISIBLE_TOPIC_ROWS: usize = 5;
 const MAX_VISIBLE_TOPIC_ROWS: usize = 64;
-
+// FalloutNV.exe 1.4.0.525: DialogMenu::Create writes 0x28 to the highlight
+// box's x trait and the scrollbar's y trait, and 0x3c0 to the highlight width.
+const VANILLA_DIALOG_INSET: f64 = 40.0;
+const VANILLA_DIALOG_WIDTH: f64 = 960.0;
 /// Live text and topic state supplied by the game dialogue session.
 #[derive(Debug, Clone, Copy)]
 pub struct DialogView<'a> {
@@ -54,6 +57,7 @@ pub struct DialogMenuBuild {
     speaker_name: usize,
     speaker_text: usize,
     topic_list: usize,
+    scrollbar: Option<usize>,
     viewport_height: f64,
     row_y: f64,
     row_height: f64,
@@ -78,8 +82,18 @@ pub fn create_dialog_menu(
     let topic_list = menu
         .tile_index(DIALOG_TOPIC_LIST_PATH)
         .ok_or_else(|| format!("DialogMenu topic-list tile not found: {DIALOG_TOPIC_LIST_PATH}"))?;
-
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    // The native list box finds these children by name beneath pTiles[3].
+    // Resolve them from the evaluated tree instead of baking renderer coordinates.
+    let highlight_box = named_descendant(&evaluated, topic_list, "lb_highlight_box");
+    let scrollbar = named_descendant(&evaluated, topic_list, "scrollbar");
+    if let Some(index) = highlight_box {
+        let _ = menu.set_trait_index(index, "x", MenuValue::Number(VANILLA_DIALOG_INSET));
+        let _ = menu.set_trait_index(index, "width", MenuValue::Number(VANILLA_DIALOG_WIDTH));
+    }
+    if let Some(index) = scrollbar {
+        let _ = menu.set_trait_index(index, "y", MenuValue::Number(VANILLA_DIALOG_INSET));
+    }
     let viewport_height = evaluated
         .get(topic_list)
         .and_then(|tile| tile.height.as_ref())
@@ -102,8 +116,13 @@ pub fn create_dialog_menu(
     let _ = menu.set_trait_index(topic_list, "visible", MenuValue::Number(0.0));
     let _ = menu.set_trait_index(speaker_name, "visible", MenuValue::Number(0.0));
     let _ = menu.set_trait_index(speaker_text, "visible", MenuValue::Number(0.0));
-
     let mut warnings = Vec::new();
+    if highlight_box.is_none() {
+        warnings.push("DialogMenu lb_highlight_box tile was not found".to_owned());
+    }
+    if scrollbar.is_none() {
+        warnings.push("DialogMenu scrollbar tile was not found".to_owned());
+    }
     if menu.tile_index(&format!("{DIALOG_BRANCH_PATH}/DM_TextBackground")).is_none() {
         warnings.push("DialogMenu DM_TextBackground tile was not found".to_owned());
     }
@@ -122,6 +141,7 @@ pub fn create_dialog_menu(
             speaker_name,
             speaker_text,
             topic_list,
+            scrollbar,
             viewport_height,
             row_y: 0.0,
             row_height: 22.0,
@@ -149,8 +169,6 @@ pub fn update_dialog_menu(
     } else {
         view.selected.min(view.topics.len() - 1)
     };
-    let visible_rows = build.visible_rows.max(1);
-    let scroll_start = topic_scroll_start(selected, view.topics.len(), visible_rows);
     let subtitles_enabled = menu
         .trait_value(DIALOG_ROOT_PATH, "_ShowSubtitles")
         .and_then(|value| value.as_number())
@@ -199,7 +217,53 @@ pub fn update_dialog_menu(
         "visible",
         MenuValue::Number(if view.showing_text { 0.0 } else { 1.0 }),
     );
-
+    for (index, row) in build.rows.iter().enumerate() {
+        let _ = menu.set_trait_index(
+            row.text,
+            "string",
+            MenuValue::Text(view.topics.get(index).copied().unwrap_or("").to_owned()),
+        );
+    }
+    // DialogMenu::LoadTopicsList stores the sum of the first three item heights
+    // (each converted with _ftol2, i.e. truncation) in the list container's
+    // standard height trait. This is the ListBox viewport, not _height.
+    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    if let Some(first) = build.rows.first() {
+        build.row_y = evaluated
+            .get(first.root)
+            .and_then(|tile| tile.y.as_ref())
+            .and_then(MenuValue::as_number)
+            .unwrap_or(build.row_y);
+        build.row_height = evaluated
+            .get(first.root)
+            .and_then(|tile| tile.height.as_ref())
+            .and_then(MenuValue::as_number)
+            .filter(|height| height.is_finite() && *height > 1.0)
+            .unwrap_or(build.row_height);
+    }
+    let visible_height = build
+        .rows
+        .iter()
+        .take(view.topics.len().min(3))
+        .fold(0.0, |sum, row| {
+            evaluated
+                .get(row.root)
+                .and_then(|tile| tile.height.as_ref())
+                .and_then(MenuValue::as_number)
+                .filter(|height| height.is_finite())
+                .map_or(sum, |height| sum + height.trunc())
+        });
+    let _ = menu.set_trait_index(
+        build.topic_list,
+        "height",
+        MenuValue::Number(visible_height),
+    );
+    build.viewport_height = visible_height;
+    // The vanilla container height is made from at most the first three rows.
+    // Keep the manual retained rows clipped to that same visible window.
+    build.visible_rows = view.topics.len().min(3).max(1);
+    let visible_rows = build.visible_rows;
+    let scroll_start = topic_scroll_start(selected, view.topics.len(), visible_rows);
     for (index, row) in build.rows.iter().enumerate() {
         let has_topic = index < view.topics.len();
         let in_window = has_topic
@@ -212,20 +276,18 @@ pub fn update_dialog_menu(
             MenuValue::Number(if in_window && !view.showing_text { 1.0 } else { 0.0 }),
         );
         let _ = menu.set_trait_index(row.root, "y", MenuValue::Number(y));
-        let _ = menu.set_trait_index(
-            row.text,
-            "string",
-            MenuValue::Text(view.topics.get(index).copied().unwrap_or("").to_owned()),
-        );
     }
-
+    // Create sets the scrollbar's y; LoadTopicsList gives it the menu's
+    // _ScrollbarHeight as its standard height. Do not assign this to the list.
     let list_scrollbar_height = number_trait(menu, DIALOG_ROOT_PATH, "_ScrollbarHeight")
         .or_else(|| number_trait(menu, DIALOG_TOPIC_LIST_PATH, "_ScrollbarHeight"))
         .unwrap_or(build.viewport_height);
-    if list_scrollbar_height.is_finite() && list_scrollbar_height > 0.0 {
+    if let Some(scrollbar) = build.scrollbar.filter(|_| {
+        list_scrollbar_height.is_finite() && list_scrollbar_height > 0.0
+    }) {
         let _ = menu.set_trait_index(
-            build.topic_list,
-            "_height",
+            scrollbar,
+            "height",
             MenuValue::Number(list_scrollbar_height),
         );
     }
@@ -347,7 +409,14 @@ fn number_trait(menu: &MenuInstance, path: &str, trait_name: &str) -> Option<f64
     menu.trait_value(path, trait_name)
         .and_then(|value| value.as_number())
 }
-
+fn named_descendant(tiles: &[EvaluatedTile], root: usize, needle: &str) -> Option<usize> {
+    descendant_indices(tiles, root).into_iter().find(|index| {
+        tiles
+            .get(*index)
+            .and_then(|tile| tile.name.as_deref())
+            .map_or(false, |name| name.eq_ignore_ascii_case(needle))
+    })
+}
 fn descendant_indices(tiles: &[EvaluatedTile], root: usize) -> Vec<usize> {
     (0..tiles.len())
         .filter(|index| *index != root && is_descendant(tiles, *index, root))
@@ -378,13 +447,22 @@ mod tests {
     // five-row viewport, topic-row template, and list-box highlight children.
     const FIXTURE_XML: &str = r#"
 <menu name="DialogMenu">
+  <_ScrollbarHeight>110</_ScrollbarHeight>
   <rect name="NOGLOW_BRANCH">
     <image name="DM_TextBackground"><width>500</width><height>150</height></image>
     <hotrect name="DM_ClickRect"><visible>1</visible></hotrect>
     <text name="DM_SpeakerNameLabel"><string></string></text>
     <rect name="DM_CenterHeight"><height>110</height></rect>
-    <text name="DM_SpeakerText"><string></string></text>
-    <hotrect name="DM_TopicList"><height>110</height>
+    <text name="DM_SpeakerText">
+      <x><copy src="screen" trait="cropx"/></x>
+      <y><copy src="screen" trait="cropy"/></y>
+      <string></string>
+    </text>
+    <hotrect name="DM_TopicList">
+      <x><copy src="screen" trait="cropx"/></x>
+      <y><copy src="screen" trait="cropy"/></y>
+      <height>110</height>
+      <image name="ScrollBar"><y>0</y><height>110</height></image>
       <rect name="lb_highlight_box">
         <rect name="top"></rect><rect name="bottom"></rect>
         <rect name="left"></rect><rect name="right"></rect>
@@ -441,19 +519,34 @@ mod tests {
         };
         assert_eq!(update_dialog_menu(&mut menu, &mut build, &view).unwrap(), 7);
         assert_eq!(build.rows.len(), 8, "one retained template row per topic");
-        assert_eq!(build.visible_rows, 5);
-
+        assert_eq!(build.visible_rows, 3);
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
         for (index, root) in build.topic_roots.iter().copied().enumerate() {
             let visible = evaluated[root].visible.as_ref().and_then(MenuValue::as_number);
-            assert_eq!(visible, Some(if index >= 3 { 1.0 } else { 0.0 }));
+            assert_eq!(visible, Some(if index >= 5 { 1.0 } else { 0.0 }));
         }
         let selected_y = evaluated[build.topic_roots[7]].y.as_ref().and_then(MenuValue::as_number);
-        assert_eq!(selected_y, Some(88.0));
-        assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "_highlight_y"), Some(88.0));
+        assert_eq!(selected_y, Some(44.0));
+        assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "_highlight_y"), Some(44.0));
         assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "_selected_height"), Some(22.0));
+        assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "height"), Some(66.0));
+        assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/ScrollBar", "height"), Some(110.0));
         assert_eq!(evaluated[build.rows[7].text].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Tell me more"));
         assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "visible"), Some(1.0));
+    }
+    #[test]
+    fn vanilla_create_positions_scrollbar_and_highlight_box_at_960x544() {
+        let mut menu = fixture_menu();
+        let (build, warnings) = create_dialog_menu(&mut menu).unwrap();
+        assert!(warnings.is_empty(), "fixture should include all native dialog children: {warnings:?}");
+        assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/lb_highlight_box", "x"), Some(40.0));
+        assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/lb_highlight_box", "width"), Some(960.0));
+        assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/ScrollBar", "y"), Some(40.0));
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(evaluated[build.speaker_text].x.as_ref().and_then(MenuValue::as_number), Some(15.0));
+        assert_eq!(evaluated[build.speaker_text].y.as_ref().and_then(MenuValue::as_number), Some(15.0));
+        assert_eq!(evaluated[build.topic_list].x.as_ref().and_then(MenuValue::as_number), Some(15.0));
+        assert_eq!(evaluated[build.topic_list].y.as_ref().and_then(MenuValue::as_number), Some(15.0));
     }
 
     #[test]
@@ -470,6 +563,8 @@ mod tests {
         };
         update_dialog_menu(&mut menu, &mut build, &speaking).unwrap();
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(evaluated[build.speaker_name].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Sunny Smiles"));
+        assert_eq!(evaluated[build.speaker_text].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Welcome to Goodsprings."));
         assert_eq!(number(&menu, DIALOG_ROOT_PATH, "_DialogVisible"), Some(1.0));
         assert_eq!(number(&menu, DIALOG_ROOT_PATH, "_ShowingText"), Some(1.0));
         assert_eq!(evaluated[build.speaker_text].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));

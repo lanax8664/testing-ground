@@ -275,8 +275,11 @@ fn main() {
             if let Some(path) = settings_exe_path {
                 let exe = std::fs::read(&path)
                     .map_err(|error| format!("failed to read FNV settings executable {}: {error}", path.display()))?;
-                let scanned = gmst::read_fnv_static_defaults(&exe)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                // c-244: optional — the Steam exe keeps its setting objects in protected .data, so this usually finds nothing
+                let scanned = match gmst::read_fnv_static_defaults(&exe) {
+                    Ok(table) => table,
+                    Err(error) => { eprintln!("warning: {}: {error} (FNV exe settings layer skipped)", path.display()); gmst::GmstTable { entries: Vec::new() } }
+                };
                 let existing = gmst::merge(&layers);
                 let additions = gmst::GmstTable {
                     entries: scanned.entries.into_iter()
@@ -302,9 +305,7 @@ fn main() {
                     entry.name.eq_ignore_ascii_case(required)
                         && matches!(&entry.value, gmst::GmstValue::String(_))
                 }) {
-                    return Err(format!(
-                        "GMST output is missing {required}; place FalloutNV.exe beside the Data directory or set FNV_GMST_EXE"
-                    ));
+                    eprintln!("warning: GMST output is missing {required} (c-244: a warning, not an error; the exe scan cannot read the Steam exe's protected .data)");
                 }
             }
             print_layer("merged", &table);

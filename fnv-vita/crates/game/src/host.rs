@@ -125,6 +125,13 @@ impl GameCapacity {
 // FalloutNV.exe 1.4.0.525 script-command opcodes verified against the CT1
 // table and the published FNV function list.
 pub const OP_GET_DISTANCE: u16 = 0x1001;
+pub const OP_GET_POS: u16 = 0x1006;
+pub const OP_GET_IN_SAME_CELL: u16 = 0x1020;
+pub const OP_MENU_MODE: u16 = 0x1024;
+pub const OP_GET_EQUIPPED: u16 = 0x10b6;
+pub const OP_GET_PC_MISC_STAT: u16 = 0x1138;
+pub const OP_HAS_PERK: u16 = 0x11c1;
+pub const OP_GET_MAP_MARKER_VISIBLE: u16 = 0x11ec;
 pub const OP_GET_SECONDS_PASSED: u16 = 0x100c;
 pub const OP_ADD_ITEM: u16 = 0x1002;
 pub const OP_GET_ACTOR_VALUE: u16 = 0x100e;
@@ -138,6 +145,7 @@ pub const OP_START_COMBAT: u16 = 0x1016;
 pub const OP_ENABLE: u16 = 0x1021;
 pub const OP_DISABLE: u16 = 0x1022;
 pub const OP_GET_DISABLED: u16 = 0x1023;
+pub const OP_GET_LOCKED: u16 = 0x1005;
 pub const OP_PLACE_AT_ME: u16 = 0x1025;
 pub const OP_PLAY_SOUND: u16 = 0x1026;
 pub const OP_GET_DETECTED: u16 = 0x102d;
@@ -149,9 +157,14 @@ pub const OP_GET_STAGE: u16 = 0x103a;
 pub const OP_GET_QUEST_RUNNING: u16 = 0x1038;
 pub const OP_GET_IN_CELL: u16 = 0x1043;
 pub const OP_SHOW_MAP: u16 = 0x1055;
+pub const OP_LOCK: u16 = 0x1072;
 pub const OP_UNLOCK: u16 = 0x1073;
+pub const OP_SET_OPEN_STATE: u16 = 0x10dd;
+pub const OP_SET_UNCONSCIOUS: u16 = 0x10f1;
+pub const OP_GET_UNCONSCIOUS: u16 = 0x10f2;
 pub const OP_SET_RESTRAINED: u16 = 0x10f3;
 pub const OP_ENABLE_FAST_TRAVEL: u16 = 0x1111;
+pub const OP_PLAY_BINK: u16 = 0x1114;
 pub const OP_GET_HAS_NOTE: u16 = 0x117e;
 pub const OP_COMPLETE_ALL_OBJECTIVES: u16 = 0x11ad;
 pub const OP_GET_IN_WORLDSPACE: u16 = 0x1136;
@@ -186,9 +199,16 @@ pub const OP_GET_CASINO_WINNINGS_LEVEL: u16 = 0x125c;
 pub const OP_IS_PLAYER_IN_REGION: u16 = 0x1260;
 pub const OP_COMPLETE_QUEST: u16 = 0x1071;
 pub const OP_ADD_ITEM_HEALTH_PERCENT: u16 = 0x11bc;
+pub const OP_CAST_IMMEDIATE_ON_SELF: u16 = 0x11d9;
 pub const OP_REWARD_KARMA: u16 = 0x1204;
 // Zero-based slot in actor_values::ACTOR_VALUE_NAMES.
 const AV_KARMA: i32 = 23;
+// Host-local world-effect kinds appended after world_effect::{1..=6}.
+// These are intentionally local to the script host until the wider world
+// state schema has authored open/actor-conscious fields.
+const EFFECT_OPEN_STATE: u16 = 7;
+const EFFECT_UNCONSCIOUS: u16 = 8;
+const EFFECT_CAST_IMMEDIATE_ON_SELF: u16 = 9;
 // FalloutNV.esm defaults. This host has no runtime i-GMST lookup yet.
 const KARMA_MIN: f32 = -1000.0;
 const KARMA_MAX: f32 = 1000.0;
@@ -542,8 +562,8 @@ pub enum HostLogKind {
     ModPcSkillUnused,
     PlaceAtMeStub,
     SoundSinkMissing,
+    PlayBinkNoVideo,
 }
-
 #[derive(Debug, Clone, Copy)]
 pub struct HostLogEvent {
     pub opcode: u16,
@@ -763,6 +783,9 @@ pub struct GameState<'ct1, 'hooks> {
     pub player_position: Vec3,
     pub player_cell_id: u32,
     pub player_xp: i64,
+    // The app sets this while any UI menu is open. MenuMode with a nonzero
+    // menu ID remains false until the host tracks individual visible menus.
+    menu_mode_open: bool,
     menu_requests: [Option<MenuRequest>; MAX_MENU_REQUESTS],
     menu_request_head: usize,
     menu_request_count: usize,
@@ -850,6 +873,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             player_position: Vec3::new(0.0, 0.0, 0.0),
             player_cell_id: 0,
             player_xp: 0,
+            menu_mode_open: false,
             menu_requests: [None; MAX_MENU_REQUESTS],
             menu_request_head: 0,
             menu_request_count: 0,
@@ -932,13 +956,16 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     }
 
     pub fn command_table(&self) -> &CommandTable<'ct1> { &self.command_table }
-
     pub fn set_active_event(&mut self, event_id: u16, target_form_id: Option<u32>) {
         self.active_event = Some(ActiveEvent { event_id, target_form_id });
     }
 
-    pub fn clear_active_event(&mut self) { self.active_event = None; }
+    /// Set the host's any-menu-open flag, queried by MenuMode 0.
+    pub fn set_menu_mode_open(&mut self, open: bool) {
+        self.menu_mode_open = open;
+    }
 
+    pub fn clear_active_event(&mut self) { self.active_event = None; }
     pub fn register_form(&mut self, metadata: FormMetadata) -> bool {
         if metadata.form_id == 0 { return false; }
         let index = match self.forms[..self.form_count].binary_search_by_key(&metadata.form_id, |f| f.form_id) {
@@ -1997,6 +2024,31 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         reference.cell_id = new_cell;
         Ok(())
     }
+    fn reference_position(&self, form_id: u32) -> Option<Vec3> {
+        // Prefer live positions when the runtime has assigned a parent cell.
+        // The player has a separate authoritative position updated by the
+        // movement boundary, while unloaded references use the world table.
+        if form_id == self.player_reference_id && self.player_cell_id != 0 {
+            return Some(self.player_position);
+        }
+        if let Some(reference) = self.reference(form_id) {
+            if reference.cell_id != 0 {
+                return Some(reference.position);
+            }
+        }
+        self.world_reference(form_id)
+            .map(|reference| {
+                let position = reference.position();
+                Vec3::new(position[0], position[1], position[2])
+            })
+            .or_else(|| {
+                if form_id == self.player_reference_id {
+                    Some(self.player_position)
+                } else {
+                    self.reference(form_id).map(|reference| reference.position)
+                }
+            })
+    }
     fn reference_position_in_cell(&self, form_id: u32) -> Result<(u32, Vec3), VmError> {
         // Prefer a live per-quest reference when it has a parent cell. The
         // player is pre-created with cell_id=0, so that placeholder must fall
@@ -2197,6 +2249,64 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
                 self.distance_between(this, other)
             }
+            OP_GET_POS => {
+                let axis = param_i32(&params, 0)?;
+                let Some(this) = target else { return Ok(0.0); };
+                let Some(position) = self.reference_position(this) else { return Ok(0.0); };
+                let value = match axis {
+                    0x58 => position.x, // 'X'
+                    0x59 => position.y, // 'Y'
+                    0x5a => position.z, // 'Z'
+                    _ => return Ok(0.0),
+                };
+                Ok(f64::from(value))
+            }
+            OP_GET_IN_SAME_CELL => {
+                let other = param_form(&params, 0)?;
+                let same_cell = match target {
+                    Some(this) => match (
+                        self.reference_position_in_cell(this),
+                        self.reference_position_in_cell(other),
+                    ) {
+                        (Ok((this_cell, _)), Ok((other_cell, _))) => this_cell == other_cell,
+                        _ => false,
+                    },
+                    None => false,
+                };
+                Ok(if same_cell { 1.0 } else { 0.0 })
+            }
+            OP_MENU_MODE => {
+                let menu_id = param_i32(&params, 0)?;
+                // Vanilla MenuMode 0 asks whether the game is in menu mode.
+                // The current host only knows the any-menu flag, not menu IDs.
+                Ok(if menu_id == 0 && self.menu_mode_open { 1.0 } else { 0.0 })
+            }
+            OP_GET_EQUIPPED => {
+                let _item = param_form(&params, 0)?;
+                // Inventory slots track ownership/counts only; they do not
+                // encode the engine's WearingObject/equipped state.
+                let _actor = target;
+                Ok(0.0)
+            }
+            OP_GET_PC_MISC_STAT => {
+                let _stat = param_i32(&params, 0)?;
+                // The player miscellaneous-stat store is not implemented yet.
+                Ok(0.0)
+            }
+            OP_HAS_PERK => {
+                let _perk = param_form(&params, 0)?;
+                let _alt = optional_i32(&params, 1, 0)?;
+                // Perk ownership is not represented in GameState yet.
+                let _actor = target;
+                Ok(0.0)
+            }
+            OP_GET_MAP_MARKER_VISIBLE => {
+                let Some(marker) = target else { return Ok(0.0); };
+                let visible = self.world.effects
+                    .get(world_effect::MAP_MARKER, marker)
+                    .map_or(0, |state| state.value) != 0;
+                Ok(if visible { 1.0 } else { 0.0 })
+            }
             OP_GET_ACTOR_VALUE => {
                 let actor_value = param_i32(&params, 0)?;
                 let this = target.unwrap_or(self.player_reference_id);
@@ -2220,9 +2330,26 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
                 Ok(if self.get_disabled(this)? { 1.0 } else { 0.0 })
             }
+            OP_GET_LOCKED => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let state = self.world.effects.get(world_effect::UNLOCKED, this);
+                let access = state.map_or(0, |entry| {
+                    if entry.value != 0 { 0 }
+                    else if entry.aux1 == 255 { 2 }
+                    else { 1 }
+                });
+                Ok(f64::from(access))
+            }
             OP_GET_DEAD => {
                 let this = target.ok_or(VmError::MissingCommandReference)?;
                 Ok(if self.get_dead(this)? { 1.0 } else { 0.0 })
+            }
+            OP_GET_UNCONSCIOUS => {
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let unconscious = self.world.effects
+                    .get(EFFECT_UNCONSCIOUS, this)
+                    .map_or(0, |entry| entry.value);
+                Ok(f64::from(unconscious))
             }
             OP_GET_DEAD_COUNT => {
                 let actor_base = param_form(&params, 0)?;
@@ -2503,6 +2630,10 @@ impl ScriptHost for GameState<'_, '_> {
         // their parameters: several are opaque to this runtime, and the stub
         // behavior must not fail merely because their schema is not consumed.
         match call.opcode {
+            OP_PLAY_BINK => {
+                self.log_once(call.opcode, HostLogKind::PlayBinkNoVideo);
+                return Ok(());
+            }
             OP_EVALUATE_PACKAGE => {
                 self.log_once(call.opcode, HostLogKind::EvaluatePackageNoop);
                 return Ok(());
@@ -2611,12 +2742,66 @@ impl ScriptHost for GameState<'_, '_> {
                     Err(VmError::HostRejected)
                 }
             }
+            OP_LOCK => {
+                let target = Self::target_form_id(call.target)?;
+                let requested_level = param_i32(&params, 0)?;
+                let previous = self.world.effects.get(world_effect::UNLOCKED, target);
+                // Vanilla Lock 0 locks without changing the existing level.
+                let lock_level = if requested_level == 0 {
+                    previous.map_or(0, |entry| entry.aux1)
+                } else {
+                    requested_level
+                };
+                // GECK documents the second integer as the new owner. The ownership
+                // subsystem is not wired into this host, so preserve it in aux2
+                // without applying an ownership change.
+                let extra = optional_i32(&params, 1, previous.map_or(0, |entry| entry.aux2))?;
+                if self.world.effects.set(world_effect::UNLOCKED, target, 0, lock_level, extra) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
             OP_UNLOCK => {
                 // FNV's CT1 record includes an integer argument; the vanilla
                 // GECK Unlock behavior does not assign that value a meaning.
                 let _legacy_unlock_arg = optional_i32(&params, 0, 0)?;
                 let target = Self::target_form_id(call.target)?;
-                if self.world.effects.set(world_effect::UNLOCKED, target, 1, 0, 0) {
+                let previous = self.world.effects.get(world_effect::UNLOCKED, target);
+                if self.world.effects.set(
+                    world_effect::UNLOCKED,
+                    target,
+                    1,
+                    previous.map_or(0, |entry| entry.aux1),
+                    previous.map_or(0, |entry| entry.aux2),
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_OPEN_STATE => {
+                let target = Self::target_form_id(call.target)?;
+                let open = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(EFFECT_OPEN_STATE, target, open as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_UNCONSCIOUS => {
+                let target = Self::target_form_id(call.target)?;
+                let unconscious = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(EFFECT_UNCONSCIOUS, target, unconscious as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_CAST_IMMEDIATE_ON_SELF => {
+                let actor = Self::target_form_id(call.target)?;
+                let magic_item = param_form(&params, 0)?;
+                if self.world.effects.set(EFFECT_CAST_IMMEDIATE_ON_SELF, actor, magic_item as i32, 0, 0) {
                     Ok(())
                 } else {
                     Err(VmError::HostRejected)
@@ -3262,7 +3447,12 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_START_COMBAT
             | OP_COMPLETE_ALL_OBJECTIVES
             | OP_SHOW_MAP
+            | OP_LOCK
             | OP_UNLOCK
+            | OP_SET_OPEN_STATE
+            | OP_SET_UNCONSCIOUS
+            | OP_CAST_IMMEDIATE_ON_SELF
+            | OP_PLAY_BINK
             | OP_ENABLE_FAST_TRAVEL
             | OP_SET_RESTRAINED
             | OP_KILL_ACTOR
@@ -3325,20 +3515,27 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 14 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 21 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
+            (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
             (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
+            (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
+            (OP_SET_OPEN_STATE as u32, "SetOpenState", true, false, &[(0x01, 0)]),
+            (OP_SET_UNCONSCIOUS as u32, "SetUnconscious", true, false, &[(0x01, 0)]),
+            (OP_GET_UNCONSCIOUS as u32, "GetUnconscious", true, true, &[]),
             (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
             (OP_ENABLE_FAST_TRAVEL as u32, "EnableFastTravel", false, false, &[(0x01, 0), (0x01, 0), (0x01, 0)]),
+            (OP_PLAY_BINK as u32, "PlayBink", false, false, &[(0x00, 0), (0x01, 1), (0x01, 1), (0x01, 1), (0x01, 1)]),
             (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
             (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
             (OP_ADD_ITEM_HEALTH_PERCENT as u32, "AddItemHealthPercent", true, false, &[(0x3d, 0), (0x01, 0), (0x02, 0), (0x01, 0)]),
+            (OP_CAST_IMMEDIATE_ON_SELF as u32, "CastImmediateOnSelf", true, false, &[(0x3d, 0)]),
             (OP_REWARD_KARMA as u32, "RewardKarma", false, false, &[(0x01, 0)]),
         ];
         let mut strings = Vec::new();
@@ -3413,6 +3610,149 @@ mod tests {
             locals,
         };
         ScriptHost::execute_command(game, &mut call)
+    }
+    fn run_expression(
+        game: &mut GameState<'_, '_>,
+        opcode: u16,
+        name: &'static str,
+        target: Option<ScriptReference>,
+        references: &[ScriptReference],
+        locals: &ScriptLocals,
+    ) -> Result<f64, VmError> {
+        let payload = [0u8, 0u8];
+        let mut call = ExpressionCommandCall {
+            opcode,
+            name,
+            payload: &payload,
+            params: crate::vm::CommandParameterReader::new(&payload),
+            target,
+            script_form_id: 0x0100_9000,
+            line_number: 0,
+            references,
+            locals,
+        };
+        game.expression_value(&mut call)
+    }
+    fn with_actor_fixture<R>(
+        f: impl FnOnce(
+            &mut GameState<'_, '_>,
+            [ScriptReference; 2],
+            &mut ScriptLocals,
+            u32,
+            u32,
+        ) -> R,
+    ) -> R {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_4444;
+        let magic_item_id = 0x0100_5555;
+        assert!(game.register_form(FormMetadata::new(actor_id, 0x3b)));
+        assert!(game.register_form(FormMetadata::new(magic_item_id, 0x3d)));
+        assert!(game.register_reference(actor_id, actor_id, 1, Vec3::default()));
+        let references = [
+            ScriptReference::from_scro(actor_id),
+            ScriptReference::from_scro(magic_item_id),
+        ];
+        let mut locals = ScriptLocals::new();
+        f(&mut game, references, &mut locals, actor_id, magic_item_id)
+    }
+    #[test]
+    fn lock_records_locked_state_and_preserves_level_for_zero() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let mut lock = Vec::new();
+            put_u16(&mut lock, 2);
+            numeric(&mut lock, 75);
+            numeric(&mut lock, 0x1234);
+            run_statement(game, OP_LOCK, "Lock", &lock, Some(references[0]), &references, locals).unwrap();
+            let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
+            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, 0x1234));
+
+            let mut unlock = Vec::new();
+            put_u16(&mut unlock, 1);
+            numeric(&mut unlock, 0);
+            run_statement(game, OP_UNLOCK, "UnLock", &unlock, Some(references[0]), &references, locals).unwrap();
+            let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
+            assert_eq!((state.value, state.aux1, state.aux2), (1, 75, 0x1234));
+
+            let mut relock_without_level_change = Vec::new();
+            put_u16(&mut relock_without_level_change, 1);
+            numeric(&mut relock_without_level_change, 0);
+            run_statement(game, OP_LOCK, "Lock", &relock_without_level_change, Some(references[0]), &references, locals).unwrap();
+            let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
+            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, 0x1234));
+        });
+    }
+    #[test]
+    fn get_locked_returns_unlocked_locked_and_locked_out_states() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            assert_eq!(run_expression(game, OP_GET_LOCKED, "GetLocked", Some(references[0]), &references, locals).unwrap(), 0.0);
+            assert!(game.world.effects.set(world_effect::UNLOCKED, actor_id, 0, 75, 0));
+            assert_eq!(run_expression(game, OP_GET_LOCKED, "GetLocked", Some(references[0]), &references, locals).unwrap(), 1.0);
+            assert!(game.world.effects.set(world_effect::UNLOCKED, actor_id, 0, 255, 0));
+            assert_eq!(run_expression(game, OP_GET_LOCKED, "GetLocked", Some(references[0]), &references, locals).unwrap(), 2.0);
+            assert!(game.world.effects.set(world_effect::UNLOCKED, actor_id, 1, 255, 0));
+            assert_eq!(run_expression(game, OP_GET_LOCKED, "GetLocked", Some(references[0]), &references, locals).unwrap(), 0.0);
+        });
+    }
+    #[test]
+    fn set_open_state_records_the_requested_open_bit() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_OPEN_STATE, "SetOpenState", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_OPEN_STATE, actor_id).unwrap().value, 1);
+        });
+    }
+    #[test]
+    fn set_unconscious_records_the_requested_actor_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_UNCONSCIOUS, "SetUnconscious", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_UNCONSCIOUS, actor_id).unwrap().value, 1);
+        });
+    }
+    #[test]
+    fn get_unconscious_reads_only_the_scripted_unconscious_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            assert_eq!(run_expression(game, OP_GET_UNCONSCIOUS, "GetUnconscious", Some(references[0]), &references, locals).unwrap(), 0.0);
+            assert!(game.world.effects.set(EFFECT_UNCONSCIOUS, actor_id, 1, 0, 0));
+            assert_eq!(run_expression(game, OP_GET_UNCONSCIOUS, "GetUnconscious", Some(references[0]), &references, locals).unwrap(), 1.0);
+        });
+    }
+    #[test]
+    fn play_bink_is_accepted_without_video_and_logged_only_once() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let mut video = Vec::new();
+            put_u16(&mut video, 5);
+            put_u16(&mut video, 9);
+            video.extend_from_slice(b"intro.bik");
+            numeric(&mut video, 0);
+            numeric(&mut video, 1);
+            numeric(&mut video, 1);
+            numeric(&mut video, 1);
+            run_statement(game, OP_PLAY_BINK, "PlayBink", &video, None, &references, locals).unwrap();
+            run_statement(game, OP_PLAY_BINK, "PlayBink", &video, None, &references, locals).unwrap();
+            assert_eq!(game.log_count, 1);
+            let event = game.logs[game.log_head];
+            assert_eq!(event.opcode, OP_PLAY_BINK);
+            assert_eq!(event.kind, HostLogKind::PlayBinkNoVideo);
+        });
+    }
+    #[test]
+    fn cast_immediate_on_self_records_the_magic_item_form_id() {
+        with_actor_fixture(|game, references, locals, actor_id, magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            run_statement(game, OP_CAST_IMMEDIATE_ON_SELF, "CastImmediateOnSelf", &payload, Some(references[0]), &references, locals).unwrap();
+            let state = game.world.effects.get(EFFECT_CAST_IMMEDIATE_ON_SELF, actor_id).unwrap();
+            assert_eq!(state.value as u32, magic_item_id);
+        });
     }
     #[test]
     fn first_seven_commands_use_the_documented_parameters_and_world_ledger() {
@@ -3816,8 +4156,15 @@ mod tests {
 
     fn slice3_ct1() -> Vec<u8> {
         // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 17] = [
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 24] = [
             (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
+            (OP_GET_POS as u32, "GetPos", true, true, &[(0x08, 0)]),
+            (OP_GET_IN_SAME_CELL as u32, "GetInSameCell", true, true, &[(0x04, 0)]),
+            (OP_MENU_MODE as u32, "MenuMode", false, true, &[(0x01, 0)]),
+            (OP_GET_EQUIPPED as u32, "GetEquipped", true, true, &[(0x3d, 0)]),
+            (OP_GET_PC_MISC_STAT as u32, "GetPCMiscStat", false, true, &[(0x33, 0)]),
+            (OP_HAS_PERK as u32, "HasPerk", true, true, &[(0x3d, 0), (0x01, 1)]),
+            (OP_GET_MAP_MARKER_VISIBLE as u32, "GetMapMarkerVisible", true, true, &[]),
             (OP_GET_TALKED_TO_PC as u32, "GetTalkedToPC", true, true, &[]),
             (OP_GET_DEAD_COUNT as u32, "GetDeadCount", false, true, &[(0x19, 0)]),
             (OP_IS_IN_COMBAT as u32, "IsInCombat", true, true, &[]),
@@ -4046,6 +4393,135 @@ mod tests {
             eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references),
             Err(VmError::HostRejected),
         );
+    }
+    #[test]
+    fn get_pos_reads_x_y_and_z_from_the_calling_reference() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_7101;
+        assert!(game.register_reference(
+            actor_id,
+            actor_id,
+            0x0100_7200,
+            Vec3::new(11.0, 22.0, 33.0),
+        ));
+        let target = Some(ScriptReference::from_scro(actor_id));
+        for (axis, expected) in [(b'X', 11.0), (b'Y', 22.0), (b'Z', 33.0)] {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            payload.push(axis);
+            assert_eq!(eval_slice3(&mut game, OP_GET_POS, &payload, target, &[]).unwrap(), expected);
+        }
+    }
+    #[test]
+    fn get_in_same_cell_compares_exact_parent_cell_ids() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let caller_id = 0x0100_7301;
+        let other_id = 0x0100_7302;
+        let cell_a = 0x0100_7400;
+        let cell_b = 0x0100_7401;
+        let mut other_form = FormMetadata::new(other_id, 0x3d);
+        other_form.has_script = true;
+        assert!(game.register_form(other_form));
+        assert!(game.register_reference(caller_id, caller_id, cell_a, Vec3::new(1.0, 2.0, 3.0)));
+        assert!(game.register_reference(other_id, other_id, cell_a, Vec3::new(4.0, 5.0, 6.0)));
+        let payload = one_ref_payload();
+        let references = [ScriptReference::from_scro(other_id)];
+        let caller = Some(ScriptReference::from_scro(caller_id));
+        assert_eq!(eval_slice3(&mut game, OP_GET_IN_SAME_CELL, &payload, caller, &references).unwrap(), 1.0);
+        assert!(game.register_reference(other_id, other_id, cell_b, Vec3::new(4.0, 5.0, 6.0)));
+        assert_eq!(eval_slice3(&mut game, OP_GET_IN_SAME_CELL, &payload, caller, &references).unwrap(), 0.0);
+    }
+    #[test]
+    fn menu_mode_zero_tracks_the_app_any_menu_flag() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let mut any_menu = Vec::new();
+        put_u16(&mut any_menu, 1);
+        numeric(&mut any_menu, 0);
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &any_menu, None, &[]).unwrap(), 0.0);
+        game.set_menu_mode_open(true);
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &any_menu, None, &[]).unwrap(), 1.0);
+        let mut specific_menu = Vec::new();
+        put_u16(&mut specific_menu, 1);
+        numeric(&mut specific_menu, 1001);
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &specific_menu, None, &[]).unwrap(), 0.0);
+        game.set_menu_mode_open(false);
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &any_menu, None, &[]).unwrap(), 0.0);
+    }
+    #[test]
+    fn get_equipped_stays_false_for_owned_items_without_worn_state() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_7501;
+        let item_id = 0x0100_7502;
+        assert!(game.register_reference(actor_id, actor_id, 0x0100_7500, Vec3::new(0.0, 0.0, 0.0)));
+        assert!(game.reference_mut(actor_id).unwrap().inventory.add_item(item_id, 1, 0.5, 10));
+        assert_eq!(game.reference(actor_id).unwrap().inventory.count_of(item_id), 1);
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_GET_EQUIPPED,
+                &one_ref_payload(),
+                Some(ScriptReference::from_scro(actor_id)),
+                &[ScriptReference::from_scro(item_id)],
+            ).unwrap(),
+            0.0,
+        );
+    }
+    #[test]
+    fn get_pc_misc_stat_returns_zero_until_misc_stats_are_modelled() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        put_i16(&mut payload, 7); // hand-built Miscellaneous Stat code
+        assert_eq!(eval_slice3(&mut game, OP_GET_PC_MISC_STAT, &payload, None, &[]).unwrap(), 0.0);
+    }
+    #[test]
+    fn has_perk_returns_zero_until_perk_ownership_is_modelled() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_7601;
+        let perk_id = 0x0100_7602;
+        assert!(game.register_reference(actor_id, actor_id, 0x0100_7600, Vec3::new(0.0, 0.0, 0.0)));
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_HAS_PERK,
+                &one_ref_payload(),
+                Some(ScriptReference::from_scro(actor_id)),
+                &[ScriptReference::from_scro(perk_id)],
+            ).unwrap(),
+            0.0,
+        );
+    }
+    #[test]
+    fn get_map_marker_visible_reads_the_existing_map_marker_ledger() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let marker_id = 0x0100_7701;
+        let marker = Some(ScriptReference::from_scro(marker_id));
+        assert_eq!(eval_slice3(&mut game, OP_GET_MAP_MARKER_VISIBLE, &[], marker, &[]).unwrap(), 0.0);
+        assert!(game.world.effects.set(world_effect::MAP_MARKER, marker_id, 1, 0, 0));
+        assert_eq!(eval_slice3(&mut game, OP_GET_MAP_MARKER_VISIBLE, &[], marker, &[]).unwrap(), 1.0);
+        assert!(game.world.effects.set(world_effect::MAP_MARKER, marker_id, 0, 0, 0));
+        assert_eq!(eval_slice3(&mut game, OP_GET_MAP_MARKER_VISIBLE, &[], marker, &[]).unwrap(), 0.0);
     }
     #[test]
     fn get_health_percentage_uses_current_and_base_health_without_clamping() {
