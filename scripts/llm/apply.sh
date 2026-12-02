@@ -7,5 +7,6 @@ if grep -q '^```diff' "$a"; then grep -v '^\*\*\* End Patch' "$a" > $tmp; else {
 if [ -z "$dry" ]; then
   perl $S/newfiles.pl "$a" fnv-vita 2>/dev/null
   perl $S/extract_new.pl "$a" fnv-vita 2>/dev/null
+  perl $S/headed_files.pl "$a" fnv-vita
 fi
 fnv-vita/target/release/hunkapply ${dry:+--dry-run} . $tmp 2>&1 | grep -E "FAILED|applied" | grep -v "file not found" | cut -c1-170
