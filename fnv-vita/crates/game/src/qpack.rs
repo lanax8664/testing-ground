@@ -2698,6 +2698,7 @@ fn ranked_host_rejection_site(
         format!("0x{opcode:04X} {} | no static host rejection reason retained", ranked_command_name(table, opcode))
     }
 }
+#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn bump_ranked_site(counts: &mut BTreeMap<String, u64>, label: String) {
     let count = counts.entry(label).or_insert(0);
     *count = count.saturating_add(1);
