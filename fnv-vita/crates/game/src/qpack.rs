@@ -2649,10 +2649,12 @@ fn accumulate_unimplemented(counters: &FixedCounters, totals: &mut [u64; COMMAND
         if flags[index] & 2 != 0 { totals[index * 2 + 1] += 1; }
     }
 }
+#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_command_name(table: CommandTable<'_>, opcode: u16) -> String {
     if opcode == OP_SET { "SET".to_owned() }
     else { table.lookup(opcode).map(|entry| entry.name.to_owned()).unwrap_or_else(|| "<not-in-CT1>".to_owned()) }
 }
+#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_param_error_site(
     table: CommandTable<'_>,
     opcode: Option<u16>,
@@ -2682,6 +2684,7 @@ fn ranked_param_error_site(
     }).unwrap_or_else(|| "<unknown>".to_owned());
     format!("0x{opcode:04X} {name} | {} + {} ({error})", key.variant, parameter_type)
 }
+#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_host_rejection_site(
     table: CommandTable<'_>,
     opcode: Option<u16>,
