@@ -455,7 +455,11 @@ mod tests {
 <menu name="DialogMenu">
   <_ScrollbarHeight>110</_ScrollbarHeight>
   <rect name="NOGLOW_BRANCH">
-    <image name="DM_TextBackground"><width>500</width><height>150</height></image>
+    <image name="DM_TextBackground">
+      <filename>textures\menus\test_dialog_background.dds</filename>
+      <visible><copy src="DialogMenu" trait="_ShowingText"/></visible>
+      <width>500</width><height>150</height>
+    </image>
     <hotrect name="DM_ClickRect"><visible>1</visible></hotrect>
     <text name="DM_SpeakerNameLabel"><x>101</x><y>201</y><width>301</width><height>31</height><string></string></text>
     <rect name="DM_CenterHeight"><height>110</height></rect>
@@ -472,8 +476,8 @@ mod tests {
         <rect name="left"></rect><rect name="right"></rect>
       </rect>
     </hotrect>
-    <rect name="DM_TopBracket"></rect>
-    <rect name="DM_BottomBracket"></rect>
+    <image name="DM_TopBracket"><filename>textures\menus\test_dialog_top.dds</filename><visible><copy src="DialogMenu" trait="_ShowingText"/></visible><width>500</width><height>8</height></image>
+    <image name="DM_BottomBracket"><filename>textures\menus\test_dialog_bottom.dds</filename><visible><copy src="DialogMenu" trait="_ShowingText"/></visible><width>500</width><height>8</height></image>
   </rect>
   <template name="DM_TopicTemplate">
     <hotrect name="DM_Topic"><x>0</x><y>0</y><height>22</height>
@@ -611,7 +615,61 @@ mod tests {
         assert_eq!(evaluated[build.speaker_name].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[build.topic_list].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
     }
+    #[test]
+    fn retained_dialog_text_is_emitted_visible_with_nonzero_alpha() {
+        let mut menu = fixture_menu();
+        let (mut build, _) = create_dialog_menu(&mut menu).unwrap();
+        let topics = ["Tell me about this place."];
+        let view = DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: Some("Welcome to Goodsprings."),
+            topics: &topics,
+            selected: 0,
+            showing_text: true,
+        };
+        update_dialog_menu(&mut menu, &mut build, &view).unwrap();
+        let retained = crate::menu_retained::RetainedMenu::new(menu, &EmptyMenuEnvironment);
+        for expected in ["Sunny Smiles", "Welcome to Goodsprings."] {
+            let item = retained.items().iter()
+                .find(|item| item.kind == crate::menu_retained::DrawKind::Text
+                    && item.text.as_deref() == Some(expected))
+                .unwrap_or_else(|| panic!("missing dialog draw item: {expected}"));
+            assert!(item.visible, "{expected} is hidden");
+            assert!(item.alpha > 0.0, "{expected} has zero alpha");
+            assert!(item.width.unwrap_or(0.0) > 0.0, "{expected} has no width");
+        }
+    }
 
+    #[test]
+    fn retained_speaking_state_emits_background_and_bracket_images() {
+        let mut menu = fixture_menu();
+        let (mut build, warnings) = create_dialog_menu(&mut menu).unwrap();
+        assert!(warnings.is_empty(), "fixture should include all named dialog tiles: {warnings:?}");
+        let topics = ["Tell me about this place."];
+        let view = DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: Some("Welcome to Goodsprings."),
+            topics: &topics,
+            selected: 0,
+            showing_text: true,
+        };
+        update_dialog_menu(&mut menu, &mut build, &view).unwrap();
+        let retained = crate::menu_retained::RetainedMenu::new(menu, &EmptyMenuEnvironment);
+        for path in [
+            "textures\\menus\\test_dialog_background.dds",
+            "textures\\menus\\test_dialog_top.dds",
+            "textures\\menus\\test_dialog_bottom.dds",
+        ] {
+            let item = retained.items().iter()
+                .find(|item| item.kind == crate::menu_retained::DrawKind::Image
+                    && item.filename.as_deref() == Some(path))
+                .unwrap_or_else(|| panic!("missing dialog art draw item: {path}"));
+            assert!(item.visible, "dialog art {path} is hidden");
+            assert!(item.alpha > 0.0, "dialog art {path} has zero alpha");
+            assert!(item.width.unwrap_or(0.0) > 0.0, "dialog art {path} has no width");
+            assert!(item.height.unwrap_or(0.0) > 0.0, "dialog art {path} has no height");
+        }
+    }
     #[test]
     fn selected_index_is_clamped_and_empty_topics_are_safe() {
         let mut menu = fixture_menu();

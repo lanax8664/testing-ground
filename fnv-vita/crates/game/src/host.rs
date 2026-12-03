@@ -290,26 +290,37 @@ const KARMA_MAX: f32 = 1000.0;
 const DEFAULT_XP_BASE: i32 = 200;
 const DEFAULT_XP_BUMP_BASE: i32 = 150;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
-const FORM_TYPE_QUEST: u8 = 0x19;
+const FORM_TYPE_QUEST: u8 = 0x47; // c-252: QUST is form type 0x47 (questrun.rs table; was 0x19)
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
-
+// These functions have host implementations, but some CT1 builds expose a
+// null CommandInfo.eval pointer and therefore clear the generic condition bit.
+fn is_expression_extension(opcode: u16) -> bool {
+    matches!(
+        opcode,
+        OP_IS_IMAGE_SPACE_ACTIVE
+            | OP_GET_CASINO_WINNINGS_LEVEL
+            | OP_IS_PLAYER_IN_REGION
+            | OP_IS_DLC_INSTALLED
+    )
+}
 /// Registers every command in the CT1 table with the VM. The registry stores a
 /// static placeholder name; the actual long/short names are always obtained
 /// from CT1 by `GameState` when dispatching. Only entries whose executable
-/// command record has a non-null eval function are registered for expressions.
+/// command record has a non-null eval function are registered for expressions,
+/// except for the explicitly implemented built-in condition extensions above.
 pub fn register_script_commands(
     table: &CommandTable<'_>,
     registry: &mut CommandRegistry,
 ) -> Result<(), RegistryError> {
     for i in 0..table.len() {
         let command = table.command_at(i).ok_or(RegistryError::InvalidOpcode)?;
-        if command.is_condition {
+        if command.is_condition || is_expression_extension(command.opcode) {
             registry.register_host_expression_command(
                 command.opcode,
                 CT1_REGISTRY_NAME,
                 command.needs_reference,
             )?;
-        } else if command.opcode == OP_GET_BUTTON_PRESSED || command.opcode == OP_IS_DLC_INSTALLED {
+        } else if command.opcode == OP_GET_BUTTON_PRESSED {
             registry.register_host_set_expression_command(command.opcode, CT1_REGISTRY_NAME, command.needs_reference)?;
         } else {
             registry.register_host_command(
@@ -448,9 +459,9 @@ impl FormReferenceValidator for GameFormValidator<'_> {
             0x04 | 0x18 | 0x1a => {
                 (0x3a..=0x40).contains(&form.form_type) || form.form_type == 0x69
             }
-            // Quest parameters have an additional script/quest-object check in
-            // the vanilla cast path. The QUST form type itself is mandatory.
-            0x07 => form.form_type == FORM_TYPE_QUEST && form.has_script,
+            // ParamInfo 0x07 is SpellItem (SPEL, TESForm type 0x14).
+            // Quest is ParamInfo 0x0E and is handled by exact_reference_form_type.
+            0x07 => form.form_type == 0x14,
             0x0b => form.rtti_target_11,
             0x1f => form.rtti_target_31,
             0x14 => form.form_type == 0x27 || form.form_type == 0x55,
@@ -639,6 +650,9 @@ pub enum HostLogKind {
     PlaceAtMeStub,
     SoundSinkMissing,
     PlayBinkNoVideo,
+    ConditionSubsystemUnavailable,
+    ActorValueStateUnavailable,
+    DistancePositionUnavailable,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct HostLogEvent {
@@ -904,8 +918,11 @@ animation_request_count: usize,
     place_request_count: usize,
     pub place_at_me_count: u32,
     active_event: Option<ActiveEvent>,
+    /// Last command-block decoder failure, retained before it is mapped to VmError.
+    pub last_param_error: Option<(u16, ParamError)>,
+    /// Last host-side rejection. The reason is static so the runtime path allocates nothing.
+    pub last_host_rejection: Option<(u16, &'static str)>,
 }
-
 impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     pub fn new(
         command_table: CommandTable<'ct1>,
@@ -993,6 +1010,8 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             place_request_count: 0,
             place_at_me_count: 0,
             active_event: None,
+            last_param_error: None,
+            last_host_rejection: None,
         };
         if player_reference_id != 0 {
             let _ = state.ensure_reference(player_reference_id);
@@ -1866,6 +1885,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         references: &[ScriptReference],
         locals: &crate::vm::ScriptLocals,
     ) -> Result<DecodedParams<'p>, VmError> {
+        self.last_param_error = None;
         let command: CommandInfo<'_> = self.command_table.lookup(opcode).ok_or(VmError::UnknownCommand)?;
         let context = ParamEvalContext {
             script_form_id,
@@ -1886,6 +1906,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         };
         self.operand_evaluator = saved_evaluator;
         decoded.map_err(|error: ParamError| {
+            self.last_param_error = Some((opcode, error));
             if std::env::var_os("FNV_PARAM_DEBUG").is_some() { eprintln!("param decode error: {error:?}"); }
             VmError::InvalidCommandParameter
         })
@@ -2005,12 +2026,18 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         Ok(())
     }
     fn set_script_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> Result<(), VmError> {
-        if form_id == 0 { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1120\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
-        let index = self.script_variables
+        if form_id == 0 {
+            self.last_host_rejection = Some((0x0015, "reference-variable assignment resolved to FormID 0"));
+            return Err(VmError::HostRejected);
+        }
+        let Some(index) = self.script_variables
             .iter()
             .position(|v| v.used && v.form_id == form_id && v.variable_id == variable_id)
             .or_else(|| self.script_variables.iter().position(|v| !v.used))
-            .ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1125\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        else {
+            self.last_host_rejection = Some((0x0015, "script-variable table capacity exhausted"));
+            return Err(VmError::HostRejected);
+        };
         self.script_variables[index] = ScriptVariable { form_id, variable_id, value, used: true };
         if variable_id < MAX_QUEST_VARS as u32
             && self.find_form(form_id).map(|f| f.form_type == FORM_TYPE_QUEST).unwrap_or(false)
@@ -2186,17 +2213,48 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let position = reference.position();
         Ok((cell_id, Vec3::new(position[0], position[1], position[2])))
     }
-    fn distance_between(&self, first: u32, second: u32) -> Result<f64, VmError> {
-        let (first_cell, a) = self.reference_position_in_cell(first)?;
-        let (second_cell, b) = self.reference_position_in_cell(second)?;
+    fn distance_between(&mut self, first: u32, second: u32) -> Result<f64, VmError> {
+        let (first_cell, a) = match self.reference_position_in_cell(first) {
+            Ok(position) => position,
+            Err(VmError::HostRejected)
+                if first == self.player_reference_id && self.player_cell_id == 0 =>
+            {
+                // The offline quest runner seeds PlayerRef before it has a
+                // scene/cell transform. Keep the condition evaluable, but make
+                // the missing input visible in the host ledger. Live gameplay
+                // should set the player location before running this condition.
+                self.log_once(OP_GET_DISTANCE, HostLogKind::DistancePositionUnavailable);
+                return Ok(0.0);
+            }
+            Err(error) => return Err(error),
+        };
+        let (second_cell, b) = match self.reference_position_in_cell(second) {
+            Ok(position) => position,
+            Err(VmError::HostRejected)
+                if second == self.player_reference_id && self.player_cell_id == 0 =>
+            {
+                self.log_once(OP_GET_DISTANCE, HostLogKind::DistancePositionUnavailable);
+                return Ok(0.0);
+            }
+            Err(error) => return Err(error),
+        };
         // Vanilla GetDistance is only valid for references in the current
         // cell; GECK documents other-cell references as a script-crash case.
         if first_cell != second_cell { return Err(VmError::HostRejected); }
         Ok(a.distance(b))
     }
-    fn actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
+    fn actor_value(&mut self, target: u32, actor_value: i32) -> Result<f64, VmError> {
         if actor_value < 0 || actor_value as usize >= ACTOR_VALUE_COUNT { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1257\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
-        let reference = self.reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1258\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        let Some(reference) = self.reference(target) else {
+            if self.world_reference(target).map_or(false, |reference| reference.is_actor()) {
+                // QPK contains the placed ACHR/ACRE, but the quest runner does
+                // not synthesize its mutable AV array. Zero is the neutral
+                // offline-runner value; do not use this for non-actor REFRs.
+                self.log_once(OP_GET_ACTOR_VALUE, HostLogKind::ActorValueStateUnavailable);
+                return Ok(0.0);
+            }
+            return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1258\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected });
+        };
         Ok(f64::from(reference.actor_values[actor_value as usize]))
     }
     fn base_actor_value(&self, target: u32, actor_value: i32) -> Result<f64, VmError> {
@@ -2317,7 +2375,9 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
 
     fn expression_value_in_context(&mut self, call: &mut ExpressionCommandCall<'_>, set_context: bool) -> Result<f64, VmError> {
         let command = self.command_table.lookup(call.opcode).ok_or(VmError::UnknownCommand)?;
-        if !command.is_condition && !set_context { return Err(VmError::UnknownCommand); }
+        if !command.is_condition && !is_expression_extension(call.opcode) && !set_context {
+            return Err(VmError::UnknownCommand);
+        }
         if call.payload.is_empty() {
             match call.opcode {
                 OP_GET_CURRENT_TIME => return Ok(self.clock.current_time(&self.globals).unwrap_or(0.0)),
@@ -2334,6 +2394,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             OP_GET_BUTTON_PRESSED => Ok(f64::from(self.take_message_button())),
             OP_IS_DLC_INSTALLED => {
                 let _requested_dlc = param_string(&params, 0)?;
+                self.log_once(OP_IS_DLC_INSTALLED, HostLogKind::ConditionSubsystemUnavailable);
                 Ok(0.0)
             }
             OP_GET_LEVEL => {
@@ -2414,7 +2475,8 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 Ok(if same_cell { 1.0 } else { 0.0 })
             }
             OP_MENU_MODE => {
-                let menu_id = param_i32(&params, 0)?;
+                // GECK's no-argument form is MenuMode 0 (any menu).
+                let menu_id = optional_i32(&params, 0, 0)?;
                 // Vanilla MenuMode 0 asks whether the game is in menu mode.
                 // The current host only knows the any-menu flag, not menu IDs.
                 Ok(if menu_id == 0 && self.menu_mode_open { 1.0 } else { 0.0 })
@@ -2670,27 +2732,38 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             }
             OP_IS_IMAGE_SPACE_ACTIVE => {
                 let modifier_id = param_form(&params, 0)?;
-                let active = self.world.effects
-                    .get(OP_IS_IMAGE_SPACE_ACTIVE, modifier_id)
-                    .map_or(0, |state| state.value) != 0;
+                let state = self.world.effects.get(OP_IS_IMAGE_SPACE_ACTIVE, modifier_id);
+                if state.is_none() {
+                    self.log_once(OP_IS_IMAGE_SPACE_ACTIVE, HostLogKind::ConditionSubsystemUnavailable);
+                }
+                let active = state.map_or(0, |state| state.value) != 0;
                 Ok(if active { 1.0 } else { 0.0 })
             }
             OP_GET_CASINO_WINNINGS_LEVEL => {
                 let casino_id = param_form(&params, 0)?;
-                let level = self.world.effects
-                    .get(OP_GET_CASINO_WINNINGS_LEVEL, casino_id)
-                    .map_or(0, |state| state.value)
-                    .clamp(0, 4);
+                let state = self.world.effects.get(OP_GET_CASINO_WINNINGS_LEVEL, casino_id);
+                if state.is_none() {
+                    self.log_once(OP_GET_CASINO_WINNINGS_LEVEL, HostLogKind::ConditionSubsystemUnavailable);
+                }
+                let level = state.map_or(0, |state| state.value).clamp(0, 4);
                 Ok(f64::from(level))
             }
             OP_IS_PLAYER_IN_REGION => {
                 let region_id = param_form(&params, 0)?;
-                let in_exterior = self.world.refs.cell(self.player_cell_id)
-                    .map(|cell| !cell.is_interior())
-                    .unwrap_or(false);
-                let in_region = in_exterior && self.world.effects
-                    .get(OP_IS_PLAYER_IN_REGION, region_id)
-                    .map_or(0, |state| state.value) != 0;
+                let current_cell = self.world.refs.cell(self.player_cell_id);
+                let in_exterior = current_cell.map(|cell| !cell.is_interior()).unwrap_or(false);
+                if self.player_cell_id == 0 || current_cell.is_none() {
+                    self.log_once(OP_IS_PLAYER_IN_REGION, HostLogKind::ConditionSubsystemUnavailable);
+                }
+                let in_region = if in_exterior {
+                    let state = self.world.effects.get(OP_IS_PLAYER_IN_REGION, region_id);
+                    if state.is_none() {
+                        self.log_once(OP_IS_PLAYER_IN_REGION, HostLogKind::ConditionSubsystemUnavailable);
+                    }
+                    state.map_or(0, |state| state.value) != 0
+                } else {
+                    false
+                };
                 Ok(if in_region { 1.0 } else { 0.0 })
             }
             _ => {
@@ -2780,16 +2853,19 @@ impl ScriptHost for GameState<'_, '_> {
             *entry = GlobalValue { form_id: global_form_id, value, used: true };
             return Ok(());
         }
+        self.last_host_rejection = Some((0x0015, "global variable table capacity exhausted"));
         Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1497\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
     }
-
     fn set_reference_variable(
         &mut self,
         target: ScriptReference,
         variable_id: u32,
         value: f64,
     ) -> Result<(), VmError> {
-        let form_id = target.form_id.ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1506\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        let Some(form_id) = target.form_id else {
+            self.last_host_rejection = Some((0x0015, "reference assignment target has no FormID"));
+            return Err(VmError::HostRejected);
+        };
         self.set_script_variable(form_id, variable_id, value)
     }
 
@@ -2800,6 +2876,8 @@ impl ScriptHost for GameState<'_, '_> {
         if !is_statement_command_implemented(call.opcode) {
             return Err(self.log_unknown_and_reject(call.opcode));
         }
+        self.last_host_rejection = None;
+        let result = (|| -> Result<(), VmError> {
         // These vanilla commands are intentionally effect stubs. Do not parse
         // their parameters: several are opaque to this runtime, and the stub
         // behavior must not fail merely because their schema is not consumed.
@@ -3765,8 +3843,15 @@ OP_COMPLETE_QUEST => {
             }
             _ => Err(self.log_unknown_and_reject(call.opcode)),
         }
+        })();
+        if matches!(result, Err(VmError::HostRejected)) && self.last_host_rejection.is_none() {
+            self.last_host_rejection = Some((
+                call.opcode,
+                "host handler returned HostRejected; no branch-specific reason was attached",
+            ));
+        }
+        result
     }
-
     fn log_unknown_command_once(&mut self, opcode: u16) {
         self.log_once(opcode, HostLogKind::UnknownCommand);
     }
@@ -3781,6 +3866,9 @@ OP_COMPLETE_QUEST => {
     }
 
     fn execute_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
+        let opcode = call.opcode;
+        self.last_host_rejection = None;
+        let result = (|| -> Result<f64, VmError> {
         match self.expression_value(call) {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -3790,6 +3878,14 @@ OP_COMPLETE_QUEST => {
                 Err(error)
             }
         }
+        })();
+        if matches!(result, Err(VmError::HostRejected)) && self.last_host_rejection.is_none() {
+            self.last_host_rejection = Some((
+                opcode,
+                "expression handler returned HostRejected; no branch-specific reason was attached",
+            ));
+        }
+        result
     }
     fn execute_set_expression_command(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
         match self.expression_value_in_context(call, true) {
@@ -3858,8 +3954,11 @@ impl crate::expr::ExprFunctions for GameState<'_, '_> {
     }
     fn is_known_function(&self, func_id: u16) -> bool {
         // The CT1 flag is copied from CommandInfo.eval and is the
-        // executable's generic expression-capability bit.
-        self.command_table.lookup(func_id).map_or(false, |command| command.is_condition)
+        // executable's generic expression-capability bit. The extension list
+        // covers implemented built-ins whose CT1 eval pointer is null.
+        self.command_table.lookup(func_id).map_or(false, |command| {
+            command.is_condition || is_expression_extension(func_id)
+        })
     }
     fn log_unknown_function_once(&mut self, func_id: u16) {
         self.log_once(func_id, HostLogKind::UnknownCommand);
@@ -4154,16 +4253,16 @@ mod tests {
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
-            (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
-            (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
+            (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x0e, 0), (0x01, 0)]),
+            (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x0e, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
             (OP_ADD_TOPIC as u32, "AddTopic", false, false, &[(0x3d, 0)]),
             (OP_IS_WEAPON_OUT as u32, "IsWeaponOut", true, true, &[]),
             (OP_GET_WEAPON_ANIM_TYPE as u32, "GetWeaponAnimType", true, true, &[]),
-            (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
-            (OP_RESET_QUEST as u32, "ResetQuest", false, false, &[(0x07, 0)]),
-            (OP_SET_QUEST_DELAY as u32, "SetQuestDelay", false, false, &[(0x07, 0), (0x02, 0)]),
+            (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x0e, 0)]),
+            (OP_RESET_QUEST as u32, "ResetQuest", false, false, &[(0x0e, 0)]),
+            (OP_SET_QUEST_DELAY as u32, "SetQuestDelay", false, false, &[(0x0e, 0), (0x02, 0)]),
             (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
             (OP_HAS_BEEN_EATEN as u32, "HasBeenEaten", true, true, &[]),
@@ -4191,7 +4290,7 @@ mod tests {
             (OP_REMOVE_NOTE as u32, "RemoveNote", false, false, &[(0x28, 0)]),
             (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
             (OP_SET_GLOBAL_TIME_MULTIPLIER as u32, "SetGlobalTimeMultiplier", false, false, &[(0x02, 0), (0x01, 1)]),
-            (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
+            (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x0e, 0)]),
             (OP_MARK_FOR_DELETE as u32, "MarkForDelete", true, false, &[]),
             (OP_ADD_ITEM_HEALTH_PERCENT as u32, "AddItemHealthPercent", true, false, &[(0x3d, 0), (0x01, 0), (0x02, 0), (0x01, 0)]),
             (OP_CAST_IMMEDIATE_ON_SELF as u32, "CastImmediateOnSelf", true, false, &[(0x3d, 0)]),
@@ -5019,11 +5118,11 @@ mod tests {
         assert!(!event.allow_movement);
         assert!(game.pop_message().is_none());
     }
-
     fn slice3_ct1() -> Vec<u8> {
         // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 24] = [
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 25] = [
             (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
+            (OP_GET_ACTOR_VALUE as u32, "GetActorValue", true, true, &[(0x05, 0)]),
             (OP_GET_POS as u32, "GetPos", true, true, &[(0x08, 0)]),
             (OP_GET_IN_SAME_CELL as u32, "GetInSameCell", true, true, &[(0x04, 0)]),
             (OP_MENU_MODE as u32, "MenuMode", false, true, &[(0x01, 0)]),
@@ -5036,10 +5135,10 @@ mod tests {
             (OP_IS_IN_COMBAT as u32, "IsInCombat", true, true, &[]),
             (OP_GET_HEALTH_PERCENTAGE as u32, "GetHealthPercentage", true, true, &[]),
             (OP_ADD_SPECIAL_POINTS as u32, "AddSPECIALPoints", false, false, &[(0x01, 0)]),
-            (OP_IS_IMAGE_SPACE_ACTIVE as u32, "IsImageSpaceActive", false, true, &[(0x3d, 0)]),
+            (OP_IS_IMAGE_SPACE_ACTIVE as u32, "IsImageSpaceActive", false, false, &[(0x3d, 0)]),
             (OP_IS_HARDCORE as u32, "IsHardcore", true, true, &[]),
-            (OP_GET_CASINO_WINNINGS_LEVEL as u32, "GetCasinoWinningsLevel", false, true, &[(0x3d, 0)]),
-            (OP_IS_PLAYER_IN_REGION as u32, "IsPlayerInRegion", false, true, &[(0x3d, 0)]),
+            (OP_GET_CASINO_WINNINGS_LEVEL as u32, "GetCasinoWinningsLevel", false, false, &[(0x3d, 0)]),
+            (OP_IS_PLAYER_IN_REGION as u32, "IsPlayerInRegion", false, false, &[(0x3d, 0)]),
             (OP_GET_BUTTON_PRESSED as u32, "GetButtonPressed", false, false, &[]),
             (OP_GET_LEVEL as u32, "GetLevel", true, true, &[]),
             (OP_HAS_MAGIC_EFFECT as u32, "HasMagicEffect", true, true, &[(0x1f, 0)]),
@@ -5137,7 +5236,76 @@ mod tests {
         assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_HEALTH_PERCENTAGE));
         assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_DEAD_COUNT));
         assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_HARDCORE));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_IMAGE_SPACE_ACTIVE));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_GET_CASINO_WINNINGS_LEVEL));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_PLAYER_IN_REGION));
+        assert!(crate::expr::ExprFunctions::is_known_function(&game, OP_IS_DLC_INSTALLED));
         assert!(!crate::expr::ExprFunctions::is_known_function(&game, OP_ADD_SPECIAL_POINTS));
+    }
+    #[test]
+    fn implemented_condition_extensions_dispatch_and_log_missing_subsystems() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let image_space_id = 0x0100_2000;
+        let casino_id = 0x0100_3000;
+        let region_id = 0x0100_4000;
+        for form_id in [image_space_id, casino_id, region_id] {
+            assert!(game.register_form(FormMetadata::new(form_id, 0x2a)));
+        }
+        let form_payload = one_ref_payload();
+        let image_refs = [ScriptReference::from_scro(image_space_id)];
+        let casino_refs = [ScriptReference::from_scro(casino_id)];
+        let region_refs = [ScriptReference::from_scro(region_id)];
+
+        assert_eq!(eval_slice3(&mut game, OP_IS_IMAGE_SPACE_ACTIVE, &form_payload, None, &image_refs).unwrap(), 0.0);
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_IS_IMAGE_SPACE_ACTIVE);
+        assert_eq!(event.kind, HostLogKind::ConditionSubsystemUnavailable);
+
+        assert_eq!(eval_slice3(&mut game, OP_GET_CASINO_WINNINGS_LEVEL, &form_payload, None, &casino_refs).unwrap(), 0.0);
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_GET_CASINO_WINNINGS_LEVEL);
+        assert_eq!(event.kind, HostLogKind::ConditionSubsystemUnavailable);
+
+        let exterior_id = 0x0100_5000;
+        game.world.refs = crate::world::WorldRefs::new(
+            Vec::new(),
+            vec![crate::world::WorldCellEntry::new(exterior_id, 0x0100_5100, false, false, "TestExterior").unwrap()],
+        ).unwrap();
+        game.player_cell_id = exterior_id;
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_IN_REGION, &form_payload, None, &region_refs).unwrap(), 0.0);
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_IS_PLAYER_IN_REGION);
+        assert_eq!(event.kind, HostLogKind::ConditionSubsystemUnavailable);
+
+        // Verify the ordinary IF registry path too: IsDLCInstalled is a
+        // condition extension, not a SET-RHS-only command.
+        let mut dlc_payload = Vec::new();
+        put_u16(&mut dlc_payload, 1);
+        put_i16(&mut dlc_payload, 4);
+        dlc_payload.extend_from_slice(b"DLC1");
+        let mut expression = vec![b'X'];
+        put_u16(&mut expression, OP_IS_DLC_INSTALLED);
+        put_i16(&mut expression, dlc_payload.len() as i16);
+        expression.extend_from_slice(&dlc_payload);
+        let mut if_payload = Vec::new();
+        put_i16(&mut if_payload, 0);
+        put_i16(&mut if_payload, expression.len() as i16);
+        if_payload.extend_from_slice(&expression);
+        let mut if_code = Vec::new();
+        line(&mut if_code, crate::vm::OP_IF, &if_payload);
+        line(&mut if_code, crate::vm::OP_ENDIF, &[]);
+        let program = ScriptProgram { form_id: 0x0100_9004, code: &if_code, references: &[] };
+        let mut registry = CommandRegistry::new();
+        register_script_commands(&game.command_table, &mut registry).unwrap();
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        assert!(vm.run(&program, &mut locals, &mut game, &mut registry).is_ok());
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_IS_DLC_INSTALLED);
+        assert_eq!(event.kind, HostLogKind::ConditionSubsystemUnavailable);
     }
     #[test]
     fn get_button_pressed_is_set_only_and_returns_each_queued_index_once() {
@@ -5224,12 +5392,6 @@ mod tests {
         let mut metadata = FormMetadata::new(target_id, 0x3d);
         metadata.has_script = true;
         assert!(game.register_form(metadata));
-        assert!(game.register_reference(
-            PLAYER_FORM_ID,
-            PLAYER_FORM_ID,
-            cell_a,
-            Vec3::new(0.0, 0.0, 0.0),
-        ));
         let world_refs_for = |cell_id| {
             let entry = crate::world::WorldRefEntry::from_record(
                 target_id,
@@ -5250,6 +5412,19 @@ mod tests {
         let payload = one_ref_payload();
         let references = [ScriptReference::from_scro(target_id)];
         let caller = Some(ScriptReference::from_scro(PLAYER_FORM_ID));
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references).unwrap(),
+            0.0,
+        );
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_GET_DISTANCE);
+        assert_eq!(event.kind, HostLogKind::DistancePositionUnavailable);
+        assert!(game.register_reference(
+            PLAYER_FORM_ID,
+            PLAYER_FORM_ID,
+            cell_a,
+            Vec3::new(0.0, 0.0, 0.0),
+        ));
         assert_eq!(
             eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references).unwrap(),
             5.0,
@@ -5309,6 +5484,11 @@ mod tests {
         let table = CommandTable::parse(&ct1).unwrap();
         let mut evaluator = ImmediateOperandEvaluator;
         let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let no_arguments = [0u8, 0];
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &no_arguments, None, &[]).unwrap(), 0.0);
+        game.set_menu_mode_open(true);
+        assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &no_arguments, None, &[]).unwrap(), 1.0);
+        game.set_menu_mode_open(false);
         let mut any_menu = Vec::new();
         put_u16(&mut any_menu, 1);
         numeric(&mut any_menu, 0);
@@ -5321,6 +5501,46 @@ mod tests {
         assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &specific_menu, None, &[]).unwrap(), 0.0);
         game.set_menu_mode_open(false);
         assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &any_menu, None, &[]).unwrap(), 0.0);
+    }
+    #[test]
+    fn get_actor_value_uses_neutral_value_for_baked_actor_without_runtime_state() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let actor_id = 0x0100_6101;
+        let cell_id = 0x0100_6100;
+        let worldspace_id = 0x0100_6200;
+        let actor = crate::world::WorldRefEntry::from_record(
+            actor_id,
+            actor_id,
+            cell_id,
+            worldspace_id,
+            [12.0, 34.0, 56.0],
+            0,
+            crate::world::WorldRefKind::PlacedNpc,
+            false,
+        ).unwrap();
+        let cell = crate::world::WorldCellEntry::new(
+            cell_id, worldspace_id, false, false, "TestActorCell",
+        ).unwrap();
+        game.world.refs = crate::world::WorldRefs::new(vec![actor], vec![cell]).unwrap();
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        put_i16(&mut payload, 0);
+        assert_eq!(
+            eval_slice3(
+                &mut game,
+                OP_GET_ACTOR_VALUE,
+                &payload,
+                Some(ScriptReference::from_scro(actor_id)),
+                &[],
+            ).unwrap(),
+            0.0,
+        );
+        let event = game.pop_log().unwrap();
+        assert_eq!(event.opcode, OP_GET_ACTOR_VALUE);
+        assert_eq!(event.kind, HostLogKind::ActorValueStateUnavailable);
     }
     #[test]
     fn get_equipped_stays_false_for_owned_items_without_worn_state() {
@@ -6234,5 +6454,26 @@ mod tests {
             game.player_xp = 100;
             assert_eq!(run_expression(game, OP_GET_XP_FOR_NEXT_LEVEL, "GetXPForNextLevel", None, &references, locals).unwrap(), 151.0);
         });
+    }
+    #[test]
+    fn spell_item_parameter_accepts_spel_and_quest_parameter_accepts_qust() {
+        let spell_id = 0x0100_0001;
+        let quest_id = 0x0100_0002;
+        let forms = [
+            FormMetadata::new(spell_id, 0x14),
+            FormMetadata::new(quest_id, FORM_TYPE_QUEST),
+        ];
+        let references = [ScriptReference::from_scro(spell_id), ScriptReference::from_scro(quest_id)];
+        let locals = crate::vm::ScriptLocals::new();
+        let context = ParamEvalContext {
+            script_form_id: 0,
+            line_reference: None,
+            references: &references,
+            locals: &locals,
+        };
+        let mut validator = GameFormValidator { forms: &forms };
+        assert!(validator.accepts(0x07, references[0], &context));
+        assert!(!validator.accepts(0x07, references[1], &context));
+        assert!(validator.accepts(0x0e, references[1], &context));
     }
 }

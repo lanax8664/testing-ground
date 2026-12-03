@@ -8,7 +8,7 @@ use bsa::Archive;
 use esm::Plugin;
 use nif::scene::{material, parse_mesh, parse_scene, world_meshes, world_shapes, Transform};
 use nif::{parse_bsx_flags, parse_header, block_bytes};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use vpak::assets::{AssetStore, AssetWriter};
@@ -335,10 +335,48 @@ fn texture_description(pak: &Pak<'_>, texture_id: u32) -> String {
         None => format!("invalid-texture-{texture_id}"),
     }
 }
+fn parse_material_sources(text: &str) -> BTreeMap<u32, Vec<String>> {
+    let mut grouped = BTreeMap::<u32, BTreeSet<String>>::new();
+    for line in text.lines() {
+        let Some((raw_id, raw_path)) = line.split_once('\t') else { continue };
+        let Ok(material_id) = raw_id.parse::<u32>() else { continue };
+        let path = raw_path.trim();
+        if !path.is_empty() {
+            grouped.entry(material_id).or_default().insert(path.to_string());
+        }
+    }
+    grouped.into_iter().map(|(id, paths)| (id, paths.into_iter().collect())).collect()
+}
+fn load_material_sources(path: &Path) -> BTreeMap<u32, Vec<String>> {
+    let Ok(text) = fs::read_to_string(path) else { return BTreeMap::new() };
+    parse_material_sources(&text)
+}
+
+#[cfg(test)]
+mod material_source_tests {
+    use super::parse_material_sources;
+
+    #[test]
+    fn source_sidecar_groups_sorts_deduplicates_and_skips_bad_rows() {
+        let parsed = parse_material_sources(
+            "1\tmeshes\\effects\\smoke_b.nif\n0\tmeshes\\effects\\ray.nif\n1\tmeshes\\effects\\smoke_a.nif\n1\tmeshes\\effects\\smoke_b.nif\nbad\tignored.nif\n2\t  \n",
+        );
+        assert_eq!(parsed.get(&0).unwrap(), &vec!["meshes\\effects\\ray.nif".to_string()]);
+        assert_eq!(
+            parsed.get(&1).unwrap(),
+            &vec![
+                "meshes\\effects\\smoke_a.nif".to_string(),
+                "meshes\\effects\\smoke_b.nif".to_string(),
+            ]
+        );
+        assert!(!parsed.contains_key(&2));
+    }
+}
 
 pub fn run_chunk_stats(path: &str, detail: bool) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let pak = Pak::parse(&bytes).map_err(|e| format!("parsing {path}: {e}"))?;
+    let material_sources = load_material_sources(&Path::new(path).with_extension("mat-sources.txt"));
     let after = estimated_merged_chunk_count(&pak.chunks, &pak.materials);
     println!("pack: {path}");
     println!("chunks_before: {}", pak.chunks.len());
@@ -357,7 +395,7 @@ pub fn run_chunk_stats(path: &str, detail: bool) -> Result<(), String> {
         for row in collect_material_chunk_stats(&pak, distance) {
             let material = pak.materials[row.material_id];
             println!(
-                "material {:4}: chunks={:4} tris={:7} bounds_px2~{:10.0} alpha_test={} alpha_blend={} translucent={} two_sided={} alpha_ref={:3} flags={:#06x} diffuse=[{}] glow=[{}]",
+                "material {:4}: chunks={:4} tris={:7} bounds_px2~{:10.0} alpha_test={} alpha_blend={} translucent={} two_sided={} z_test={} z_write={} alpha_ref={:3} flags={:#06x} source_nifs=[{}] diffuse=[{}] glow=[{}]",
                 row.material_id,
                 row.chunks,
                 row.triangles,
@@ -366,8 +404,11 @@ pub fn run_chunk_stats(path: &str, detail: bool) -> Result<(), String> {
                 material.flags & 2 != 0,
                 material.flags & 32 != 0,
                 material.flags & 4 != 0,
+                material.flags & (1 << 6) == 0,
+                material.flags & (1 << 7) == 0,
                 material.alpha_ref,
                 material.flags,
+                material_sources.get(&(row.material_id as u32)).map(|paths| paths.join(" | ")).unwrap_or_else(|| "not recorded".to_string()),
                 texture_description(&pak, material.diffuse_tex),
                 texture_description(&pak, material.glow_tex),
             );
@@ -676,6 +717,7 @@ pub fn run_bake(
     let mut lod_tris = [0usize; 2]; // c-053: source tris in LOD0 / LOD1
     let (mut swap_dropped, mut swap_replaced) = (0u32, 0u32);
     let mut mat_list: Vec<MatKey> = Vec::new(); // id → key (materials are written after the textures)
+    let mut mat_sources: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
     let mut density: BTreeMap<String, Vec<f32>> = BTreeMap::new(); // diffuse path → world units per UV unit, per triangle
     let mut tex_map: BTreeMap<String, u32> = BTreeMap::new(); // path → tex id
     let mut writer = PakWriter::new();
@@ -919,6 +961,7 @@ pub fn run_bake(
                 alpha_ref,
             };
             let mat_id = mat_id_for(&mut mat_map, &mut mat_list, mkey);
+            mat_sources.entry(mat_id).or_default().insert(mpath.clone());
             if let Some(body) = dynamic_instance.as_mut() {
                 // Dynamic vertex positions remain model-local; the sidecar's
                 // transform is applied on the Vita. Lighting is baked at the
@@ -1524,6 +1567,15 @@ pub fn run_bake(
     let pak_bytes = writer.build();
     let pak_path = out.join(format!("{editor_id}.vpak"));
     fs::write(&pak_path, &pak_bytes).map_err(|e| e.to_string())?;
+    // Keep material provenance out of VPAK so existing readers and packs remain compatible.
+    let material_source_path = out.join(format!("{editor_id}.mat-sources.txt"));
+    let mut material_source_text = String::new();
+    for (material_id, paths) in &mat_sources {
+        for source_path in paths {
+            material_source_text.push_str(&format!("{material_id}\t{source_path}\n"));
+        }
+    }
+    fs::write(&material_source_path, material_source_text).map_err(|e| e.to_string())?;
     let dyn_path = out.join(format!("{editor_id}.dyn"));
     if physics_enabled {
         if dynamic_bodies.is_empty() {
@@ -1552,6 +1604,7 @@ pub fn run_bake(
     if crushed_before > 0 { report.push_str(&format!("CRUSH experiment: object tris {crushed_before} -> {crushed_after}\n")); }
     report.push_str(&format!("nif errors: {nif_errors}\n"));
     report.push_str(&format!("untextured no-lighting shapes skipped: {untextured_skipped}\n"));
+    report.push_str(&format!("material source table: {}\n", material_source_path.display()));
     report.push_str(&format!("textures: {}\n", tex_map.len()));
     report.push_str(&format!("materials: {}\n", mat_map.len()));
     report.push_str(&format!("triangles: {} (hunt removed {})\n", all_tris.len(), hunt_removed));

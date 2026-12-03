@@ -169,6 +169,7 @@ pub fn bake_actors_where(
         let skeleton_bind_pose = scene_local_bind_pose(&skel_scene);
         let bone_transforms = build_bone_map(&skel_scene);
         let skeleton_indices = build_skeleton_index_map(&skel_scene);
+        let skeleton_hierarchy = build_skeleton_hierarchy(&skel_scene);
         let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
         let pose_spike_threshold = std::env::var("FNV_POSE_SPIKE").ok()
             .and_then(|value| value.parse::<f32>().ok())
@@ -246,6 +247,7 @@ pub fn bake_actors_where(
                 &nif, &bytes, &scene, &bone_transforms,
                 posed_bone_transforms.as_ref(),
                 &skeleton_indices,
+                &skeleton_hierarchy,
                 &path,
                 if part.icon_is_texture { part.icon.as_deref() } else { None },
                 // c-157 interim (49-A2's single rule still mis-posed parts): bone-local parts use the skeleton
@@ -606,6 +608,41 @@ fn build_skeleton_index_map(scene: &nif::scene::Scene) -> HashMap<String, u32> {
         }
     }
     out
+}
+fn build_skeleton_hierarchy(
+    scene: &nif::scene::Scene,
+) -> Vec<crate::actor_instances::ActorSkeletonBone> {
+    let mut parents = vec![None; scene.nodes.len()];
+    for (parent_index, node) in scene.nodes.iter().enumerate() {
+        let nif::scene::SceneNode::Node(node) = node else { continue };
+        for &child in &node.children {
+            if child >= 0 {
+                let child_index = child as usize;
+                if child_index < parents.len() && parents[child_index].is_none() {
+                    parents[child_index] = Some(parent_index as u32);
+                }
+            }
+        }
+    }
+    scene.nodes.iter().enumerate().filter_map(|(index, source)| {
+        let nif::scene::SceneNode::Node(node) = source else { return None };
+        let mut parent = parents[index];
+        while let Some(parent_index) = parent {
+            let parent_slot = parent_index as usize;
+            if matches!(scene.nodes.get(parent_slot), Some(nif::scene::SceneNode::Node(_))) {
+                break;
+            }
+            parent = parents.get(parent_slot).copied().flatten();
+        }
+        Some(crate::actor_instances::ActorSkeletonBone {
+            skeleton_index: index as u32,
+            parent_skeleton_index: parent,
+            name: node.name.clone().unwrap_or_default(),
+            local_translation: node.transform.translation,
+            local_rotation: node.transform.rotation,
+            local_scale: node.transform.scale,
+        })
+    }).collect()
 }
 fn transform_to_mat4(value: nif::scene::Transform) -> [[f32; 4]; 4] {
     let mut out = [[0.0f32; 4]; 4];
@@ -1017,6 +1054,7 @@ fn extract_actor_part_geometry(
     bone_transforms: &HashMap<String, nif::scene::Transform>,
     posed_bone_transforms: Option<&HashMap<String, nif::scene::Transform>>,
     skeleton_indices: &HashMap<String, u32>,
+    skeleton_hierarchy: &[crate::actor_instances::ActorSkeletonBone],
     part_path: &str,
     diffuse_override: Option<&str>,
     bone_local: bool,
@@ -1173,6 +1211,11 @@ fn extract_actor_part_geometry(
             };
             mesh
         };
+        // Preserve the sampled idle pose in the existing ACT1 vertex stream,
+        // but evaluate the same geometry against the skeleton's local bind pose.
+        let bind_skin_mesh = if shape.skin >= 0 {
+            nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bone_transforms)).ok()
+        } else { None };
         trace_actor_positions(part_path, si, "ACT1-serialized-space", None, &mesh.positions);
         if std::env::var_os("FNV_ACT1_DEBUG").is_some() {
             eprintln!("ACT1-BAKE part={part_path} shape={si} skinned={} placement={placement_path} per_mesh_transform=identity", shape.skin >= 0);
@@ -1199,6 +1242,7 @@ fn extract_actor_part_geometry(
         let triangles = &mesh.triangles;
         let mut verts = Vec::with_capacity(triangles.len() * 3);
         let mut raw_expanded_weights = Vec::with_capacity(triangles.len() * 3);
+        let mut bind_expanded_vertices = Vec::with_capacity(triangles.len() * 3);
         for tri in triangles {
             for &vi in tri {
                 let i = vi as usize;
@@ -1209,6 +1253,14 @@ fn extract_actor_part_geometry(
                 verts.push((p, n, uv));
                 if let Some(data) = source_skin.as_ref() {
                     raw_expanded_weights.push(data.vertex_weights.get(i).cloned().unwrap_or_default());
+                    if let Some(bind_mesh) = bind_skin_mesh.as_ref() {
+                        if let (Some(position), Some(normal)) = (
+                            bind_mesh.positions.get(i).copied(),
+                            bind_mesh.normals.get(i).copied(),
+                        ) {
+                            bind_expanded_vertices.push(crate::actor_instances::ActorBindVertex { position, normal });
+                        }
+                    }
                 }
             }
         }
@@ -1232,6 +1284,8 @@ fn extract_actor_part_geometry(
                 root_parent_to_skin: transform_to_mat4(data.root_parent_to_skin),
                 bones,
                 influences,
+                skeleton_bones: skeleton_hierarchy.to_vec(),
+                bind_vertices: bind_expanded_vertices,
             })
         });
         if !verts.is_empty() { out.push((texture, material.clone(), verts, skinning)); }

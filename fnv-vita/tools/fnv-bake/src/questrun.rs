@@ -23,9 +23,8 @@ use game::operands::ScriptOperandEvaluator; // c-190 (53-B2)
 use game::qpack::{Qpack, QpackLocal, QpackQuest, QpackScript, QpackStageScript, QpackWriter};
 use game::vm::{
     CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, ScriptHost,
-    ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError,
+    ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError, OP_SET,
 };
-
 const PLAYER_REF_ID: u32 = 0x0000_0014;
 const QUEST_FORM_TYPE: u8 = 0x47;
 const UNKNOWN_FORM_TYPE: u8 = 0xff;
@@ -831,32 +830,50 @@ struct StepStats {
     first_unimplemented: BTreeSet<u16>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StepFailure {
+    opcode: u16,
+    error: VmError,
+}
+
 struct CountingHost<'a> {
     inner: &'a mut dyn ScriptHost,
     commands: &'a RefCell<BTreeMap<u16, u32>>,
     fixed_delta_opcode: Option<u16>,
     step_unimplemented: &'a RefCell<BTreeSet<(bool, u16)>>,
+    failure: &'a RefCell<Option<StepFailure>>,
 }
-
 impl CountingHost<'_> {
     fn count(&self, opcode: u16) {
         let mut counts = self.commands.borrow_mut();
         *counts.entry(opcode).or_insert(0) += 1;
     }
+    fn record_failure(&self, opcode: u16, error: VmError) {
+        let mut failure = self.failure.borrow_mut();
+        if failure.is_none() {
+            *failure = Some(StepFailure { opcode, error });
+        }
+    }
 }
-
 impl ScriptHost for CountingHost<'_> {
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         self.inner.event_matches(event_id, target)
     }
-    fn set_global(&mut self, id: u32, value: f64) -> Result<(), VmError> { self.inner.set_global(id, value) }
+    fn set_global(&mut self, id: u32, value: f64) -> Result<(), VmError> {
+        let result = self.inner.set_global(id, value);
+        if let Err(error) = &result { self.record_failure(OP_SET, *error); }
+        result
+    }
     fn set_reference_variable(&mut self, target: ScriptReference, id: u32, value: f64) -> Result<(), VmError> {
-        self.inner.set_reference_variable(target, id, value)
+        let result = self.inner.set_reference_variable(target, id, value);
+        if let Err(error) = &result { self.record_failure(OP_SET, *error); }
+        result
     }
     fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError> {
         let opcode = call.opcode;
         self.count(opcode);
         let result = self.inner.execute_command(call);
+        if let Err(error) = &result { self.record_failure(opcode, *error); }
         // SetStage can propagate UnknownCommand from an embedded result script.
         // Its nested CountingHost records the actual missing opcode; do not
         // incorrectly rank the implemented SetStage wrapper itself.
@@ -877,6 +894,7 @@ impl ScriptHost for CountingHost<'_> {
             return Ok(f64::from(FIXED_DT_SECONDS));
         }
         let result = self.inner.execute_expression_command(call);
+        if let Err(error) = &result { self.record_failure(opcode, *error); }
         if matches!(&result, Err(VmError::UnknownCommand)) {
             self.step_unimplemented.borrow_mut().insert((true, opcode));
         }
@@ -889,6 +907,7 @@ struct QuestStageRunner<'a, 'ct1> {
     scripts: Vec<StageResultScript>,
     command_counts: &'a RefCell<BTreeMap<u16, u32>>,
     step_unimplemented: &'a RefCell<BTreeSet<(bool, u16)>>,
+    failure: &'a RefCell<Option<StepFailure>>,
     fixed_delta_opcode: Option<u16>,
     conditioned_skips: RefCell<Vec<u16>>,
 }
@@ -913,6 +932,7 @@ impl StageScriptRunner for QuestStageRunner<'_, '_> {
                 commands: self.command_counts,
                 fixed_delta_opcode: self.fixed_delta_opcode,
                 step_unimplemented: self.step_unimplemented,
+                failure: self.failure,
             };
             let mut vm = ScriptVm::new();
             vm.run(&program, &mut locals, &mut counted, &mut registry)?;
@@ -980,14 +1000,16 @@ fn objective_ids(game: &GameState<'_, '_>, quest_id: u32) -> (Vec<u32>, Vec<u32>
     (displayed, completed)
 }
 
-/// Single-quest per-step diagnostic format is intentionally unchanged.
+/// Single-quest per-step output, including first-failure attribution.
 fn format_step(
     out: &mut String,
     label: &str,
     quest_id: u32,
+    table: &CommandTable<'_>,
     game: &GameState<'_, '_>,
     counts: &BTreeMap<u16, u32>,
     stats: &StepStats,
+    failure: Option<StepFailure>,
     vm_error: Option<VmError>,
 ) {
     let stage = game.quests.get_stage(quest_id);
@@ -996,6 +1018,9 @@ fn format_step(
         "[{label}] stage={stage} displayed_count={} displayed_ids={displayed:?} completed_count={} completed_ids={completed:?}",
         displayed.len(), completed.len());
     let _ = writeln!(out, "  vm_error={vm_error:?}");
+    if let Some(failure) = failure {
+        out.push_str(&format_failure_diagnostic(table, game, failure));
+    }
     let command_total: u32 = counts.values().copied().sum();
     let command_ids: Vec<(u16, u32)> = counts.iter().map(|(id, count)| (*id, *count)).collect();
     let _ = writeln!(out, "  command_count={command_total} opcode_counts={command_ids:?}");
@@ -1011,6 +1036,67 @@ fn format_step(
     let removed_total: i32 = stats.item_removed.values().copied().sum();
     let _ = writeln!(out,
         "  item_added_total={added_total} target_item_counts={added:?} item_removed_total={removed_total} target_item_counts={removed:?}");
+}
+
+fn format_failure_diagnostic(
+    table: &CommandTable<'_>,
+    game: &GameState<'_, '_>,
+    failure: StepFailure,
+) -> String {
+    let command = table.lookup(failure.opcode);
+    let name = if failure.opcode == OP_SET {
+        "SET"
+    } else {
+        command.map(|entry| entry.name).unwrap_or("<not-in-CT1>")
+    };
+    let schema = command.map(|entry| {
+        (0..entry.params.len())
+            .filter_map(|index| entry.params.get(index).map(|param| {
+                format!("{index}:{}(0x{:02X})", param.type_name, param.type_id)
+            }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }).unwrap_or_else(|| "<no CT1 schema>".to_owned());
+    let mut out = String::new();
+    let _ = writeln!(out, "  failing_command=0x{:04X} name={} error={:?}", failure.opcode, name, failure.error);
+    match failure.error {
+        VmError::HostRejected => {
+            let reason = game.last_host_rejection
+                .filter(|(opcode, _)| *opcode == failure.opcode)
+                .map(|(_, reason)| reason)
+                .unwrap_or("host did not attach a more specific rejection reason");
+            let _ = writeln!(out, "  rejection_reason={reason}");
+        }
+        VmError::InvalidCommandParameter => {
+            let retained = game.last_param_error.filter(|(opcode, _)| *opcode == failure.opcode);
+            if let Some((_, error)) = retained {
+                let type_id = error.parameter_type().or_else(|| {
+                    error.parameter_index().and_then(|index| command.and_then(|entry| entry.params.get(index)).map(|p| p.type_id))
+                });
+                let parameter_type = type_id.map(|id| {
+                    let type_name = command.and_then(|entry| {
+                        (0..entry.params.len()).find_map(|index| {
+                            entry.params.get(index)
+                                .filter(|param| param.type_id == id)
+                                .map(|param| param.type_name)
+                        })
+                    });
+                    type_name.map(|name| format!("{name}(0x{id:02X})"))
+                        .unwrap_or_else(|| format!("0x{id:02X}"))
+                }).unwrap_or_else(|| format!("see_schema[{schema}]"));
+                let _ = writeln!(out,
+                    "  parameter_error={} parameter_type={} detail={}",
+                    error.variant_name(), parameter_type, error);
+            } else {
+                let _ = writeln!(out,
+                    "  parameter_error=<none; decode succeeded> parameter_types=[{schema}] source=host accessor or numeric guard");
+            }
+        }
+        _ => {
+            let _ = writeln!(out, "  command_parameter_schema=[{schema}]");
+        }
+    }
+    out
 }
 
 #[derive(Debug, Default)]
@@ -1056,15 +1142,11 @@ impl AllStats {
                 Self::add(&mut self.expression_failed_causes, cause, quest_id);
             }
             Self::add(&mut self.vm_errors, kind.clone(), quest_id);
-            // GameState currently maps every ParamError to VmError::InvalidCommandParameter.
-            // The one-file constraint prevents observing the original ParamError variant.
             if kind == "InvalidCommandParameter" {
-                Self::add(&mut self.param_errors,
-                    "InvalidCommandParameter (decoder/accessor origin not exposed)".to_owned(), quest_id);
+                Self::add(&mut self.param_errors, "InvalidCommandParameter".to_owned(), quest_id);
             }
             if kind == "HostRejected" {
-                Self::add(&mut self.host_rejected,
-                    "HostRejected (call site not exposed programmatically)".to_owned(), quest_id);
+                Self::add(&mut self.host_rejected, "HostRejected".to_owned(), quest_id);
             }
         }
     }
@@ -1097,14 +1179,15 @@ fn run_prepared_quest(
     all_form_ids.extend(globals.iter().map(|(id, _)| *id));
     all_form_ids.sort_unstable();
     all_form_ids.dedup();
-
     let command_counts = RefCell::new(BTreeMap::<u16, u32>::new());
     let step_unimplemented = RefCell::new(BTreeSet::<(bool, u16)>::new());
+    let step_failure = RefCell::new(None::<StepFailure>);
     let stage_runner = QuestStageRunner {
         table,
         scripts: layout.result_scripts.clone(),
         command_counts: &command_counts,
         step_unimplemented: &step_unimplemented,
+        failure: &step_failure,
         fixed_delta_opcode,
         conditioned_skips: RefCell::new(Vec::new()),
     };
@@ -1160,6 +1243,9 @@ fn run_prepared_quest(
             step_total += 1;
             *command_counts.borrow_mut() = BTreeMap::new();
             step_unimplemented.borrow_mut().clear();
+            *step_failure.borrow_mut() = None;
+            game.last_param_error = None;
+            game.last_host_rejection = None;
             let before = snapshot_items(&game);
             game.set_active_event(0, None);
             let run_result = {
@@ -1168,6 +1254,7 @@ fn run_prepared_quest(
                     commands: &command_counts,
                     fixed_delta_opcode,
                     step_unimplemented: &step_unimplemented,
+                    failure: &step_failure,
                 };
                 frame_vm.run(&program, &mut locals, &mut counted, &mut registry)
             };
@@ -1180,7 +1267,8 @@ fn run_prepared_quest(
             if run_result.is_ok() { clean_steps += 1; }
             else if first_error.is_none() { first_error = error_text.clone(); }
             let counts = command_counts.borrow().clone();
-            format_step(&mut out, &format!("frame {}", frame + 1), quest_id, &game, &counts, &stats, run_result.err());
+            let failure = *step_failure.borrow();
+            format_step(&mut out, &format!("frame {}", frame + 1), quest_id, table, &game, &counts, &stats, failure, run_result.err());
         }
     } else {
         let _ = writeln!(out, "quest_script_missing_or_unreferenced=true");
@@ -1192,6 +1280,9 @@ fn run_prepared_quest(
         step_total += 1;
         *command_counts.borrow_mut() = BTreeMap::new();
         step_unimplemented.borrow_mut().clear();
+        *step_failure.borrow_mut() = None;
+        game.last_param_error = None;
+        game.last_host_rejection = None;
         let before = snapshot_items(&game);
         let (code, references) = build_set_stage_program(quest_id, *stage);
         let program = ScriptProgram { form_id: quest_id, code: &code, references: &references };
@@ -1201,6 +1292,7 @@ fn run_prepared_quest(
                 commands: &command_counts,
                 fixed_delta_opcode,
                 step_unimplemented: &step_unimplemented,
+                failure: &step_failure,
             };
             stage_vm.run(&program, &mut stage_locals, &mut counted, &mut registry)
         };
@@ -1213,7 +1305,8 @@ fn run_prepared_quest(
         if run_result.is_ok() { clean_steps += 1; }
         else if first_error.is_none() { first_error = error_text.clone(); }
         let counts = command_counts.borrow().clone();
-        format_step(&mut out, &format!("SetStage {stage}"), quest_id, &game, &counts, &stats, run_result.err());
+        let failure = *step_failure.borrow();
+        format_step(&mut out, &format!("SetStage {stage}"), quest_id, table, &game, &counts, &stats, failure, run_result.err());
     }
 
     let conditioned = stage_runner.conditioned_skips.borrow();

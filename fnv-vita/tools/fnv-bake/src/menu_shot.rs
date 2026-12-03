@@ -138,7 +138,10 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             });
         }
         "inventory" => {
-            let (build, warnings) = inventory_driver::create_inventory_menu(&mut menu, &env)?;
+            let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu, &env)?;
+            if let Err(error) = layout_inventory_tabs(&mut menu, &env, &fonts) {
+                warnings.push(format!("inventory tabline layout failed: {error}"));
+            }
             report_warnings("inventory", &warnings);
             let entries = vec![
                 InventoryEntry { name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 45, icon_path: String::new(), category: InventoryTab::Weapons },
@@ -154,11 +157,11 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             report_warnings("dialog", &warnings);
             let topics = ["Tell me about this place."];
             dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
-                speaker_name: "Doc Mitchell",
-                speaker_text: None,
+                speaker_name: "Sunny Smiles",
+                speaker_text: Some("Welcome to Goodsprings."),
                 topics: &topics,
                 selected: 0,
-                showing_text: false,
+                showing_text: true,
             })?;
         }
         "container" => {
@@ -584,7 +587,40 @@ fn measure_line(font: &Font, line: &str) -> f32 {
     }
     width
 }
-
+/// Apply the same measured-font tab layout used by InventoryMenuView on Vita.
+/// XML font indices are one-based; VFN1 stores the corresponding atlases in
+/// zero-based order.
+fn layout_inventory_tabs(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    fonts: &[Option<Font>],
+) -> Result<(), String> {
+    let evaluated = menu.evaluate(environment).to_vec();
+    let tab_prefix = format!("{}/", inventory_driver::INVENTORY_TABLINE_PATH);
+    let font_index = evaluated
+        .iter()
+        .find(|tile| {
+            tile.kind.eq_ignore_ascii_case("text")
+                && tile.path.starts_with(&tab_prefix)
+                && tile.string.as_ref().map(MenuValue::as_text).as_deref()
+                    == Some(InventoryTab::Weapons.label())
+        })
+        .and_then(|tile| tile.traits.get("font"))
+        .and_then(MenuValue::as_number)
+        .unwrap_or(1.0)
+        .trunc()
+        .clamp(1.0, 9.0) as usize;
+    let font = fonts
+        .get(font_index - 1)
+        .and_then(Option::as_ref)
+        .ok_or_else(|| format!("inventory tab font {font_index} is missing from VFN1 assets"))?;
+    inventory_driver::layout_tabline(
+        menu,
+        inventory_driver::INVENTORY_TABLINE_PATH,
+        &inventory_driver::INVENTORY_TAB_LABELS,
+        &|label| measure_line(font, label),
+    )
+}
 #[allow(clippy::too_many_arguments)]
 fn draw_pixels(
     output: &mut [u8], screen_w: u32, screen_h: u32, source: &Pixels,
@@ -803,5 +839,73 @@ mod tests {
         };
         assert_eq!(sample(109, 109), [12, 34, 56, 255]);
         assert_eq!(sample(229, 109), [90, 120, 150, 255]);
+    }
+    #[test]
+    fn inventory_menu_shot_lays_tabs_out_using_the_baked_font_metrics() {
+        const XML: &str = r#"
+<menu name="InventoryMenu">
+  <rect name="GLOW_BRANCH">
+    <rect name="IM_Tabline">
+      <width>855</width><height>60</height>
+      <_buttoncount>0</_buttoncount><_leftlinelength>0</_leftlinelength>
+    </rect>
+  </rect>
+  <template name="TabButtonTemplate">
+    <hotrect name="TabButton">
+      <width>100</width><height>60</height><_horbuf>35</_horbuf>
+      <text name="TabButtonText">
+        <font>1</font><string><copy src="parent()" trait="string"/></string>
+      </text>
+    </hotrect>
+  </template>
+</menu>
+"#;
+        let mut menu = MenuInstance::load(
+            inventory_driver::INVENTORY_MENU_FILE,
+            960.0,
+            544.0,
+            |path| {
+                path.eq_ignore_ascii_case(inventory_driver::INVENTORY_MENU_FILE)
+                    .then(|| (XML.as_bytes().to_vec(), "hand-built inventory tab fixture".to_owned()))
+            },
+            &ui::menu_eval::EmptyMenuEnvironment,
+        )
+        .expect("fixture XML parses");
+        for (slot, (tile_name, label)) in inventory_driver::INVENTORY_TAB_LABELS
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            let root = menu
+                .add_template_instance(
+                    inventory_driver::INVENTORY_TABLINE_PATH,
+                    inventory_driver::INVENTORY_TAB_TEMPLATE,
+                    Some(tile_name),
+                )
+                .expect("tab template instantiates");
+            assert!(menu.set_trait_index(root, "listindex", MenuValue::Number(slot as f64)));
+            assert!(menu.set_trait_index(root, "string", MenuValue::Text(label.to_owned())));
+        }
+        let mut glyphs = vec![Glyph::default(); VFN_GLYPHS];
+        for glyph in &mut glyphs {
+            glyph.width = 10.0;
+        }
+        let fonts = vec![Some(Font {
+            line_spacing: 12.0,
+            baseline: 9.0,
+            atlases: Vec::new(),
+            glyphs,
+        })];
+        layout_inventory_tabs(&mut menu, &ui::menu_eval::EmptyMenuEnvironment, &fonts)
+            .expect("measured tab layout succeeds");
+        let positions: Vec<f64> = inventory_driver::INVENTORY_TAB_LABELS
+            .iter()
+            .map(|(tile_name, _)| {
+                let path = format!("{}/{}", inventory_driver::INVENTORY_TABLINE_PATH, tile_name);
+                menu.trait_value(&path, "x").and_then(|v| v.as_number()).unwrap()
+            })
+            .collect();
+        assert_eq!(positions, vec![40.0, 220.0, 400.0, 540.0, 700.0]);
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

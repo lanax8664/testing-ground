@@ -139,6 +139,7 @@ pub struct Material {
     pub textures: Vec<String>,
     pub shader_flags: u32,
     pub shader_flags2: u32,
+    pub no_lighting: bool,
     pub alpha: Option<(u16, u8)>,
     pub two_sided: bool,
     pub vertex_colors: bool,
@@ -156,6 +157,7 @@ impl Default for Material {
             textures: Vec::new(),
             shader_flags: 0,
             shader_flags2: 0,
+            no_lighting: false,
             alpha: None,
             two_sided: false,
             vertex_colors: false,
@@ -1804,6 +1806,7 @@ pub fn material(nif: &Nif, bytes: &[u8], properties: &[i32]) -> Material {
             let _ = parse_object_net(&mut c, nif);
             let _ = c.u16();
             let _ = c.u32();
+            mat.no_lighting = true;
             mat.shader_flags = c.u32().unwrap_or(0);
             mat.shader_flags2 = c.u32().unwrap_or(0);
             let _ = c.f32();

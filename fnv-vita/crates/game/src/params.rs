@@ -467,7 +467,43 @@ pub enum ParamError {
     CommandNotFound(u16),
     InvalidSchema,
 }
-
+impl ParamError {
+    /// Stable variant label for diagnostic reports; Debug remains available for payloads.
+    pub const fn variant_name(&self) -> &'static str {
+        match self {
+            Self::Truncated => "Truncated",
+            Self::NegativeParameterCount => "NegativeParameterCount",
+            Self::ParameterCountExceedsSchema { .. } => "ParameterCountExceedsSchema",
+            Self::MissingRequiredParameter { .. } => "MissingRequiredParameter",
+            Self::TooManyParameters(_) => "TooManyParameters",
+            Self::TrailingBytes => "TrailingBytes",
+            Self::NegativeStringLength => "NegativeStringLength",
+            Self::InvalidReferenceMarker(_) => "InvalidReferenceMarker",
+            Self::InvalidReferenceIndex(_) => "InvalidReferenceIndex",
+            Self::ReferenceRejected { .. } => "ReferenceRejected",
+            Self::UnknownParameterType(_) => "UnknownParameterType",
+            Self::OperandNeedsEngineEvaluator(_) => "OperandNeedsEngineEvaluator",
+            Self::OperandEvaluationFailed => "OperandEvaluationFailed",
+            Self::InvalidOperandConsumption => "InvalidOperandConsumption",
+            Self::CommandNotFound(_) => "CommandNotFound",
+            Self::InvalidSchema => "InvalidSchema",
+        }
+    }
+    /// ParamInfo type carried directly by the variants that identify one.
+    pub const fn parameter_type(&self) -> Option<u32> {
+        match self {
+            Self::ReferenceRejected { type_id, .. } | Self::UnknownParameterType(type_id) => Some(*type_id),
+            _ => None,
+        }
+    }
+    /// Zero-based schema position when the decoder reports a missing argument.
+    pub const fn parameter_index(&self) -> Option<usize> {
+        match self {
+            Self::MissingRequiredParameter { index } => Some(*index),
+            _ => None,
+        }
+    }
+}
 impl fmt::Display for ParamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1188,5 +1224,17 @@ mod tests {
         // First command's first_param @ byte offset 32: put it beyond the one-entry table.
         bad_range[32..36].copy_from_slice(&9u32.to_le_bytes());
         assert_eq!(CommandTable::parse(&bad_range), Err(Ct1Error::InvalidParameterRange));
+    }
+    #[test]
+    fn parameter_error_keeps_variant_and_paraminfo_type() {
+        let rejected = ParamError::ReferenceRejected { type_id: 0x07, index: 1 };
+        assert_eq!(rejected.variant_name(), "ReferenceRejected");
+        assert_eq!(rejected.parameter_type(), Some(0x07));
+        assert_eq!(rejected.parameter_index(), None);
+
+        let missing = ParamError::MissingRequiredParameter { index: 2 };
+        assert_eq!(missing.variant_name(), "MissingRequiredParameter");
+        assert_eq!(missing.parameter_index(), Some(2));
+        assert_eq!(missing.parameter_type(), None);
     }
 }

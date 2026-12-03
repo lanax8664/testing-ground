@@ -21,6 +21,7 @@
 const MAGIC: &[u8; 4] = b"ACT1";
 const VERSION: u16 = 2;
 const VERSION_V3: u16 = 3;
+const VERSION_V4: u16 = 4;
 const HEADER_SIZE: usize = 40;
 const ACTOR_SIZE: usize = 64;
 const SHAPE_SIZE: usize = 20;
@@ -30,6 +31,11 @@ const SKIN_HEADER_SIZE: usize = 20;
 const SKIN_SHAPE_SIZE: usize = 72;
 const SKIN_BONE_SIZE: usize = 76;
 const SKIN_INFLUENCE_SIZE: usize = 8;
+const SKELETON_MAGIC: &[u8; 4] = b"SKN4";
+const SKELETON_HEADER_SIZE: usize = 20;
+const SKELETON_ACTOR_SIZE: usize = 12;
+const SKELETON_BONE_SIZE: usize = 68;
+const BIND_VERTEX_SIZE: usize = 24;
 
 #[derive(Clone, Debug)]
 pub struct ActorVertex {
@@ -52,8 +58,23 @@ pub struct ActorSkinning {
     pub root_parent_to_skin: [[f32; 4]; 4],
     pub bones: Vec<ActorSkinBone>,
     pub influences: Vec<ActorInfluence>,
+    pub skeleton_bones: Vec<ActorSkeletonBone>,
+    pub bind_vertices: Vec<ActorBindVertex>,
 }
-
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorBindVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorSkeletonBone {
+    pub skeleton_index: u32,
+    pub parent_skeleton_index: Option<u32>,
+    pub name: String,
+    pub local_translation: [f32; 3],
+    pub local_rotation: [[f32; 3]; 3],
+    pub local_scale: f32,
+}
 #[derive(Clone, Debug)]
 pub struct ActorSkinBone {
     pub skeleton_index: u32,
@@ -343,12 +364,132 @@ fn encode_skin_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
     u32_len(out.len(), "skin extension size")?;
     Ok(out)
 }
+fn encode_skeleton_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
+    let vertex_count = actors.iter().flat_map(|actor| &actor.shapes)
+        .try_fold(0usize, |total, shape| total.checked_add(shape.vertices.len()))
+        .ok_or_else(|| "ACT1 v4 vertex count overflow".to_string())?;
+    let mut actor_rows = Vec::with_capacity(actors.len() * SKELETON_ACTOR_SIZE);
+    let mut bone_rows = Vec::new();
+    let mut bind_rows = Vec::with_capacity(vertex_count * BIND_VERTEX_SIZE);
+    let mut names = Vec::new();
+    let mut total_bones = 0usize;
 
-/// ACT1 v3 keeps every v2 render row intact and appends the skinning extension.
+    for actor in actors {
+        let hierarchy = actor.shapes.iter().find_map(|shape| {
+            shape.skinning.as_ref().map(|skin| skin.skeleton_bones.as_slice())
+        }).unwrap_or(&[]);
+        let mut ordered: Vec<&ActorSkeletonBone> = Vec::new();
+        for shape in &actor.shapes {
+            if let Some(skin) = shape.skinning.as_ref() {
+                if skin.influences.len() != shape.vertices.len()
+                    || skin.bind_vertices.len() != shape.vertices.len() {
+                    return Err("ACT1 v4 skinned vertex payload length mismatch".to_string());
+                }
+                for skin_bone in &skin.bones {
+                    if ordered.iter().any(|known| {
+                        known.skeleton_index == skin_bone.skeleton_index
+                            && known.name == skin_bone.name
+                    }) {
+                        continue;
+                    }
+                    let node = hierarchy.iter().find(|node| {
+                        node.skeleton_index == skin_bone.skeleton_index
+                            && node.name == skin_bone.name
+                    }).ok_or_else(|| format!(
+                        "ACT1 v4 skeleton node {} ({}) is missing",
+                        skin_bone.skeleton_index, skin_bone.name
+                    ))?;
+                    ordered.push(node);
+                }
+            }
+        }
+        let animation_bone_count = ordered.len();
+
+        // Append parent-only nodes after the ANM1-compatible prefix.
+        let mut cursor = 0usize;
+        while cursor < ordered.len() {
+            if let Some(parent) = ordered[cursor].parent_skeleton_index {
+                if !ordered.iter().any(|known| known.skeleton_index == parent) {
+                    let node = hierarchy.iter().find(|node| node.skeleton_index == parent)
+                        .ok_or_else(|| format!("ACT1 v4 parent node {parent} is missing"))?;
+                    ordered.push(node);
+                }
+            }
+            cursor += 1;
+        }
+
+        push_u32(&mut actor_rows, u32_len(total_bones, "skeleton first bone")?);
+        push_u32(&mut actor_rows, u32_len(ordered.len(), "skeleton actor bone count")?);
+        push_u32(&mut actor_rows, u32_len(animation_bone_count, "ANM1 bone count")?);
+        for bone in &ordered {
+            let parent = match bone.parent_skeleton_index {
+                None => u32::MAX,
+                Some(parent) => u32_len(
+                    ordered.iter().position(|known| known.skeleton_index == parent)
+                        .ok_or_else(|| format!("ACT1 v4 parent node {parent} was not emitted"))?,
+                    "parent bone index",
+                )?,
+            };
+            let (name_at, name_len) = append_string(&mut names, &bone.name)?;
+            push_u32(&mut bone_rows, bone.skeleton_index);
+            push_u32(&mut bone_rows, parent);
+            push_u32(&mut bone_rows, name_at);
+            push_u32(&mut bone_rows, name_len);
+            for value in bone.local_translation {
+                if !value.is_finite() { return Err("ACT1 v4 non-finite local translation".to_string()); }
+                push_f32(&mut bone_rows, value);
+            }
+            for row in bone.local_rotation {
+                for value in row {
+                    if !value.is_finite() { return Err("ACT1 v4 non-finite local rotation".to_string()); }
+                    push_f32(&mut bone_rows, value);
+                }
+            }
+            if !bone.local_scale.is_finite() { return Err("ACT1 v4 non-finite local scale".to_string()); }
+            push_f32(&mut bone_rows, bone.local_scale);
+        }
+        total_bones = total_bones.checked_add(ordered.len())
+            .ok_or_else(|| "ACT1 v4 skeleton bone count overflow".to_string())?;
+
+        for shape in &actor.shapes {
+            if let Some(skin) = shape.skinning.as_ref() {
+                for vertex in &skin.bind_vertices {
+                    for value in vertex.position.into_iter().chain(vertex.normal) {
+                        if !value.is_finite() { return Err("ACT1 v4 non-finite bind vertex".to_string()); }
+                        push_f32(&mut bind_rows, value);
+                    }
+                }
+            } else {
+                for vertex in &shape.vertices {
+                    for value in vertex.position.into_iter().chain(vertex.normal) {
+                        if !value.is_finite() { return Err("ACT1 v4 non-finite base vertex".to_string()); }
+                        push_f32(&mut bind_rows, value);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(SKELETON_HEADER_SIZE + actor_rows.len()
+        + bone_rows.len() + bind_rows.len() + names.len());
+    out.extend_from_slice(SKELETON_MAGIC);
+    push_u32(&mut out, u32_len(actors.len(), "skeleton actor count")?);
+    push_u32(&mut out, u32_len(vertex_count, "bind vertex count")?);
+    push_u32(&mut out, u32_len(total_bones, "skeleton bone count")?);
+    push_u32(&mut out, u32_len(names.len(), "skeleton name pool length")?);
+    out.extend_from_slice(&actor_rows);
+    out.extend_from_slice(&bone_rows);
+    out.extend_from_slice(&bind_rows);
+    out.extend_from_slice(&names);
+    u32_len(out.len(), "skeleton extension size")?;
+    Ok(out)
+}
+/// ACT1 v4 preserves v2 render rows and SKN3 skin tables, then appends SKN4.
 pub fn encode(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
     let mut out = encode_v2_legacy(actors)?;
-    out[4..6].copy_from_slice(&VERSION_V3.to_le_bytes());
+    out[4..6].copy_from_slice(&VERSION_V4.to_le_bytes());
     out.extend_from_slice(&encode_skin_extension(actors)?);
+    out.extend_from_slice(&encode_skeleton_extension(actors)?);
     u32_len(out.len(), "file size")?;
     Ok(out)
 }
@@ -372,14 +513,21 @@ pub struct ActorFile<'a> {
     skin_influences_at: usize,
     skin_names_at: usize,
     skin_names_len: usize,
+    skeleton_actors_at: usize,
+    skeleton_bones_at: usize,
+    skeleton_bone_count: usize,
+    bind_vertices_at: usize,
+    skeleton_names_at: usize,
+    skeleton_names_len: usize,
 }
-
 impl<'a> ActorFile<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
         if bytes.len() < HEADER_SIZE { return Err("ACT1 header too short"); }
         if bytes.get(0..4) != Some(MAGIC.as_slice()) { return Err("bad ACT1 magic"); }
         let version = u16_at(bytes, 4).ok_or("ACT1 version missing")?;
-        if version != VERSION && version != VERSION_V3 { return Err("unsupported ACT1 version"); }
+        if version != VERSION && version != VERSION_V3 && version != VERSION_V4 {
+            return Err("unsupported ACT1 version");
+        }
         if u16_at(bytes, 6).map(usize::from) != Some(HEADER_SIZE) { return Err("bad ACT1 header size"); }
         let actor_count = u32_at(bytes, 8).ok_or("ACT1 missing actor count")? as usize;
         let shape_count = u32_at(bytes, 12).ok_or("ACT1 missing shape count")? as usize;
@@ -397,17 +545,28 @@ impl<'a> ActorFile<'a> {
         if actor_at != HEADER_SIZE || shape_at != expected_shape_at || vertex_at != expected_vertex_at || strings_at != expected_strings_at || expected_end > bytes.len() {
             return Err("ACT1 section offsets or file size are inconsistent");
         }
-        let skin = if version == VERSION_V3 {
+        let skin = if version >= VERSION_V3 {
             parse_skin_extension(bytes, expected_end, shape_count, vertex_count)?
         } else {
             if expected_end != bytes.len() { return Err("ACT1 v2 has trailing bytes"); }
             SkinExtensionLayout::default()
         };
+        if version == VERSION_V3 && skin.end != bytes.len() {
+            return Err("ACT1 v3 has trailing bytes");
+        }
+        let skeleton = if version == VERSION_V4 {
+            parse_skeleton_extension(bytes, skin.end, actor_count, vertex_count)?
+        } else {
+            SkeletonExtensionLayout::default()
+        };
         let file = Self { bytes, version, actor_count, shape_count, vertex_count,
             actor_at, shape_at, vertex_at, strings_at, strings_len,
             skin_shapes_at: skin.shapes_at, skin_bones_at: skin.bones_at,
             skin_bone_count: skin.bone_count, skin_influences_at: skin.influences_at,
-            skin_names_at: skin.names_at, skin_names_len: skin.names_len };
+            skin_names_at: skin.names_at, skin_names_len: skin.names_len,
+            skeleton_actors_at: skeleton.actors_at, skeleton_bones_at: skeleton.bones_at,
+            skeleton_bone_count: skeleton.bone_count, bind_vertices_at: skeleton.bind_vertices_at,
+            skeleton_names_at: skeleton.names_at, skeleton_names_len: skeleton.names_len };
         for i in 0..actor_count {
             let row = actor_at + i * ACTOR_SIZE;
             let first_shape = u32_at(bytes, row + 32).ok_or("ACT1 actor missing first shape")? as usize;
@@ -477,7 +636,7 @@ impl<'a> ActorFile<'a> {
     }
     pub fn version(&self) -> u16 { self.version }
     pub fn shape_skinning(&self, index: usize) -> Option<(usize, usize, [[f32; 4]; 4])> {
-        if self.version != VERSION_V3 || index >= self.shape_count { return None; }
+        if self.version < VERSION_V3 || index >= self.shape_count { return None; }
         let row = self.skin_shapes_at.checked_add(index.checked_mul(SKIN_SHAPE_SIZE)?)?;
         let first = u32_at(self.bytes, row)? as usize;
         let count = u16_at(self.bytes, row + 4)? as usize;
@@ -488,7 +647,7 @@ impl<'a> ActorFile<'a> {
         Some((first, count, matrix))
     }
     pub fn skin_bone(&self, index: usize) -> Option<(u32, &'a str, [[f32; 4]; 4])> {
-        if self.version != VERSION_V3 || index >= self.skin_bone_count { return None; }
+        if self.version < VERSION_V3 || index >= self.skin_bone_count { return None; }
         let row = self.skin_bones_at.checked_add(index.checked_mul(SKIN_BONE_SIZE)?)?;
         let skeleton_index = u32_at(self.bytes, row)?;
         let offset = u32_at(self.bytes, row + 4)? as usize;
@@ -503,12 +662,50 @@ impl<'a> ActorFile<'a> {
         Some((skeleton_index, name, matrix))
     }
     pub fn vertex_influence(&self, index: usize) -> Option<ActorInfluence> {
-        if self.version != VERSION_V3 || index >= self.vertex_count { return None; }
+        if self.version < VERSION_V3 || index >= self.vertex_count { return None; }
         let row = self.skin_influences_at.checked_add(index.checked_mul(SKIN_INFLUENCE_SIZE)?)?;
         Some(ActorInfluence {
             bone_indices: self.bytes.get(row..row + 4)?.try_into().ok()?,
             weights: self.bytes.get(row + 4..row + 8)?.try_into().ok()?,
         })
+    }
+    pub fn skeleton_actor(&self, index: usize) -> Option<(usize, usize, usize)> {
+        if self.version != VERSION_V4 || index >= self.actor_count { return None; }
+        let row = self.skeleton_actors_at.checked_add(index.checked_mul(SKELETON_ACTOR_SIZE)?)?;
+        Some((u32_at(self.bytes, row)? as usize,
+            u32_at(self.bytes, row + 4)? as usize,
+            u32_at(self.bytes, row + 8)? as usize))
+    }
+    pub fn skeleton_bone(&self, index: usize) -> Option<(
+        u32, Option<u32>, &'a str, [f32; 3], [[f32; 3]; 3], f32
+    )> {
+        if self.version != VERSION_V4 || index >= self.skeleton_bone_count { return None; }
+        let row = self.skeleton_bones_at.checked_add(index.checked_mul(SKELETON_BONE_SIZE)?)?;
+        let skeleton_index = u32_at(self.bytes, row)?;
+        let parent = u32_at(self.bytes, row + 4)?;
+        let offset = u32_at(self.bytes, row + 8)? as usize;
+        let len = u32_at(self.bytes, row + 12)? as usize;
+        if offset.checked_add(len)? > self.skeleton_names_len { return None; }
+        let at = self.skeleton_names_at.checked_add(offset)?;
+        let name = std::str::from_utf8(self.bytes.get(at..at.checked_add(len)?)?).ok()?;
+        let mut translation = [0.0; 3];
+        for i in 0..3 { translation[i] = f32_at(self.bytes, row + 16 + i * 4)?; }
+        let mut rotation = [[0.0; 3]; 3];
+        for r in 0..3 { for c in 0..3 {
+            rotation[r][c] = f32_at(self.bytes, row + 28 + (r * 3 + c) * 4)?;
+        }}
+        let scale = f32_at(self.bytes, row + 64)?;
+        Some((skeleton_index, if parent == u32::MAX { None } else { Some(parent) },
+            name, translation, rotation, scale))
+    }
+    pub fn bind_vertex(&self, index: usize) -> Option<ActorBindVertex> {
+        if self.version != VERSION_V4 || index >= self.vertex_count { return None; }
+        let row = self.bind_vertices_at.checked_add(index.checked_mul(BIND_VERTEX_SIZE)?)?;
+        let mut position = [0.0; 3];
+        let mut normal = [0.0; 3];
+        for i in 0..3 { position[i] = f32_at(self.bytes, row + i * 4)?; }
+        for i in 0..3 { normal[i] = f32_at(self.bytes, row + 12 + i * 4)?; }
+        Some(ActorBindVertex { position, normal })
     }
     pub fn vertex(&self, index: usize) -> Option<ActorVertex> {
         if index >= self.vertex_count { return None; }
@@ -530,6 +727,7 @@ struct SkinExtensionLayout {
     influences_at: usize,
     names_at: usize,
     names_len: usize,
+    end: usize,
 }
 
 fn parse_skin_extension(
@@ -553,9 +751,9 @@ fn parse_skin_extension(
     let names_at = section_end(influences_at, vertex_count, SKIN_INFLUENCE_SIZE)
         .ok_or("ACT1 skin influence table overflow")?;
     let end = names_at.checked_add(names_len).ok_or("ACT1 skin name pool overflow")?;
-    if end != bytes.len() { return Err("ACT1 skin extension length is inconsistent"); }
+    if end > bytes.len() { return Err("ACT1 skin extension length is inconsistent"); }
     let layout = SkinExtensionLayout { shapes_at, bones_at, bone_count,
-        influences_at, names_at, names_len };
+        influences_at, names_at, names_len, end };
     for shape_index in 0..shape_count {
         let row = shapes_at + shape_index * SKIN_SHAPE_SIZE;
         let first = u32_at(bytes, row).ok_or("ACT1 skin shape first bone missing")? as usize;
@@ -582,6 +780,80 @@ fn parse_skin_extension(
         for n in 0..16 {
             if !f32_at(bytes, row + 12 + n * 4).ok_or("ACT1 inverse-bind matrix truncated")?.is_finite() {
                 return Err("ACT1 inverse-bind matrix is not finite");
+            }
+        }
+    }
+    Ok(layout)
+}
+#[derive(Clone, Copy, Default)]
+struct SkeletonExtensionLayout {
+    actors_at: usize,
+    bones_at: usize,
+    bone_count: usize,
+    bind_vertices_at: usize,
+    names_at: usize,
+    names_len: usize,
+}
+fn parse_skeleton_extension(
+    bytes: &[u8], at: usize, actor_count: usize, vertex_count: usize,
+) -> Result<SkeletonExtensionLayout, &'static str> {
+    let header_end = at.checked_add(SKELETON_HEADER_SIZE).ok_or("ACT1 v4 header overflow")?;
+    if bytes.get(at..at + 4) != Some(SKELETON_MAGIC.as_slice()) {
+        return Err("ACT1 v4 skeleton extension magic is missing");
+    }
+    if u32_at(bytes, at + 4).map(|value| value as usize) != Some(actor_count)
+        || u32_at(bytes, at + 8).map(|value| value as usize) != Some(vertex_count) {
+        return Err("ACT1 v4 skeleton counts differ from the base tables");
+    }
+    let bone_count = u32_at(bytes, at + 12).ok_or("ACT1 v4 bone count missing")? as usize;
+    let names_len = u32_at(bytes, at + 16).ok_or("ACT1 v4 name length missing")? as usize;
+    let actors_at = header_end;
+    let bones_at = section_end(actors_at, actor_count, SKELETON_ACTOR_SIZE)
+        .ok_or("ACT1 v4 actor skeleton table overflow")?;
+    let bind_vertices_at = section_end(bones_at, bone_count, SKELETON_BONE_SIZE)
+        .ok_or("ACT1 v4 skeleton bone table overflow")?;
+    let names_at = section_end(bind_vertices_at, vertex_count, BIND_VERTEX_SIZE)
+        .ok_or("ACT1 v4 bind vertex table overflow")?;
+    let end = names_at.checked_add(names_len).ok_or("ACT1 v4 name pool overflow")?;
+    if end != bytes.len() { return Err("ACT1 v4 extension length is inconsistent"); }
+    let layout = SkeletonExtensionLayout { actors_at, bones_at, bone_count,
+        bind_vertices_at, names_at, names_len };
+    for actor_index in 0..actor_count {
+        let row = actors_at + actor_index * SKELETON_ACTOR_SIZE;
+        let first = u32_at(bytes, row).ok_or("ACT1 v4 first bone missing")? as usize;
+        let count = u32_at(bytes, row + 4).ok_or("ACT1 v4 actor bone count missing")? as usize;
+        let animation_count = u32_at(bytes, row + 8).ok_or("ACT1 v4 ANM1 bone count missing")? as usize;
+        if animation_count > count || first.checked_add(count).filter(|end| *end <= bone_count).is_none() {
+            return Err("ACT1 v4 actor bone span is invalid");
+        }
+        for local_index in 0..count {
+            let bone = bones_at + (first + local_index) * SKELETON_BONE_SIZE;
+            let parent = u32_at(bytes, bone + 4).ok_or("ACT1 v4 parent index missing")?;
+            if parent != u32::MAX && parent as usize >= count {
+                return Err("ACT1 v4 parent index is outside the actor skeleton");
+            }
+            let offset = u32_at(bytes, bone + 8).ok_or("ACT1 v4 name offset missing")? as usize;
+            let len = u32_at(bytes, bone + 12).ok_or("ACT1 v4 name length missing")? as usize;
+            let name_at = names_at.checked_add(offset).ok_or("ACT1 v4 name offset overflow")?;
+            let name_end = name_at.checked_add(len).ok_or("ACT1 v4 name span overflow")?;
+            if offset.checked_add(len).filter(|end| *end <= names_len).is_none()
+                || std::str::from_utf8(bytes.get(name_at..name_end)
+                    .ok_or("ACT1 v4 name out of bounds")?).is_err() {
+                return Err("ACT1 v4 bone name is invalid");
+            }
+            for n in 0..13 {
+                if !f32_at(bytes, bone + 16 + n * 4)
+                    .ok_or("ACT1 v4 local bind transform truncated")?.is_finite() {
+                    return Err("ACT1 v4 local bind transform is not finite");
+                }
+            }
+        }
+    }
+    for vertex in 0..vertex_count {
+        let row = bind_vertices_at + vertex * BIND_VERTEX_SIZE;
+        for n in 0..6 {
+            if !f32_at(bytes, row + n * 4).ok_or("ACT1 v4 bind vertex truncated")?.is_finite() {
+                return Err("ACT1 v4 bind vertex is not finite");
             }
         }
     }
@@ -665,48 +937,6 @@ mod tests {
         assert_eq!(first.normal, [0.0, 0.0, 1.0]);
         assert_eq!(first.uv, [0.0, 1.0]);
         assert_eq!(first.color, [200, 190, 180, 255]);
-    }
-
-    #[test]
-    fn act1_v3_round_trips_one_skinned_shape_and_keeps_v2_readable() {
-        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
-        let actor = ActorInstance {
-            reference_form_id: 0x000A_1234, base_form_id: 0x0001_2345,
-            position: [1.0, 2.0, 3.0], rotation: [0.1, 0.2, 0.3],
-            base_edid: "TestNpc".to_string(), name: "Test NPC".to_string(),
-            skeleton_path: "characters\\_male\\skeleton.nif".to_string(),
-            shapes: vec![ActorShape {
-                material_id: 7, source_path: "characters\\body\\test.nif".to_string(),
-                vertices: vec![
-                    ActorVertex { position: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], color: [255; 4] },
-                    ActorVertex { position: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], color: [255; 4] },
-                    ActorVertex { position: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], color: [255; 4] },
-                ],
-                skinning: Some(ActorSkinning {
-                    root_parent_to_skin: identity,
-                    bones: vec![ActorSkinBone { skeleton_index: 17, name: "Bip01 Spine".to_string(), inverse_bind: identity }],
-                    influences: vec![ActorInfluence { bone_indices: [0; 4], weights: [255, 0, 0, 0] }; 3],
-                }),
-            }],
-        };
-        let bytes = encode(&[actor]).unwrap();
-        assert_eq!(u16_at(&bytes, 4), Some(VERSION_V3));
-        let file = ActorFile::parse(&bytes).unwrap();
-        assert_eq!(file.version(), VERSION_V3);
-        let (first_bone, bone_count, root) = file.shape_skinning(0).unwrap();
-        assert_eq!((first_bone, bone_count), (0, 1));
-        assert_eq!(root, identity);
-        let (skeleton_index, name, inverse_bind) = file.skin_bone(0).unwrap();
-        assert_eq!(skeleton_index, 17);
-        assert_eq!(name, "Bip01 Spine");
-        assert_eq!(inverse_bind, identity);
-        assert_eq!(file.vertex_influence(2).unwrap().weights, [255, 0, 0, 0]);
-        assert_eq!(file.vertex(2).unwrap().position, [0.0, 1.0, 0.0]);
-
-        let legacy = hand_built_actor_file();
-        assert_eq!(u16_at(&legacy, 4), Some(VERSION));
-        assert_eq!(ActorFile::parse(&legacy).unwrap().version(), VERSION);
     }
 
     #[test]

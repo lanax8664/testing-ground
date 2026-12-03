@@ -32,6 +32,41 @@ const MAX_NPC_PACKAGE_REFS: usize = 262_144;
 const MAX_CTDA_ROWS: usize = 262_144;
 const MAX_PACKAGE_CONDITIONS: usize = 64;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
+/// FormID of the selected PACK record.
+pub type PackageId = u32;
+
+/// The NPC_ owns the ordered PKID list; CTDA runs on the placed actor ref.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackageActor {
+    pub base_form_id: u32,
+    pub reference_form_id: u32,
+}
+
+/// Calendar values used by PACK.PSDT. `month` is the raw signed PSDT byte
+/// (`-1` means any); its calendar mapping is caller-owned. `day_of_month` is
+/// one-based (1..=31); day_of_week is 0=Sunday..6=Saturday. Missing filtered
+/// calendar fields do not match.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameTime {
+    pub month: Option<i8>,
+    pub day_of_month: Option<u8>,
+    pub day_of_week: u8,
+    pub hour: f32,
+}
+
+/// GECK-observed periodic package evaluation interval; see patch notes.
+pub const PACKAGE_REEVALUATION_SECONDS: f32 = 10.0;
+
+/// PKDT package type names from fopdoc's PACK enum.
+pub const fn package_type_name(package_type: u8) -> &'static str {
+    match package_type {
+        0 => "Find", 1 => "Follow", 2 => "Escort", 3 => "Eat", 4 => "Sleep",
+        5 => "Wander", 6 => "Travel", 7 => "Accompany", 8 => "Use Item At",
+        9 => "Ambush", 10 => "Flee Not Combat", 11 => "Unknown", 12 => "Sandbox",
+        13 => "Patrol", 14 => "Guard", 15 => "Dialogue", 16 => "Use Weapon",
+        _ => "Unknown",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackageRef {
@@ -228,6 +263,22 @@ impl<'a> PackageTable<'a> {
             type_flags: u16_at(self.bytes, at + 12)?,
         })
     }
+    /// Find a package row by its FormID. Package rows are FormID-sorted in PKG1.
+    pub fn package_by_id(&self, form_id: PackageId) -> Option<PackageRef> {
+        let mut lo = 0usize;
+        let mut hi = self.package_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let at = self.package_at + mid * PACKAGE_SIZE;
+            let id = u32_at(self.bytes, at)?;
+            match id.cmp(&form_id) {
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+                core::cmp::Ordering::Equal => return self.package_ref(mid),
+            }
+        }
+        None
+    }
     /// Return the four original PACK location/target structures for a FormID.
     /// PKG1 v1 has stored these fields since its first version; this is a
     /// zero-copy view and does not require changing the on-disk format.
@@ -334,29 +385,32 @@ impl<'a> PackageTable<'a> {
         None
     }
 
-    fn schedule_matches(&self, package_at: usize, game_hour: f32, day_of_week: u8) -> bool {
-        if !game_hour.is_finite() || !(0..=6).contains(&day_of_week) { return false; }
+    fn schedule_matches(&self, package_at: usize, game_time: GameTime) -> bool {
+        if !game_time.hour.is_finite() || !(0..=6).contains(&game_time.day_of_week) {
+            return false;
+        }
+        if game_time.day_of_month.map_or(false, |date| !(1..=31).contains(&date)) { return false; }
         let month = *self.bytes.get(package_at + 20).unwrap_or(&0) as i8;
         let day = *self.bytes.get(package_at + 21).unwrap_or(&0) as i8;
         let date = *self.bytes.get(package_at + 22).unwrap_or(&0);
         let start_hour = *self.bytes.get(package_at + 23).unwrap_or(&0) as i8;
         let duration = match i32_at(self.bytes, package_at + 24) { Some(v) => v, None => return false };
-
-        // The requested runtime API supplies weekday/hour but no month or day
-        // of month. Do not falsely activate calendar-specific packages.
-        if month != -1 || date != 0 { return false; }
+        if month != -1 && game_time.month != Some(month) {
+            return false;
+        }
+        if date != 0 && game_time.day_of_month != Some(date) { return false; }
         let day_matches = match day {
             -1 => true,
-            0..=6 => day as u8 == day_of_week,
-            7 => (1..=5).contains(&day_of_week),
-            8 => day_of_week == 0 || day_of_week == 6,
-            9 => day_of_week == 1 || day_of_week == 3 || day_of_week == 5,
-            10 => day_of_week == 2 || day_of_week == 4,
+            0..=6 => day as u8 == game_time.day_of_week,
+            7 => (1..=5).contains(&game_time.day_of_week),
+            8 => game_time.day_of_week == 0 || game_time.day_of_week == 6,
+            9 => game_time.day_of_week == 1 || game_time.day_of_week == 3 || game_time.day_of_week == 5,
+            10 => game_time.day_of_week == 2 || game_time.day_of_week == 4,
             _ => false,
         };
-        if !day_matches || !(0..=23).contains(&start_hour) || duration <= 0 { return false; }
-        let elapsed = (game_hour.rem_euclid(24.0) - start_hour as f32).rem_euclid(24.0);
-        duration >= 24 || elapsed < duration as f32
+        if !day_matches || !(0..=23).contains(&start_hour) || duration < 0 { return false; }
+        let elapsed = (game_time.hour.rem_euclid(24.0) - start_hour as f32).rem_euclid(24.0);
+        duration == 0 || duration >= 24 || elapsed < duration as f32
     }
 
     /// First schedule-and-condition match in the actor's PKID order.
@@ -382,33 +436,68 @@ impl<'a> PackageTable<'a> {
         day_of_week: u8,
         world: &dyn World,
     ) -> Option<PackageRef> {
-        let (start, count) = self.npc_row(npc)?;
-        for list_index in 0..count {
-            let package_index = u32_at(self.bytes, self.npc_packages_at + (start + list_index) * 4)? as usize;
-            let package_at = self.package_at + package_index * PACKAGE_SIZE;
-            if !self.schedule_matches(package_at, game_hour, day_of_week) { continue; }
-            let ctda_start = u32_at(self.bytes, package_at + 16)? as usize;
-            let ctda_count = u16_at(self.bytes, package_at + 14)? as usize;
-            let target1_type = i32_at(self.bytes, package_at + 52)?;
-            let target1 = u32_at(self.bytes, package_at + 56)?;
-            let target2_type = i32_at(self.bytes, package_at + 68)?;
-            let target2 = u32_at(self.bytes, package_at + 72)?;
-            let target_id = if target1_type == 0 && target1 != 0 { target1 }
-                else if target2_type == 0 { target2 } else { 0 };
-            let mut rows = [[0u8; CTDA_SIZE]; MAX_PACKAGE_CONDITIONS];
-            for row_index in 0..ctda_count {
-                let source_at = self.ctda_at + (ctda_start + row_index) * CTDA_SIZE;
-                let Some(source) = range_at(self.bytes, source_at, CTDA_SIZE) else { return None };
-                rows[row_index].copy_from_slice(source);
-            }
-            let mut diagnostics = EvalDiagnostics::default();
-            if !eval_conditions(world, &rows[..ctda_count], subject_ref, PLAYER_REF_ID, target_id, &mut diagnostics) {
-                continue;
-            }
-            return self.package_ref(package_index);
-        }
-        None
+        current_package_ref(
+            PackageActor { base_form_id: npc, reference_form_id: subject_ref },
+            self,
+            GameTime { month: None, day_of_month: None, day_of_week, hour: game_hour },
+            world,
+        )
     }
+}
+
+/// Select the first eligible package in the actor's original PKID order.
+/// `None` leaves the actor on the engine's default AI.
+pub fn current_package(
+    actor: PackageActor,
+    packages: &PackageTable<'_>,
+    game_time: GameTime,
+    conditions: &dyn World,
+) -> Option<PackageId> {
+    current_package_ref(actor, packages, game_time, conditions).map(|package| package.form_id)
+}
+
+fn current_package_ref(
+    actor: PackageActor,
+    packages: &PackageTable<'_>,
+    game_time: GameTime,
+    conditions: &dyn World,
+) -> Option<PackageRef> {
+    let (start, count) = packages.npc_row(actor.base_form_id)?;
+    for list_index in 0..count {
+        let package_index = u32_at(
+            packages.bytes,
+            packages.npc_packages_at + (start + list_index) * 4,
+        )? as usize;
+        let package_at = packages.package_at + package_index * PACKAGE_SIZE;
+        if !packages.schedule_matches(package_at, game_time) { continue; }
+        let ctda_start = u32_at(packages.bytes, package_at + 16)? as usize;
+        let ctda_count = u16_at(packages.bytes, package_at + 14)? as usize;
+        let target1_type = i32_at(packages.bytes, package_at + 52)?;
+        let target1 = u32_at(packages.bytes, package_at + 56)?;
+        let target2_type = i32_at(packages.bytes, package_at + 68)?;
+        let target2 = u32_at(packages.bytes, package_at + 72)?;
+        let target_id = if target1_type == 0 && target1 != 0 { target1 }
+            else if target2_type == 0 { target2 } else { 0 };
+        let mut rows = [[0u8; CTDA_SIZE]; MAX_PACKAGE_CONDITIONS];
+        for row_index in 0..ctda_count {
+            let source_at = packages.ctda_at + (ctda_start + row_index) * CTDA_SIZE;
+            let Some(source) = range_at(packages.bytes, source_at, CTDA_SIZE) else { return None };
+            rows[row_index].copy_from_slice(source);
+        }
+        let mut diagnostics = EvalDiagnostics::default();
+        if !eval_conditions(
+            conditions,
+            &rows[..ctda_count],
+            actor.reference_form_id,
+            PLAYER_REF_ID,
+            target_id,
+            &mut diagnostics,
+        ) {
+            continue;
+        }
+        return packages.package_ref(package_index);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -523,6 +612,63 @@ mod tests {
         let table = PackageTable::parse(&bytes).unwrap();
         let world = TestWorld { actor_value: 0.0 };
         assert!(table.active_package(0x999, 12.0, 1, &world).is_none());
+    }
+    fn test_actor() -> PackageActor {
+        PackageActor { base_form_id: 0x300, reference_form_id: 0x400 }
+    }
+    fn test_time(month: Option<i8>, day_of_month: Option<u8>, hour: f32) -> GameTime {
+        GameTime { month, day_of_month, day_of_week: 1, hour }
+    }
+    #[test]
+    fn current_package_honours_month_date_and_hour_window() {
+        let bytes = test_pkg1((0, 1, 1, 8, 2), None);
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert_eq!(current_package(test_actor(), &table, test_time(Some(0), Some(1), 9.5), &world), Some(0x100));
+        // Start is inclusive; the two-hour window ends exclusively at 10:00.
+        assert_eq!(current_package(test_actor(), &table, test_time(Some(0), Some(1), 10.0), &world), Some(0x200));
+        assert_eq!(current_package(test_actor(), &table, test_time(Some(1), Some(1), 9.5), &world), Some(0x200));
+        assert_eq!(current_package(test_actor(), &table, test_time(Some(0), Some(2), 9.5), &world), Some(0x200));
+    }
+    #[test]
+    fn current_package_condition_failure_tries_next_pkid() {
+        let bytes = test_pkg1((-1, -1, 0, 0, 24), Some(eq_actor_value(1.0)));
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert_eq!(current_package(test_actor(), &table, test_time(None, None, 12.0), &world), Some(0x200));
+    }
+    #[test]
+    fn current_package_returns_none_when_no_schedule_matches() {
+        let mut bytes = test_pkg1((-1, 1, 1, 8, 2), None);
+        // The second package is Tuesday-only; test_time() supplies Monday.
+        bytes[HEADER_SIZE + PACKAGE_SIZE + 21] = 2;
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert_eq!(current_package(test_actor(), &table, test_time(None, Some(2), 12.0), &world), None);
+    }
+    #[test]
+    fn calendar_filtered_package_needs_real_calendar_values() {
+        let bytes = test_pkg1((0, 1, 1, 8, 2), None);
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert_eq!(current_package(test_actor(), &table, test_time(None, None, 9.0), &world), Some(0x200));
+    }
+    #[test]
+    fn zero_duration_schedule_is_all_day() {
+        let bytes = test_pkg1((-1, -1, 0, 0, 0), None);
+        let table = PackageTable::parse(&bytes).unwrap();
+        let world = TestWorld { actor_value: 0.0 };
+        assert_eq!(current_package(test_actor(), &table, test_time(None, None, 22.0), &world), Some(0x100));
+    }
+    #[test]
+    fn package_type_names_cover_all_pkdt_values() {
+        assert_eq!(package_type_name(3), "Eat");
+        assert_eq!(package_type_name(4), "Sleep");
+        assert_eq!(package_type_name(5), "Wander");
+        assert_eq!(package_type_name(6), "Travel");
+        assert_eq!(package_type_name(12), "Sandbox");
+        assert_eq!(package_type_name(16), "Use Weapon");
+        assert_eq!(package_type_name(255), "Unknown");
     }
     #[test]
     fn details_reads_both_locations_and_targets_from_pkg1_v1() {
