@@ -426,7 +426,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v89: doors + containers targetable again (occlusion test stops short of the target), no Button Text placeholder under the prompt, chunks merged per material (Doc house 272 → 119 draws), 9 more quest commands (questrun 372/436), load-step timing log, KF sampler, dialogue line timer; v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v90: loading screens + main menu background visible (alpha fix), start menu rows sized, loading screen on Continue, Pip-Boy headers, 15 more quest commands + script fixes (questrun 378/436), NPC skin data (ACT1 v3); v89: doors + containers targetable again (occlusion test stops short of the target), no Button Text placeholder under the prompt, chunks merged per material (Doc house 272 → 119 draws), 9 more quest commands (questrun 372/436), load-step timing log, KF sampler, dialogue line timer; v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -826,7 +826,7 @@ fn queue_main_menu_background(
         y: (screen_h - height) * 0.5,
         w: width,
         h: height,
-        alpha: 1.0,
+        alpha: 255.0,
         rgb: [255; 3],
     });
 }
@@ -872,7 +872,7 @@ fn draw_loading_screen(
                     y: (screen_h - height) * 0.5,
                     w: width,
                     h: height,
-                    alpha: 1.0,
+                    alpha: 255.0,
                     rgb: [255; 3],
                 });
             }
@@ -887,13 +887,92 @@ fn draw_loading_screen(
             x: 40.0,
             y: (screen_h - 24.0 - line_height * line_count).max(16.0),
             text: &description,
-            alpha: 1.0,
+            alpha: 255.0,
             rgb: [255; 3],
             justify: 1,
         });
     }
     renderer.flush(screen_w, screen_h);
     unsafe { vglSwapBuffers(0); }
+}
+/// Owns the selected screen and its upload state for one cell transition.
+/// Both door travel and Continue use this same selection/presentation path.
+struct CellLoadingScreen {
+    started: Instant,
+    selection: Option<loadscreen::LoadScreenSelection>,
+    current: Option<loadscreen::PreparedLoadScreen>,
+    upload_attempted: bool,
+    image_ready: bool,
+}
+
+impl CellLoadingScreen {
+    fn for_cell(
+        runtime: Option<&loadscreen::LoadScreenRuntime>,
+        cell_name: &str,
+        seed: u64,
+        settings: &loadscreen::LoadScreenSettings,
+    ) -> Self {
+        let started = Instant::now();
+        let selection = runtime.map(|runtime| runtime.select_for_cell(cell_name, seed, settings));
+        let current = match (runtime, selection.as_ref()) {
+            (Some(runtime), Some(selection)) => match runtime.prepare_current(selection) {
+                Ok(Some(screen)) => {
+                    log_line(&format!(
+                        "loadscreen: selected LSCR {:08X} for {cell_name} ({}x{})",
+                        screen.form_id, screen.width, screen.height
+                    ));
+                    Some(screen)
+                }
+                Ok(None) => {
+                    log_line(&format!("loadscreen: no location or generic screen for {cell_name}"));
+                    None
+                }
+                Err(error) => {
+                    log_line(&format!("loadscreen: {error}"));
+                    None
+                }
+            },
+            _ => None,
+        };
+        Self {
+            started,
+            selection,
+            current,
+            upload_attempted: false,
+            image_ready: false,
+        }
+    }
+
+    fn present(
+        &mut self,
+        runtime: Option<&loadscreen::LoadScreenRuntime>,
+        hud_renderer: &mut Option<hud::Hud>,
+        texture_index: Option<u32>,
+    ) -> bool {
+        if let (Some(runtime), Some(selection)) = (runtime, self.selection.as_mut()) {
+            let elapsed_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            if selection.advance_if_due(elapsed_ms) {
+                self.current = match runtime.prepare_current(selection) {
+                    Ok(screen) => screen,
+                    Err(error) => {
+                        log_line(&format!("loadscreen: {error}"));
+                        None
+                    }
+                };
+                self.upload_attempted = false;
+                self.image_ready = false;
+            }
+        }
+        let should_present = self.current.is_some() && hud_renderer.is_some();
+        draw_loading_screen(
+            hud_renderer,
+            texture_index,
+            self.current.as_ref(),
+            &mut self.upload_attempted,
+            &mut self.image_ready,
+        );
+        should_present
+    }
 }
 
 /// Unload the current cell (deletes GL objects, presents cells::GC_FRAMES blank frames), then load `name`.
@@ -1990,7 +2069,7 @@ fn real_main() {
         Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
         Err(error) => { log_line(&format!("loadscreen: {error} (StartMenu/door loading images disabled)")); None }
     };
-    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_settings.initial_screen_path()) {
+    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_settings.main_menu_background_path()) {
         (Some(runtime), Some(path)) => match runtime.prepare_texture_path(&path) {
             Ok(Some(screen)) => {
                 log_line(&format!("StartMenu: selected LoadingMenu image {path} ({}x{})", screen.width, screen.height));
@@ -1999,7 +2078,7 @@ fn real_main() {
             Ok(None) => { log_line(&format!("StartMenu: {path} is absent from ui/loadscreen_textures.bin; run fnv-bake loadscreen-textures")); None }
             Err(error) => { log_line(&format!("StartMenu background: {error}")); None }
         },
-        (_, None) => { log_line("StartMenu: no configured initial LoadingMenu image"); None }
+        (_, None) => { log_line("StartMenu: no configured LoadingMenu main-menu background"); None }
         (None, Some(_)) => None,
     };
     // One dynamic HUD texture is shared with later door-transition screens.
@@ -2139,6 +2218,7 @@ fn real_main() {
     if quicksave_loaded {
         let saved_cell = save_extra.current_cell_name.clone();
         let mut saved_cell_ready = saved_cell == cell.name;
+        let mut selected_loading_screen: Option<CellLoadingScreen> = None;
         if !safe_saved_cell_name(&saved_cell) {
             log_line("quicksave: saved cell name is empty or contains path characters");
         } else if !saved_cell_ready {
@@ -2152,10 +2232,37 @@ fn real_main() {
                 sync_stream(&mut gl, &mut stream, &saved_cell);
                 log_heap("quicksave transition: exterior streamer dropped");
             }
-            let loaded = switch(&mut gl, cell, &saved_cell).or_else(|| {
+            selected_loading_screen = Some(CellLoadingScreen::for_cell(
+                loadscreen_runtime.as_ref(),
+                &saved_cell,
+                save_extra.play_time_seconds,
+                &loadscreen_settings,
+            ));
+            let mut present_loading_screen = || {
+                if let Some(screen) = selected_loading_screen.as_mut() {
+                    screen.present(
+                        loadscreen_runtime.as_ref(),
+                        &mut hud,
+                        loadscreen_texture,
+                    );
+                }
+            };
+            let loaded = switch_with_loading_screen(
+                &mut gl,
+                cell,
+                &saved_cell,
+                &mut present_loading_screen,
+            )
+            .map(|(loaded, timings, unload, show)| {
+                log_line(&format!("load timing {saved_cell}: unload={unload:?} show={show:?} {timings:?}"));
+                loaded
+            })
+            .or_else(|| {
                 log_line(&format!("quicksave: saved cell {saved_cell} unavailable; falling back to {old_name}"));
+                present_loading_screen();
                 load(&mut gl, &old_name)
             });
+            drop(present_loading_screen);
             let Some(loaded_cell) = loaded else {
                 log_line("FATAL: quicksave cell and initial cell could not be loaded");
                 return;
@@ -2191,7 +2298,24 @@ fn real_main() {
                 state.set_player_location(cell_id, position);
             }
             if let Some(stream) = stream.as_mut() {
-                loading_hold(&mut gl, stream, feet, &cell.name, &mut || false); // quicksave restore: plain hold (no LSCR chosen yet)
+                if selected_loading_screen.is_none() {
+                    selected_loading_screen = Some(CellLoadingScreen::for_cell(
+                        loadscreen_runtime.as_ref(),
+                        &saved_cell,
+                        save_extra.play_time_seconds,
+                        &loadscreen_settings,
+                    ));
+                }
+                let mut present_hold_loading_screen = || {
+                    selected_loading_screen.as_mut().map_or(false, |screen| {
+                        screen.present(
+                            loadscreen_runtime.as_ref(),
+                            &mut hud,
+                            loadscreen_texture,
+                        )
+                    })
+                };
+                loading_hold(&mut gl, stream, feet, &cell.name, &mut present_hold_loading_screen);
             }
             last_frame = Instant::now();
             log_line(&format!("quicksave: resumed {} at [{:.1},{:.1},{:.1}]", cell.name, feet[0], feet[1], feet[2]));
@@ -2563,36 +2687,17 @@ fn real_main() {
                 sync_stream(&mut gl, &mut stream, &dest);
                 log_heap("cell transition: streamed cells and worker dropped");
             }
-            let transition_started = Instant::now();
-            let mut loadscreen_selection = loadscreen_runtime.as_ref().map(|runtime| {
-                runtime.select_for_cell(&dest, pad.timeStamp, &loadscreen_settings)
-            });
-            let mut current_loading_screen = match (loadscreen_runtime.as_ref(), loadscreen_selection.as_ref()) {
-                (Some(runtime), Some(selection)) => match runtime.prepare_current(selection) {
-                    Ok(Some(screen)) => {
-                        log_line(&format!("loadscreen: selected LSCR {:08X} for {dest} ({}x{})", screen.form_id, screen.width, screen.height));
-                        Some(screen)
-                    }
-                    Ok(None) => {
-                        log_line(&format!("loadscreen: no location or generic screen for {dest}"));
-                        None
-                    }
-                    Err(error) => {
-                        log_line(&format!("loadscreen: {error}"));
-                        None
-                    }
-                },
-                _ => None,
-            };
-            let mut loading_texture_attempted = false;
-            let mut loading_image_ready = false;
+            let mut selected_loading_screen = CellLoadingScreen::for_cell(
+                loadscreen_runtime.as_ref(),
+                &dest,
+                pad.timeStamp,
+                &loadscreen_settings,
+            );
             let mut present_loading_screen = || {
-                draw_loading_screen(
+                selected_loading_screen.present(
+                    loadscreen_runtime.as_ref(),
                     &mut hud,
                     loadscreen_texture,
-                    current_loading_screen.as_ref(),
-                    &mut loading_texture_attempted,
-                    &mut loading_image_ready,
                 );
             };
             let loaded = switch_with_loading_screen(&mut gl, cell, &dest, &mut present_loading_screen)
@@ -2666,29 +2771,11 @@ fn real_main() {
             // v21 (owner): hold a loading screen until the streamed neighbours are on the GPU, then hand control back
             if let Some(s) = stream.as_mut() {
                 let mut present_hold_loading_screen = || {
-                    if let (Some(runtime), Some(selection)) = (loadscreen_runtime.as_ref(), loadscreen_selection.as_mut()) {
-                        let elapsed_ms = transition_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                        if selection.advance_if_due(elapsed_ms) {
-                            current_loading_screen = match runtime.prepare_current(selection) {
-                                Ok(screen) => screen,
-                                Err(error) => {
-                                    log_line(&format!("loadscreen: {error}"));
-                                    None
-                                }
-                            };
-                            loading_texture_attempted = false;
-                            loading_image_ready = false;
-                        }
-                    }
-                    let should_present = current_loading_screen.is_some() && hud.is_some();
-                    draw_loading_screen(
+                    selected_loading_screen.present(
+                        loadscreen_runtime.as_ref(),
                         &mut hud,
                         loadscreen_texture,
-                        current_loading_screen.as_ref(),
-                        &mut loading_texture_attempted,
-                        &mut loading_image_ready,
-                    );
-                    should_present
+                    )
                 };
                 loading_hold(&mut gl, s, feet, &cell.name, &mut present_hold_loading_screen);
             }

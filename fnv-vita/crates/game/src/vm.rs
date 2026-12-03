@@ -640,6 +640,11 @@ impl ScriptVm {
                 OP_RETURN => {
                     if !statement.payload.is_empty() { return Err(VmError::InvalidFlowPayload); }
                     returned = true;
+                    // RETURN terminates this script run. Its enclosing IF frames
+                    // are no longer live, even when the compiled stream carries
+                    // the structural ENDIF after the RETURN instruction.
+                    self.if_depth = 0;
+                    self.skip_remaining = 0;
                     break;
                 }
                 OP_IF | OP_ELSEIF => {
@@ -952,7 +957,37 @@ mod tests {
         assert_eq!(host.commands.len(), 0);
         assert_eq!(report.bytes_consumed, 4);
     }
+    #[test]
+    fn return_inside_if_unwinds_frame_before_compiled_endif() {
+        let mut code = Vec::new();
+        let mut condition = Vec::new();
+        signed(&mut condition, 0); // no body lines are skipped for the true branch
+        signed(&mut condition, 1); // one-byte expression
+        condition.push(1); // true
+        line(&mut code, OP_IF, &condition);
+        line(&mut code, OP_RETURN, &[]);
+        line(&mut code, OP_ENDIF, &[]); // structural tail is not executed
 
+        let mut registry = CommandRegistry::new();
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        let report = run(
+            &code,
+            &mut locals,
+            &[],
+            &mut host,
+            &mut registry,
+            &mut vm,
+        )
+        .unwrap();
+
+        assert!(report.returned);
+        assert_eq!(report.bytes_consumed, 13); // IF + RETURN; not the ENDIF tail
+        assert_eq!(vm.if_depth, 0);
+        assert_eq!(vm.skip_remaining, 0);
+        assert!(host.commands.is_empty());
+    }
     #[test]
     fn unsupported_expression_fails_closed() {
         let mut code = Vec::new();

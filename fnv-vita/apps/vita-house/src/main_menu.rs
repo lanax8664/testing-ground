@@ -103,7 +103,9 @@ impl TitleMenuView {
             |requested| read_menu_file(&menu_root, requested),
             &environment,
         )?;
-        populate_start_menu(&mut menu, &environment, gmst)?;
+        populate_start_menu(&mut menu, &environment, gmst, |font| {
+            renderer.line_height(font)
+        })?;
         let evaluated = menu.evaluate(&environment).to_vec();
         let warnings = menu.warnings().to_vec();
         let mut texture_indices = Vec::with_capacity(evaluated.len());
@@ -231,11 +233,15 @@ impl TitleMenuView {
 /// Reproduces the initial, non-gameplay StartMenu construction performed by
 /// native `CreateMenuElements` / `StartMenu::Option` and the main-mode tile
 /// visibility setup. No English menu labels are synthesized here.
-fn populate_start_menu(
+fn populate_start_menu<F>(
     menu: &mut MenuInstance,
     environment: &GmstMenuEnvironment<'_>,
     gmst: GmstView<'_>,
-) -> Result<(), String> {
+    text_height: F,
+) -> Result<(), String>
+where
+    F: Fn(u8) -> f32,
+{
     let labels: Vec<String> = MAIN_MENU_GMSTS
         .iter()
         .map(|setting| {
@@ -266,7 +272,6 @@ fn populate_start_menu(
         )?;
         row_roots.push(root);
     }
-
     let rows = menu.evaluate(environment).to_vec();
     for (index, (root_index, label)) in row_roots.iter().copied().zip(labels.iter()).enumerate() {
         let text_index = rows
@@ -278,15 +283,33 @@ fn populate_start_menu(
             })
             .map(|(tile_index, _)| tile_index)
             .ok_or_else(|| format!("lb_item_template row {index} has no text tile"))?;
-
-        // AddTileFromTemplate creates siblings from the same prototype. The
-        // native ListBox lays them out by item height; reproduce that stack
-        // using the template's own dimensions rather than inventing a pixel
-        // constant. The actual XML is checked again on the game data set.
-        let row_height = trait_number(&rows[root_index], "height")
-            .filter(|height| *height > 0.0)
-            .or_else(|| trait_number(&rows[text_index], "height").filter(|height| *height > 0.0))
-            .ok_or_else(|| "lb_item_template has no positive row height".to_owned())?;
+        // The text tile's calculated height depends on its font metrics. The
+        // XML evaluator intentionally has no renderer, so supply the same
+        // line advance used by Hud when the evaluated height is still empty.
+        let row_height = row_height_with_font_metrics(
+            &rows[root_index],
+            &rows[text_index],
+            &text_height,
+        )
+        .ok_or_else(|| "lb_item_template has no positive row height".to_owned())?;
+        if positive_height(trait_number(&rows[text_index], "height")).is_none()
+            && !menu.set_trait_index(
+                text_index,
+                "height",
+                MenuValue::Number(f64::from(row_height)),
+            )
+        {
+            return Err(format!("could not set text height for main-menu row {index}"));
+        }
+        if positive_height(trait_number(&rows[root_index], "height")).is_none()
+            && !menu.set_trait_index(
+                root_index,
+                "height",
+                MenuValue::Number(f64::from(row_height)),
+            )
+        {
+            return Err(format!("could not set row height for main-menu row {index}"));
+        }
         let base_y = trait_number(&rows[root_index], "y").unwrap_or(0.0);
         if !menu.set_trait_index(
             root_index,
@@ -327,7 +350,24 @@ fn populate_start_menu(
     }
     Ok(())
 }
-
+fn positive_height(height: Option<f32>) -> Option<f32> {
+    height.filter(|value| value.is_finite() && *value > 1.0)
+}
+fn row_height_with_font_metrics(
+    root: &EvaluatedTile,
+    text: &EvaluatedTile,
+    text_height: &dyn Fn(u8) -> f32,
+) -> Option<f32> {
+    positive_height(trait_number(root, "height"))
+        .or_else(|| positive_height(trait_number(text, "height")))
+        .or_else(|| {
+            let font = trait_number(text, "font")
+                .unwrap_or(1.0)
+                .trunc()
+                .clamp(1.0, 9.0) as u8;
+            positive_height(Some(text_height(font)))
+        })
+}
 fn find_named_tile(tiles: &[EvaluatedTile], name: &str) -> Option<(usize, String)> {
     tiles.iter().enumerate().find_map(|(index, tile)| {
         tile.name
@@ -544,7 +584,9 @@ mod tests {
                     <text name="confirm_warning" string="WARNING"/>
                 </rect>
                 <template name="lb_item_template">
-                    <text name="item_label" x="0" y="0" width="300" height="24" font="1" string="template"/>
+                    <rect name="item_root" x="0" y="0" width="300" height="0">
+                        <text name="item_label" x="0" y="0" width="300" height="0" font="1" string="template"/>
+                    </rect>
                 </template>
             </menu>
         "#;
@@ -563,8 +605,10 @@ mod tests {
             &environment,
         )
         .unwrap();
-
-        populate_start_menu(&mut menu, &environment, gmst).unwrap();
+        populate_start_menu(&mut menu, &environment, gmst, |font| {
+            if font == 1 { 24.0 } else { 0.0 }
+        })
+        .unwrap();
         let tiles = menu.evaluate(&environment).to_vec();
         let labels: Vec<String> = (0..MAIN_MENU_ITEM_COUNT)
             .map(|index| {
@@ -594,7 +638,16 @@ mod tests {
                 "Exit",
             ]
         );
-
+        for index in 0..MAIN_MENU_ITEM_COUNT {
+            let row_name = format!("main_option_{index}");
+            let (root_index, _) = find_named_tile(&tiles, &row_name).unwrap();
+            assert_eq!(trait_number(&tiles[root_index], "height"), Some(24.0));
+            assert_eq!(
+                trait_number(&tiles[root_index], "y"),
+                Some(24.0 * index as f32),
+                "row {index} advances by the fake text line height"
+            );
+        }
         for (name, expected_visible) in [
             ("main_container", 1.0),
             ("main_title", 1.0),

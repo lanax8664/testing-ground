@@ -17,11 +17,17 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const ACT1_MAGIC: &[u8; 4] = b"ACT1";
-const ACT1_VERSION: u16 = 2;
+const ACT1_VERSION_V2: u16 = 2;
+const ACT1_VERSION: u16 = 3;
 const ACT1_HEADER: usize = 40;
 const ACT1_ACTOR_STRIDE: usize = 64;
 const ACT1_SHAPE_STRIDE: usize = 20;
 const ACT1_VERTEX_STRIDE: usize = 36;
+const ACT1_SKIN_MAGIC: &[u8; 4] = b"SKN3";
+const ACT1_SKIN_HEADER: usize = 20;
+const ACT1_SKIN_SHAPE_STRIDE: usize = 72;
+const ACT1_SKIN_BONE_STRIDE: usize = 76;
+const ACT1_SKIN_INFLUENCE_STRIDE: usize = 8;
 const MAX_PATH: usize = 128;
 const ACTOR_WALK_SPEED: f32 = 70.0;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
@@ -65,6 +71,7 @@ fn read_string<'a>(
 
 struct ActorFile<'a> {
     bytes: &'a [u8],
+    version: u16,
     actor_count: usize,
     shape_count: usize,
     vertex_count: usize,
@@ -73,6 +80,12 @@ struct ActorFile<'a> {
     vertex_at: usize,
     strings_at: usize,
     strings_len: usize,
+    skin_shapes_at: usize,
+    skin_bones_at: usize,
+    skin_bone_count: usize,
+    skin_influences_at: usize,
+    skin_names_at: usize,
+    skin_names_len: usize,
 }
 #[derive(Clone, Copy)]
 struct ActorRow<'a> {
@@ -93,6 +106,61 @@ struct ShapeRow<'a> {
     vertex_count: usize,
     source_path: &'a str,
 }
+#[derive(Clone, Copy, Default)]
+struct SkinLayout {
+    shapes_at: usize, bones_at: usize, bone_count: usize,
+    influences_at: usize, names_at: usize, names_len: usize,
+}
+fn parse_act1_skin(bytes: &[u8], at: usize, shapes: usize, vertices: usize)
+    -> Result<SkinLayout, &'static str> {
+    let header_end = at.checked_add(ACT1_SKIN_HEADER).ok_or("ACT1 skin header overflow")?;
+    if bytes.get(at..at + 4) != Some(ACT1_SKIN_MAGIC.as_slice()) { return Err("ACT1 v3 skin magic missing"); }
+    if u32_at(bytes, at + 4).map(|v| v as usize) != Some(shapes)
+        || u32_at(bytes, at + 8).map(|v| v as usize) != Some(vertices) {
+        return Err("ACT1 v3 skin table counts differ");
+    }
+    let bone_count = u32_at(bytes, at + 12).ok_or("ACT1 skin bone count missing")? as usize;
+    let names_len = u32_at(bytes, at + 16).ok_or("ACT1 skin names length missing")? as usize;
+    let shapes_at = header_end;
+    let bones_at = checked_end(shapes_at, shapes, ACT1_SKIN_SHAPE_STRIDE).ok_or("ACT1 skin shape table overflow")?;
+    let influences_at = checked_end(bones_at, bone_count, ACT1_SKIN_BONE_STRIDE).ok_or("ACT1 skin bone table overflow")?;
+    let names_at = checked_end(influences_at, vertices, ACT1_SKIN_INFLUENCE_STRIDE).ok_or("ACT1 skin influence table overflow")?;
+    let end = names_at.checked_add(names_len).ok_or("ACT1 skin name pool overflow")?;
+    if end != bytes.len() { return Err("ACT1 skin extension length mismatch"); }
+    let layout = SkinLayout { shapes_at, bones_at, bone_count, influences_at, names_at, names_len };
+    for si in 0..shapes {
+        let row = shapes_at + si * ACT1_SKIN_SHAPE_STRIDE;
+        let first = u32_at(bytes, row).ok_or("ACT1 skin first bone missing")? as usize;
+        let count = u16_at(bytes, row + 4).ok_or("ACT1 skin bone count missing")? as usize;
+        if count > 256 || first.checked_add(count).filter(|end| *end <= bone_count).is_none() {
+            return Err("ACT1 skin shape bone span invalid");
+        }
+        for n in 0..16 {
+            if !f32_at(bytes, row + 8 + n * 4).ok_or("ACT1 root skin matrix truncated")?.is_finite() {
+                return Err("ACT1 root skin matrix non-finite");
+            }
+        }
+    }
+    for bi in 0..bone_count {
+        let row = bones_at + bi * ACT1_SKIN_BONE_STRIDE;
+        let offset = u32_at(bytes, row + 4).ok_or("ACT1 bone name offset missing")? as usize;
+        let len = u32_at(bytes, row + 8).ok_or("ACT1 bone name length missing")? as usize;
+        if offset.checked_add(len).filter(|end| *end <= names_len).is_none() {
+            return Err("ACT1 bone name span invalid");
+        }
+        let start = names_at.checked_add(offset).ok_or("ACT1 bone name offset overflow")?;
+        let end = start.checked_add(len).ok_or("ACT1 bone name end overflow")?;
+        if std::str::from_utf8(bytes.get(start..end).ok_or("ACT1 bone name out of bounds")?).is_err() {
+            return Err("ACT1 bone name invalid UTF-8");
+        }
+        for n in 0..16 {
+            if !f32_at(bytes, row + 12 + n * 4).ok_or("ACT1 inverse-bind matrix truncated")?.is_finite() {
+                return Err("ACT1 inverse-bind matrix non-finite");
+            }
+        }
+    }
+    Ok(layout)
+}
 impl<'a> ActorFile<'a> {
     fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
         if bytes.len() < ACT1_HEADER {
@@ -101,7 +169,8 @@ impl<'a> ActorFile<'a> {
         if bytes.get(0..4) != Some(ACT1_MAGIC.as_slice()) {
             return Err("bad ACT1 magic");
         }
-        if u16_at(bytes, 4) != Some(ACT1_VERSION) {
+        let version = u16_at(bytes, 4).ok_or("ACT1 version missing")?;
+        if version != ACT1_VERSION_V2 && version != ACT1_VERSION {
             return Err("unsupported ACT1 version");
         }
         if u16_at(bytes, 6).map(usize::from) != Some(ACT1_HEADER) {
@@ -123,12 +192,19 @@ impl<'a> ActorFile<'a> {
             .ok_or("ACT1 vertex table size overflow")?;
         let strings_end = strings_at.checked_add(strings_len).ok_or("ACT1 string pool overflow")?;
         if actor_at != ACT1_HEADER || shape_at != actor_end || vertex_at != shape_end
-            || strings_at != vertex_end || strings_end != bytes.len()
+            || strings_at != vertex_end || strings_end > bytes.len()
         {
             return Err("ACT1 section offsets or file length are inconsistent");
         }
+        let skin = if version == ACT1_VERSION {
+            parse_act1_skin(bytes, strings_end, shape_count, vertex_count)?
+        } else {
+            if strings_end != bytes.len() { return Err("ACT1 v2 has trailing bytes"); }
+            SkinLayout::default()
+        };
         let file = Self {
             bytes,
+            version,
             actor_count,
             shape_count,
             vertex_count,
@@ -137,6 +213,12 @@ impl<'a> ActorFile<'a> {
             vertex_at,
             strings_at,
             strings_len,
+            skin_shapes_at: skin.shapes_at,
+            skin_bones_at: skin.bones_at,
+            skin_bone_count: skin.bone_count,
+            skin_influences_at: skin.influences_at,
+            skin_names_at: skin.names_at,
+            skin_names_len: skin.names_len,
         };
         for i in 0..actor_count {
             let row = file.actor(i).ok_or("ACT1 actor row or string span invalid")?;
@@ -188,6 +270,31 @@ impl<'a> ActorFile<'a> {
             source_path: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 12)?, u32_at(self.bytes, at + 16)?)?,
         })
     }
+    fn skin_shape(&self, index: usize) -> Option<(usize, usize, [[f32; 4]; 4])> {
+        if self.version != ACT1_VERSION || index >= self.shape_count { return None; }
+        let row = self.skin_shapes_at.checked_add(index.checked_mul(ACT1_SKIN_SHAPE_STRIDE)?)?;
+        let first = u32_at(self.bytes, row)? as usize;
+        let count = u16_at(self.bytes, row + 4)? as usize;
+        let mut matrix = [[0.0f32; 4]; 4];
+        for r in 0..4 { for c in 0..4 { matrix[r][c] = f32_at(self.bytes, row + 8 + (r * 4 + c) * 4)?; }}
+        Some((first, count, matrix))
+    }
+    fn skin_bone(&self, index: usize) -> Option<(u32, &'a str, [[f32; 4]; 4])> {
+        if self.version != ACT1_VERSION || index >= self.skin_bone_count { return None; }
+        let row = self.skin_bones_at.checked_add(index.checked_mul(ACT1_SKIN_BONE_STRIDE)?)?;
+        let skeleton_index = u32_at(self.bytes, row)?;
+        let offset = u32_at(self.bytes, row + 4)? as usize;
+        let len = u32_at(self.bytes, row + 8)? as usize;
+        let name = read_string(self.bytes, self.skin_names_at, self.skin_names_len, offset as u32, len as u32)?;
+        let mut matrix = [[0.0f32; 4]; 4];
+        for r in 0..4 { for c in 0..4 { matrix[r][c] = f32_at(self.bytes, row + 12 + (r * 4 + c) * 4)?; }}
+        Some((skeleton_index, name, matrix))
+    }
+    fn vertex_influence(&self, index: usize) -> Option<([u8; 4], [u8; 4])> {
+        if self.version != ACT1_VERSION || index >= self.vertex_count { return None; }
+        let row = self.skin_influences_at.checked_add(index.checked_mul(ACT1_SKIN_INFLUENCE_STRIDE)?)?;
+        Some((self.bytes.get(row..row + 4)?.try_into().ok()?, self.bytes.get(row + 4..row + 8)?.try_into().ok()?))
+    }
     fn vertex_bytes(&self, first: usize, count: usize) -> Option<&'a [u8]> {
         if first.checked_add(count)? > self.vertex_count { return None; }
         let start = self.vertex_at.checked_add(first.checked_mul(ACT1_VERTEX_STRIDE)?)?;
@@ -200,6 +307,10 @@ impl<'a> ActorFile<'a> {
             vertex_count: self.vertex_count, actor_at: self.actor_at,
             shape_at: self.shape_at, vertex_at: self.vertex_at,
             strings_at: self.strings_at, strings_len: self.strings_len,
+            version: self.version, skin_shapes_at: self.skin_shapes_at,
+            skin_bones_at: self.skin_bones_at, skin_bone_count: self.skin_bone_count,
+            skin_influences_at: self.skin_influences_at,
+            skin_names_at: self.skin_names_at, skin_names_len: self.skin_names_len,
         }
     }
 }
@@ -208,6 +319,9 @@ struct ActorFileLayout {
     actor_count: usize, shape_count: usize, vertex_count: usize,
     actor_at: usize, shape_at: usize, vertex_at: usize,
     strings_at: usize, strings_len: usize,
+    version: u16, skin_shapes_at: usize, skin_bones_at: usize,
+    skin_bone_count: usize, skin_influences_at: usize,
+    skin_names_at: usize, skin_names_len: usize,
 }
 impl ActorFileLayout {
     fn view<'a>(self, bytes: &'a [u8]) -> ActorFile<'a> {
@@ -216,6 +330,10 @@ impl ActorFileLayout {
             vertex_count: self.vertex_count, actor_at: self.actor_at,
             shape_at: self.shape_at, vertex_at: self.vertex_at,
             strings_at: self.strings_at, strings_len: self.strings_len,
+            version: self.version, skin_shapes_at: self.skin_shapes_at,
+            skin_bones_at: self.skin_bones_at, skin_bone_count: self.skin_bone_count,
+            skin_influences_at: self.skin_influences_at,
+            skin_names_at: self.skin_names_at, skin_names_len: self.skin_names_len,
         }
     }
 }
@@ -1128,7 +1246,7 @@ mod tests {
         let strings_at = ACT1_HEADER + ACT1_ACTOR_STRIDE + ACT1_SHAPE_STRIDE + 3 * ACT1_VERTEX_STRIDE;
         let mut out = Vec::new();
         out.extend_from_slice(ACT1_MAGIC);
-        put_u16(&mut out, ACT1_VERSION);
+        put_u16(&mut out, ACT1_VERSION_V2);
         put_u16(&mut out, ACT1_HEADER as u16);
         put_u32(&mut out, 1);
         put_u32(&mut out, 1);
@@ -1175,6 +1293,42 @@ mod tests {
         assert_eq!(shape.source_path, "characters\\head\\mouthhuman.nif");
         assert_eq!(shape.material_id, 0);
         assert_eq!(shape.vertex_count, 3);
+        assert_eq!(file.vertex_bytes(0, 3).unwrap().len(), 3 * ACT1_VERTEX_STRIDE);
+    }
+
+    #[test]
+    fn parses_v3_skin_extension_without_changing_render_vertex_rows() {
+        let mut bytes = hand_built_act1();
+        bytes[4..6].copy_from_slice(&ACT1_VERSION.to_le_bytes());
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let mut skin = Vec::new();
+        skin.extend_from_slice(ACT1_SKIN_MAGIC);
+        put_u32(&mut skin, 1); // shape rows
+        put_u32(&mut skin, 3); // expanded vertex rows
+        put_u32(&mut skin, 1); // bone rows
+        put_u32(&mut skin, 4); // UTF-8 name bytes
+        put_u32(&mut skin, 0); // shape's first global bone
+        put_u16(&mut skin, 1); // shape bone count
+        put_u16(&mut skin, 0); // reserved
+        for row in identity { for value in row { put_f32(&mut skin, value); } }
+        put_u32(&mut skin, 17); // selected skeleton's NIF block index
+        put_u32(&mut skin, 0);  // bone name offset
+        put_u32(&mut skin, 4);  // bone name length
+        for row in identity { for value in row { put_f32(&mut skin, value); } }
+        for _ in 0..3 {
+            skin.extend_from_slice(&[0, 0, 0, 0]);
+            skin.extend_from_slice(&[255, 0, 0, 0]);
+        }
+        skin.extend_from_slice(b"Root");
+        bytes.extend_from_slice(&skin);
+
+        let file = ActorFile::parse(&bytes).unwrap();
+        assert_eq!(file.version, ACT1_VERSION);
+        assert_eq!(file.skin_shape(0).unwrap().1, 1);
+        assert_eq!(file.skin_bone(0).unwrap().0, 17);
+        assert_eq!(file.skin_bone(0).unwrap().1, "Root");
+        assert_eq!(file.vertex_influence(2).unwrap(), ([0; 4], [255, 0, 0, 0]));
         assert_eq!(file.vertex_bytes(0, 3).unwrap().len(), 3 * ACT1_VERTEX_STRIDE);
     }
 

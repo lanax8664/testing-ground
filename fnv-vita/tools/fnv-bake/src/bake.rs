@@ -992,6 +992,7 @@ pub fn run_bake(
                                 material_id: mat_id,
                                 source_path: source_path.clone(),
                                 vertices: instance_vertices,
+                                skinning: a.shape_skinning.get(si).cloned().flatten(),
                             });
                         }
                     }

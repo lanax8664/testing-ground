@@ -25,7 +25,16 @@ pub const INVENTORY_BUTTON_RECT_PATH: &str =
 pub const INVENTORY_ROW_TEMPLATE: &str = "IM_InventoryListTemplate";
 pub const INVENTORY_TAB_TEMPLATE: &str = "TabButtonTemplate";
 pub const MAX_VISIBLE_ROWS: usize = 14;
-
+/// Native InventoryMenu::finish_create label slots, in object-offset order:
+/// weapons' DAM/DPS/WG, then apparel's DR/DT.
+/// MenuEnvironment expects the entity spelling after `&` and before `;`.
+const INVENTORY_HEADER_GMST_ENTITIES: [&str; 5] = [
+    "-sInventoryDamage",
+    "-sInventoryDamagePerSecond",
+    "-sInventoryWeightUpper",
+    "-sInventoryDamageResistance",
+    "-sInventoryDamageThreshold",
+];
 const ITEM_STATS_CARD_COUNT: usize = 13;
 const ITEM_STATS_CARD_NAMES: [&str; ITEM_STATS_CARD_COUNT] = [
     "DamageResistInfo",
@@ -266,6 +275,8 @@ pub struct InventoryMenuBuild {
     pub row_roots: Vec<usize>,
     rows: ListRows,
     tabline: usize,
+    /// String GMSTs resolved for native header slots +0x60..+0x70.
+    pub header_labels: [Option<String>; 5],
     tab_labels: [Option<usize>; 5],
     weight_value: Option<usize>,
     item_value: Option<usize>,
@@ -439,6 +450,7 @@ pub fn create_inventory_menu(
             row_roots,
             rows,
             tabline,
+            header_labels: resolve_inventory_header_labels(environment),
             tab_labels,
             weight_value,
             item_value,
@@ -448,6 +460,13 @@ pub fn create_inventory_menu(
         warnings,
     ))
 }
+fn resolve_inventory_header_labels(
+    environment: &dyn MenuEnvironment,
+) -> [Option<String>; 5] {
+    INVENTORY_HEADER_GMST_ENTITIES
+        .map(|entity| environment.resolve_game_string(entity))
+}
+
 /// Instantiate a reusable set of list rows beneath any menu list container.
 /// The first instance supplies the XML-authored row Y and height; subsequent
 /// instances retain the same vertical step, matching the inventory driver.
@@ -880,6 +899,37 @@ mod tests {
             &EmptyMenuEnvironment,
         )
         .unwrap()
+    }
+    struct InventoryHeaderEnvironment;
+    impl MenuEnvironment for InventoryHeaderEnvironment {
+        fn resolve_game_string(&self, entity: &str) -> Option<String> {
+            let value = match entity {
+                "-sInventoryDamage" => "DAM",
+                "-sInventoryDamagePerSecond" => "DPS",
+                "-sInventoryWeightUpper" => "WG",
+                "-sInventoryDamageResistance" => "DR",
+                "-sInventoryDamageThreshold" => "DT",
+                _ => return None,
+            };
+            Some(value.to_owned())
+        }
+    }
+
+    #[test]
+    fn create_resolves_five_native_inventory_header_gmsts_in_slot_order() {
+        let mut menu = fixture_menu();
+        let (build, _warnings) =
+            create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        assert_eq!(
+            build.header_labels,
+            [
+                Some("DAM".to_owned()),
+                Some("DPS".to_owned()),
+                Some("WG".to_owned()),
+                Some("DR".to_owned()),
+                Some("DT".to_owned()),
+            ]
+        );
     }
 
     fn entry(name: &str, category: InventoryTab, value: i32) -> InventoryEntry {

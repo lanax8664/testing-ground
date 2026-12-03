@@ -215,6 +215,21 @@ pub const OP_MARK_FOR_DELETE: u16 = 0x11bb;
 pub const OP_GET_WEAPON_HEALTH_PERC: u16 = 0x11f4;
 pub const OP_ADD_REPUTATION_EXACT: u16 = 0x123b;
 pub const OP_MOVE_TO_MARKER_WITH_FADE: u16 = 0x124f;
+pub const OP_REMOVE_SPELL: u16 = 0x101d;
+pub const OP_IS_WEAPON_OUT: u16 = 0x1065;
+pub const OP_IGNORE_CRIME: u16 = 0x10ab;
+pub const OP_EQUIP_ITEM: u16 = 0x10ee;
+pub const OP_STOP_COMBAT_ALARM_ON_ACTOR: u16 = 0x1101;
+pub const OP_SET_QUEST_OBJECT: u16 = 0x110d;
+pub const OP_SET_OWNERSHIP: u16 = 0x1117;
+pub const OP_RESET_HEALTH: u16 = 0x1150;
+pub const OP_RELEASE_WEATHER_OVERRIDE: u16 = 0x1158;
+pub const OP_SET_TALKING_ACTIVATOR_ACTOR: u16 = 0x1171;
+pub const OP_ADD_PERK: u16 = 0x1176;
+pub const OP_SET_GLOBAL_TIME_MULTIPLIER: u16 = 0x1186;
+pub const OP_PIPBOY_RADIO_OFF: u16 = 0x1224;
+pub const OP_TRIGGER_SCREEN_SPLATTER: u16 = 0x1240;
+pub const OP_SET_SCREEN_SPLATTER_FADE: u16 = 0x1243;
 // Zero-based slot in actor_values::ACTOR_VALUE_NAMES.
 const AV_KARMA: i32 = 23;
 // Host-local world-effect kinds appended after world_effect::{1..=6}.
@@ -232,6 +247,20 @@ const EFFECT_TOPIC_ADDED: u16 = 15;
 const EFFECT_HAS_BEEN_EATEN: u16 = 16;
 const EFFECT_WEAPON_ANIM_TYPE: u16 = 17;
 const EFFECT_WEAPON_HEALTH_PERCENT_BITS: u16 = 18;
+const EFFECT_PIPBOY_RADIO_OFF: u16 = 19;
+const EFFECT_SCREEN_SPLATTER: u16 = 20;
+const EFFECT_SCREEN_SPLATTER_OPACITY: u16 = 21;
+const EFFECT_REMOVE_SPELL: u16 = 22;
+const EFFECT_STOP_COMBAT_ALARM: u16 = 23;
+const EFFECT_TALKING_ACTIVATOR_ACTOR: u16 = 24;
+const EFFECT_SCREEN_SPLATTER_FADE: u16 = 25;
+const EFFECT_IGNORE_CRIME: u16 = 26;
+const EFFECT_EQUIP_ITEM: u16 = 27;
+const EFFECT_QUEST_OBJECT: u16 = 28;
+const EFFECT_REFERENCE_OWNERSHIP: u16 = 29;
+const EFFECT_RESET_HEALTH: u16 = 30;
+const EFFECT_RELEASE_WEATHER_OVERRIDE: u16 = 31;
+const EFFECT_ADD_PERK: u16 = 32;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. This host has no runtime i-GMST lookup yet.
@@ -394,8 +423,7 @@ impl FormReferenceValidator for GameFormValidator<'_> {
             // Scriptable-reference operands are accepted only for form types
             // for which the executable keeps script variables.
             0x04 | 0x18 | 0x1a => {
-                form.has_script
-                    && ((0x3a..=0x40).contains(&form.form_type) || form.form_type == 0x69)
+                (0x3a..=0x40).contains(&form.form_type) || form.form_type == 0x69
             }
             // Quest parameters have an additional script/quest-object check in
             // the vanilla cast path. The QUST form type itself is mandatory.
@@ -804,6 +832,8 @@ pub struct GameState<'ct1, 'hooks> {
     clock: Clock,
     game_time_seconds: f64,
     active_script_elapsed_seconds: f64,
+    global_time_multiplier: f64,
+    keep_sound_unchanged: bool,
     pub player_reference_id: u32,
     pub player_position: Vec3,
     pub player_cell_id: u32,
@@ -894,6 +924,8 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             clock: Clock::default(),
             game_time_seconds: 0.0,
             active_script_elapsed_seconds: 0.0,
+            global_time_multiplier: 1.0,
+            keep_sound_unchanged: false,
             player_reference_id,
             player_position: Vec3::new(0.0, 0.0, 0.0),
             player_cell_id: 0,
@@ -1306,7 +1338,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             return Err(VmError::HostRejected);
         }
         self.game_time_seconds += seconds;
-        self.clock.advance(&mut self.globals, seconds);
+        self.clock.advance(&mut self.globals, seconds * self.global_time_multiplier);
         let Some(runner) = self.stage_runner.clone() else { return Ok(()); };
         let runtime_count = self.quest_runtime_count;
         if runtime_count == 0 || self.quest_schedule_count == 0 { return Ok(()); }
@@ -2313,6 +2345,11 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let _actor = target;
                 Ok(0.0)
             }
+            OP_IS_WEAPON_OUT => {
+                let _actor = target.ok_or(VmError::MissingCommandReference)?;
+                // Equipped/drawn weapon state is not represented by GameState.
+                Ok(0.0)
+            }
             OP_GET_PC_MISC_STAT => {
                 let _stat = param_i32(&params, 0)?;
                 // The player miscellaneous-stat store is not implemented yet.
@@ -2858,6 +2895,167 @@ impl ScriptHost for GameState<'_, '_> {
                 let actor = Self::target_form_id(call.target)?;
                 let magic_item = param_form(&params, 0)?;
                 if self.world.effects.set(EFFECT_CAST_IMMEDIATE_ON_SELF, actor, magic_item as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_PIPBOY_RADIO_OFF => {
+                let player = self.player_reference_id;
+                if self.world.effects.set(EFFECT_PIPBOY_RADIO_OFF, player, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_TRIGGER_SCREEN_SPLATTER => {
+                let count = param_i32(&params, 0)?;
+                let duration = param_f32(&params, 1)?;
+                let size = param_f32(&params, 2)?;
+                let opacity = param_f32(&params, 3)?;
+                if !duration.is_finite() || !size.is_finite() || !opacity.is_finite() {
+                    return Err(VmError::InvalidCommandParameter);
+                }
+                let player = self.player_reference_id;
+                let stored = self.world.effects.set(
+                    EFFECT_SCREEN_SPLATTER, player, count,
+                    duration.to_bits() as i32, size.to_bits() as i32,
+                ) && self.world.effects.set(
+                    EFFECT_SCREEN_SPLATTER_OPACITY, player, opacity.to_bits() as i32, 0, 0,
+                );
+                if stored { Ok(()) } else { Err(VmError::HostRejected) }
+            }
+            OP_REMOVE_SPELL => {
+                let actor = Self::target_form_id(call.target)?;
+                let effect_id = param_form(&params, 0)?;
+                // The native function is documented as deprecated and broken;
+                // retain the request without pretending the spell system ran.
+                if self.world.effects.set(EFFECT_REMOVE_SPELL, effect_id, actor as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_STOP_COMBAT_ALARM_ON_ACTOR => {
+                let actor = Self::target_form_id(call.target)?;
+                if self.world.effects.set(EFFECT_STOP_COMBAT_ALARM, actor, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_TALKING_ACTIVATOR_ACTOR => {
+                let activator = Self::target_form_id(call.target)?;
+                // Omitting the optional actor restores the activator's normal voice.
+                let actor = optional_form(&params, 0, 0)?;
+                if self.world.effects.set(EFFECT_TALKING_ACTIVATOR_ACTOR, activator, actor as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_GLOBAL_TIME_MULTIPLIER => {
+                let multiplier = param_f32(&params, 0)?;
+                let keep_sound_unchanged = optional_i32(&params, 1, 0)? != 0;
+                if !multiplier.is_finite() {
+                    return Err(VmError::InvalidCommandParameter);
+                }
+                self.global_time_multiplier = f64::from(multiplier);
+                self.keep_sound_unchanged = keep_sound_unchanged;
+                Ok(())
+            }
+            OP_SET_SCREEN_SPLATTER_FADE => {
+                let seconds = param_f32(&params, 0)?;
+                let mode = param_i32(&params, 1)?;
+                if !seconds.is_finite() {
+                    return Err(VmError::InvalidCommandParameter);
+                }
+                if self.world.effects.set(
+                    EFFECT_SCREEN_SPLATTER_FADE, self.player_reference_id,
+                    seconds.to_bits() as i32, mode, 0,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_IGNORE_CRIME => {
+                let actor = Self::target_form_id(call.target)?;
+                let ignore = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(EFFECT_IGNORE_CRIME, actor, ignore as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_EQUIP_ITEM => {
+                let actor = Self::target_form_id(call.target)?;
+                let item = param_form(&params, 0)?;
+                let no_unequip = param_i32(&params, 1)?;
+                let hide_message = param_i32(&params, 2)?;
+                // No equipment slots are modelled yet; key the deferred request
+                // by item so more than one item can be retained per actor.
+                if self.world.effects.set(EFFECT_EQUIP_ITEM, item, actor as i32, no_unequip, hide_message) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_QUEST_OBJECT => {
+                let object = param_form(&params, 0)?;
+                let quest_object = param_i32(&params, 1)? != 0;
+                if self.world.effects.set(EFFECT_QUEST_OBJECT, object, quest_object as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_OWNERSHIP => {
+                let reference = Self::target_form_id(call.target)?;
+                let owner = optional_form(&params, 0, PLAYER_BASE_FORM_ID)?;
+                if self.world.effects.set(EFFECT_REFERENCE_OWNERSHIP, reference, owner as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_RESET_HEALTH => {
+                let actor = Self::target_form_id(call.target)?;
+                let actor_values = [AV_HEALTH, 25, 26, 27, 28, 29, 30, 31];
+                let mut damaged = [0.0f32; 8];
+                {
+                    let reference = self.ensure_reference(actor).ok_or(VmError::HostRejected)?;
+                    for (slot, actor_value) in actor_values.iter().copied().enumerate() {
+                        damaged[slot] = reference.actor_value_layers
+                            .damage_modifier(actor_value).unwrap_or(0.0);
+                    }
+                }
+                for (actor_value, damage) in actor_values.into_iter().zip(damaged) {
+                    if damage < 0.0 {
+                        self.restore_actor_value(actor, actor_value as i32, -damage)?;
+                    }
+                }
+                if self.world.effects.set(EFFECT_RESET_HEALTH, actor, 1, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_RELEASE_WEATHER_OVERRIDE => {
+                if self.world.effects.set(
+                    EFFECT_RELEASE_WEATHER_OVERRIDE, self.player_reference_id, 1, 0, 0,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_PERK => {
+                let actor = Self::target_form_id(call.target)?;
+                let perk = param_form(&params, 0)?;
+                let for_teammates = optional_i32(&params, 1, 0)?;
+                // Perk ownership and teammate perk lists are not modelled yet.
+                if self.world.effects.set(EFFECT_ADD_PERK, perk, actor as i32, for_teammates, 0) {
                     Ok(())
                 } else {
                     Err(VmError::HostRejected)
@@ -3645,6 +3843,20 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_REMOVE_NOTE
             | OP_MARK_FOR_DELETE
             | OP_ADD_TOPIC
+            | OP_REMOVE_SPELL
+            | OP_IGNORE_CRIME
+            | OP_EQUIP_ITEM
+            | OP_STOP_COMBAT_ALARM_ON_ACTOR
+            | OP_SET_QUEST_OBJECT
+            | OP_SET_OWNERSHIP
+            | OP_RESET_HEALTH
+            | OP_RELEASE_WEATHER_OVERRIDE
+            | OP_SET_TALKING_ACTIVATOR_ACTOR
+            | OP_ADD_PERK
+            | OP_SET_GLOBAL_TIME_MULTIPLIER
+            | OP_PIPBOY_RADIO_OFF
+            | OP_TRIGGER_SCREEN_SPLATTER
+            | OP_SET_SCREEN_SPLATTER_FADE
     )
 }
 #[cfg(test)]
@@ -3699,41 +3911,56 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 35 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 50 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
+            (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x07, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x07, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
             (OP_START_CONVERSATION as u32, "StartConversation", true, false, &[(0x3d, 0), (0x3d, 0), (0x3d, 1), (0x3d, 1), (0x01, 1), (0x01, 1)]),
             (OP_ADD_TOPIC as u32, "AddTopic", false, false, &[(0x3d, 0)]),
+            (OP_IS_WEAPON_OUT as u32, "IsWeaponOut", true, true, &[]),
             (OP_GET_WEAPON_ANIM_TYPE as u32, "GetWeaponAnimType", true, true, &[]),
             (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
             (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
             (OP_HAS_BEEN_EATEN as u32, "HasBeenEaten", true, true, &[]),
             (OP_GET_IS_CURRENT_PACKAGE as u32, "GetIsCurrentPackage", true, true, &[(0x3d, 0)]),
+            (OP_IGNORE_CRIME as u32, "IgnoreCrime", true, false, &[(0x01, 0)]),
             (OP_PLAY_SOUND_3D as u32, "PlaySound3D", true, false, &[(0x3d, 0)]),
             (OP_SET_OPEN_STATE as u32, "SetOpenState", true, false, &[(0x01, 0)]),
+            (OP_EQUIP_ITEM as u32, "EquipItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 0)]),
             (OP_SET_UNCONSCIOUS as u32, "SetUnconscious", true, false, &[(0x01, 0)]),
             (OP_GET_UNCONSCIOUS as u32, "GetUnconscious", true, true, &[]),
             (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
+            (OP_STOP_COMBAT_ALARM_ON_ACTOR as u32, "StopCombatAlarmOnActor", true, false, &[]),
+            (OP_SET_QUEST_OBJECT as u32, "SetQuestObject", false, false, &[(0x3d, 0), (0x01, 0)]),
             (OP_ENABLE_FAST_TRAVEL as u32, "EnableFastTravel", false, false, &[(0x01, 0), (0x01, 0), (0x01, 0)]),
             (OP_PLAY_BINK as u32, "PlayBink", false, false, &[(0x00, 0), (0x01, 1), (0x01, 1), (0x01, 1), (0x01, 1)]),
+            (OP_SET_OWNERSHIP as u32, "SetOwnership", true, false, &[(0x3d, 1)]),
             (OP_SET_CELL_OWNERSHIP as u32, "SetCellOwnership", false, false, &[(0x3d, 0), (0x3d, 1)]),
             (OP_DISPEL_ALL_SPELLS as u32, "DispelAllSpells", true, false, &[]),
+            (OP_RESET_HEALTH as u32, "ResetHealth", true, false, &[]),
             (OP_SET_IGNORE_FRIENDLY_HITS as u32, "SetIgnoreFriendlyHits", true, false, &[(0x01, 0)]),
+            (OP_RELEASE_WEATHER_OVERRIDE as u32, "ReleaseWeatherOverride", false, false, &[]),
+            (OP_SET_TALKING_ACTIVATOR_ACTOR as u32, "SetTalkingActivatorActor", true, false, &[(0x06, 1)]),
+            (OP_ADD_PERK as u32, "AddPerk", true, false, &[(0x3d, 0), (0x01, 1)]),
             (OP_ADD_NOTE as u32, "AddNote", false, false, &[(0x28, 0)]),
             (OP_REMOVE_NOTE as u32, "RemoveNote", false, false, &[(0x28, 0)]),
             (OP_GET_HAS_NOTE as u32, "GetHasNote", false, true, &[(0x28, 0)]),
+            (OP_SET_GLOBAL_TIME_MULTIPLIER as u32, "SetGlobalTimeMultiplier", false, false, &[(0x02, 0), (0x01, 1)]),
             (OP_COMPLETE_ALL_OBJECTIVES as u32, "CompleteAllObjectives", false, false, &[(0x07, 0)]),
             (OP_MARK_FOR_DELETE as u32, "MarkForDelete", true, false, &[]),
             (OP_ADD_ITEM_HEALTH_PERCENT as u32, "AddItemHealthPercent", true, false, &[(0x3d, 0), (0x01, 0), (0x02, 0), (0x01, 0)]),
             (OP_CAST_IMMEDIATE_ON_SELF as u32, "CastImmediateOnSelf", true, false, &[(0x3d, 0)]),
             (OP_GET_WEAPON_HEALTH_PERC as u32, "GetWeaponHealthPerc", true, true, &[]),
             (OP_REWARD_KARMA as u32, "RewardKarma", false, false, &[(0x01, 0)]),
+            (OP_PIPBOY_RADIO_OFF as u32, "PipBoyRadioOff", false, false, &[]),
             (OP_ADD_REPUTATION_EXACT as u32, "AddReputationExact", false, false, &[(0x3d, 0), (0x01, 0), (0x02, 0)]),
+            (OP_TRIGGER_SCREEN_SPLATTER as u32, "TriggerScreenSplatter", false, false, &[(0x01, 0), (0x02, 0), (0x02, 0), (0x02, 0)]),
+            (OP_SET_SCREEN_SPLATTER_FADE as u32, "SetScreenSplatterFade", false, false, &[(0x02, 0), (0x01, 0)]),
             (OP_MOVE_TO_MARKER_WITH_FADE as u32, "MoveToMarkerWithFade", true, false, &[(0x3d, 0), (0x02, 1), (0x02, 1), (0x02, 1)]),
         ];
         let mut strings = Vec::new();
@@ -3871,6 +4098,33 @@ mod tests {
         ];
         let mut locals = ScriptLocals::new();
         f(&mut game, references, &mut locals, actor_id, magic_item_id)
+    }
+    #[test]
+    fn scriptable_reference_parameter_uses_native_form_type_categories() {
+        let locals = ScriptLocals::new();
+        let context = ParamEvalContext {
+            script_form_id: 0x0100_0001,
+            line_reference: None,
+            references: &[],
+            locals: &locals,
+        };
+
+        // These are form classes that can carry script-variable locals. The
+        // native predicate checks the form type, not a per-form attached-script
+        // flag; all fixtures intentionally leave has_script at its default.
+        for (form_id, form_type, parameter_type) in [
+            (0x0100_7001, 0x3a, 0x04),
+            (0x0100_7002, 0x40, 0x18),
+            (0x0100_7003, 0x69, 0x1a),
+        ] {
+            let forms = [FormMetadata::new(form_id, form_type)];
+            let mut validator = GameFormValidator { forms: &forms };
+            assert!(validator.accepts(
+                parameter_type,
+                ScriptReference::from_scro(form_id),
+                &context,
+            ));
+        }
     }
     #[test]
     fn lock_records_locked_state_and_preserves_level_for_zero() {
@@ -5268,6 +5522,205 @@ mod tests {
         with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
             assert!(game.world.effects.set(EFFECT_WEAPON_HEALTH_PERCENT_BITS, actor_id, 72.5f32.to_bits() as i32, 0, 0));
             assert_eq!(run_expression(game, OP_GET_WEAPON_HEALTH_PERC, "GetWeaponHealthPerc", Some(references[0]), &references, locals).unwrap(), 72.5);
+        });
+    }
+    #[test]
+    fn pipboy_radio_off_records_a_player_scoped_request() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let payload = [0, 0];
+            run_statement(game, OP_PIPBOY_RADIO_OFF, "PipBoyRadioOff", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_PIPBOY_RADIO_OFF, game.player_reference_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn is_weapon_out_defaults_false_until_equipment_state_exists() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            assert_eq!(run_expression(game, OP_IS_WEAPON_OUT, "IsWeaponOut", Some(references[0]), &references, locals).unwrap(), 0.0);
+        });
+    }
+
+    #[test]
+    fn trigger_screen_splatter_records_count_duration_size_and_opacity() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 4);
+            numeric(&mut payload, 3);
+            float_operand(&mut payload, 4.5);
+            float_operand(&mut payload, 1.25);
+            float_operand(&mut payload, 0.75);
+            run_statement(game, OP_TRIGGER_SCREEN_SPLATTER, "TriggerScreenSplatter", &payload, None, &references, locals).unwrap();
+            let splatter = game.world.effects.get(EFFECT_SCREEN_SPLATTER, game.player_reference_id).unwrap();
+            assert_eq!(splatter.value, 3);
+            assert_eq!(f32::from_bits(splatter.aux1 as u32), 4.5);
+            assert_eq!(f32::from_bits(splatter.aux2 as u32), 1.25);
+            let opacity = game.world.effects.get(EFFECT_SCREEN_SPLATTER_OPACITY, game.player_reference_id).unwrap();
+            assert_eq!(f32::from_bits(opacity.value as u32), 0.75);
+        });
+    }
+
+    #[test]
+    fn remove_spell_records_the_actor_effect_request() {
+        with_actor_fixture(|game, references, locals, actor_id, effect_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            run_statement(game, OP_REMOVE_SPELL, "RemoveSpell", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_REMOVE_SPELL, effect_id).unwrap().value, actor_id as i32);
+        });
+    }
+
+    #[test]
+    fn stop_combat_alarm_records_the_actor_request() {
+        with_actor_fixture(|game, references, locals, actor_id, _item_id| {
+            let payload = [0, 0];
+            run_statement(game, OP_STOP_COMBAT_ALARM_ON_ACTOR, "StopCombatAlarmOnActor", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_STOP_COMBAT_ALARM, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn set_talking_activator_actor_sets_and_clears_the_optional_speaker() {
+        with_actor_fixture(|game, references, locals, actor_id, activator_id| {
+            let mut set_actor = Vec::new();
+            put_u16(&mut set_actor, 1);
+            ref_param(&mut set_actor, 1);
+            run_statement(game, OP_SET_TALKING_ACTIVATOR_ACTOR, "SetTalkingActivatorActor", &set_actor, Some(references[1]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_TALKING_ACTIVATOR_ACTOR, activator_id).unwrap().value, actor_id as i32);
+            let clear_actor = [0, 0];
+            run_statement(game, OP_SET_TALKING_ACTIVATOR_ACTOR, "SetTalkingActivatorActor", &clear_actor, Some(references[1]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_TALKING_ACTIVATOR_ACTOR, activator_id).unwrap().value, 0);
+        });
+    }
+
+    #[test]
+    fn set_global_time_multiplier_scales_clock_but_not_host_scheduler_time() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let globals = [
+                (0x0100_7001, "TimeScale", 30.0),
+                (0x0100_7002, "GameHour", 10.0),
+                (0x0100_7003, "GameDaysPassed", 5.0),
+                (0x0100_7004, "GameDay", 19.0),
+                (0x0100_7005, "GameMonth", 9.0),
+                (0x0100_7006, "GameYear", 2281.0),
+            ];
+            for (index, (form_id, editor_id, value)) in globals.into_iter().enumerate() {
+                game.globals[index] = GlobalValue { form_id, value, used: true };
+                game.clock.bind_global(form_id, editor_id);
+            }
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 2);
+            float_operand(&mut payload, 0.5);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_GLOBAL_TIME_MULTIPLIER, "SetGlobalTimeMultiplier", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.global_time_multiplier, 0.5);
+            assert!(game.keep_sound_unchanged);
+            game.tick(120.0).unwrap();
+            assert!((game.globals[1].value - 10.5).abs() < 1e-12);
+            assert_eq!(game.game_time_seconds, 120.0);
+        });
+    }
+
+    #[test]
+    fn set_screen_splatter_fade_records_duration_and_mode() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 2);
+            float_operand(&mut payload, 2.25);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_SCREEN_SPLATTER_FADE, "SetScreenSplatterFade", &payload, None, &references, locals).unwrap();
+            let fade = game.world.effects.get(EFFECT_SCREEN_SPLATTER_FADE, game.player_reference_id).unwrap();
+            assert_eq!(f32::from_bits(fade.value as u32), 2.25);
+            assert_eq!(fade.aux1, 1);
+        });
+    }
+
+    #[test]
+    fn ignore_crime_records_the_target_actor_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_IGNORE_CRIME, "IgnoreCrime", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_IGNORE_CRIME, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn equip_item_records_item_actor_and_vanilla_flags() {
+        with_actor_fixture(|game, references, locals, actor_id, item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 3);
+            ref_param(&mut payload, 2);
+            numeric(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_EQUIP_ITEM, "EquipItem", &payload, Some(references[0]), &references, locals).unwrap();
+            let equip = game.world.effects.get(EFFECT_EQUIP_ITEM, item_id).unwrap();
+            assert_eq!((equip.value, equip.aux1, equip.aux2), (actor_id as i32, 1, 1));
+        });
+    }
+
+    #[test]
+    fn set_quest_object_records_the_object_flag() {
+        with_actor_fixture(|game, references, locals, _actor_id, item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 2);
+            ref_param(&mut payload, 2);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_QUEST_OBJECT, "SetQuestObject", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_QUEST_OBJECT, item_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn set_ownership_defaults_to_player_and_accepts_explicit_owner() {
+        with_actor_fixture(|game, references, locals, actor_id, owner_id| {
+            let no_owner = [0, 0];
+            run_statement(game, OP_SET_OWNERSHIP, "SetOwnership", &no_owner, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_REFERENCE_OWNERSHIP, actor_id).unwrap().value, PLAYER_BASE_FORM_ID as i32);
+            let mut explicit_owner = Vec::new();
+            put_u16(&mut explicit_owner, 1);
+            ref_param(&mut explicit_owner, 2);
+            run_statement(game, OP_SET_OWNERSHIP, "SetOwnership", &explicit_owner, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_REFERENCE_OWNERSHIP, actor_id).unwrap().value, owner_id as i32);
+        });
+    }
+
+    #[test]
+    fn reset_health_restores_health_and_all_seven_condition_pools() {
+        with_actor_fixture(|game, references, locals, actor_id, _item_id| {
+            let actor_values = [AV_HEALTH, 25, 26, 27, 28, 29, 30, 31];
+            for actor_value in actor_values {
+                game.set_actor_value(actor_id, actor_value as i32, 100.0).unwrap();
+                game.damage_actor_value(actor_id, actor_value as i32, 25.0).unwrap();
+            }
+            run_statement(game, OP_RESET_HEALTH, "ResetHealth", &[0, 0], Some(references[0]), &references, locals).unwrap();
+            for actor_value in actor_values {
+                assert_eq!(game.reference(actor_id).unwrap().actor_value_layers.damage_modifier(actor_value), Some(0.0));
+                assert_eq!(game.actor_value(actor_id, actor_value as i32).unwrap(), 100.0);
+            }
+            assert_eq!(game.world.effects.get(EFFECT_RESET_HEALTH, actor_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn release_weather_override_records_a_player_scoped_request() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            run_statement(game, OP_RELEASE_WEATHER_OVERRIDE, "ReleaseWeatherOverride", &[0, 0], None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_RELEASE_WEATHER_OVERRIDE, game.player_reference_id).unwrap().value, 1);
+        });
+    }
+
+    #[test]
+    fn add_perk_records_actor_perk_and_teammate_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, perk_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 2);
+            ref_param(&mut payload, 2);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_ADD_PERK, "AddPerk", &payload, Some(references[0]), &references, locals).unwrap();
+            let perk = game.world.effects.get(EFFECT_ADD_PERK, perk_id).unwrap();
+            assert_eq!((perk.value, perk.aux1), (actor_id as i32, 1));
         });
     }
 }

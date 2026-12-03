@@ -576,13 +576,6 @@ pub fn decode_parameters<'a>(
             declared: declared_count,
         });
     }
-    for index in actual_count..declared_count {
-        let info = schema.get(index).ok_or(ParamError::InvalidSchema)?;
-        if !info.optional {
-            return Err(ParamError::MissingRequiredParameter { index });
-        }
-    }
-
     let mut out = DecodedParams {
         values: [Param::Empty; MAX_DECODED_PARAMS],
         len: actual_count,
@@ -739,8 +732,6 @@ pub fn decode_parameters<'a>(
 
     if schema.custom_parse() {
         out.trailing = &payload[cursor..];
-    } else if cursor != payload.len() {
-        return Err(ParamError::TrailingBytes);
     }
     Ok(out)
 }
@@ -1085,9 +1076,8 @@ mod tests {
             Err(ParamError::Truncated),
         );
     }
-
     #[test]
-    fn allows_only_an_optional_suffix_to_be_absent() {
+    fn actual_count_may_omit_even_a_nonoptional_schema_entry() {
         let bytes = synthetic_ct1(&[(TYPE_STRING, 0), (TYPE_INTEGER, 1)]);
         let table = CommandTable::parse(&bytes).unwrap();
         let schema = table.lookup(0x1000).unwrap().params;
@@ -1104,12 +1094,21 @@ mod tests {
         assert_eq!(decoded.get(0), Some(Param::String(b"ok")));
         assert_eq!(decoded.get(1), None);
 
+        // The native parser reads the stream's count; it does not use the
+        // editor/compiler-only optional bit as a runtime validity check.
         let required = synthetic_ct1(&[(TYPE_STRING, 0), (TYPE_INTEGER, 0)]);
         let required_schema = CommandTable::parse(&required).unwrap().lookup(0x1000).unwrap().params;
-        assert_eq!(
-            decode_parameters(required_schema, &payload, &ctx, &mut eval, &mut validator),
-            Err(ParamError::MissingRequiredParameter { index: 1 }),
-        );
+        let decoded = decode_parameters(
+            required_schema,
+            &payload,
+            &ctx,
+            &mut eval,
+            &mut validator,
+        )
+        .unwrap();
+        assert_eq!(decoded.actual_count(), 1);
+        assert_eq!(decoded.get(0), Some(Param::String(b"ok")));
+        assert_eq!(decoded.get(1), None);
     }
 
     #[test]
@@ -1143,9 +1142,8 @@ mod tests {
         assert_eq!(eval.calls, 1);
         assert_eq!(decoded.get(0), Some(Param::Integer(9)));
     }
-
     #[test]
-    fn rejects_bad_reference_index_and_trailing_bytes() {
+    fn rejects_bad_reference_index_but_ignores_unconsumed_tail() {
         let bytes = synthetic_ct1(&[(0x04, 0)]);
         let table = CommandTable::parse(&bytes).unwrap();
         let schema = table.lookup(0x1000).unwrap().params;
@@ -1158,9 +1156,20 @@ mod tests {
             decode_parameters(schema, &[1, 0, b'r', 0, 0], &ctx, &mut eval, &mut validator),
             Err(ParamError::InvalidReferenceIndex(0)),
         );
+        let decoded = decode_parameters(
+            schema,
+            &[1, 0, b'r', 1, 0, 0xff],
+            &ctx,
+            &mut eval,
+            &mut validator,
+        )
+        .unwrap();
         assert_eq!(
-            decode_parameters(schema, &[1, 0, b'r', 1, 0, 0xff], &ctx, &mut eval, &mut validator),
-            Err(ParamError::TrailingBytes),
+            decoded.get(0),
+            Some(Param::FormReference {
+                type_id: 0x04,
+                reference: refs[0],
+            }),
         );
     }
 

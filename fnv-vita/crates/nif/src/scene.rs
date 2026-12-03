@@ -124,6 +124,16 @@ pub struct Mesh {
     pub triangles: Vec<[u16; 3]>,
 }
 
+/// Source skin data before a pose is applied. Bone indices in `vertex_weights`
+/// index `bone_names` / `skin_to_bone`, exactly as stored by NiSkinInstance.
+#[derive(Debug, Clone)]
+pub struct SkinningData {
+    pub root_parent_to_skin: Transform,
+    pub bone_names: Vec<String>,
+    pub skin_to_bone: Vec<Transform>,
+    pub vertex_weights: Vec<Vec<(usize, f32)>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Material {
     pub textures: Vec<String>,
@@ -1143,6 +1153,54 @@ pub fn skin_bone_names(
         names.push(name.clone());
     }
     Ok(names)
+}
+
+/// Export the source skin weights and bind transforms without changing the
+/// posed mesh returned by `bind_pose_mesh`.
+pub fn skinning_data(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+) -> Result<SkinningData, NifError> {
+    let shape = match scene.nodes.get(shape_index) {
+        Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
+        _ => return Err(skin_error("shape index is not skinned")),
+    };
+    let instance = parse_skin_instance(nif, bytes, shape.skin as usize)?;
+    if instance.data_ref < 0 {
+        return Err(skin_error("NiSkinInstance has no NiSkinData"));
+    }
+    let (root_parent_to_skin, bones) =
+        parse_skin_data(nif, bytes, instance.data_ref as usize)?;
+    if instance.bone_refs.len() != bones.len() {
+        return Err(skin_error("NiSkinInstance and NiSkinData bone counts differ"));
+    }
+    let mut bone_names = Vec::with_capacity(instance.bone_refs.len());
+    for (bone_index, &bone_ref) in instance.bone_refs.iter().enumerate() {
+        if bone_ref < 0 {
+            return Err(skin_error(format!("negative bone reference at index {bone_index}")));
+        }
+        let name = match scene.nodes.get(bone_ref as usize) {
+            Some(SceneNode::Node(node)) => node.name.as_ref(),
+            _ => None,
+        }
+        .ok_or_else(|| skin_error(format!("bone {bone_index} is not a named NiNode")))?;
+        bone_names.push(name.clone());
+    }
+    let (vertex_weights, _partition_triangles, _) = skin_vertex_influences(
+        nif,
+        bytes,
+        &instance,
+        &bones,
+        parse_mesh(nif, bytes, shape.data as usize)?.positions.len(),
+    )?;
+    Ok(SkinningData {
+        root_parent_to_skin,
+        bone_names,
+        skin_to_bone: bones.into_iter().map(|bone| bone.skin_to_bone).collect(),
+        vertex_weights,
+    })
 }
 /// Return one skinned shape's vertices in bind pose and model coordinates.
 /// `external_bones` substitutes a separate actor skeleton by matching node

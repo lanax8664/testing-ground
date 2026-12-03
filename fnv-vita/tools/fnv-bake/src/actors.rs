@@ -26,6 +26,8 @@ pub struct ActorBake {
     pub triangles: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 2])>,
     /// Per-shape source NIF path, diffuse texture path, and expanded local vertices.
     pub shapes: Vec<(String, String, Vec<([f32; 3], [f32; 3], [f32; 2])>)>,
+    /// ACT1 skinning payload in the same order as `shapes`.
+    pub shape_skinning: Vec<Option<crate::actor_instances::ActorSkinning>>,
     /// c-171: the NIF material of each shape (same index as `shapes`): alpha test/blend for hair, brows, beards
     pub shape_materials: Vec<nif::scene::Material>,
 }
@@ -164,6 +166,7 @@ pub fn bake_actors_where(
         };
         let skel_scene = nif::scene::parse_scene(&skel_nif, &skel_bytes);
         let bone_transforms = build_bone_map(&skel_scene);
+        let skeleton_indices = build_skeleton_index_map(&skel_scene);
         let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
         let pose_spike_threshold = std::env::var("FNV_POSE_SPIKE").ok()
             .and_then(|value| value.parse::<f32>().ok())
@@ -211,6 +214,7 @@ pub fn bake_actors_where(
         let mut all_tris = Vec::new();
         let mut shapes = Vec::new();
         let mut shape_materials = Vec::new();
+        let mut shape_skinning = Vec::new();
         for part in &parts {
             let path = normalise_mesh_path(&part.path);
             let Some((bytes, _)) = archives.read(&format!("meshes\\{path}")) else { continue };
@@ -236,9 +240,10 @@ pub fn bake_actors_where(
                     posed_bone_transforms.as_ref(), idle_animation.as_ref(),
                 );
             }
-            for (texture, material, verts) in extract_actor_part_geometry(
+            for (texture, material, verts, skinning) in extract_actor_part_geometry(
                 &nif, &bytes, &scene, &bone_transforms,
                 posed_bone_transforms.as_ref(),
+                &skeleton_indices,
                 &path,
                 if part.icon_is_texture { part.icon.as_deref() } else { None },
                 // c-157 interim (49-A2's single rule still mis-posed parts): bone-local parts use the skeleton
@@ -251,6 +256,7 @@ pub fn bake_actors_where(
                 }
                 all_tris.extend(verts.iter().map(|v| (v.0, v.1, v.1, v.2)));
                 shapes.push((path.clone(), texture, verts));
+                shape_skinning.push(skinning);
                 shape_materials.push(material);
             }
         }
@@ -266,6 +272,7 @@ pub fn bake_actors_where(
             skeleton_path,
             triangles: all_tris,
             shapes,
+            shape_skinning,
             shape_materials,
         });
     }
@@ -585,6 +592,26 @@ fn normalise_mesh_path(path: &str) -> String {
 
 fn build_bone_map(scene: &nif::scene::Scene) -> HashMap<String, nif::scene::Transform> {
     nif::scene::node_world_transforms(scene)
+}
+fn build_skeleton_index_map(scene: &nif::scene::Scene) -> HashMap<String, u32> {
+    let mut out = HashMap::new();
+    for (index, node) in scene.nodes.iter().enumerate() {
+        if let nif::scene::SceneNode::Node(node) = node {
+            if let Some(name) = node.name.as_ref() {
+                out.entry(name.clone()).or_insert(index as u32);
+            }
+        }
+    }
+    out
+}
+fn transform_to_mat4(value: nif::scene::Transform) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for row in 0..3 {
+        for column in 0..3 { out[row][column] = value.rotation[row][column] * value.scale; }
+        out[row][3] = value.translation[row];
+    }
+    out[3][3] = 1.0;
+    out
 }
 
 /// c-184: compare every skinned shape's referenced bones with the actor
@@ -937,10 +964,11 @@ fn extract_actor_part_geometry(
     scene: &nif::scene::Scene,
     bone_transforms: &HashMap<String, nif::scene::Transform>,
     posed_bone_transforms: Option<&HashMap<String, nif::scene::Transform>>,
+    skeleton_indices: &HashMap<String, u32>,
     part_path: &str,
     diffuse_override: Option<&str>,
     bone_local: bool,
-) -> Vec<(String, nif::scene::Material, Vec<([f32; 3], [f32; 3], [f32; 2])>)> {
+) -> Vec<(String, nif::scene::Material, Vec<([f32; 3], [f32; 3], [f32; 2])>, Option<crate::actor_instances::ActorSkinning>)> {
     let mut out = Vec::new();
     let skip_skinned = std::env::var("FNV_SKIP_SKINNED").ok().as_deref() == Some("1");
     // Actor head-part NIFs are attached to a skeleton bone, not placed by a
@@ -1107,8 +1135,19 @@ fn extract_actor_part_geometry(
         let texture = diffuse_override.map(str::to_owned)
             .or_else(|| material.textures.first().filter(|s| !s.is_empty()).cloned())
             .unwrap_or_default();
-        let mut verts = Vec::with_capacity(mesh.triangles.len() * 3);
-        for tri in &mesh.triangles {
+        let source_skin = if shape.skin >= 0 {
+            match nif::scene::skinning_data(nif, bytes, scene, si) {
+                Ok(data) => Some(data),
+                Err(error) => {
+                    eprintln!("ACT1-SKIN-EXPORT-ERROR part={part_path} shape={si} {error:?}");
+                    None
+                }
+            }
+        } else { None };
+        let triangles = &mesh.triangles;
+        let mut verts = Vec::with_capacity(triangles.len() * 3);
+        let mut raw_expanded_weights = Vec::with_capacity(triangles.len() * 3);
+        for tri in triangles {
             for &vi in tri {
                 let i = vi as usize;
                 if i >= mesh.positions.len() { continue; }
@@ -1116,9 +1155,34 @@ fn extract_actor_part_geometry(
                 let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
                 let uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                 verts.push((p, n, uv));
+                if let Some(data) = source_skin.as_ref() {
+                    raw_expanded_weights.push(data.vertex_weights.get(i).cloned().unwrap_or_default());
+                }
             }
         }
-        if !verts.is_empty() { out.push((texture, material.clone(), verts)); }
+        let skinning = source_skin.and_then(|data| {
+            if data.bone_names.is_empty() || data.bone_names.len() > 256
+                || raw_expanded_weights.len() != verts.len() { return None; }
+            let bones: Option<Vec<crate::actor_instances::ActorSkinBone>> = data.bone_names.iter()
+                .zip(data.skin_to_bone.iter())
+                .map(|(name, inverse_bind)| skeleton_indices.get(name).map(|&skeleton_index|
+                    crate::actor_instances::ActorSkinBone {
+                        skeleton_index,
+                        name: name.clone(),
+                        inverse_bind: transform_to_mat4(*inverse_bind),
+                    }))
+                .collect();
+            let bones = bones?;
+            let influences = raw_expanded_weights.iter()
+                .map(|weights| crate::actor_instances::quantize_vertex_influences(weights))
+                .collect::<Result<Vec<_>, _>>().ok()?;
+            Some(crate::actor_instances::ActorSkinning {
+                root_parent_to_skin: transform_to_mat4(data.root_parent_to_skin),
+                bones,
+                influences,
+            })
+        });
+        if !verts.is_empty() { out.push((texture, material.clone(), verts, skinning)); }
     }
     out
 }

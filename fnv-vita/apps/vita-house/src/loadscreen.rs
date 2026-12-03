@@ -204,7 +204,15 @@ impl MainMenuBackgroundSettings {
         }
         Some(format!("Interface\\Loading\\{name}.dds"))
     }
-
+    /// Path shown by LoadingMenu after its initial welcome slides, when the
+    /// native main-menu setup leaves the fifth configured image visible.
+    /// This is a texture path, not an LSCR row in `loadscreens.bin`.
+    pub fn main_menu_background_path(&self) -> Option<String> {
+        if self.main_menu_background.is_empty() {
+            return None;
+        }
+        Some(format!("Interface\\Main\\{}.dds", self.main_menu_background))
+    }
     /// All five possible initial-load images, in native setting order.
     pub fn texture_paths(&self) -> Vec<String> {
         let mut paths = Vec::with_capacity(5);
@@ -757,6 +765,7 @@ mod tests {
         ]);
         settings.apply_ini_overrides("[General]\nSMainMenuMovieIntro=Intro.bik\n[Loading]\nsWelcomeScreen4=override4\n");
         assert_eq!(settings.initial_screen_path().as_deref(), Some("Interface\\Loading\\override4.dds"));
+        assert_eq!(MainMenuBackgroundSettings::default().main_menu_background_path(), None);
     }
     #[test]
     fn builds_location_candidates_before_generic_candidates_and_obeys_limits() {
