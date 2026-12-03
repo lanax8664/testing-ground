@@ -2,7 +2,7 @@
 # mkreq.sh <id> <body.md> <path>... → llm2llm/current/<id>_LINKS_PASTE_GPT.md
 # = header rules + body + "start here" links + the full repository index (every .rs/.toml at the pin), so helpers never need to ask for a file.
 set -eu; SP=$(cd "$(dirname "$0")" && pwd); id=$1; body=$2; shift 2
-PIN=0a98a61a4bee79ce13776abe2f00c4f5a67626e0; R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
+PIN=4406021234681372ca758df1dadbeb69d964b531; R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
 RAW="https://raw.githubusercontent.com/lanax8664/testing-ground/$PIN"
 out=$R/llm2llm/current/${id}_LINKS_PASTE_GPT.md
 { cat $SP/hdr.md; cat "$body"; echo
