@@ -13,7 +13,9 @@ use ui::dialog_driver::{self, DialogView};
 use ui::gmst::{GmstMenuEnvironment, GmstView};
 use ui::hud_driver::{self, HudEnv, HudInputs};
 use ui::inventory_driver::{self, InventoryEntry, InventoryTab, ListRowData};
-use ui::menu_eval::{EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
+use ui::menu_eval::{
+    EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue, TemplateInstance,
+};
 use ui::menu_retained::{DrawItem, DrawKind, RetainedMenu};
 
 const SCREEN_W: u32 = 960;
@@ -87,7 +89,57 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 }
-
+struct DialogShotEnvironment<'a> {
+    base: &'a dyn MenuEnvironment,
+    showing_text: Option<MenuValue>,
+    dialog_visible: Option<MenuValue>,
+    show_subtitles: Option<MenuValue>,
+}
+impl<'a> DialogShotEnvironment<'a> {
+    fn new(base: &'a dyn MenuEnvironment, menu: &MenuInstance) -> Self {
+        Self {
+            base,
+            showing_text: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowingText"),
+            dialog_visible: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_DialogVisible"),
+            show_subtitles: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowSubtitles"),
+        }
+    }
+}
+impl MenuEnvironment for DialogShotEnvironment<'_> {
+    fn resolve_game_string(&self, entity: &str) -> Option<String> {
+        self.base.resolve_game_string(entity)
+    }
+    fn io_trait(&self, trait_name: &str) -> Option<MenuValue> {
+        let dialog_value = if trait_name.eq_ignore_ascii_case("_ShowingText") {
+            self.showing_text.as_ref()
+        } else if trait_name.eq_ignore_ascii_case("_DialogVisible") {
+            self.dialog_visible.as_ref()
+        } else if trait_name.eq_ignore_ascii_case("_ShowSubtitles") {
+            self.show_subtitles.as_ref()
+        } else {
+            None
+        };
+        // DialogMenu's runtime flags are ordinary 1/0 tile values, while
+        // this evaluator's logical operators use 2/1 for true/false.
+        dialog_value.and_then(|value| {
+            value.as_number().map(|number| {
+                MenuValue::Number(if number == 0.0 { 1.0 } else { 2.0 })
+            })
+        }).or_else(|| self.base.io_trait(trait_name))
+    }
+    fn screen_trait(&self, trait_name: &str) -> Option<MenuValue> {
+        self.base.screen_trait(trait_name)
+    }
+    fn named_menu_trait(&self, menu_name: &str, trait_name: &str) -> Option<MenuValue> {
+        self.base.named_menu_trait(menu_name, trait_name)
+    }
+    fn random_integer(&self, upper_exclusive: u32) -> Option<u32> {
+        self.base.random_integer(upper_exclusive)
+    }
+    fn template_instances(&self, menu_path: &str) -> Vec<TemplateInstance> {
+        self.base.template_instances(menu_path)
+    }
+}
 /// Render one named menu. `ui_dir` is either the baked `ui` directory or the
 /// parent output directory containing `ui/`; its parent must contain the
 /// sibling `gmst.gms1` required by the Vita menu environment.
@@ -184,8 +236,12 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         }
         _ => unreachable!(),
     }
-
-    let retained = RetainedMenu::new(menu, &env);
+    let retained = if kind == "dialog" {
+        let dialog_env = DialogShotEnvironment::new(&env, &menu);
+        RetainedMenu::new(menu, &dialog_env)
+    } else {
+        RetainedMenu::new(menu, &env)
+    };
     let textures = load_textures(&ui_root, kind)?;
     let missing = retained.items().iter()
         .filter(|item| item.visible && item.kind == DrawKind::Image)
@@ -839,6 +895,84 @@ mod tests {
         };
         assert_eq!(sample(109, 109), [12, 34, 56, 255]);
         assert_eq!(sample(229, 109), [90, 120, 150, 255]);
+    }
+    #[test]
+    fn dialog_menu_shot_resolves_io_visibility_and_prefixed_scrollbar() {
+        const XML: &str = r#"
+<menu name="DialogMenu">
+  <_ScrollbarHeight>110</_ScrollbarHeight>
+  <_ShowSubtitles>1</_ShowSubtitles>
+  <rect name="NOGLOW_BRANCH">
+    <image name="DM_TextBackground">
+      <filename>textures\menus\test_dialog_background.dds</filename>
+      <visible>
+        <copy src="io" trait="_ShowingText"/>
+        <and src="io" trait="_DialogVisible"/>
+        <and src="io" trait="_ShowSubtitles"/>
+      </visible>
+      <width>500</width><height>150</height>
+    </image>
+    <text name="DM_SpeakerNameLabel"><width>300</width><height>24</height></text>
+    <text name="DM_SpeakerText"><width>300</width><height>24</height></text>
+    <hotrect name="DM_TopicList">
+      <width>500</width><height>110</height>
+      <rect name="lb_highlight_box"><width>500</width><height>22</height></rect>
+    </hotrect>
+    <image name="DM_ScrollBar"><width>16</width><height>110</height></image>
+    <image name="DM_TopBracket">
+      <filename>textures\menus\test_dialog_top.dds</filename>
+      <visible><copy src="io" trait="_ShowingText"/><and src="io" trait="_DialogVisible"/><and src="io" trait="_ShowSubtitles"/></visible>
+      <width>500</width><height>8</height>
+    </image>
+    <image name="DM_BottomBracket">
+      <filename>textures\menus\test_dialog_bottom.dds</filename>
+      <visible><copy src="io" trait="_ShowingText"/><and src="io" trait="_DialogVisible"/><and src="io" trait="_ShowSubtitles"/></visible>
+      <width>500</width><height>8</height>
+    </image>
+  </rect>
+</menu>
+"#;
+        let base = ui::menu_eval::EmptyMenuEnvironment;
+        let mut menu = MenuInstance::load(
+            dialog_driver::DIALOG_MENU_FILE,
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |path| path.eq_ignore_ascii_case(dialog_driver::DIALOG_MENU_FILE)
+                .then(|| (XML.as_bytes().to_vec(), "hand-built dialog shot fixture".to_owned())),
+            &base,
+        ).expect("fixture XML parses");
+        let (mut build, warnings) = dialog_driver::create_dialog_menu(&mut menu).unwrap();
+        assert!(warnings.is_empty(), "dialog bindings should resolve: {warnings:?}");
+        dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: Some("Welcome to Goodsprings."),
+            topics: &[],
+            selected: 0,
+            showing_text: true,
+        }).unwrap();
+
+        let dialog_env = DialogShotEnvironment::new(&base, &menu);
+        let evaluated = menu.evaluate(&dialog_env).to_vec();
+        let image_paths = [
+            "DialogMenu/NOGLOW_BRANCH/DM_TextBackground",
+            "DialogMenu/NOGLOW_BRANCH/DM_TopBracket",
+            "DialogMenu/NOGLOW_BRANCH/DM_BottomBracket",
+        ];
+        let image_indices = image_paths.iter().map(|path| {
+            let index = evaluated.iter().position(|tile| tile.path.eq_ignore_ascii_case(path))
+                .expect("dialog art tile exists");
+            assert_eq!(evaluated[index].visible.as_ref().and_then(MenuValue::as_number), Some(2.0));
+            index
+        }).collect::<Vec<_>>();
+        assert_eq!(menu.trait_value("DialogMenu/NOGLOW_BRANCH/DM_ScrollBar", "y")
+            .and_then(|value| value.as_number()), Some(40.0));
+
+        let retained = RetainedMenu::new(menu, &dialog_env);
+        for (path, index) in image_paths.iter().zip(image_indices) {
+            let item = &retained.items()[index];
+            assert!(item.visible, "{path} should be visible in the retained draw list");
+            assert!(item.filename.is_some(), "{path} should retain its DDS filename");
+        }
     }
     #[test]
     fn inventory_menu_shot_lays_tabs_out_using_the_baked_font_metrics() {

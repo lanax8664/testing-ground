@@ -664,7 +664,100 @@ fn bake_lighting(
     let a = (vcol[3].clamp(0.0, 1.0) * 255.0) as u8;
     [r as u8, g as u8, b as u8, a]
 }
+// Vanilla FNV has one base/ambient shader slot plus three object-local lights.
+// `bake_lighting` receives ambient/directional terms separately, so only these
+// three local slots are passed through its per-vertex light loop.
+const MAX_OBJECT_LOCAL_LIGHTS: usize = 3;
 
+/// Select the first local lights whose influence spheres touch this object's
+/// world-space bounds. Preserve the CELL light-list order; do not rank by distance.
+fn select_object_lights(
+    lights: &[LightInstance],
+    positions: impl Iterator<Item = [f32; 3]>,
+) -> Vec<LightInstance> {
+    let mut bounds_min = [f32::INFINITY; 3];
+    let mut bounds_max = [f32::NEG_INFINITY; 3];
+    let mut has_position = false;
+    for position in positions {
+        if position.iter().any(|value| !value.is_finite()) {
+            continue;
+        }
+        has_position = true;
+        for axis in 0..3 {
+            bounds_min[axis] = bounds_min[axis].min(position[axis]);
+            bounds_max[axis] = bounds_max[axis].max(position[axis]);
+        }
+    }
+    if !has_position {
+        return Vec::new();
+    }
+
+    lights
+        .iter()
+        .filter(|light| {
+            if !light.radius.is_finite()
+                || light.radius < 1.0e-3
+                || light.pos.iter().any(|value| !value.is_finite())
+            {
+                return false;
+            }
+            let mut distance_squared = 0.0;
+            for axis in 0..3 {
+                let nearest = light.pos[axis].clamp(bounds_min[axis], bounds_max[axis]);
+                let delta = light.pos[axis] - nearest;
+                distance_squared += delta * delta;
+            }
+            distance_squared <= light.radius * light.radius
+        })
+        .take(MAX_OBJECT_LOCAL_LIGHTS)
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod object_light_limit_tests {
+    use super::{select_object_lights, LightInstance};
+
+    fn light(pos: [f32; 3], radius: f32) -> LightInstance {
+        LightInstance { pos, radius, color: [255; 4], falloff: 1.0, flags: 0 }
+    }
+
+    #[test]
+    fn selects_first_three_intersecting_lights_in_cell_order() {
+        let lights = vec![
+            light([30.0, 0.0, 0.0], 29.0),
+            light([20.0, 1.0, 1.0], 18.5),
+            light([0.0, 40.0, 0.0], 38.1),
+            light([0.0, 0.0, 0.0], 1.0),
+            light([100.0, 100.0, 100.0], 1.0),
+        ];
+        let selected = select_object_lights(
+            &lights,
+            [[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]].into_iter(),
+        );
+        assert_eq!(selected.len(), 3);
+        assert_eq!(
+            selected.iter().map(|light| light.pos).collect::<Vec<_>>(),
+            vec![[30.0, 0.0, 0.0], [20.0, 1.0, 1.0], [0.0, 40.0, 0.0]],
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_lights_and_empty_geometry() {
+        let lights = vec![
+            light([20.0, 0.0, 0.0], 1.0),
+            light([f32::NAN, 0.0, 0.0], 100.0),
+            light([1.0, 1.0, 1.0], 2.0),
+        ];
+        let selected = select_object_lights(
+            &lights,
+            [[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]].into_iter(),
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].pos, [1.0, 1.0, 1.0]);
+        assert!(select_object_lights(&lights, std::iter::empty()).is_empty());
+    }
+}
 pub fn run_bake(
     data: &Path,
     out: &Path,
@@ -926,7 +1019,10 @@ pub fn run_bake(
             }
             // Shape/node transforms are already baked into the model-space mesh.
             let world = ref_xf;
-
+            let geometry_lights = select_object_lights(
+                &cell.lights,
+                mesh.positions.iter().map(|&position| world.transform_point(position)),
+            );
             // resolve textures
             let diffuse = mat
                 .textures
@@ -984,7 +1080,7 @@ pub fn run_bake(
                         let vc = mesh.colors.get(vi).copied().unwrap_or([1.0; 4]);
                         let world_pos = ref_xf.transform_point(p);
                         let world_nrm = ref_xf.transform_normal(n);
-                        let color = bake_lighting(world_pos, world_nrm, vc, ambient, directional, &cell.lights);
+                        let color = bake_lighting(world_pos, world_nrm, vc, ambient, directional, &geometry_lights);
                         let local = [p[0] * ri.scale, p[1] * ri.scale, p[2] * ri.scale];
                         let local_index = (vertices.len() / 24) as u16;
                         for axis in 0..3 {
@@ -1044,7 +1140,7 @@ pub fn run_bake(
                     let vc = mesh.colors.get(vi).copied().unwrap_or([1.0; 4]);
                     let wp = world.transform_point(p);
                     let wn = world.transform_normal(n);
-                    let col = bake_lighting(wp, wn, vc, ambient, directional, &cell.lights);
+                    let col = bake_lighting(wp, wn, vc, ambient, directional, &geometry_lights);
                     bv[k] = BakedVert {
                         pos: wp,
                         nrm: wn,
@@ -1126,12 +1222,13 @@ pub fn run_bake(
 
     // [M-18] exterior terrain (round 12): LAND triangles, one material per diffuse, vertex colours
     for t in &terrain {
+        let terrain_lights = select_object_lights(&cell.lights, t.pos.iter().copied());
         let diffuse = if t.diffuse.is_empty() { String::new() } else { norm_tex(&t.diffuse) };
         let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags: 16, alpha_ref: 0 });
         let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
         for k in 0..3 {
             let vc = [t.color[k][0] as f32 / 255.0, t.color[k][1] as f32 / 255.0, t.color[k][2] as f32 / 255.0, 1.0];
-            bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color: bake_lighting(t.pos[k], t.nrm[k], vc, ambient, directional, &cell.lights) };
+            bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color: bake_lighting(t.pos[k], t.nrm[k], vc, ambient, directional, &terrain_lights) };
         }
         add_density(&mut density, &diffuse, &bv);
         all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
@@ -1188,6 +1285,10 @@ pub fn run_bake(
                             None => (0, 0),
                         };
                         let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags, alpha_ref });
+                        let actor_lights = select_object_lights(
+                            &cell.lights,
+                            verts.iter().map(|vertex| xf.transform_point(vertex.0)),
+                        );
                         let mut instance_vertices = Vec::with_capacity(verts.len());
                         for tri in verts.chunks_exact(3) {
                             let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
@@ -1195,7 +1296,7 @@ pub fn run_bake(
                                 let p = xf.transform_point(tri[k].0);
                                 let q = xf.transform_point(tri[k].1);
                                 let n = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
-                                bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &cell.lights) };
+                                bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &actor_lights) };
                                 instance_vertices.push(crate::actor_instances::ActorVertex {
                                     position: tri[k].0,
                                     normal: tri[k].1,

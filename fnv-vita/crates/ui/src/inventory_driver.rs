@@ -53,6 +53,10 @@ const ITEM_STATS_CARD_NAMES: [&str; ITEM_STATS_CARD_COUNT] = [
 ];
 const ITEM_STATS_WEIGHT: usize = 2;
 const ITEM_STATS_VALUE: usize = 3;
+const ITEM_STATS_DAMAGE_RESISTANCE: usize = 0;
+const ITEM_STATS_DPS: usize = 1;
+const ITEM_STATS_DAM: usize = 11;
+const ITEM_STATS_DAMAGE_THRESHOLD: usize = 12;
 #[derive(Debug, Clone, Copy)]
 struct ItemStatsBindings {
     roots: [Option<usize>; ITEM_STATS_CARD_COUNT],
@@ -201,9 +205,14 @@ pub fn layout_tabline(
     ) {
         return Err(format!("could not set inventory tabline traits: {tabline_path}"));
     }
-
     let mut position = left_line_length;
     for (button, integer_width) in buttons {
+        // TabButtonText and the other button children use local coordinates.
+        // Make the positioned hotrect their locus so draw coordinates inherit
+        // this tab's x/y in both the Vita and retained-menu renderers.
+        if !menu.set_trait_index(button, "locus", MenuValue::Number(1.0)) {
+            return Err(format!("could not enable inventory tab button locus: {tabline_path}"));
+        }
         if !menu.set_trait_index(button, "x", MenuValue::Number(f64::from(position))) {
             return Err(format!("could not set inventory tab button x: {tabline_path}"));
         }
@@ -250,14 +259,51 @@ struct InventoryButtonBindings {
     drop_item: Option<usize>,
     repair: Option<usize>,
     hotkey: Option<usize>,
+    modify: Option<usize>,
+    equip_text: Option<usize>,
+    drop_text: Option<usize>,
+    repair_text: Option<usize>,
+    hotkey_text: Option<usize>,
+    modify_text: Option<usize>,
+    repair_hint: Option<usize>,
+    modify_hint: Option<usize>,
 }
 fn inventory_button_bindings(menu: &MenuInstance) -> InventoryButtonBindings {
     let path = |name: &str| format!("{INVENTORY_BUTTON_RECT_PATH}/{name}");
+    let text = |name: &str| menu.tile_index(&format!("{}/button_text", path(name)));
+    let hint = |name: &str| menu.tile_index(&format!("{}/PCShortcutLabel", path(name)));
     InventoryButtonBindings {
         equip: menu.tile_index(&path("IM_EquipButton")),
         drop_item: menu.tile_index(&path("IM_DropButton")),
         repair: menu.tile_index(&path("IM_RepairButton")),
         hotkey: menu.tile_index(&path("IM_HotkeyButton")),
+        modify: menu.tile_index(&path("IM_ModButton")),
+        equip_text: text("IM_EquipButton"),
+        drop_text: text("IM_DropButton"),
+        repair_text: text("IM_RepairButton"),
+        hotkey_text: text("IM_HotkeyButton"),
+        modify_text: text("IM_ModButton"),
+        repair_hint: hint("IM_RepairButton"),
+        modify_hint: hint("IM_ModButton"),
+    }
+}
+fn bind_inventory_button_labels(
+    menu: &mut MenuInstance,
+    buttons: InventoryButtonBindings,
+    environment: &dyn MenuEnvironment,
+) {
+    for (index, entity) in [
+        (buttons.equip_text, "-sInventoryEquip"),
+        (buttons.drop_text, "-sInventoryDrop"),
+        (buttons.repair_text, "-sInventoryRepair"),
+        (buttons.hotkey_text, "-sInventoryHotKey"),
+        (buttons.modify_text, "-sInventoryMod"),
+        (buttons.repair_hint, "-sPCMenuHintR"),
+        (buttons.modify_hint, "-sPCMenuHintX"),
+    ] {
+        if let (Some(index), Some(text)) = (index, environment.resolve_game_string(entity)) {
+            menu.set_trait_index(index, "string", MenuValue::Text(text));
+        }
     }
 }
 /// Renderer-independent row payload. The caller owns the names and counts.
@@ -435,6 +481,7 @@ pub fn create_inventory_menu(
         }
     }
     let buttons = inventory_button_bindings(menu);
+    bind_inventory_button_labels(menu, buttons, environment);
     // The native card filler has not been ported yet. Start with every card
     // hidden so an XML default or a previous selection cannot expose stale data.
     for root in item_stats_roots.iter().flatten().copied() {
@@ -610,19 +657,18 @@ pub fn update_inventory_menu(
         .collect();
     update_list_rows(menu, &build.rows, &row_entries, Some(selected));
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
-    // The current InventoryEntry payload has no native CanUse, worn, health,
-    // or repair-group fields. Keep this category gate explicit; replace these
-    // two derived flags when those original-data inputs are added to the item
-    // runtime. Drop and Hot Key are enabled for every selected item by vanilla.
+    // InventoryEntry has no native PlayerCharacter::CanUse, worn, item-type,
+    // health, or repair-group fields. Keep CanUse conservative by category;
+    // do not claim that every weapon/apparel item is repairable. The exact
+    // repair path is exercised by inventory_button_state's host test below.
     let can_use = selected_entry.map_or(false, |entry| matches!(
         entry.category,
         InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid
     ));
-    let repairable = selected_entry.map_or(false, |entry| matches!(
-        entry.category,
-        InventoryTab::Weapons | InventoryTab::Apparel
-    ));
-    let button_state = inventory_button_state(selected_entry.is_some(), can_use, repairable);
+    // Per-item health, repair-group and worn facts are not in InventoryEntry.
+    // Leave Repair disabled until the runtime receives those original inputs.
+    let repairable = false;
+    let button_state = inventory_button_state(selected_entry.is_some(), can_use, repairable, tab);
     apply_inventory_button_state(menu, build.buttons, button_state);
     if let Some(entry) = selected_entry {
         if let Some(index) = build.weight_value {
@@ -668,16 +714,38 @@ struct InventoryButtonState {
     drop_item: bool,
     repair: bool,
     hotkey: bool,
+    modify: bool,
+    equip_enabled: bool,
+    drop_enabled: bool,
+    repair_enabled: bool,
+    hotkey_enabled: bool,
+    modify_enabled: bool,
 }
-fn inventory_button_state(selected: bool, can_use: bool, repairable: bool) -> InventoryButtonState {
+fn inventory_button_state(
+    selected: bool,
+    can_use: bool,
+    repairable: bool,
+    tab: InventoryTab,
+) -> InventoryButtonState {
     if !selected {
         return InventoryButtonState::default();
     }
     InventoryButtonState {
-        equip: can_use,
-        drop_item: true,
+        equip: !repairable,
+        // Equip and Repair share one prompt position. Repair takes priority
+        // whenever the native IsItemRepairable predicate succeeds.
         repair: repairable,
+        // Mod is shown on Weapons by native click_tab; Drop is its alternative.
+        drop_item: tab != InventoryTab::Weapons,
+        modify: tab == InventoryTab::Weapons,
         hotkey: true,
+        // UpdateButtons writes these native _FAF enable traits independently
+        // of the visibility choice above.
+        equip_enabled: can_use,
+        drop_enabled: true,
+        repair_enabled: repairable,
+        hotkey_enabled: tab != InventoryTab::Ammo,
+        modify_enabled: true,
     }
 }
 fn apply_inventory_button_state(
@@ -685,17 +753,23 @@ fn apply_inventory_button_state(
     buttons: InventoryButtonBindings,
     state: InventoryButtonState,
 ) {
-    for (index, visible) in [
-        (buttons.equip, state.equip),
-        (buttons.drop_item, state.drop_item),
-        (buttons.repair, state.repair),
-        (buttons.hotkey, state.hotkey),
+    for (index, visible, enabled) in [
+        (buttons.equip, state.equip, state.equip_enabled),
+        (buttons.drop_item, state.drop_item, state.drop_enabled),
+        (buttons.repair, state.repair, state.repair_enabled),
+        (buttons.hotkey, state.hotkey, state.hotkey_enabled),
+        (buttons.modify, state.modify, state.modify_enabled),
     ] {
         if let Some(index) = index {
             menu.set_trait_index(
                 index,
                 "visible",
                 MenuValue::Number(if visible { 1.0 } else { 0.0 }),
+            );
+            menu.set_trait_index(
+                index,
+                "_faf",
+                MenuValue::Number(if enabled { 1.0 } else { 0.0 }),
             );
         }
     }
@@ -713,6 +787,28 @@ pub fn update_item_stats_menu(
     value_title: Option<&str>,
 ) {
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
+    // These are the item-info columns in inventory_menu.xml. Weight and
+    // Value are common; the other roots are selected by the five vanilla tabs.
+    // The per-item stat values not present in InventoryEntry remain blank.
+    let visible_for_tab = |slot: usize| {
+        if selected_entry.is_none() {
+            return false;
+        }
+        match tab {
+            // `finish_idle` fills DAM/DPS/WG only on Weapons, DR/DT only on
+            // Apparel, and Value in the common tail. Other cards need the
+            // unported PopulateItemStats routine.
+            InventoryTab::Weapons => matches!(slot,
+                ITEM_STATS_DPS | ITEM_STATS_WEIGHT | ITEM_STATS_VALUE | ITEM_STATS_DAM
+            ),
+            InventoryTab::Apparel => matches!(slot,
+                ITEM_STATS_DAMAGE_RESISTANCE | ITEM_STATS_VALUE | ITEM_STATS_DAMAGE_THRESHOLD
+            ),
+            InventoryTab::Aid | InventoryTab::Misc | InventoryTab::Ammo => {
+                slot == ITEM_STATS_VALUE
+            }
+        }
+    };
     // PopulateItemStatsDisplay writes trait 0xFA2 (tile Y) on cells 6..9.
     // Its base is (display height / 2) - 20; weapon and armor form flags
     // 0x10/0x20 double that base. InventoryEntry carries the baked WEAP/ARMO
@@ -733,25 +829,41 @@ pub fn update_item_stats_menu(
         let Some(root) = root else {
             continue;
         };
+        let visible = visible_for_tab(card_slot);
+        menu.set_trait_index(root, "visible", MenuValue::Number(if visible { 1.0 } else { 0.0 }));
+        if !visible {
+            menu.set_trait_index(root, "_Title", MenuValue::Text(String::new()));
+            menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
+            continue;
+        }
+        let header_title = match card_slot {
+            ITEM_STATS_DAM => build.header_labels[0].as_deref(),
+            ITEM_STATS_DPS => build.header_labels[1].as_deref(),
+            ITEM_STATS_WEIGHT => build.header_labels[2].as_deref().or(weight_title),
+            ITEM_STATS_DAMAGE_RESISTANCE => build.header_labels[3].as_deref(),
+            ITEM_STATS_DAMAGE_THRESHOLD => build.header_labels[4].as_deref(),
+            ITEM_STATS_VALUE => value_title,
+            _ => None,
+        };
+        if let Some(title) = header_title {
+            menu.set_trait_index(root, "_Title", MenuValue::Text(title.to_owned()));
+        }
         let card = match card_slot {
             ITEM_STATS_WEIGHT => selected_entry.and_then(|entry| {
-                weight_title.map(|title| (title, format!("{:.2}", entry.weight)))
+                Some((
+                    build.header_labels[2].as_deref().or(weight_title).unwrap_or(""),
+                    format!("{:.2}", entry.weight),
+                ))
             }),
             ITEM_STATS_VALUE => selected_entry.and_then(|entry| {
-                value_title.map(|title| (title, entry.value.to_string()))
+                Some((value_title.unwrap_or(""), entry.value.to_string()))
             }),
-            // These values are deliberately not synthesized from the item's
-            // category or display name. Their ESM/runtime inputs are listed
-            // in the patch notes below.
             _ => None,
         };
         if let Some((title, value)) = card {
-            menu.set_trait_index(root, "visible", MenuValue::Number(1.0));
             menu.set_trait_index(root, "_Title", MenuValue::Text(title.to_owned()));
             menu.set_trait_index(root, "_Value", MenuValue::Text(value));
         } else {
-            menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
-            menu.set_trait_index(root, "_Title", MenuValue::Text(String::new()));
             menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
         }
     }
@@ -897,6 +1009,25 @@ mod tests {
           <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
         </rect>
       </rect>
+      <rect name="IM_ButtonRect">
+        <image name="IM_EquipButton"><visible>1</visible>
+          <text name="button_text"><string>&amp;-sInventoryEquip;</string></text>
+        </image>
+        <image name="IM_DropButton"><visible>1</visible>
+          <text name="button_text"><string>&amp;-sInventoryDrop;</string></text>
+        </image>
+        <image name="IM_RepairButton"><visible>1</visible>
+          <text name="button_text"><string>&amp;-sInventoryRepair;</string></text>
+          <text name="PCShortcutLabel"><string>&amp;-sPCMenuHintR;</string></text>
+        </image>
+        <image name="IM_HotkeyButton"><visible>1</visible>
+          <text name="button_text"><string>&amp;-sInventoryHotKey;</string></text>
+        </image>
+        <image name="IM_ModButton"><visible>1</visible>
+          <text name="button_text"><string>&amp;-sInventoryMod;</string></text>
+          <text name="PCShortcutLabel"><string>&amp;-sPCMenuHintX;</string></text>
+        </image>
+      </rect>
     </rect>
     <rect name="IM_Tabline">
       <text name="Weapons"><string>Weapons</string></text>
@@ -942,6 +1073,13 @@ mod tests {
                 "-sInventoryWeightUpper" => "WG",
                 "-sInventoryDamageResistance" => "DR",
                 "-sInventoryDamageThreshold" => "DT",
+                "-sInventoryEquip" => "Equip",
+                "-sInventoryDrop" => "Drop",
+                "-sInventoryRepair" => "Repair",
+                "-sInventoryHotKey" => "Hot Key",
+                "-sInventoryMod" => "Mod",
+                "-sPCMenuHintR" => "R",
+                "-sPCMenuHintX" => "X",
                 _ => return None,
             };
             Some(value.to_owned())
@@ -1297,14 +1435,13 @@ mod tests {
         assert_eq!(evaluated[value].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("Value"));
         assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("120"));
         for (slot, root) in build.item_stats.roots.iter().copied().enumerate() {
-            if slot == ITEM_STATS_WEIGHT || slot == ITEM_STATS_VALUE {
+            if inventory_stat_visible(InventoryTab::Weapons, slot, true) {
                 continue;
             }
             if let Some(root) = root {
                 assert_eq!(evaluated[root].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
             }
         }
-
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Aid), 0);
         update_item_stats_menu(
             &mut menu,
@@ -1316,7 +1453,8 @@ mod tests {
             Some("Value"),
         );
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-        assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("2.50"));
+        assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some(""));
+        assert_eq!(evaluated[weight].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("75"));
         assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
@@ -1330,6 +1468,124 @@ mod tests {
         assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+    }
+    #[test]
+    fn category_headers_and_action_prompts_are_exclusive() {
+        let mut menu = fixture_menu();
+        let (build, warnings) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        assert!(warnings.iter().all(|warning| !warning.contains("item stat card tile not found")));
+        let items = vec![
+            entry("10mm Pistol", InventoryTab::Weapons, 50),
+            entry("Combat Armor", InventoryTab::Apparel, 80),
+            entry("Stimpak", InventoryTab::Aid, 75),
+            entry("Scrap Metal", InventoryTab::Misc, 4),
+            entry("9mm Round", InventoryTab::Ammo, 1),
+        ];
+        let expected: [&[usize]; 5] = [
+            &[
+                ITEM_STATS_DPS, ITEM_STATS_WEIGHT, ITEM_STATS_VALUE, ITEM_STATS_DAM,
+            ],
+            &[
+                ITEM_STATS_DAMAGE_RESISTANCE, ITEM_STATS_VALUE,
+                ITEM_STATS_DAMAGE_THRESHOLD,
+            ],
+            &[ITEM_STATS_VALUE],
+            &[ITEM_STATS_VALUE],
+            &[ITEM_STATS_VALUE],
+        ];
+        for (tab_index, tab) in InventoryTab::ALL.iter().copied().enumerate() {
+            update_inventory_menu(&mut menu, &items, &build, 0, tab);
+            update_item_stats_menu(&mut menu, &items, &build, 0, tab, Some("WG"), Some("VAL"));
+            let evaluated = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
+            for (slot, root) in build.item_stats.roots.iter().copied().enumerate() {
+                if let Some(root) = root {
+                    let visible = evaluated[root].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
+                    assert_eq!(visible, expected[tab_index].contains(&slot), "tab {:?}, card {}", tab, ITEM_STATS_CARD_NAMES[slot]);
+                    if visible {
+                        let title = match slot {
+                            ITEM_STATS_DAM => "DAM",
+                            ITEM_STATS_DPS => "DPS",
+                            ITEM_STATS_WEIGHT => "WG",
+                            ITEM_STATS_DAMAGE_RESISTANCE => "DR",
+                            ITEM_STATS_DAMAGE_THRESHOLD => "DT",
+                            ITEM_STATS_VALUE => "VAL",
+                            _ => unreachable!("only native header roots are visible"),
+                        };
+                        assert_eq!(
+                            evaluated[root].traits.get("_title").map(MenuValue::as_text).as_deref(),
+                            Some(title),
+                            "tab {:?}, title for {}",
+                            tab,
+                            ITEM_STATS_CARD_NAMES[slot],
+                        );
+                    }
+                }
+            }
+            let equip = evaluated[build.buttons.equip.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
+            let repair = evaluated[build.buttons.repair.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
+            let drop_item = evaluated[build.buttons.drop_item.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
+            let modify = evaluated[build.buttons.modify.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
+            assert_ne!(equip, repair, "exactly one of Equip/Repair is visible on {:?}", tab);
+            assert!(!(drop_item && modify), "Drop and Mod overlap on {:?}", tab);
+            assert_eq!(modify, tab == InventoryTab::Weapons);
+            assert_eq!(drop_item, tab != InventoryTab::Weapons);
+            assert_eq!(
+                evaluated[build.buttons.hotkey.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0),
+                true,
+                "Hot Key remains visible even when disabled"
+            );
+            assert_eq!(
+                evaluated[build.buttons.hotkey.unwrap()].traits.get("_faf").and_then(MenuValue::as_number),
+                Some(if tab == InventoryTab::Ammo { 0.0 } else { 1.0 })
+            );
+        }
+        let repair_only = inventory_button_state(true, true, true, InventoryTab::Apparel);
+        assert!(repair_only.repair);
+        assert!(!repair_only.equip);
+        assert!(repair_only.equip_enabled);
+        assert!(repair_only.repair_enabled);
+        let disabled_equip = inventory_button_state(true, false, false, InventoryTab::Misc);
+        assert!(disabled_equip.equip);
+        assert!(!disabled_equip.equip_enabled);
+        let none = inventory_button_state(false, true, true, InventoryTab::Weapons);
+        assert!(!none.equip && !none.repair && !none.drop_item && !none.modify && !none.hotkey);
+    }
+
+    #[test]
+    fn vanilla_prompt_strings_bind_to_their_own_text_tiles() {
+        let mut menu = fixture_menu();
+        let (build, _) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        let evaluated = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
+        for (index, expected) in [
+            (build.buttons.equip_text, "Equip"),
+            (build.buttons.drop_text, "Drop"),
+            (build.buttons.repair_text, "Repair"),
+            (build.buttons.hotkey_text, "Hot Key"),
+            (build.buttons.modify_text, "Mod"),
+            (build.buttons.repair_hint, "R"),
+            (build.buttons.modify_hint, "X"),
+        ] {
+            let index = index.expect("button text binding should exist in the fixture");
+            assert_eq!(
+                evaluated[index].string.as_ref().map(MenuValue::as_text).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    fn inventory_stat_visible(tab: InventoryTab, slot: usize, selected: bool) -> bool {
+        if !selected { return false; }
+        match tab {
+            InventoryTab::Weapons => matches!(slot,
+                ITEM_STATS_DPS | ITEM_STATS_WEIGHT | ITEM_STATS_VALUE | ITEM_STATS_DAM
+            ),
+            InventoryTab::Apparel => matches!(slot,
+                ITEM_STATS_DAMAGE_RESISTANCE | ITEM_STATS_VALUE | ITEM_STATS_DAMAGE_THRESHOLD
+            ),
+            InventoryTab::Aid | InventoryTab::Misc | InventoryTab::Ammo => {
+                slot == ITEM_STATS_VALUE
+            }
+        }
     }
 
     #[test]
@@ -1346,7 +1602,7 @@ mod tests {
     <hotrect name="TabButton">
       <width>100</width><height>60</height><_horbuf>35</_horbuf>
       <text name="TabButtonText">
-        <font>2</font><string><copy src="parent()" trait="string"/></string>
+        <x>8</x><y>12</y><font>2</font><string><copy src="parent()" trait="string"/></string>
       </text>
     </hotrect>
   </template>
@@ -1420,6 +1676,24 @@ mod tests {
             assert!(x > previous_x, "tabs must move left-to-right: {path}");
             assert!(x + width <= 855.0, "tab extends past tabline: {path}");
             previous_x = x;
+        }
+
+        // Check the coordinates consumed by the actual retained draw-list
+        // builder. Moving only the hotrect is insufficient when it is not a
+        // locus: its text child would remain at the same screen position.
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        let mut draw_items = Vec::new();
+        crate::menu_retained::build_draw_items(&evaluated, &mut draw_items);
+        let mut previous_caption_x = f32::NEG_INFINITY;
+        for ((tile_name, _), button_x) in INVENTORY_TAB_LABELS.iter().zip(expected_x) {
+            let label_path = format!("{INVENTORY_TABLINE_PATH}/{tile_name}/TabButtonText");
+            let label_index = menu.tile_index(&label_path).expect("tab caption exists");
+            let caption = &draw_items[label_index];
+            assert_eq!(caption.kind, crate::menu_retained::DrawKind::Text);
+            assert_eq!(caption.x, (button_x + 8.0) as f32, "wrong rendered x for {label_path}");
+            assert_eq!(caption.y, 12.0, "wrong rendered y for {label_path}");
+            assert!(caption.x > previous_caption_x, "tab captions must be distinct: {label_path}");
+            previous_caption_x = caption.x;
         }
     }
 }

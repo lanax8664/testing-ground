@@ -261,6 +261,9 @@ fn read_f64(bytes: &[u8], at: usize) -> Option<f64> {
 }
 
 pub fn parse_statement<'a>(code: &'a [u8], at: usize, references: &[ScriptReference]) -> Result<Statement<'a>, VmError> {
+    parse_statement_with_skip(code, at, references, false)
+}
+fn parse_statement_with_skip<'a>(code: &'a [u8], at: usize, references: &[ScriptReference], skip_reference: bool) -> Result<Statement<'a>, VmError> {
     let start = at;
     let mut p = at;
     let mut opcode = read_u16(code, p).ok_or(VmError::TruncatedStatementHeader)?;
@@ -269,8 +272,10 @@ pub fn parse_statement<'a>(code: &'a [u8], at: usize, references: &[ScriptRefere
     if opcode == OP_REF_PREFIX {
         let reference_index = read_i16(code, p).ok_or(VmError::TruncatedReferencePrefix)?;
         p += 2;
-        if reference_index < 1 { return Err(VmError::InvalidReferenceIndex); }
-        target = Some(*references.get(reference_index as usize - 1).ok_or(VmError::InvalidReferenceIndex)?);
+        if !skip_reference {
+            if reference_index < 1 { return Err(VmError::InvalidReferenceIndex); }
+            target = Some(*references.get(reference_index as usize - 1).ok_or(VmError::InvalidReferenceIndex)?);
+        }
         opcode = read_u16(code, p).ok_or(VmError::TruncatedReferencePrefix)?;
         p += 2;
     }
@@ -543,7 +548,7 @@ impl<'a> ExprFunctions for VmExpressionAdapter<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct IfFrame { branch_taken: bool }
+struct IfFrame { open: bool, branch_taken: bool }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunReport { pub lines_parsed: u32, pub bytes_consumed: usize, pub returned: bool }
 
@@ -560,7 +565,7 @@ enum ExpressionMode<'a> { Integrated, Override(&'a mut dyn ExprEval) }
 
 impl ScriptVm {
     pub const fn new() -> Self {
-        Self { if_stack: [IfFrame { branch_taken: false }; MAX_IF_DEPTH], if_depth: 0, skip_remaining: 0, unknown_ids: [0; MAX_UNKNOWN_COMMANDS], unknown_count: 0 }
+        Self { if_stack: [IfFrame { open: false, branch_taken: false }; MAX_IF_DEPTH], if_depth: 0, skip_remaining: 0, unknown_ids: [0; MAX_UNKNOWN_COMMANDS], unknown_count: 0 }
     }
     pub fn clear_unknown_log_cache(&mut self) { self.unknown_count = 0; }
     fn log_unknown_once(&mut self, host: &mut dyn ScriptHost, opcode: u16) {
@@ -613,17 +618,19 @@ impl ScriptVm {
     }
     fn run_inner(&mut self, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, run_context: ScriptRunContext, mode: &mut ExpressionMode<'_>) -> Result<RunReport, VmError> {
         self.if_depth = 0;
+        self.if_stack[0] = IfFrame::default();
         self.skip_remaining = 0;
         let mut pc = 0usize;
         let mut line_number = 0u32;
         let mut returned = false;
         while pc < program.code.len() {
             if line_number as usize >= MAX_SCRIPT_LINES { return Err(VmError::ScriptLineLimit); }
-            let statement = parse_statement(program.code, pc, program.references)?;
+            let skipping = self.skip_remaining != 0;
+            let statement = parse_statement_with_skip(program.code, pc, program.references, skipping)?;
             line_number = line_number.saturating_add(1);
             pc = statement.next;
             let effective_target = statement.target.or(run_context.default_reference);
-            if self.skip_remaining != 0 { self.skip_remaining -= 1; continue; }
+            if skipping { self.skip_remaining -= 1; continue; }
             match statement.opcode {
                 OP_BEGIN => {
                     if statement.payload.len() < 6 { return Err(VmError::InvalidBlockHeader); } // c-094: real BEGIN = u16 event + u32 span + optional u16 param count + typed params (VCG01: 13 bytes)
@@ -644,35 +651,38 @@ impl ScriptVm {
                     // are no longer live, even when the compiled stream carries
                     // the structural ENDIF after the RETURN instruction.
                     self.if_depth = 0;
+                    self.if_stack[0] = IfFrame::default();
                     self.skip_remaining = 0;
                     break;
                 }
                 OP_IF | OP_ELSEIF => {
                     let (skip_lines, expr_bytes) = parse_condition_payload(statement.payload)?;
                     if statement.opcode == OP_IF {
-                        if self.if_depth >= MAX_IF_DEPTH { return Err(VmError::IfStackOverflow); }
-                        self.if_stack[self.if_depth] = IfFrame { branch_taken: false };
-                        self.if_depth += 1;
+                        // The executable keeps a base level at depth zero.
+                        // A new IF nests only when the current level is nonzero.
+                        if self.if_stack[self.if_depth].open || self.if_stack[self.if_depth].branch_taken {
+                            if self.if_depth + 1 >= MAX_IF_DEPTH { return Err(VmError::IfStackOverflow); }
+                            self.if_depth += 1;
+                        }
+                        self.if_stack[self.if_depth] = IfFrame { open: true, branch_taken: false };
                     }
-                    if self.if_depth == 0 { return Err(VmError::UnmatchedElse); }
-                    let frame_index = self.if_depth - 1;
+                    let frame_index = self.if_depth;
                     if self.if_stack[frame_index].branch_taken {
-                        self.skip_remaining = skip_lines;
+                        self.skip_remaining = self.skip_remaining.wrapping_add(skip_lines);
                     } else {
                         let value = Self::expression_value(mode, program, locals, host, commands, effective_target, line_number, expr_bytes, false)?;
-                        if value != 0.0 { self.if_stack[frame_index].branch_taken = true; } else { self.skip_remaining = skip_lines; }
+                        if value != 0.0 { self.if_stack[frame_index].branch_taken = true; } else { self.skip_remaining = self.skip_remaining.wrapping_add(skip_lines); }
                     }
                 }
                 OP_ELSE => {
                     let skip_lines = parse_else_payload(statement.payload)?;
-                    let frame_index = self.if_depth.checked_sub(1).ok_or(VmError::UnmatchedElse)?;
-                    if self.if_stack[frame_index].branch_taken { self.skip_remaining = skip_lines; } else { self.if_stack[frame_index].branch_taken = true; }
+                    let frame = &mut self.if_stack[self.if_depth];
+                    if frame.branch_taken { self.skip_remaining = self.skip_remaining.wrapping_add(skip_lines); } else { frame.branch_taken = true; }
                 }
                 OP_ENDIF => {
                     if !statement.payload.is_empty() { return Err(VmError::InvalidFlowPayload); }
-                    if self.if_depth == 0 { return Err(VmError::UnmatchedEndIf); }
-                    self.if_depth -= 1;
                     self.if_stack[self.if_depth] = IfFrame::default();
+                    if self.if_depth != 0 { self.if_depth -= 1; }
                 }
                 OP_SET => Self::execute_set(mode, program, locals, host, commands, statement, effective_target, line_number)?,
                 opcode if opcode >= FIRST_COMMAND_OPCODE => {
@@ -684,7 +694,6 @@ impl ScriptVm {
                 _ => return Err(VmError::InvalidFlowPayload),
             }
         }
-        if !returned && self.if_depth != 0 { return Err(VmError::UnterminatedIf); }
         Ok(RunReport { lines_parsed: line_number, bytes_consumed: pc, returned })
     }
     fn execute_set(mode: &mut ExpressionMode<'_>, program: &ScriptProgram<'_>, locals: &mut ScriptLocals, host: &mut dyn ScriptHost, commands: &CommandRegistry, statement: Statement<'_>, line_reference: Option<ScriptReference>, line_number: u32) -> Result<(), VmError> {
@@ -732,16 +741,15 @@ fn normalize_set_value(kind: u8, value: f64) -> f64 { match kind { b'l' | b's' =
 fn parse_condition_payload(payload: &[u8]) -> Result<(u32, &[u8]), VmError> {
     let count = read_i16(payload, 0).ok_or(VmError::InvalidFlowPayload)?;
     let size = read_i16(payload, 2).ok_or(VmError::InvalidFlowPayload)?;
-    if count < 0 || size < 0 { return Err(VmError::InvalidFlowPayload); }
+    if size < 0 { return Err(VmError::InvalidFlowPayload); }
     let end = 4usize.checked_add(size as usize).ok_or(VmError::InvalidFlowPayload)?;
     if end != payload.len() { return Err(VmError::InvalidFlowPayload); }
-    Ok((count as u32, &payload[4..end]))
+    Ok((count as i32 as u32, &payload[4..end]))
 }
 fn parse_else_payload(payload: &[u8]) -> Result<u32, VmError> {
     if payload.len() != 2 { return Err(VmError::InvalidFlowPayload); }
     let count = read_i16(payload, 0).ok_or(VmError::InvalidFlowPayload)?;
-    if count < 0 { return Err(VmError::InvalidFlowPayload); }
-    Ok(count as u32)
+    Ok(count as i32 as u32)
 }
 
 #[cfg(test)]
@@ -919,7 +927,142 @@ mod tests {
         run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
         assert_eq!(host.commands, [(0x1021, 0, None)]);
     }
+    #[test]
+    fn false_outer_if_skips_nested_if_begin_end_else_and_return_by_count() {
+        let mut code = Vec::new();
+        let mut outer_condition = Vec::new();
+        signed(&mut outer_condition, 7); // seven following logical lines are skipped
+        signed(&mut outer_condition, 1);
+        outer_condition.push(0);
+        line(&mut code, OP_IF, &outer_condition);
 
+        let mut inner_condition = Vec::new();
+        signed(&mut inner_condition, 0);
+        signed(&mut inner_condition, 1);
+        inner_condition.push(1);
+        line(&mut code, OP_IF, &inner_condition); // skipped nested IF
+        let mut begin = Vec::new();
+        word(&mut begin, 0);
+        begin.extend_from_slice(&0u32.to_le_bytes());
+        line(&mut code, OP_BEGIN, &begin); // skipped BEGIN still counts as one line
+        line(&mut code, OP_RETURN, &[]); // RETURN in a skipped span does not terminate the run
+        line(&mut code, OP_END, &[]); // END is another skipped line
+        let mut inner_else = Vec::new();
+        signed(&mut inner_else, 0);
+        line(&mut code, OP_ELSE, &inner_else);
+        line(&mut code, 0x1022, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let mut outer_else = Vec::new();
+        signed(&mut outer_else, 0);
+        line(&mut code, OP_ELSE, &outer_else);
+        line(&mut code, 0x1023, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let mut registry = command_registry(&[0x1022, 0x1023]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        let report = run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert!(!report.returned);
+        assert_eq!(host.commands, [(0x1023, 0, None)]);
+    }
+    #[test]
+    fn skipped_reference_prefix_is_not_resolved() {
+        let mut code = Vec::new();
+        let mut condition = Vec::new();
+        signed(&mut condition, 1);
+        signed(&mut condition, 1);
+        condition.push(0);
+        line(&mut code, OP_IF, &condition);
+
+        let skipped_at = code.len();
+        word(&mut code, OP_REF_PREFIX);
+        signed(&mut code, 99); // invalid table index, ignored while the line is skipped
+        word(&mut code, 0x1021);
+        signed(&mut code, 0);
+        assert!(matches!(parse_statement(&code, skipped_at, &[]), Err(VmError::InvalidReferenceIndex)));
+
+        let mut else_payload = Vec::new();
+        signed(&mut else_payload, 0);
+        line(&mut code, OP_ELSE, &else_payload);
+        line(&mut code, 0x1022, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let mut registry = command_registry(&[0x1021, 0x1022]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert_eq!(host.commands, [(0x1022, 0, None)]);
+    }
+    #[test]
+    fn unmatched_else_elseif_and_endif_use_the_base_level() {
+        let mut code = Vec::new();
+        let mut elseif = Vec::new();
+        signed(&mut elseif, 0);
+        signed(&mut elseif, 1);
+        elseif.push(1);
+        line(&mut code, OP_ELSEIF, &elseif);
+        let mut else_payload = Vec::new();
+        signed(&mut else_payload, 0);
+        line(&mut code, OP_ELSE, &else_payload);
+        line(&mut code, OP_ENDIF, &[]);
+        line(&mut code, 0x1021, &[]);
+
+        let mut registry = command_registry(&[0x1021]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert_eq!(host.commands, [(0x1021, 0, None)]);
+        assert_eq!(vm.if_depth, 0);
+    }
+    #[test]
+    fn if_frame_survives_end_and_a_following_begin() {
+        let mut code = Vec::new();
+        let mut begin = Vec::new();
+        word(&mut begin, 0);
+        begin.extend_from_slice(&0u32.to_le_bytes());
+        line(&mut code, OP_BEGIN, &begin);
+        let mut condition = Vec::new();
+        signed(&mut condition, 0);
+        signed(&mut condition, 1);
+        condition.push(1);
+        line(&mut code, OP_IF, &condition);
+        line(&mut code, OP_END, &[]);
+        line(&mut code, OP_BEGIN, &begin);
+        let mut else_payload = Vec::new();
+        signed(&mut else_payload, 0);
+        line(&mut code, OP_ELSE, &else_payload);
+        line(&mut code, OP_ENDIF, &[]);
+        line(&mut code, 0x1021, &[]);
+        line(&mut code, OP_END, &[]);
+
+        let mut registry = command_registry(&[0x1021]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost { event_accept: true, ..TestHost::default() };
+        run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert_eq!(host.events, [0, 0]);
+        assert_eq!(host.commands, [(0x1021, 0, None)]);
+    }
+    #[test]
+    fn open_if_at_end_of_script_is_not_a_vm_error() {
+        let mut code = Vec::new();
+        let mut condition = Vec::new();
+        signed(&mut condition, 0);
+        signed(&mut condition, 1);
+        condition.push(1);
+        line(&mut code, OP_IF, &condition);
+        let mut registry = CommandRegistry::new();
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        let report = run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert!(!report.returned);
+        assert!(vm.if_stack[0].open);
+    }
     #[test]
     fn set_writes_typed_local_using_expr_seam() {
         let mut slsd = [0u8; 0x18];
@@ -987,6 +1130,84 @@ mod tests {
         assert_eq!(vm.if_depth, 0);
         assert_eq!(vm.skip_remaining, 0);
         assert!(host.commands.is_empty());
+    }
+    #[test]
+    fn return_inside_nested_ifs_across_begin_stops_run() {
+        let mut code = Vec::new();
+        let mut begin = Vec::new();
+        word(&mut begin, 0);
+        begin.extend_from_slice(&0u32.to_le_bytes());
+        line(&mut code, OP_BEGIN, &begin);
+        let mut outer_condition = Vec::new();
+        signed(&mut outer_condition, 0);
+        signed(&mut outer_condition, 1);
+        outer_condition.push(1);
+        line(&mut code, OP_IF, &outer_condition);
+        line(&mut code, OP_BEGIN, &begin);
+        let mut inner_condition = Vec::new();
+        signed(&mut inner_condition, 0);
+        signed(&mut inner_condition, 1);
+        inner_condition.push(1);
+        line(&mut code, OP_IF, &inner_condition);
+        line(&mut code, OP_RETURN, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+        line(&mut code, OP_END, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+        line(&mut code, OP_END, &[]);
+        line(&mut code, 0x1021, &[]);
+
+        let mut registry = command_registry(&[0x1021]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost { event_accept: true, ..TestHost::default() };
+        let report = run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert!(report.returned);
+        assert_eq!(report.bytes_consumed, 42); // outer BEGIN + IF + inner BEGIN + IF + RETURN
+        assert_eq!(vm.if_depth, 0);
+        assert_eq!(vm.skip_remaining, 0);
+        assert_eq!(host.events, [0, 0]);
+        assert!(host.commands.is_empty());
+    }
+    #[test]
+    fn negative_if_jump_count_uses_sign_extended_wrapping_skip() {
+        let mut code = Vec::new();
+        let mut condition = Vec::new();
+        signed(&mut condition, -1);
+        signed(&mut condition, 1);
+        condition.push(0);
+        line(&mut code, OP_IF, &condition);
+        line(&mut code, 0x1021, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let mut registry = command_registry(&[0x1021]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert!(host.commands.is_empty());
+        assert_eq!(vm.skip_remaining, u32::MAX - 2);
+    }
+    #[test]
+    fn negative_else_jump_count_uses_sign_extended_wrapping_skip() {
+        let mut code = Vec::new();
+        let mut condition = Vec::new();
+        signed(&mut condition, 0);
+        signed(&mut condition, 1);
+        condition.push(1);
+        line(&mut code, OP_IF, &condition);
+        let mut else_payload = Vec::new();
+        signed(&mut else_payload, -1);
+        line(&mut code, OP_ELSE, &else_payload);
+        line(&mut code, 0x1021, &[]);
+        line(&mut code, OP_ENDIF, &[]);
+
+        let mut registry = command_registry(&[0x1021]);
+        let mut vm = ScriptVm::new();
+        let mut locals = ScriptLocals::new();
+        let mut host = TestHost::default();
+        run(&code, &mut locals, &[], &mut host, &mut registry, &mut vm).unwrap();
+        assert!(host.commands.is_empty());
+        assert_eq!(vm.skip_remaining, u32::MAX - 2);
     }
     #[test]
     fn unsupported_expression_fails_closed() {

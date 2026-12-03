@@ -1267,7 +1267,7 @@ impl ActorSet {
         game_time: GameTime,
         on_package_selected: &mut dyn FnMut(u32, &str, Option<PackageRef>),
     ) {
-        let (Some(nav), Some(packages)) = (nav, packages) else { return };
+        let Some(packages) = packages else { return };
         self.package_eval_timer = (self.package_eval_timer - dt.max(0.0)).max(0.0);
         let evaluate_packages = self.package_eval_timer <= 0.0;
         if evaluate_packages {
@@ -1315,6 +1315,9 @@ impl ActorSet {
                 self.actors[i].logged_choice = selected.is_some();
                 self.actors[i].logged_default = selected.is_none();
             }
+            // Package selection does not need a navmesh. Keep the chosen package
+            // on the actor even when this cell cannot currently plan movement.
+            let Some(nav) = nav else { continue; };
             let details = if package_id == 0 { None } else { packages.details(package_id) };
             let dialogue_package = details.filter(|d| d.package_type == DIALOGUE_PACKAGE_TYPE);
             let package_topic = dialogue_package.and_then(|details| {

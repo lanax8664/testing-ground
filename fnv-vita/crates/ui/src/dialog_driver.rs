@@ -87,7 +87,9 @@ pub fn create_dialog_menu(
     // The native list box finds these children by name beneath pTiles[3].
     // Resolve them from the evaluated tree instead of baking renderer coordinates.
     let highlight_box = named_descendant(&evaluated, topic_list, "lb_highlight_box");
-    let scrollbar = named_descendant(&evaluated, topic_list, "scrollbar");
+    let branch = menu.tile_index(DIALOG_BRANCH_PATH).unwrap_or(root);
+    let scrollbar = named_descendant(&evaluated, topic_list, "scrollbar")
+        .or_else(|| named_descendant_suffix(&evaluated, branch, "scrollbar"));
     let viewport_height = evaluated
         .get(topic_list)
         .and_then(|tile| tile.height.as_ref())
@@ -423,12 +425,19 @@ fn named_descendant(tiles: &[EvaluatedTile], root: usize, needle: &str) -> Optio
             .map_or(false, |name| name.eq_ignore_ascii_case(needle))
     })
 }
+fn named_descendant_suffix(tiles: &[EvaluatedTile], root: usize, suffix: &str) -> Option<usize> {
+    descendant_indices(tiles, root).into_iter().find(|index| {
+        tiles.get(*index).and_then(|tile| tile.name.as_deref()).map_or(false, |name| {
+            name.chars().filter(|ch| ch.is_ascii_alphanumeric())
+                .collect::<String>().to_ascii_lowercase().ends_with(suffix)
+        })
+    })
+}
 fn descendant_indices(tiles: &[EvaluatedTile], root: usize) -> Vec<usize> {
     (0..tiles.len())
         .filter(|index| *index != root && is_descendant(tiles, *index, root))
         .collect()
 }
-
 fn is_descendant(tiles: &[EvaluatedTile], index: usize, ancestor: usize) -> bool {
     let mut parent = tiles.get(index).and_then(|tile| tile.parent_index);
     let mut budget = tiles.len();

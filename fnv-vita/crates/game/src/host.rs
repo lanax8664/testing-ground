@@ -920,8 +920,9 @@ animation_request_count: usize,
     active_event: Option<ActiveEvent>,
     /// Last command-block decoder failure, retained before it is mapped to VmError.
     pub last_param_error: Option<(u16, ParamError)>,
-    /// Last host-side rejection. The reason is static so the runtime path allocates nothing.
-    pub last_host_rejection: Option<(u16, &'static str)>,
+    /// Last host-side rejection: opcode, CT1 command name, and static reason.
+    /// The name borrows CT1 and the reason is static, so execution allocates nothing.
+    pub last_host_rejection: Option<(u16, &'ct1 str, &'static str)>,
 }
 impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     pub fn new(
@@ -1875,7 +1876,16 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         };
         self.logs[index] = HostLogEvent { opcode, kind };
     }
-
+    fn record_host_rejection(&mut self, opcode: u16, reason: &'static str) {
+        let command_name = if opcode == crate::vm::OP_SET {
+            "SET"
+        } else {
+            self.command_table.lookup(opcode)
+                .map(|command| command.name)
+                .unwrap_or("<not-in-CT1>")
+        };
+        self.last_host_rejection = Some((opcode, command_name, reason));
+    }
     fn decode_parameters<'p>(
         &mut self,
         opcode: u16,
@@ -2027,7 +2037,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     }
     fn set_script_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> Result<(), VmError> {
         if form_id == 0 {
-            self.last_host_rejection = Some((0x0015, "reference-variable assignment resolved to FormID 0"));
+            self.record_host_rejection(0x0015, "reference-variable assignment resolved to FormID 0");
             return Err(VmError::HostRejected);
         }
         let Some(index) = self.script_variables
@@ -2035,7 +2045,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             .position(|v| v.used && v.form_id == form_id && v.variable_id == variable_id)
             .or_else(|| self.script_variables.iter().position(|v| !v.used))
         else {
-            self.last_host_rejection = Some((0x0015, "script-variable table capacity exhausted"));
+            self.record_host_rejection(0x0015, "script-variable table capacity exhausted");
             return Err(VmError::HostRejected);
         };
         self.script_variables[index] = ScriptVariable { form_id, variable_id, value, used: true };
@@ -2853,7 +2863,7 @@ impl ScriptHost for GameState<'_, '_> {
             *entry = GlobalValue { form_id: global_form_id, value, used: true };
             return Ok(());
         }
-        self.last_host_rejection = Some((0x0015, "global variable table capacity exhausted"));
+        self.record_host_rejection(0x0015, "global variable table capacity exhausted");
         Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1497\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })
     }
     fn set_reference_variable(
@@ -2863,7 +2873,7 @@ impl ScriptHost for GameState<'_, '_> {
         value: f64,
     ) -> Result<(), VmError> {
         let Some(form_id) = target.form_id else {
-            self.last_host_rejection = Some((0x0015, "reference assignment target has no FormID"));
+            self.record_host_rejection(0x0015, "reference assignment target has no FormID");
             return Err(VmError::HostRejected);
         };
         self.set_script_variable(form_id, variable_id, value)
@@ -3845,10 +3855,10 @@ OP_COMPLETE_QUEST => {
         }
         })();
         if matches!(result, Err(VmError::HostRejected)) && self.last_host_rejection.is_none() {
-            self.last_host_rejection = Some((
+            self.record_host_rejection(
                 call.opcode,
-                "host handler returned HostRejected; no branch-specific reason was attached",
-            ));
+                "host handler returned HostRejected without a branch-specific reason",
+            );
         }
         result
     }
@@ -3880,10 +3890,10 @@ OP_COMPLETE_QUEST => {
         }
         })();
         if matches!(result, Err(VmError::HostRejected)) && self.last_host_rejection.is_none() {
-            self.last_host_rejection = Some((
+            self.record_host_rejection(
                 opcode,
-                "expression handler returned HostRejected; no branch-specific reason was attached",
-            ));
+                "expression handler returned HostRejected without a branch-specific reason",
+            );
         }
         result
     }

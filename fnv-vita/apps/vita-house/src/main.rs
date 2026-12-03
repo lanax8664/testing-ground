@@ -15,6 +15,7 @@ mod hud_menu;
 mod ui;
 mod phys; // c-199 (55-B2): dynamic objects simulated with crates/physics
 mod npc_runtime;
+mod skinning;
 mod pick;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -3149,14 +3150,14 @@ fn real_main() {
                     day_of_week: (save_extra.game_days % 7) as u8,
                     hour: save_extra.game_hours,
                 },
-                &mut |ref_id, edid, selected| match selected {
+                &mut |_ref_id, edid, selected| match selected {
                     Some(package) => log_line(&format!(
-                        "npc {ref_id:08X} {edid}: selected package {:08X} type={}",
-                        package.form_id,
+                        "npc {edid}: package {} {:08X}",
                         game::packages::package_type_name(package.package_type),
+                        package.form_id,
                     )),
                     None => log_line(&format!(
-                        "npc {ref_id:08X} {edid}: selected default AI (no eligible package)"
+                        "npc {edid}: package default 00000000"
                     )),
                 },
             );

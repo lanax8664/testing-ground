@@ -1061,11 +1061,14 @@ fn format_failure_diagnostic(
     let _ = writeln!(out, "  failing_command=0x{:04X} name={} error={:?}", failure.opcode, name, failure.error);
     match failure.error {
         VmError::HostRejected => {
-            let reason = game.last_host_rejection
-                .filter(|(opcode, _)| *opcode == failure.opcode)
-                .map(|(_, reason)| reason)
-                .unwrap_or("host did not attach a more specific rejection reason");
-            let _ = writeln!(out, "  rejection_reason={reason}");
+            if let Some((opcode, command_name, reason)) = game.last_host_rejection
+                .filter(|(opcode, _, _)| *opcode == failure.opcode)
+            {
+                let _ = writeln!(out,
+                    "  rejection_site=0x{opcode:04X} {command_name} reason={reason}");
+            } else {
+                let _ = writeln!(out, "  rejection_site=<no matching host detail retained>");
+            }
         }
         VmError::InvalidCommandParameter => {
             let retained = game.last_param_error.filter(|(opcode, _)| *opcode == failure.opcode);
@@ -1098,7 +1101,42 @@ fn format_failure_diagnostic(
     }
     out
 }
-
+fn ranked_host_rejection_site(
+    game: &GameState<'_, '_>,
+    failure: Option<StepFailure>,
+) -> Option<String> {
+    let failure = failure.filter(|failure| failure.error == VmError::HostRejected)?;
+    let (opcode, command_name, reason) = game.last_host_rejection
+        .filter(|(opcode, _, _)| *opcode == failure.opcode)
+        .unwrap_or((failure.opcode, "<command-name-unavailable>", "no matching host reason retained"));
+    Some(format!("0x{opcode:04X} {command_name} | {reason}"))
+}
+fn ranked_param_error_kind(
+    table: &CommandTable<'_>,
+    game: &GameState<'_, '_>,
+    failure: Option<StepFailure>,
+) -> Option<String> {
+    let failure = failure.filter(|failure| failure.error == VmError::InvalidCommandParameter)?;
+    let (opcode, error) = game.last_param_error
+        .filter(|(opcode, _)| *opcode == failure.opcode)?;
+    let command = table.lookup(opcode);
+    let schema_type = error.parameter_index().and_then(|index| {
+        command.and_then(|entry| entry.params.get(index)).map(|param| param.type_id)
+    });
+    let key = error.diagnostic_key(schema_type);
+    let parameter_type = key.parameter_type.map(|type_id| {
+        let type_name = command.and_then(|entry| {
+            (0..entry.params.len()).find_map(|index| {
+                entry.params.get(index)
+                    .filter(|param| param.type_id == type_id)
+                    .map(|param| param.type_name)
+            })
+        });
+        type_name.map(|name| format!("{name}(0x{type_id:02X})"))
+            .unwrap_or_else(|| format!("0x{type_id:02X}"))
+    }).unwrap_or_else(|| "<unknown>".to_owned());
+    Some(format!("{} + {parameter_type}", key.variant))
+}
 #[derive(Debug, Default)]
 struct RankedCount {
     steps: u64,
@@ -1130,7 +1168,14 @@ impl AllStats {
         entry.steps += 1;
         entry.quests.insert(quest_id);
     }
-    fn add_step(&mut self, quest_id: u32, unimplemented: &BTreeSet<(bool, u16)>, error: Option<&str>) {
+    fn add_step(
+        &mut self,
+        quest_id: u32,
+        unimplemented: &BTreeSet<(bool, u16)>,
+        error: Option<&str>,
+        host_site: Option<String>,
+        param_kind: Option<String>,
+    ) {
         for opcode in unimplemented {
             let entry = self.unimplemented.entry(*opcode).or_default();
             entry.steps += 1;
@@ -1143,10 +1188,12 @@ impl AllStats {
             }
             Self::add(&mut self.vm_errors, kind.clone(), quest_id);
             if kind == "InvalidCommandParameter" {
-                Self::add(&mut self.param_errors, "InvalidCommandParameter".to_owned(), quest_id);
+                let key = param_kind.unwrap_or_else(|| "NoDecoderParamError + <unknown>".to_owned());
+                Self::add(&mut self.param_errors, key, quest_id);
             }
             if kind == "HostRejected" {
-                Self::add(&mut self.host_rejected, "HostRejected".to_owned(), quest_id);
+                let key = host_site.unwrap_or_else(|| "<host command and reason unavailable>".to_owned());
+                Self::add(&mut self.host_rejected, key, quest_id);
             }
         }
     }
@@ -1263,11 +1310,13 @@ fn run_prepared_quest(
             collect_step_outputs(&mut game, &before, &after, &mut stats, &mut seen_unimplemented);
             let error_text = run_result.as_ref().err().map(|e| format!("{e:?}"));
             let unimplemented = step_unimplemented.borrow().clone();
-            all_stats.add_step(quest_id, &unimplemented, error_text.as_deref());
+            let failure = *step_failure.borrow();
+            let host_site = ranked_host_rejection_site(&game, failure);
+            let param_kind = ranked_param_error_kind(table, &game, failure);
+            all_stats.add_step(quest_id, &unimplemented, error_text.as_deref(), host_site, param_kind);
             if run_result.is_ok() { clean_steps += 1; }
             else if first_error.is_none() { first_error = error_text.clone(); }
             let counts = command_counts.borrow().clone();
-            let failure = *step_failure.borrow();
             format_step(&mut out, &format!("frame {}", frame + 1), quest_id, table, &game, &counts, &stats, failure, run_result.err());
         }
     } else {
@@ -1301,11 +1350,13 @@ fn run_prepared_quest(
         collect_step_outputs(&mut game, &before, &after, &mut stats, &mut seen_unimplemented);
         let error_text = run_result.as_ref().err().map(|e| format!("{e:?}"));
         let unimplemented = step_unimplemented.borrow().clone();
-        all_stats.add_step(quest_id, &unimplemented, error_text.as_deref());
+        let failure = *step_failure.borrow();
+        let host_site = ranked_host_rejection_site(&game, failure);
+        let param_kind = ranked_param_error_kind(table, &game, failure);
+        all_stats.add_step(quest_id, &unimplemented, error_text.as_deref(), host_site, param_kind);
         if run_result.is_ok() { clean_steps += 1; }
         else if first_error.is_none() { first_error = error_text.clone(); }
         let counts = command_counts.borrow().clone();
-        let failure = *step_failure.borrow();
         format_step(&mut out, &format!("SetStage {stage}"), quest_id, table, &game, &counts, &stats, failure, run_result.err());
     }
 
@@ -1350,13 +1401,12 @@ fn write_all_rankings(out: &mut String, stats: &AllStats, names: &BTreeMap<u16, 
     let rows = sorted_ranked(&stats.param_errors);
     if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
     for (kind, steps, quests) in rows { let _ = writeln!(out, "  {kind} steps={steps} quests={quests}"); }
-    let _ = writeln!(out, "  note: host.rs erases ParamError variants when mapping to VmError::InvalidCommandParameter; accessor failures use the same VmError, so this is not a pure decoder-error count.");
-
+    let _ = writeln!(out, "  note: keys are ParamError variant + CT1 parameter type; NoDecoderParamError marks accessor failures without a retained decoder error.");
     let _ = writeln!(out, "\nranked_HostRejected_sites (steps desc):");
     let rows = sorted_ranked(&stats.host_rejected);
     if rows.is_empty() { let _ = writeln!(out, "  <none>"); }
     for (site, steps, quests) in rows { let _ = writeln!(out, "  {site} steps={steps} quests={quests}"); }
-    let _ = writeln!(out, "  note: host.rs exposes call-site lines only through FNV_HOST_DEBUG stderr, so no site-level attribution is available without changing host.rs.");
+    let _ = writeln!(out, "  note: keys are rejecting CT1 command (opcode + name) + host reason; generic reasons indicate no branch-specific reason was attached.");
 }
 
 fn build_metadata_for_quests(
@@ -1964,15 +2014,15 @@ mod tests {
         let mut unimplemented = BTreeSet::new();
         unimplemented.insert((false, 0x1234));
         unimplemented.insert((true, 0x1235));
-        stats.add_step(0x0100_0001, &unimplemented, Some("HostRejected"));
+        stats.add_step(0x0100_0001, &unimplemented, Some("HostRejected"), None, None);
         // The same opcode in another step of the same quest increments steps,
         // but the quest cardinality remains one.
         let mut repeated = BTreeSet::new();
         repeated.insert((false, 0x1234));
-        stats.add_step(0x0100_0001, &repeated, None);
+        stats.add_step(0x0100_0001, &repeated, None, None, None);
         let mut other_quest = BTreeSet::new();
         other_quest.insert((false, 0x1234));
-        stats.add_step(0x0100_0002, &other_quest, Some("InvalidCommandParameter"));
+        stats.add_step(0x0100_0002, &other_quest, Some("InvalidCommandParameter"), None, None);
         let statement = stats.unimplemented.get(&(false, 0x1234)).unwrap();
         assert_eq!(statement.steps, 3);
         assert_eq!(statement.quests.len(), 2);
@@ -1984,6 +2034,40 @@ mod tests {
     fn error_variant_names_drop_debug_payloads_for_ranking() {
         assert_eq!(error_variant_name("InvalidReferenceIndex(0)"), "InvalidReferenceIndex");
         assert_eq!(error_variant_name("HostRejected"), "HostRejected");
+    }
+    #[test]
+    fn ranked_host_rejection_sites_use_command_and_reason() {
+        let mut stats = AllStats::default();
+        let none = BTreeSet::new();
+        let site = "0x1001 GetDistance | target reference has no position".to_owned();
+        stats.add_step(0x0100_0001, &none, Some("HostRejected"), Some(site.clone()), None);
+        stats.add_step(0x0100_0001, &none, Some("HostRejected"), Some(site.clone()), None);
+        stats.add_step(0x0100_0002, &none, Some("HostRejected"),
+            Some("0x1042 GetShouldAttack | actor state unavailable".to_owned()), None);
+        let rows = sorted_ranked(&stats.host_rejected);
+        assert_eq!(rows[0].0, site);
+        assert_eq!((rows[0].1, rows[0].2), (2, 1));
+        let mut output = String::new();
+        write_all_rankings(&mut output, &stats, &BTreeMap::new());
+        assert!(output.contains("ranked_HostRejected_sites (steps desc):"));
+        assert!(output.contains("0x1001 GetDistance | target reference has no position steps=2 quests=1"));
+    }
+    #[test]
+    fn ranked_param_error_kinds_keep_variant_and_parameter_type() {
+        let mut stats = AllStats::default();
+        let none = BTreeSet::new();
+        let key = "ReferenceRejected + Quest(0x07)".to_owned();
+        stats.add_step(0x0100_0001, &none, Some("InvalidCommandParameter"), None, Some(key.clone()));
+        stats.add_step(0x0100_0002, &none, Some("InvalidCommandParameter"), None, Some(key.clone()));
+        stats.add_step(0x0100_0002, &none, Some("InvalidCommandParameter"), None,
+            Some("Truncated + String(0x00)".to_owned()));
+        let rows = sorted_ranked(&stats.param_errors);
+        assert_eq!(rows[0].0, key);
+        assert_eq!((rows[0].1, rows[0].2), (2, 2));
+        let mut output = String::new();
+        write_all_rankings(&mut output, &stats, &BTreeMap::new());
+        assert!(output.contains("ranked_ParamError_kinds (steps desc):"));
+        assert!(output.contains("ReferenceRejected + Quest(0x07) steps=2 quests=2"));
     }
 
     #[test]
@@ -2007,9 +2091,9 @@ mod expression_failure_report_tests {
     fn expression_failure_causes_are_ranked_by_reason() {
         let mut stats = AllStats::default();
         let none = BTreeSet::new();
-        stats.add_step(0x0100_0001, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"));
-        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"));
-        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(LocalVariableNotFound { marker: 102, variable_id: 7 })"));
+        stats.add_step(0x0100_0001, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"), None, None);
+        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(UnknownFunction { opcode: 6001 })"), None, None);
+        stats.add_step(0x0100_0002, &none, Some("ExpressionFailed(LocalVariableNotFound { marker: 102, variable_id: 7 })"), None, None);
         let rows = sorted_ranked(&stats.expression_failed_causes);
         assert_eq!(rows[0].0, "UnknownFunction { opcode: 6001 }");
         assert_eq!(rows[0].1, 2);

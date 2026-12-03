@@ -467,6 +467,14 @@ pub enum ParamError {
     CommandNotFound(u16),
     InvalidSchema,
 }
+/// Stable aggregate key for a decoder failure. `parameter_type` is populated
+/// from the error itself or, for indexed failures, the corresponding CT1 schema
+/// entry. It stays `None` when the byte stream does not identify a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParamErrorKey {
+    pub variant: &'static str,
+    pub parameter_type: Option<u32>,
+}
 impl ParamError {
     /// Stable variant label for diagnostic reports; Debug remains available for payloads.
     pub const fn variant_name(&self) -> &'static str {
@@ -502,6 +510,14 @@ impl ParamError {
             Self::MissingRequiredParameter { index } => Some(*index),
             _ => None,
         }
+    }
+    /// Preserve the original ParamError variant and its best-known ParamInfo type.
+    pub const fn diagnostic_key(&self, schema_parameter_type: Option<u32>) -> ParamErrorKey {
+        let parameter_type = match self.parameter_type() {
+            Some(type_id) => Some(type_id),
+            None => schema_parameter_type,
+        };
+        ParamErrorKey { variant: self.variant_name(), parameter_type }
     }
 }
 impl fmt::Display for ParamError {
@@ -1231,10 +1247,21 @@ mod tests {
         assert_eq!(rejected.variant_name(), "ReferenceRejected");
         assert_eq!(rejected.parameter_type(), Some(0x07));
         assert_eq!(rejected.parameter_index(), None);
-
+        assert_eq!(
+            rejected.diagnostic_key(None),
+            ParamErrorKey { variant: "ReferenceRejected", parameter_type: Some(0x07) },
+        );
         let missing = ParamError::MissingRequiredParameter { index: 2 };
         assert_eq!(missing.variant_name(), "MissingRequiredParameter");
         assert_eq!(missing.parameter_index(), Some(2));
         assert_eq!(missing.parameter_type(), None);
+        assert_eq!(
+            missing.diagnostic_key(Some(0x07)),
+            ParamErrorKey { variant: "MissingRequiredParameter", parameter_type: Some(0x07) },
+        );
+        assert_eq!(
+            ParamError::Truncated.diagnostic_key(None),
+            ParamErrorKey { variant: "Truncated", parameter_type: None },
+        );
     }
 }
