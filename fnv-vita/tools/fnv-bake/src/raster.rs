@@ -1,6 +1,7 @@
 //! Software rasteriser for VPAK preview (nearest-texel DXT, z-buffer).
 
 use crate::dxt::{decode_dxt1_block, decode_dxt5_block};
+use crate::cell::LightInstance;
 use std::fs;
 use std::path::Path;
 use vpak::Pak;
@@ -233,6 +234,326 @@ pub fn run_render(vpak_path: &str, out_dir: &Path, width: u32, height: u32) -> R
     let png_path = out_dir.join(format!("{name}_render.png"));
     write_png(&png_path, width, height, &color)?;
     Ok(())
+}
+
+// Frame-cost uses the same packed vertex layout and barycentric coverage model
+// as the preview above, but deliberately does not decode colour textures.
+#[derive(Clone, Copy, Debug, Default)]
+struct MaterialFrameStats {
+    pixels_drawn: u64,
+    pixels_x_lights: u64,
+    blended_pixels: u64,
+    depth_pass_fragments: u64,
+}
+
+fn clip_depth(
+    input: &[[f32; 3]],
+    output: &mut Vec<[f32; 3]>,
+    plane: f32,
+    keep_greater: bool,
+) {
+    output.clear();
+    if input.is_empty() {
+        return;
+    }
+    let inside = |p: [f32; 3]| {
+        if keep_greater { p[2] >= plane } else { p[2] <= plane }
+    };
+    let mut previous = input[input.len() - 1];
+    let mut previous_inside = inside(previous);
+    for &current in input {
+        let current_inside = inside(current);
+        if current_inside != previous_inside {
+            let denom = current[2] - previous[2];
+            if denom.abs() > 1.0e-8 {
+                let t = (plane - previous[2]) / denom;
+                output.push([
+                    previous[0] + (current[0] - previous[0]) * t,
+                    previous[1] + (current[1] - previous[1]) * t,
+                    plane,
+                ]);
+            }
+        }
+        if current_inside {
+            output.push(current);
+        }
+        previous = current;
+        previous_inside = current_inside;
+    }
+}
+
+fn project_view_point(
+    p: [f32; 3],
+    width: usize,
+    height: usize,
+    aspect: f32,
+    tan_half_fov: f32,
+) -> [f32; 3] {
+    let nx = p[0] / (p[2] * tan_half_fov * aspect);
+    let ny = p[1] / (p[2] * tan_half_fov);
+    [
+        (nx * 0.5 + 0.5) * width as f32,
+        (0.5 - ny * 0.5) * height as f32,
+        p[2],
+    ]
+}
+
+fn raster_cost_triangle(
+    screen: [[f32; 3]; 3],
+    width: usize,
+    height: usize,
+    material_flags: u16,
+    light_count: u64,
+    zbuf: &mut [f32],
+    overdraw: &mut [u32],
+    stats: &mut MaterialFrameStats,
+) {
+    let (x0, y0) = (screen[0][0], screen[0][1]);
+    let (x1, y1) = (screen[1][0], screen[1][1]);
+    let (x2, y2) = (screen[2][0], screen[2][1]);
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if area.abs() < 1.0e-6 {
+        return;
+    }
+    // The Vita app defaults to GL_CCW back-face culling. Screen Y is inverted
+    // from NDC, so a CCW front face has a negative screen-space signed area.
+    if material_flags & 4 == 0 && area >= 0.0 {
+        return;
+    }
+    let min_x_f = x0.min(x1).min(x2);
+    let max_x_f = x0.max(x1).max(x2);
+    let min_y_f = y0.min(y1).min(y2);
+    let max_y_f = y0.max(y1).max(y2);
+    if max_x_f < 0.0 || max_y_f < 0.0
+        || min_x_f > (width - 1) as f32
+        || min_y_f > (height - 1) as f32
+    {
+        return;
+    }
+    let min_x = min_x_f.floor().max(0.0) as usize;
+    let max_x = max_x_f.ceil().min((width - 1) as f32) as usize;
+    let min_y = min_y_f.floor().max(0.0) as usize;
+    let max_y = max_y_f.ceil().min((height - 1) as f32) as usize;
+    let depth_test = material_flags & (1 << 6) == 0;
+    let depth_write = material_flags & (1 << 7) == 0;
+    let blended = material_flags & ((1 << 1) | (1 << 5)) != 0;
+
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area;
+            let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let depth = w0 * screen[0][2] + w1 * screen[1][2] + w2 * screen[2][2];
+            let pixel = y * width + x;
+            overdraw[pixel] = overdraw[pixel].saturating_add(1);
+            stats.pixels_drawn = stats.pixels_drawn.saturating_add(1);
+            stats.pixels_x_lights = stats.pixels_x_lights.saturating_add(light_count);
+            if blended {
+                stats.blended_pixels = stats.blended_pixels.saturating_add(1);
+            }
+            let depth_pass = !depth_test || depth < zbuf[pixel];
+            if depth_pass {
+                stats.depth_pass_fragments = stats.depth_pass_fragments.saturating_add(1);
+                if depth_test && depth_write {
+                    zbuf[pixel] = depth;
+                }
+            }
+        }
+    }
+}
+
+/// Estimate one frame from a camera eye position and yaw/pitch in radians.
+/// FOV/clip planes match vita-house defaults: 70 degrees, 5..6000 world units.
+pub fn run_frame_cost(
+    vpak_path: &str,
+    eye: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("frame-cost: width and height must be nonzero".into());
+    }
+    if !eye.iter().all(|v| v.is_finite()) || !yaw.is_finite() || !pitch.is_finite() {
+        return Err("frame-cost: camera values must be finite".into());
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let pixel_count = w.checked_mul(h).ok_or("frame-cost: resolution overflow")?;
+    let bytes = fs::read(vpak_path).map_err(|e| e.to_string())?;
+    let pak = Pak::parse(&bytes).map_err(|e| e.to_string())?;
+
+    let forward = [yaw.cos() * pitch.cos(), yaw.sin() * pitch.cos(), pitch.sin()];
+    let right = [yaw.sin(), -yaw.cos(), 0.0];
+    let up = [
+        -yaw.cos() * pitch.sin(),
+        -yaw.sin() * pitch.sin(),
+        pitch.cos(),
+    ];
+    let aspect = w as f32 / h as f32;
+    let tan_half_fov = (70.0f32.to_radians() * 0.5).tan();
+    let mut zbuf = vec![f32::INFINITY; pixel_count];
+    let mut overdraw = vec![0u32; pixel_count];
+    let mut material_stats = vec![MaterialFrameStats::default(); pak.materials.len()];
+    let lights: Vec<LightInstance> = pak.lights.iter().map(|light| LightInstance {
+        pos: light.position,
+        radius: light.radius,
+        color: light.color,
+        falloff: light.falloff,
+        flags: light.flags,
+    }).collect();
+    let mut poly_a = Vec::with_capacity(6);
+    let mut poly_b = Vec::with_capacity(6);
+    let mut triangles = 0u64;
+    let mut chunks = 0u64;
+    let mut chunk_light_refs = 0u64;
+    let mut max_chunk_lights = 0usize;
+
+    for chunk in &pak.chunks {
+        let material_index = chunk.material as usize;
+        let material = pak.materials[material_index];
+        let lo = chunk.aabb_min;
+        let hi = chunk.aabb_max;
+        let corners = [
+            [lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]],
+            [lo[0], hi[1], lo[2]], [hi[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]],
+            [lo[0], hi[1], hi[2]], [hi[0], hi[1], hi[2]],
+        ];
+        // VPAK stores the CELL-ordered lights but not the source-object lists.
+        // Re-run the Z4 selector on this chunk's AABB as a documented proxy.
+        let chunk_light_count = crate::bake::select_object_lights(&lights, corners.into_iter()).len();
+        chunk_light_refs += chunk_light_count as u64;
+        max_chunk_lights = max_chunk_lights.max(chunk_light_count);
+        chunks += 1;
+
+        for tri in 0..(chunk.index_count / 3) {
+            poly_a.clear();
+            poly_b.clear();
+            for corner in 0..3 {
+                let index_offset = (chunk.first_index + tri * 3 + corner) as usize * 2;
+                let local_index = u16::from_le_bytes([
+                    pak.indices[index_offset],
+                    pak.indices[index_offset + 1],
+                ]) as u32;
+                let vertex_offset = (chunk.first_vertex + local_index) as usize * 16;
+                let qx = i16::from_le_bytes([pak.vertices[vertex_offset], pak.vertices[vertex_offset + 1]]);
+                let qy = i16::from_le_bytes([pak.vertices[vertex_offset + 2], pak.vertices[vertex_offset + 3]]);
+                let qz = i16::from_le_bytes([pak.vertices[vertex_offset + 4], pak.vertices[vertex_offset + 5]]);
+                let world = [
+                    chunk.quant_origin[0] + qx as f32 * chunk.quant_scale,
+                    chunk.quant_origin[1] + qy as f32 * chunk.quant_scale,
+                    chunk.quant_origin[2] + qz as f32 * chunk.quant_scale,
+                ];
+                let delta = [world[0] - eye[0], world[1] - eye[1], world[2] - eye[2]];
+                poly_a.push([
+                    delta[0] * right[0] + delta[1] * right[1] + delta[2] * right[2],
+                    delta[0] * up[0] + delta[1] * up[1] + delta[2] * up[2],
+                    delta[0] * forward[0] + delta[1] * forward[1] + delta[2] * forward[2],
+                ]);
+            }
+            clip_depth(&poly_a, &mut poly_b, 5.0, true);
+            std::mem::swap(&mut poly_a, &mut poly_b);
+            clip_depth(&poly_a, &mut poly_b, 6000.0, false);
+            std::mem::swap(&mut poly_a, &mut poly_b);
+            if poly_a.len() < 3 {
+                continue;
+            }
+            triangles += (poly_a.len() - 2) as u64;
+            let first = project_view_point(poly_a[0], w, h, aspect, tan_half_fov);
+            for fan in 1..(poly_a.len() - 1) {
+                let screen = [
+                    first,
+                    project_view_point(poly_a[fan], w, h, aspect, tan_half_fov),
+                    project_view_point(poly_a[fan + 1], w, h, aspect, tan_half_fov),
+                ];
+                raster_cost_triangle(
+                    screen,
+                    w,
+                    h,
+                    material.flags,
+                    chunk_light_count as u64,
+                    &mut zbuf,
+                    &mut overdraw,
+                    &mut material_stats[material_index],
+                );
+            }
+        }
+    }
+
+    let total_pixels: u64 = material_stats.iter().map(|s| s.pixels_drawn).sum();
+    let total_pixel_lights: u64 = material_stats.iter().map(|s| s.pixels_x_lights).sum();
+    let total_blended: u64 = material_stats.iter().map(|s| s.blended_pixels).sum();
+    let total_depth_pass: u64 = material_stats.iter().map(|s| s.depth_pass_fragments).sum();
+    let covered = overdraw.iter().filter(|&&n| n != 0).count() as u64;
+    let overdraw_extra = total_pixels.saturating_sub(covered);
+    let max_fragments = overdraw.iter().copied().max().unwrap_or(0);
+    println!("frame-cost: {}", vpak_path);
+    println!("camera_eye={eye:?} yaw={yaw:.4} pitch={pitch:.4} size={}x{} fov_y=70 near=5 far=6000", w, h);
+    println!("chunks={chunks} triangles={triangles} lights={} max_chunk_lights={} chunk_light_refs={chunk_light_refs}", lights.len(), max_chunk_lights);
+    println!("material  flags   diffuse  pixels_drawn  pixels_x_lights  blended_pixels  depth_pass");
+    for (id, (material, stats)) in pak.materials.iter().zip(material_stats.iter()).enumerate() {
+        println!("{:8} {:#06x} {:8} {:13} {:16} {:15} {:10}",
+            id, material.flags, material.diffuse_tex, stats.pixels_drawn,
+            stats.pixels_x_lights, stats.blended_pixels, stats.depth_pass_fragments);
+    }
+    println!("total: pixels_drawn={total_pixels} covered_pixels={covered} overdraw_extra={overdraw_extra} max_fragments_per_pixel={max_fragments} pixels_x_lights={total_pixel_lights} blended_pixels={total_blended} depth_pass={total_depth_pass}");
+    println!("estimate_only: depth/coverage raster; alpha-test texture holes are not sampled; chunk light counts are Z4 first-three sphere/AABB selections, recomputed from chunk bounds");
+    Ok(())
+}
+
+#[cfg(test)]
+mod frame_cost_tests {
+    use super::{raster_cost_triangle, MaterialFrameStats};
+
+    fn draw_quad(
+        quad: [[f32; 3]; 4],
+        material_flags: u16,
+        lights: u64,
+        stats: &mut MaterialFrameStats,
+        zbuf: &mut [f32],
+        overdraw: &mut [u32],
+    ) {
+        raster_cost_triangle(
+            [quad[0], quad[1], quad[2]], 12, 12, material_flags, lights,
+            zbuf, overdraw, stats,
+        );
+        raster_cost_triangle(
+            [quad[0], quad[2], quad[3]], 12, 12, material_flags, lights,
+            zbuf, overdraw, stats,
+        );
+    }
+
+    #[test]
+    fn two_quad_scene_reports_two_fragments_in_the_overlap() {
+        let mut zbuf = vec![f32::INFINITY; 12 * 12];
+        let mut overdraw = vec![0u32; 12 * 12];
+        let mut first = MaterialFrameStats::default();
+        let mut second = MaterialFrameStats::default();
+        // The small fractional offset keeps pixel centres off each quad's
+        // shared diagonal, so each quad contributes exactly one fragment.
+        draw_quad(
+            [[1.1, 1.2, 10.0], [1.1, 6.2, 10.0], [6.1, 6.2, 10.0], [6.1, 1.2, 10.0]],
+            2 | 4, 3, &mut first, &mut zbuf, &mut overdraw,
+        );
+        draw_quad(
+            [[3.1, 3.2, 5.0], [3.1, 8.2, 5.0], [8.1, 8.2, 5.0], [8.1, 3.2, 5.0]],
+            4, 2, &mut second, &mut zbuf, &mut overdraw,
+        );
+        assert!(overdraw.iter().any(|&n| n == 2));
+        assert_eq!(overdraw.iter().copied().max(), Some(2));
+        assert_eq!(overdraw.iter().filter(|&&n| n == 2).count(), 9);
+        assert!(first.pixels_drawn > 0);
+        assert!(second.pixels_drawn > 0);
+        assert_eq!(first.pixels_x_lights, first.pixels_drawn * 3);
+        assert_eq!(second.pixels_x_lights, second.pixels_drawn * 2);
+        assert_eq!(first.blended_pixels, first.pixels_drawn);
+    }
 }
 
 fn write_png(path: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<(), String> {

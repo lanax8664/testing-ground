@@ -9,11 +9,13 @@
 
 use cells::{Cell, Gl, GpuChunk};
 use game::conditions::World;
+use game::anm::AnimFile;
 use game::nav::NavMesh;
 use game::packages::{
     current_package, GameTime, PackageActor, PackageDetails, PackageLocation, PackageRef,
     PackageTable, PACKAGE_REEVALUATION_SECONDS,
 };
+use crate::skinning::{self, Mat4, SkinBone};
 use core::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -495,7 +497,30 @@ pub struct ActorMesh {
     pub gpu: GpuChunk,
     pub source_path: String,
     pub bind_pose_vertices: Vec<ActorBindVertex>,
+    skin: Option<ActorMeshSkin>,
     pub(super) bounds_logged: std::cell::Cell<bool>,
+}
+#[derive(Clone, Copy)]
+struct SkinInfluence {
+    bone_indices: [u8; 4],
+    weights: [u8; 4],
+}
+struct ActorMeshSkin {
+    bones: Vec<SkinBone>,
+    matrices: Vec<Mat4>,
+    influences: Vec<SkinInfluence>,
+    root_parent_to_skin: Mat4,
+    // 24-byte render vertices followed by one 12-byte normal per vertex.
+    // The existing renderer keeps its 24-byte stride; the tail is reserved
+    // for the skinned normals and uploaded with the same VBO update.
+    buffer: Vec<u8>,
+    ready: bool,
+}
+impl ActorMesh {
+    pub fn skin_upload_bytes(&self) -> Option<&[u8]> {
+        let skin = self.skin.as_ref()?;
+        if skin.ready { Some(skin.buffer.as_slice()) } else { None }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct ActorBindVertex {
@@ -526,6 +551,8 @@ pub struct ActorState {
     pub meshes: Vec<ActorMesh>,
     pub skeleton_bones: Vec<ActorSkeletonBone>,
     pub animation_bone_count: usize,
+    animation_row: Option<usize>,
+    pose_matrices: Vec<Mat4>,
     path: [[f32; 3]; MAX_PATH],
     path_len: usize,
     path_at: usize,
@@ -871,6 +898,7 @@ pub struct ActorSet {
     pub(super) actors: Vec<ActorState>,
     loaded_cells: Vec<String>,
     pending: Vec<PendingActorCell>,
+    animation_sidecars: Vec<AnimCellSidecar>,
     package_eval_timer: f32,
 }
 struct PendingActorCell {
@@ -883,11 +911,146 @@ struct PendingActorCell {
     material_count: usize,
 }
 const MAX_ACTOR_UPLOAD_VERTICES: usize = 65_532;
+struct AnimCellSidecar {
+    cell_name: String,
+    bytes: Vec<u8>,
+}
+
+fn load_animation_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
+    let path = Path::new(data_dir).join(format!("{cell_name}.anm1"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            super::log_line(&format!("animation {} unavailable: {error}", path.display()));
+            return None;
+        }
+    };
+    if let Err(error) = AnimFile::parse(&bytes) {
+        super::log_line(&format!("animation {} invalid: {error}", path.display()));
+        return None;
+    }
+    Some(bytes)
+}
+
+fn find_animation_row(
+    file: Option<&AnimFile<'_>>,
+    reference_form_id: u32,
+    base_form_id: u32,
+) -> Option<usize> {
+    let file = file?;
+    (0..file.actor_count()).find(|&index| {
+        file.actor(index).is_some_and(|clip| {
+            clip.reference_form_id() == reference_form_id
+                && clip.base_form_id() == base_form_id
+                && clip.frame_count() != 0
+                && clip.bone_count() != 0
+        })
+    })
+}
+
+fn build_mesh_skin(
+    file: &ActorFile<'_>,
+    shape_index: usize,
+    first_vertex: usize,
+    vertex_count: usize,
+    skeleton: &[ActorSkeletonBone],
+    bind_pose_vertices: &[ActorBindVertex],
+) -> Option<ActorMeshSkin> {
+    if file.version != ACT1_VERSION_V4
+        || bind_pose_vertices.len() != vertex_count
+        || skeleton.is_empty()
+    {
+        return None;
+    }
+    let (first_bone, bone_count, root_parent_to_skin) = file.skin_shape(shape_index)?;
+    if bone_count == 0 { return None; }
+    let mut bones = Vec::with_capacity(bone_count);
+    for local_bone in 0..bone_count {
+        let (skeleton_index, _, inverse_bind) = file.skin_bone(first_bone.checked_add(local_bone)?)?;
+        let pose_index = skeleton.iter().position(|bone| bone.skeleton_index == skeleton_index)?;
+        bones.push(SkinBone { pose_index, inverse_bind: Mat4 { rows: inverse_bind } });
+    }
+    let end_vertex = first_vertex.checked_add(vertex_count)?;
+    let mut influences = Vec::with_capacity(vertex_count);
+    for vertex in first_vertex..end_vertex {
+        let (bone_indices, weights) = file.vertex_influence(vertex)?;
+        for slot in 0..4 {
+            if weights[slot] != 0 && bone_indices[slot] as usize >= bone_count {
+                return None;
+            }
+        }
+        influences.push(SkinInfluence { bone_indices, weights });
+    }
+    Some(ActorMeshSkin {
+        bones,
+        matrices: vec![Mat4::identity(); bone_count],
+        influences,
+        root_parent_to_skin: Mat4 { rows: root_parent_to_skin },
+        buffer: Vec::new(),
+        ready: false,
+    })
+}
+
+fn skin_mesh_cpu(
+    bind_vertices: &[ActorBindVertex],
+    influences: &[SkinInfluence],
+    matrices: &[Mat4],
+    upload: &mut [u8],
+) -> bool {
+    if bind_vertices.len() != influences.len() { return false; }
+    let Some(render_bytes) = bind_vertices.len().checked_mul(24) else { return false; };
+    let Some(normal_bytes) = bind_vertices.len().checked_mul(12) else { return false; };
+    if render_bytes.checked_add(normal_bytes) != Some(upload.len()) { return false; }
+    for (index, (vertex, influence)) in bind_vertices.iter().zip(influences).enumerate() {
+        let mut total_weight = 0u32;
+        let mut position = [0.0f32; 3];
+        let mut normal = [0.0f32; 3];
+        for slot in 0..4 {
+            let weight = influence.weights[slot];
+            if weight == 0 { continue; }
+            let Some(matrix) = matrices.get(influence.bone_indices[slot] as usize) else {
+                return false;
+            };
+            let point = skin_matrix_point(&matrix.rows, vertex.position);
+            let Some(transformed_normal) = skin_matrix_normal(&matrix.rows, vertex.normal) else {
+                return false;
+            };
+            for axis in 0..3 {
+                position[axis] += point[axis] * weight as f32;
+                normal[axis] += transformed_normal[axis] * weight as f32;
+            }
+            total_weight += weight as u32;
+        }
+        if total_weight == 0 {
+            position = vertex.position;
+            normal = skin_normalize(vertex.normal);
+        } else {
+            let inverse_weight = 1.0 / total_weight as f32;
+            for axis in 0..3 {
+                position[axis] *= inverse_weight;
+                normal[axis] *= inverse_weight;
+            }
+            normal = skin_normalize(normal);
+        }
+        let vertex_at = index * 24;
+        let normal_at = render_bytes + index * 12;
+        for axis in 0..3 {
+            upload[vertex_at + axis * 4..vertex_at + axis * 4 + 4]
+                .copy_from_slice(&position[axis].to_le_bytes());
+            upload[normal_at + axis * 4..normal_at + axis * 4 + 4]
+                .copy_from_slice(&normal[axis].to_le_bytes());
+        }
+    }
+    true
+}
+
 impl ActorSet {
     pub fn empty() -> Self {
         Self {
             actors: Vec::new(), loaded_cells: Vec::with_capacity(6),
-            pending: Vec::with_capacity(6), package_eval_timer: 0.0,
+            pending: Vec::with_capacity(6), animation_sidecars: Vec::with_capacity(6),
+            package_eval_timer: 0.0,
         }
     }
     fn for_cell(cell: &Cell, actors: Vec<ActorState>) -> Self {
@@ -907,9 +1070,15 @@ impl ActorSet {
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let animation_bytes = load_animation_sidecar(data_dir, &cell.name);
+        let animation_file = animation_bytes.as_ref().and_then(|bytes| AnimFile::parse(bytes).ok());
         let mut actors = Vec::with_capacity(file.actor_count);
         for ai in 0..file.actor_count {
             let row = file.actor(ai).ok_or_else(|| format!("{}: actor {ai} truncated", path.display()))?;
+            let skeleton_bones = file.actor_skeleton(ai);
+            let animation_bone_count = file.animation_bone_count(ai);
+            let animation_row = find_animation_row(animation_file.as_ref(), row.reference_form_id, row.base_form_id);
+            let pose_matrices = vec![Mat4::identity(); skeleton_bones.len()];
             let mut meshes = Vec::new();
             for si in row.first_shape..row.first_shape + row.shape_count {
                 let shape = file.shape(si).ok_or_else(|| format!("{}: shape {si} truncated", path.display()))?;
@@ -922,13 +1091,20 @@ impl ActorSet {
                     if count == 0 { break; }
                     let raw = file.vertex_bytes(shape.first_vertex + first, count)
                         .ok_or_else(|| format!("{}: vertex span for shape {si} invalid", path.display()))?;
-                    let gpu = upload_mesh(gl, shape.material_id, raw, count)?;
                     let bind_pose_vertices = file.bind_pose_vertices(shape.first_vertex + first, count)
                         .ok_or_else(|| format!("{}: bind-pose vertex span for shape {si} invalid", path.display()))?;
+                    let mut skin = if animation_row.is_some() {
+                        build_mesh_skin(&file, si, shape.first_vertex + first, count, &skeleton_bones, &bind_pose_vertices)
+                    } else { None };
+                    let (gpu, skin_buffer) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
+                    if let Some(skin) = skin.as_mut() {
+                        skin.buffer = skin_buffer.ok_or("ACT1 skinned VBO buffer missing")?;
+                    }
                     meshes.push(ActorMesh {
                         gpu,
                         source_path: shape.source_path.to_string(),
                         bind_pose_vertices,
+                        skin,
                         bounds_logged: std::cell::Cell::new(false),
                     });
                     first += count;
@@ -947,8 +1123,10 @@ impl ActorSet {
                 initial_rotation: row.rotation,
                 rotation: row.rotation,
                 meshes,
-                skeleton_bones: file.actor_skeleton(ai),
-                animation_bone_count: file.animation_bone_count(ai),
+                skeleton_bones,
+                animation_bone_count,
+                animation_row,
+                pose_matrices,
                 path: [[0.0; 3]; MAX_PATH],
                 path_len: 0,
                 path_at: 0,
@@ -968,7 +1146,11 @@ impl ActorSet {
             });
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
-        Ok(Self::for_cell(cell, actors))
+        let mut set = Self::for_cell(cell, actors);
+        if let Some(bytes) = animation_bytes {
+            set.animation_sidecars.push(AnimCellSidecar { cell_name: cell.name.clone(), bytes });
+        }
+        Ok(set)
     }
     pub fn unload(&mut self, gl: &mut dyn Gl) {
         while let Some(cell_name) = self.loaded_cells.pop() {
@@ -985,6 +1167,7 @@ impl ActorSet {
         self.actors = Vec::new();
         self.loaded_cells = Vec::new();
         self.pending = Vec::new();
+        self.animation_sidecars = Vec::new();
     }
     fn queue_actor_bytes(
         &mut self,
@@ -994,9 +1177,16 @@ impl ActorSet {
     ) -> Result<usize, String> {
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{cell_name}.act1: {e}"))?;
         let actor_count = file.actor_count;
+        let animation_file = self.animation_sidecars.iter()
+            .find(|sidecar| sidecar.cell_name == cell_name)
+            .and_then(|sidecar| AnimFile::parse(&sidecar.bytes).ok());
         self.actors.reserve(actor_count);
         for ai in 0..actor_count {
             let row = file.actor(ai).ok_or_else(|| format!("{cell_name}.act1: actor {ai} truncated"))?;
+            let skeleton_bones = file.actor_skeleton(ai);
+            let animation_bone_count = file.animation_bone_count(ai);
+            let animation_row = find_animation_row(animation_file.as_ref(), row.reference_form_id, row.base_form_id);
+            let pose_matrices = vec![Mat4::identity(); skeleton_bones.len()];
             let mesh_capacity: usize = (row.first_shape..row.first_shape + row.shape_count)
                 .filter_map(|shape_index| file.shape(shape_index))
                 .filter(|shape| shape.vertex_count != 0 && (shape.material_id as usize) < material_count)
@@ -1015,8 +1205,10 @@ impl ActorSet {
                 initial_rotation: row.rotation,
                 rotation: row.rotation,
                 meshes: Vec::with_capacity(mesh_capacity),
-                skeleton_bones: file.actor_skeleton(ai),
-                animation_bone_count: file.animation_bone_count(ai),
+                skeleton_bones,
+                animation_bone_count,
+                animation_row,
+                pose_matrices,
                 path: [[0.0; 3]; MAX_PATH],
                 path_len: 0,
                 path_at: 0,
@@ -1054,7 +1246,7 @@ impl ActorSet {
         gl: &mut dyn Gl,
         main_cell: &Cell,
         stream: Option<&mut cells::stream::ExteriorStreamer>,
-        _data_dir: &str,
+        data_dir: &str,
     ) -> bool {
         let mut keep: [Option<&str>; 6] = [None; 6];
         keep[0] = Some(main_cell.name.as_str());
@@ -1074,10 +1266,13 @@ impl ActorSet {
                 let actor_data = std::mem::take(&mut cell.actor_data);
                 if actor_data.is_empty() {
                     super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
-                } else if let Err(error) = self.queue_actor_bytes(
-                    &cell.name, cell.materials.len(), actor_data,
-                ) {
-                    super::log_line(&format!("actor runtime {}: {error}", cell.name));
+                } else {
+                    if let Some(bytes) = load_animation_sidecar(data_dir, &cell.name) {
+                        self.animation_sidecars.push(AnimCellSidecar { cell_name: cell.name.clone(), bytes });
+                    }
+                    if let Err(error) = self.queue_actor_bytes(&cell.name, cell.materials.len(), actor_data) {
+                        super::log_line(&format!("actor runtime {}: {error}", cell.name));
+                    }
                 }
                 changed = true;
             }
@@ -1095,6 +1290,38 @@ impl ActorSet {
             }
         }
         changed
+    }
+    /// Pose and skin every resident ACT1 v4 mesh that has a matching ANM1 clip.
+    /// All pose, skin, influence, and VBO scratch storage was allocated at load.
+    pub fn skin_frame(&mut self, time_seconds: f32) {
+        for sidecar in &self.animation_sidecars {
+            let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
+            for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name) {
+                let Some(animation_row) = actor.animation_row else { continue };
+                let Some(clip) = animation.actor(animation_row) else { continue };
+                if skinning::pose_bones(
+                    &actor.skeleton_bones, Some(&clip), time_seconds, &mut actor.pose_matrices,
+                ).is_err() {
+                    for mesh in &mut actor.meshes {
+                        if let Some(skin) = mesh.skin.as_mut() { skin.ready = false; }
+                    }
+                    continue;
+                }
+                for mesh in &mut actor.meshes {
+                    let Some(skin) = mesh.skin.as_mut() else { continue };
+                    if skinning::skin_matrices(&actor.pose_matrices, &skin.bones, &mut skin.matrices).is_err() {
+                        skin.ready = false;
+                        continue;
+                    }
+                    for matrix in &mut skin.matrices {
+                        *matrix = skin.root_parent_to_skin.mul(*matrix);
+                    }
+                    skin.ready = skin_mesh_cpu(
+                        &mesh.bind_pose_vertices, &skin.influences, &skin.matrices, &mut skin.buffer,
+                    );
+                }
+            }
+        }
     }
     /// Upload actor meshes from the same per-frame budget as the streamed cell pack.
     pub fn upload_pending(&mut self, gl: &mut dyn Gl, budget: Duration) -> Result<(), String> {
@@ -1143,7 +1370,6 @@ impl ActorSet {
                     }
                     let raw = file.vertex_bytes(shape.first_vertex + job.vertex_at, count)
                         .ok_or_else(|| format!("{}: vertex span for shape {} invalid", job.cell_name, job.shape_at))?;
-                    let gpu = upload_mesh(gl, shape.material_id, raw, count)?;
                     let bind_pose_vertices = file.bind_pose_vertices(shape.first_vertex + job.vertex_at, count)
                         .ok_or_else(|| format!("{}: bind-pose span for shape {} invalid", job.cell_name, job.shape_at))?;
                     let actor_ref = row.reference_form_id;
@@ -1152,7 +1378,18 @@ impl ActorSet {
                     }) else {
                         return Err(format!("{}: actor {actor_ref:08X} disappeared during upload", job.cell_name));
                     };
-                    actor.meshes.push(ActorMesh { gpu, source_path: shape.source_path.to_string(), bind_pose_vertices, bounds_logged: std::cell::Cell::new(false) }); // c-213: 62A fields + 61B2 deferred upload
+                    let mut skin = if actor.animation_row.is_some() {
+                        build_mesh_skin(&file, job.shape_at, shape.first_vertex + job.vertex_at, count,
+                            &actor.skeleton_bones, &bind_pose_vertices)
+                    } else { None };
+                    let (gpu, skin_buffer) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
+                    if let Some(skin) = skin.as_mut() {
+                        skin.buffer = skin_buffer.ok_or("ACT1 streamed skinned VBO buffer missing")?;
+                    }
+                    actor.meshes.push(ActorMesh {
+                        gpu, source_path: shape.source_path.to_string(), bind_pose_vertices,
+                        skin, bounds_logged: std::cell::Cell::new(false),
+                    }); // c-213: 62A fields + 61B2 deferred upload
                     job.vertex_at += count;
                     if job.vertex_at >= shape.vertex_count {
                         job.shape_at += 1;
@@ -1186,6 +1423,7 @@ impl ActorSet {
             }
         }
         self.pending.retain(|job| job.cell_name != cell_name);
+        self.animation_sidecars.retain(|sidecar| sidecar.cell_name != cell_name);
         super::log_line(&format!("actors: unloaded {removed} ACT1 actors for {cell_name}"));
     }
     pub(super) fn request_conversation(
@@ -1475,11 +1713,12 @@ fn upload_mesh(
     material_id: u32,
     raw_vertices: &[u8],
     vertex_count: usize,
-) -> Result<GpuChunk, String> {
+    with_skin_normals: bool,
+) -> Result<(GpuChunk, Option<Vec<u8>>), String> {
     if raw_vertices.len() != vertex_count * ACT1_VERTEX_STRIDE || vertex_count > 65_532 {
         return Err("ACT1 mesh upload span is invalid".into());
     }
-    let mut vertices = Vec::with_capacity(vertex_count * 24);
+    let mut vertices = Vec::with_capacity(vertex_count * if with_skin_normals { 36 } else { 24 });
     let mut indices = Vec::with_capacity(vertex_count * 2);
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
@@ -1497,11 +1736,18 @@ fn upload_mesh(
         vertices.extend_from_slice(&raw_vertices[at + 32..at + 36]);
         indices.extend_from_slice(&(i as u16).to_le_bytes());
     }
+    if with_skin_normals {
+        for i in 0..vertex_count {
+            let at = i * ACT1_VERTEX_STRIDE;
+            vertices.extend_from_slice(&raw_vertices[at + 12..at + 24]);
+        }
+    }
     let vbo = gl.gen_buffer();
     let ibo = gl.gen_buffer();
     gl.buffer_data(false, vbo, &vertices);
     gl.buffer_data(true, ibo, &indices);
-    Ok(GpuChunk {
+    let skin_buffer = if with_skin_normals { Some(vertices) } else { None };
+    Ok((GpuChunk {
         vbo,
         ibo,
         index_count: vertex_count as i32,
@@ -1515,7 +1761,7 @@ fn upload_mesh(
         far_group: vpak::FAR_NONE,
         group_center: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
         lod_state: std::cell::Cell::new(0),
-    })
+    }, skin_buffer))
 }
 
 fn resolve_reference(
@@ -1665,6 +1911,7 @@ mod tests {
         ActorState {
             reference_form_id: 1,
             base_form_id: 2,
+            owner_cell: String::new(),
             base_edid: String::new(),
             display_name: String::new(),
             skeleton_path: String::new(),
@@ -1675,6 +1922,8 @@ mod tests {
             meshes: Vec::new(),
             skeleton_bones: Vec::new(),
             animation_bone_count: 0,
+            animation_row: None,
+            pose_matrices: Vec::new(),
             path: [[0.0; 3]; MAX_PATH],
             path_len: 0,
             path_at: 0,
@@ -1688,6 +1937,9 @@ mod tests {
             talk_bound: false,
             logged_choice: false,
             logged_default: false,
+            forced_dialogue_topic: None,
+            dialogue_request: None,
+            dialogue_started: false,
         }
     }
 
@@ -1890,6 +2142,41 @@ mod tests {
         actors.actors[0].dialogue_request = Some(request);
         assert_eq!(actors.pop_dialogue_request(), Some(request));
         assert!(actors.pop_dialogue_request().is_none());
+    }
+    #[test]
+    fn cpu_skinning_blends_a_two_bone_mesh_and_preserves_render_attributes() {
+        let vertices = [
+            ActorBindVertex { position: [1.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] },
+            ActorBindVertex { position: [0.0, 1.0, 0.0], normal: [0.0, 1.0, 0.0] },
+        ];
+        let influences = [
+            SkinInfluence { bone_indices: [0, 1, 0, 0], weights: [255, 0, 0, 0] },
+            SkinInfluence { bone_indices: [0, 1, 0, 0], weights: [128, 127, 0, 0] },
+        ];
+        let matrices = [
+            Mat4::identity(),
+            Mat4 { rows: [
+                [0.0, -1.0, 0.0, 0.0],
+                [1.0,  0.0, 0.0, 0.0],
+                [0.0,  0.0, 1.0, 0.0],
+                [0.0,  0.0, 0.0, 1.0],
+            ] },
+        ];
+        let attributes = [[0x31u8; 12], [0x72u8; 12]];
+        let mut upload = vec![0u8; 2 * 36];
+        upload[12..24].copy_from_slice(&attributes[0]);
+        upload[36..48].copy_from_slice(&attributes[1]);
+        assert!(skin_mesh_cpu(&vertices, &influences, &matrices, &mut upload));
+        assert!((f32_at(&upload, 0).unwrap() - 1.0).abs() < 1.0e-5);
+        assert!((f32_at(&upload, 24).unwrap() - (-127.0 / 255.0)).abs() < 1.0e-5);
+        assert!((f32_at(&upload, 28).unwrap() - (128.0 / 255.0)).abs() < 1.0e-5);
+        assert!((f32_at(&upload, 48).unwrap() - 1.0).abs() < 1.0e-5);
+        let expected_normal_x = -127.0f32 / (127.0f32 * 127.0 + 128.0 * 128.0).sqrt();
+        let expected_normal_y = 128.0f32 / (127.0f32 * 127.0 + 128.0 * 128.0).sqrt();
+        assert!((f32_at(&upload, 60).unwrap() - expected_normal_x).abs() < 1.0e-4);
+        assert!((f32_at(&upload, 64).unwrap() - expected_normal_y).abs() < 1.0e-4);
+        assert_eq!(&upload[12..24], &attributes[0]);
+        assert_eq!(&upload[36..48], &attributes[1]);
     }
     #[test]
     fn two_bone_skinning_blends_a_quarter_turn() {

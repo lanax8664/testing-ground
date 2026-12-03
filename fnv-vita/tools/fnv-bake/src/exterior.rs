@@ -1,5 +1,5 @@
 use esm::{FourCC, FormId};
-use crate::cell::{CellData, LightInstance, RefInstance};
+use crate::cell::{CellData, IdleMarkerInstance, LightInstance, RefInstance};
 use std::collections::HashMap;
 
 const CELL_SIZE: f32 = 4096.0;
@@ -224,9 +224,17 @@ fn push_reference(plugin: &esm::Plugin, entry: &esm::RecordEntry,
         data.skipped.push((id_text, format!("unresolved base {:?}", base_fid))); return;
     };
     let base_kind = format!("{:?}", base_entry.header.kind);
+    if base_kind == "IDLM" {
+        data.idle_markers.push(IdleMarkerInstance {
+            form_id: entry.header.form_id,
+            base_fid,
+            pos,
+            yaw: rot[2],
+        });
+        return;
+    }
     let scale = sub(&r, b"XSCL").and_then(|s| read_f32(&s.data, 0).ok())
         .filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
-
     if base_entry.header.kind == esm::FourCC::new(b"LIGH") {
         let Ok(base) = plugin.record(base_entry) else {
             data.skipped.push((id_text, "could not parse LIGH base".into())); return;
@@ -317,7 +325,7 @@ pub fn load_exterior(plugin: &esm::Plugin, world_edid: &str, center_xy: [f32; 2]
     let mut cell_data = CellData {
         editor_id: name.to_string(), form_id: center_cell,
         ambient: [150, 165, 185, 255], directional: [255, 244, 220, 255],
-        refs: Vec::new(), lights: Vec::new(), skipped: Vec::new(),
+        refs: Vec::new(), lights: Vec::new(), skipped: Vec::new(), idle_markers: Vec::new(),
     };
     let min_x = cx as f32 * CELL_SIZE;
     let min_y = cy as f32 * CELL_SIZE;

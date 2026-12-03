@@ -69,6 +69,9 @@ fn main() {
     let mut arg1 = String::new();
     let mut arg2 = String::new();
     let mut arg3 = String::new();
+    let mut arg4 = String::new();
+    let mut arg5 = String::new();
+    let mut arg6 = String::new();
     let mut w = 960u32;
     let mut h = 544u32;
     let mut detail = false;
@@ -90,13 +93,22 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
                     arg1 = args.next().unwrap_or_default();
                     arg2 = args.next().unwrap_or_default();
                     arg3 = args.next().unwrap_or_default();
+                } else if cmd == "frame-cost" {
+                    // The view may contain negative world coordinates; consume every field verbatim.
+                    arg1 = args.next().unwrap_or_default();
+                    arg2 = args.next().unwrap_or_default();
+                    arg3 = args.next().unwrap_or_default();
+                    arg4 = args.next().unwrap_or_default();
+                    arg5 = args.next().unwrap_or_default();
+                    arg6 = args.next().unwrap_or_default();
+                    break;
                 } else if let Some(v) = args.next() {
                     if v == "--detail" {
                         detail = true;
@@ -113,7 +125,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats|menu-shot> [args]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] [--w N] [--h N] <bake|bake-ext|bake-world|check|render|frame-cost|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats|menu-shot> [args]");
         process::exit(2);
     }
     let result = match cmd.as_str() {
@@ -477,6 +489,14 @@ fn main() {
         "check" => bake::run_check(&arg1),
         "chunk-stats" => bake::run_chunk_stats(&arg1, detail),
         "render" => raster::run_render(&arg1, &out, w, h),
+        "frame-cost" => (|| -> Result<(), String> {
+            let x: f32 = arg2.parse().map_err(|e| format!("bad x '{}': {e}", arg2))?;
+            let y: f32 = arg3.parse().map_err(|e| format!("bad y '{}': {e}", arg3))?;
+            let z: f32 = arg4.parse().map_err(|e| format!("bad z '{}': {e}", arg4))?;
+            let yaw: f32 = arg5.parse().map_err(|e| format!("bad yaw '{}': {e}", arg5))?;
+            let pitch: f32 = arg6.parse().map_err(|e| format!("bad pitch '{}': {e}", arg6))?;
+            raster::run_frame_cost(&arg1, [x, y, z], yaw, pitch, w, h)
+        })(),
         "scan-scene" => bake::run_scan_scene(&data),
         "physics-scan" => physics_scan::run(&data, &arg1, std::env::var("FNV_SCAN_WORLD_N").ok().and_then(|v| v.parse().ok())), // c-192 (53-A2)
         "vis-selftest" => visibility::self_test(),

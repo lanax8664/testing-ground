@@ -16,7 +16,7 @@ use game::factions::FactionTable;
 use game::world::{WorldCellEntry, WorldRefEntry, WorldRefKind};
 use game::host::{
     register_script_commands, FormMetadata, GameState, GlobalValue, HostLogKind,
-    MessageKind, StageScriptRunner, Vec3, OP_SET_STAGE,
+    MessageKind, SoundSink, StageScriptRunner, Vec3, OP_SET_STAGE,
 };
 use game::params::CommandTable;
 use game::operands::ScriptOperandEvaluator; // c-190 (53-B2)
@@ -33,6 +33,16 @@ const CT1_RELATIVE_PATH: &str = "cmdtable.ct1";
 const CT1_HEADER_SIZE: usize = 16;
 const CT1_COMMAND_SIZE: usize = 28;
 const CT1_PARAM_SIZE: usize = 12;
+
+// The PC quest runner is headless. Consume sound requests rather than making
+// otherwise-valid quest scripts fail because no audio device is installed.
+// The Vita runtime continues to install its real audio-backed SoundSink.
+#[derive(Debug, Default, Clone, Copy)]
+struct QuietSoundSink;
+
+impl SoundSink for QuietSoundSink {
+    fn play_sound(&mut self, _sound_form_id: u32, _source_ref: Option<u32>, _system_sound: bool) {}
+}
 
 #[inline]
 const fn tag(bytes: [u8; 4]) -> FourCC { FourCC(bytes) }
@@ -1239,7 +1249,9 @@ fn run_prepared_quest(
         conditioned_skips: RefCell::new(Vec::new()),
     };
     let mut operand_evaluator = ScriptOperandEvaluator;
+    let mut quiet_sound_sink = QuietSoundSink;
     let mut game = GameState::new(*table, PLAYER_REF_ID, &mut operand_evaluator);
+    game.set_sound_sink(&mut quiet_sound_sink);
     game.factions = base_factions.clone();
     let metadata_count = register_runtime_metadata(&mut game, metadata_cache, &all_form_ids)?;
     if !game.register_quest_definition(quest_id, &layout.stages, &layout.objectives) {
@@ -1851,8 +1863,14 @@ mod tests {
     use super::*;
     use esm::RecordHeader;
 
-    fn sub(kind: [u8; 4], bytes: &[u8]) -> Subrecord { Subrecord { kind: tag(kind), data: bytes.to_vec() } }
+    #[test]
+    fn quiet_sound_sink_accepts_reference_and_system_sound_requests() {
+        let mut sink = QuietSoundSink;
+        sink.play_sound(0x0100_5555, Some(0x0100_4444), false);
+        sink.play_sound(0x0100_6666, None, true);
+    }
 
+    fn sub(kind: [u8; 4], bytes: &[u8]) -> Subrecord { Subrecord { kind: tag(kind), data: bytes.to_vec() } }
     fn test_record(kind: [u8; 4], form_id: u32, subrecords: Vec<Subrecord>) -> Record {
         Record {
             header: RecordHeader {

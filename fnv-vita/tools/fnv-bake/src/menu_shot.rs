@@ -548,25 +548,8 @@ fn parse_vfn1(bytes: &[u8]) -> Result<Font, String> {
 }
 
 fn normalize_asset_path(path: &str) -> String {
-    let raw = path.trim().trim_matches('"').replace('/', "\\");
-    let mut parts = Vec::new();
-    for part in raw.split('\\') {
-        match part {
-            "" | "." => {}
-            ".." => { parts.pop(); }
-            value => parts.push(value.to_ascii_lowercase()),
-        }
-    }
-    let mut normalized = parts.join("\\");
-    loop {
-        if let Some(rest) = normalized.strip_prefix("data\\textures\\") { normalized = rest.to_owned(); }
-        else if let Some(rest) = normalized.strip_prefix("textures\\") { normalized = rest.to_owned(); }
-        else if let Some(rest) = normalized.strip_prefix("data\\") { normalized = rest.to_owned(); }
-        else { break; }
-    }
-    normalized
+    ui::texture_key(path).unwrap_or_default()
 }
-
 fn rasterize(items: &[DrawItem], textures: &HashMap<String, Pixels>, fonts: &[Option<Font>], width: u32, height: u32) -> Vec<u8> {
     let mut output = vec![0u8; width as usize * height as usize * 4];
     for pixel in output.chunks_exact_mut(4) { pixel[3] = 255; }

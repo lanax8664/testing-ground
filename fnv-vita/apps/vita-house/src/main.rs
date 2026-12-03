@@ -288,6 +288,7 @@ extern "C" {
     fn glGenBuffers(n: c_int, buffers: *mut c_uint);
     fn glBindBuffer(target: c_uint, buffer: c_uint);
     fn glBufferData(target: c_uint, size: isize, data: *const c_void, usage: c_uint);
+    fn glBufferSubData(target: c_uint, offset: isize, size: isize, data: *const c_void);
     fn glDeleteTextures(n: c_int, textures: *const c_uint);
     fn glDeleteBuffers(n: c_int, buffers: *const c_uint);
 
@@ -2800,7 +2801,7 @@ fn real_main() {
     let mut fps_timer = Instant::now();
     let mut last_fps = 0.0f32;
     let mut submit_ms_acc = 0.0f32; // v2: CPU time until vglSwapBuffers, averaged per 60 frames
-
+    let mut skin_us_acc: u64 = 0;
     let mut prof = Prof::new(); // c-216 probe: per-section frame time
     loop {
         let frame_start = Instant::now();
@@ -3897,6 +3898,9 @@ fn real_main() {
             draw(dc, ch, mat, true, range);
         }
         // Actor ACT1 vertices are local-space; update only the matrix as each actor walks.
+        let skin_started = Instant::now();
+        actor_set.skin_frame(start.elapsed().as_secs_f32());
+        let mut skin_frame_us = skin_started.elapsed().as_micros() as u64;
         let act1_debug = std::env::var_os("FNV_ACT1_DEBUG").is_some();
         for actor in &actor_set.actors {
             // c-217 (61B2): draw with the owning (door or streamed) cell's materials
@@ -3915,9 +3919,19 @@ fn real_main() {
                     npc_runtime::log_act1_mesh_draw(actor, mesh_index, mesh, &model);
                     mesh.bounds_logged.set(true);
                 }
+                if let Some(bytes) = mesh.skin_upload_bytes() {
+                    let upload_started = Instant::now();
+                    unsafe {
+                        glBindBuffer(GL_ARRAY_BUFFER, mesh.gpu.vbo);
+                        glBufferSubData(GL_ARRAY_BUFFER, 0, bytes.len() as isize, bytes.as_ptr() as *const c_void);
+                        glBindBuffer(GL_ARRAY_BUFFER, 0);
+                    }
+                    skin_frame_us += upload_started.elapsed().as_micros() as u64;
+                }
                 draw(owner_cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
             }
         }
+        skin_us_acc += skin_frame_us;
         unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
         if let Some(scene) = physics.as_ref() {
             for (transform, chunk) in scene.drawables() {
@@ -4198,10 +4212,10 @@ fn real_main() {
             let res_w = logged_render_size.width;
             let res_h = logged_render_size.height;
             log_line(&format!(
-                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} draws={draws} tex_binds={tex_binds} res={res_w}x{res_h} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
+                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} draws={draws} tex_binds={tex_binds} res={res_w}x{res_h} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} skin_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, skin_us_acc as f64 / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
             ));
         }
-        if frame % 60 == 0 { submit_ms_acc = 0.0; move_us_acc = 0.0; translucent_drawn_acc = 0; fog_culled_acc = 0; lod_hidden_acc = 0; budget_lod1_acc = 0; class_tris_acc = [0; 6]; }
+        if frame % 60 == 0 { submit_ms_acc = 0.0; move_us_acc = 0.0; skin_us_acc = 0; translucent_drawn_acc = 0; fog_culled_acc = 0; lod_hidden_acc = 0; budget_lod1_acc = 0; class_tris_acc = [0; 6]; }
     }
     sfx_runtime.stop_all(&voice);
     log_line("=== vita-house exit ===");

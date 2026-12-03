@@ -11,3 +11,12 @@ if [ -z "$dry" ]; then
   perl $S/headed_files.pl "$a" fnv-vita
 fi
 fnv-vita/target/release/hunkapply ${dry:+--dry-run} . $tmp 2>&1 | grep -E "FAILED|applied" | grep -v "file not found" | cut -c1-170
+# c-255: second pass for answers whose unchanged context lines carry one extra leading space (round 76 A1);
+# already-applied hunks simply fail to match again, so this pass only adds hunks that now match.
+if [ -z "$dry" ]; then
+  perl -ne 'if(/^```diff/){$in=1;print;next} if($in && /^```/){$in=0} if($in && /^  /){s/^ //} print' $tmp > $tmp.sp
+  n=$(fnv-vita/target/release/hunkapply . $tmp.sp 2>&1 | grep -cE "^ok")
+  [ "$n" -gt 0 ] && echo "extra-space pass: $n more hunk(s) applied"
+fi
+# c-255: a markdown fence that ended up inside a source file (round 76 A6: "}\`\`\`")
+grep -rln --include=*.rs -E '^\s*`{3}|[;})]`{3}\s*$' fnv-vita/crates fnv-vita/apps fnv-vita/tools 2>/dev/null | while read -r f; do grep -nE '^\s*`{3}|[;})]`{3}\s*$' "$f" | grep -v '//' | sed "s|^|WARNING stray fence $f:|"; done

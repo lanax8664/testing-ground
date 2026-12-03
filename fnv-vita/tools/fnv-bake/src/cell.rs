@@ -22,6 +22,13 @@ pub struct LightInstance {
     pub falloff: f32,
     pub flags: u32,
 }
+#[derive(Clone, Copy)]
+pub struct IdleMarkerInstance {
+    pub form_id: FormId,
+    pub base_fid: FormId,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+}
 
 pub struct CellData {
     pub editor_id: String,
@@ -30,9 +37,9 @@ pub struct CellData {
     pub directional: [u8; 4],
     pub refs: Vec<RefInstance>,
     pub lights: Vec<LightInstance>,
+    pub idle_markers: Vec<IdleMarkerInstance>,
     pub skipped: Vec<(String, String)>, // form_id / reason
 }
-
 pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
     let entry = plugin
         .find_by_editor_id(editor_id, Some(sig::CELL))
@@ -52,8 +59,8 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
 
     let mut refs = Vec::new();
     let mut lights = Vec::new();
+    let mut idle_markers = Vec::new();
     let mut skipped = Vec::new();
-
     for ent in plugin.records() {
         if ent.cell != Some(fid) {
             continue;
@@ -90,6 +97,26 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
         let (base_kind, base_eid, modl, is_light, light_data) =
             resolve_base(plugin, base_fid);
 
+        let (pos, rot) = parse_data(&rrec);
+        if base_kind == "IDLM" {
+            let valid_data = rrec.get(FourCC::new(b"DATA"))
+                .map(|s| s.data.len() >= 24)
+                .unwrap_or(false);
+            if valid_data && pos.iter().chain(rot.iter()).all(|v| v.is_finite()) {
+                idle_markers.push(IdleMarkerInstance {
+                    form_id: ent.header.form_id,
+                    base_fid,
+                    pos,
+                    yaw: rot[2],
+                });
+            } else {
+                skipped.push((
+                    format!("{:08X}", ent.header.form_id.0),
+                    "invalid IDLM REFR DATA".into(),
+                ));
+            }
+            continue;
+        }
         if base_eid.to_lowercase().contains("marker") {
             skipped.push((
                 format!("{:08X}", ent.header.form_id.0),
@@ -97,8 +124,6 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
             ));
             continue;
         }
-
-        let (pos, rot) = parse_data(&rrec);
         let scale = rrec
             .get(FourCC::new(b"XSCL"))
             .and_then(|s| {
@@ -178,8 +203,51 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
         directional,
         refs,
         lights,
+        idle_markers,
         skipped,
     })
+}
+
+const IDM1_HEADER_SIZE: usize = 12;
+const IDM1_ROW_SIZE: usize = 24;
+const MAX_IDLE_MARKERS: usize = 262_144;
+
+/// Encode placed IDLM references separately from renderable REFR geometry.
+/// Rows are sorted by placed-reference FormID for stable, allocation-free lookup.
+pub fn encode_idle_markers(markers: &[IdleMarkerInstance]) -> Result<Vec<u8>, String> {
+    if markers.len() > MAX_IDLE_MARKERS {
+        return Err("IDM1 marker count exceeds limit".into());
+    }
+    let mut ordered: Vec<&IdleMarkerInstance> = markers.iter().collect();
+    ordered.sort_by_key(|marker| marker.form_id.0);
+    let row_bytes = ordered.len().checked_mul(IDM1_ROW_SIZE)
+        .ok_or_else(|| "IDM1 size overflow".to_string())?;
+    let total = IDM1_HEADER_SIZE.checked_add(row_bytes)
+        .ok_or_else(|| "IDM1 size overflow".to_string())?;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"IDM1");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(IDM1_HEADER_SIZE as u16).to_le_bytes());
+    out.extend_from_slice(&(ordered.len() as u32).to_le_bytes());
+    let mut previous = 0u32;
+    for marker in ordered {
+        let reference_id = marker.form_id.0;
+        let base_id = marker.base_fid.0;
+        if reference_id == 0 || base_id == 0 || reference_id <= previous {
+            return Err("IDM1 has a zero or duplicate reference/base FormID".into());
+        }
+        if marker.pos.iter().any(|v| !v.is_finite()) || !marker.yaw.is_finite() {
+            return Err("IDM1 contains a non-finite transform".into());
+        }
+        previous = reference_id;
+        out.extend_from_slice(&reference_id.to_le_bytes());
+        out.extend_from_slice(&base_id.to_le_bytes());
+        for value in marker.pos {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&marker.yaw.to_bits().to_le_bytes());
+    }
+    Ok(out)
 }
 
 fn resolve_base(
@@ -272,4 +340,43 @@ pub fn euler_matrix(rot: [f32; 3], mode: &str) -> [[f32; 3]; 3] {
     let ord: Vec<char> = mode.chars().filter(|c| "xyz".contains(*c)).collect();
     if ord.len() != 3 { return mul(mul(rz, ry), rx); } // default zyx
     mul(mul(pick(ord[0]), pick(ord[1])), pick(ord[2]))
+}
+
+#[cfg(test)]
+mod idle_marker_encode_tests {
+    use super::*;
+
+    fn marker(reference: u32, base: u32, pos: [f32; 3], yaw: f32) -> IdleMarkerInstance {
+        IdleMarkerInstance {
+            form_id: FormId(reference),
+            base_fid: FormId(base),
+            pos,
+            yaw,
+        }
+    }
+
+    #[test]
+    fn idm1_encodes_a_realistic_sorted_marker_table() {
+        let bytes = encode_idle_markers(&[
+            marker(0x200, 0x500, [20.0, 30.0, 40.0], 1.25),
+            marker(0x100, 0x501, [-10.0, 5.0, 0.0], -0.5),
+        ]).unwrap();
+        assert_eq!(&bytes[0..4], b"IDM1");
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
+        assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 12);
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0x100);
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 0x501);
+        assert_eq!(f32::from_bits(u32::from_le_bytes(bytes[20..24].try_into().unwrap())), -10.0);
+        assert_eq!(f32::from_bits(u32::from_le_bytes(bytes[56..60].try_into().unwrap())), 1.25);
+    }
+
+    #[test]
+    fn idm1_writes_an_empty_table_and_rejects_bad_rows() {
+        let empty = encode_idle_markers(&[]).unwrap();
+        assert_eq!(empty.len(), IDM1_HEADER_SIZE);
+        assert_eq!(u32::from_le_bytes(empty[8..12].try_into().unwrap()), 0);
+        assert!(encode_idle_markers(&[marker(0, 0x500, [0.0; 3], 0.0)]).is_err());
+        assert!(encode_idle_markers(&[marker(0x100, 0x500, [f32::NAN, 0.0, 0.0], 0.0)]).is_err());
+    }
 }

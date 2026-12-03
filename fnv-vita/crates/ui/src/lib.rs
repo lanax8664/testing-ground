@@ -1,4 +1,42 @@
 //! c-188: Gamebryo/Fallout menu runtime, shared by fnv-bake and the Vita app (std only).
+/// Convert an original UI texture filename to the canonical key stored in VUI1.
+///
+/// This deliberately matches the baker's path rules: slash folding, dot-segment
+/// collapse, lower-casing, repeated Data/Textures prefix removal, shared-rooting
+/// for a bare DDS filename, and a final `textures\\` prefix. Non-DDS paths are
+/// not texture keys.
+pub fn texture_key(filename: &str) -> Option<String> {
+    let raw = filename.trim().trim_matches('"').replace('/', "\\");
+    let mut components = Vec::new();
+    for component in raw.split('\\') {
+        match component {
+            "" | "." => {}
+            ".." => { components.pop(); }
+            value => components.push(value.to_ascii_lowercase()),
+        }
+    }
+    let bare_name = components.len() == 1;
+    let mut path = components.join("\\");
+    loop {
+        if let Some(rest) = path.strip_prefix("data\\textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("textures\\") {
+            path = rest.to_owned();
+        } else if let Some(rest) = path.strip_prefix("data\\") {
+            path = rest.to_owned();
+        } else {
+            break;
+        }
+    }
+    if path.is_empty() || !path.ends_with(".dds") {
+        return None;
+    }
+    if bare_name {
+        path = format!("interface\\shared\\{path}");
+    }
+    Some(format!("textures\\{path}"))
+}
+
 pub mod menus;
 pub mod menus_fix;
 pub mod menu_eval;
@@ -9,3 +47,32 @@ pub mod container_driver;
 pub mod dialog_driver;
 pub mod gmst;
 pub mod icons;
+
+#[cfg(test)]
+mod texture_key_tests {
+    use super::texture_key;
+
+    #[test]
+    fn bare_and_explicit_shared_paths_use_the_baked_vui_key() {
+        assert_eq!(
+            texture_key("solid.dds").as_deref(),
+            Some(r"textures\interface\shared\solid.dds"),
+        );
+        assert_eq!(
+            texture_key(r"Interface\Shared\Background\pipboy.dds").as_deref(),
+            Some(r"textures\interface\shared\background\pipboy.dds"),
+        );
+    }
+
+    #[test]
+    fn data_and_textures_prefixes_are_removed_repeatedly() {
+        assert_eq!(
+            texture_key(r"Data\Textures\Interface\Shared\Background\pipboy.dds").as_deref(),
+            Some(r"textures\interface\shared\background\pipboy.dds"),
+        );
+        assert_eq!(
+            texture_key(r"textures\Data\Textures\Interface\HUD\compass.dds").as_deref(),
+            Some(r"textures\interface\hud\compass.dds"),
+        );
+    }
+}

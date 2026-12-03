@@ -668,10 +668,9 @@ fn bake_lighting(
 // `bake_lighting` receives ambient/directional terms separately, so only these
 // three local slots are passed through its per-vertex light loop.
 const MAX_OBJECT_LOCAL_LIGHTS: usize = 3;
-
 /// Select the first local lights whose influence spheres touch this object's
 /// world-space bounds. Preserve the CELL light-list order; do not rank by distance.
-fn select_object_lights(
+pub(crate) fn select_object_lights(
     lights: &[LightInstance],
     positions: impl Iterator<Item = [f32; 3]>,
 ) -> Vec<LightInstance> {
@@ -1394,6 +1393,9 @@ pub fn run_bake(
     fs::write(out.join(format!("{editor_id}.act1")), actor_bytes).map_err(|e| e.to_string())?;
     let animation_bytes = actor_animation_bytes.unwrap_or_else(crate::anim_bake::encode_empty);
     fs::write(out.join(format!("{editor_id}.anm1")), animation_bytes).map_err(|e| e.to_string())?;
+    // Always replace IDM1, including an empty table, so deleted markers do not survive a rebake (A6).
+    let idle_marker_bytes = crate::cell::encode_idle_markers(&cell.idle_markers)?;
+    fs::write(out.join(format!("{editor_id}.idm1")), idle_marker_bytes).map_err(|e| e.to_string())?;
     if let Ok(pat) = std::env::var("FNV_GROUND") { // c-030: ref geometry vs LAND height under it (roads should sit on the terrain)
         let tz = |x: f32, y: f32| -> Option<f32> { for t in &terrain { let [a, b, c] = t.pos; let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]); if d.abs() < 1e-6 { continue; }
             let l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d; let l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d; let l3 = 1.0 - l1 - l2;

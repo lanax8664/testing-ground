@@ -112,6 +112,12 @@ fn main() {
         let Some(file) = resolve(root, &h.path) else { println!("FAILED hunk {n} {}: file not found", h.path); failed += 1; continue };
         let text = fs::read_to_string(&file).expect("read file");
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        // c-255: a hunk whose result is already in the file was applied before (re-runs, overlapping parts):
+        // skip it instead of applying it twice (round 76: an end-of-file test module got appended twice).
+        let added = h.new.iter().filter(|l| !l.trim().is_empty() && !h.old.contains(l)).count();
+        if added > 0 && !matches!(find_once(&lines, &h.new), Err(0)) {
+            println!("skip   hunk {n} {}: already applied", h.path); ok += 1; continue;
+        }
         let span = match find_once(&lines, &h.old) {
             Ok(at) => Ok((at, at + h.old.len(), "")),
             Err(c) => find_once_loose(&lines, &h.old).map(|(s, e)| (s, e, " (blank lines ignored)")).map_err(|_| c),

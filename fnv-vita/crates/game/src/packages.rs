@@ -30,6 +30,10 @@ const MAX_PACKAGES: usize = 65_536;
 const MAX_NPCS: usize = 65_536;
 const MAX_NPC_PACKAGE_REFS: usize = 262_144;
 const MAX_CTDA_ROWS: usize = 262_144;
+const IDM1_MAGIC: &[u8; 4] = b"IDM1";
+const IDM1_HEADER_SIZE: usize = 12;
+const IDM1_ROW_SIZE: usize = 24;
+const MAX_IDLE_MARKERS: usize = 262_144;
 const MAX_PACKAGE_CONDITIONS: usize = 64;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
 /// FormID of the selected PACK record.
@@ -98,6 +102,9 @@ pub struct PackageTarget {
 pub struct PackageDetails {
     pub form_id: u32,
     pub package_type: u8,
+    pub general_flags: u32,
+    pub fallout_flags: u16,
+    pub type_flags: u16,
     pub location1: PackageLocation,
     pub location2: PackageLocation,
     pub target1: PackageTarget,
@@ -146,6 +153,71 @@ fn range_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 }
 fn checked_section(at: u32, count: usize, stride: usize) -> Option<usize> {
     (at as usize).checked_add(count.checked_mul(stride)?)
+}
+
+/// One placed IDLM reference. `yaw` is the REFR Z rotation in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleMarker {
+    pub reference_form_id: u32,
+    pub base_form_id: u32,
+    pub position: [f32; 3],
+    pub yaw: f32,
+}
+
+/// Validated, borrowed IDM1 sidecar. It performs no heap allocation.
+pub struct IdleMarkerTable<'a> {
+    bytes: &'a [u8],
+    count: usize,
+}
+
+impl<'a> IdleMarkerTable<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        if bytes.len() < IDM1_HEADER_SIZE { return Err("IDM1 header too short"); }
+        if bytes.get(0..4) != Some(IDM1_MAGIC.as_slice()) { return Err("bad IDM1 magic"); }
+        if u16_at(bytes, 4) != Some(1) { return Err("unsupported IDM1 version"); }
+        if u16_at(bytes, 6).map(usize::from) != Some(IDM1_HEADER_SIZE) {
+            return Err("bad IDM1 header size");
+        }
+        let count = u32_at(bytes, 8).ok_or("IDM1 missing marker count")? as usize;
+        if count > MAX_IDLE_MARKERS { return Err("IDM1 marker count exceeds runtime capacity"); }
+        let expected = IDM1_HEADER_SIZE
+            .checked_add(count.checked_mul(IDM1_ROW_SIZE).ok_or("IDM1 row span overflow")?)
+            .ok_or("IDM1 file size overflow")?;
+        if expected != bytes.len() { return Err("IDM1 file length does not match marker count"); }
+        let table = Self { bytes, count };
+        let mut previous = 0u32;
+        for index in 0..count {
+            let marker = table.get(index).ok_or("IDM1 row is truncated")?;
+            if marker.reference_form_id == 0 || marker.base_form_id == 0
+                || marker.reference_form_id <= previous
+            {
+                return Err("IDM1 FormIDs are zero, duplicated, or not sorted");
+            }
+            if marker.position.iter().any(|v| !v.is_finite()) || !marker.yaw.is_finite() {
+                return Err("IDM1 contains a non-finite transform");
+            }
+            previous = marker.reference_form_id;
+        }
+        Ok(table)
+    }
+
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+
+    pub fn get(&self, index: usize) -> Option<IdleMarker> {
+        if index >= self.count { return None; }
+        let at = IDM1_HEADER_SIZE + index * IDM1_ROW_SIZE;
+        Some(IdleMarker {
+            reference_form_id: u32_at(self.bytes, at)?,
+            base_form_id: u32_at(self.bytes, at + 4)?,
+            position: [
+                f32_at(self.bytes, at + 8)?,
+                f32_at(self.bytes, at + 12)?,
+                f32_at(self.bytes, at + 16)?,
+            ],
+            yaw: f32_at(self.bytes, at + 20)?,
+        })
+    }
 }
 
 impl<'a> PackageTable<'a> {
@@ -296,6 +368,9 @@ impl<'a> PackageTable<'a> {
                     return Some(PackageDetails {
                         form_id: id,
                         package_type: *self.bytes.get(at + 4)?,
+                        general_flags: u32_at(self.bytes, at + 8)?,
+                        fallout_flags: u16_at(self.bytes, at + 6)?,
+                        type_flags: u16_at(self.bytes, at + 12)?,
                         location1: PackageLocation {
                             kind: u32_at(self.bytes, at + 28)?,
                             value: u32_at(self.bytes, at + 32)?,
@@ -500,6 +575,62 @@ fn current_package_ref(
     None
 }
 
+const PACKAGE_TYPE_SANDBOX: u8 = 12;
+const SANDBOX_NO_IDLE_MARKERS: u16 = 0x0008;
+
+/// Select a marker candidate for one actor from the resolved sandbox area.
+/// The caller supplies the center/radius selected from the package PLDT/PLD2
+/// locations (the app currently prefers PLD2, then PLDT, for Sandbox).
+///
+/// GECK documents per-object scores and action-type probability weights, but
+/// not their formula. This deterministic marker-only policy chooses the
+/// nearest valid candidate; it is not claimed to reproduce the exe's exact
+/// weighted choice. A marker chosen on the prior action is suppressed.
+pub fn sandbox_idle_marker_target(
+    details: PackageDetails,
+    actor_position: [f32; 3],
+    sandbox_center: [f32; 3],
+    sandbox_radius: f32,
+    markers: &IdleMarkerTable<'_>,
+    previous_marker_ref: Option<u32>,
+) -> Option<IdleMarker> {
+    if details.package_type != PACKAGE_TYPE_SANDBOX
+        || details.type_flags & SANDBOX_NO_IDLE_MARKERS != 0
+        || !sandbox_radius.is_finite()
+        || sandbox_radius <= 0.0
+        || actor_position.iter().chain(sandbox_center.iter()).any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let radius_squared = sandbox_radius * sandbox_radius;
+    if !radius_squared.is_finite() { return None; }
+    let mut best: Option<(f32, IdleMarker)> = None;
+    for index in 0..markers.len() {
+        let marker = markers.get(index)?;
+        if previous_marker_ref == Some(marker.reference_form_id) { continue; }
+        let dx = marker.position[0] - sandbox_center[0];
+        let dy = marker.position[1] - sandbox_center[1];
+        let dz = marker.position[2] - sandbox_center[2];
+        let area_distance_squared = dx * dx + dy * dy + dz * dz;
+        if !area_distance_squared.is_finite() || area_distance_squared > radius_squared { continue; }
+        let ax = marker.position[0] - actor_position[0];
+        let ay = marker.position[1] - actor_position[1];
+        let az = marker.position[2] - actor_position[2];
+        let actor_distance_squared = ax * ax + ay * ay + az * az;
+        if !actor_distance_squared.is_finite() { continue; }
+        let replace = match best {
+            None => true,
+            Some((best_distance, best_marker)) => {
+                actor_distance_squared < best_distance
+                    || (actor_distance_squared == best_distance
+                        && marker.reference_form_id < best_marker.reference_form_id)
+            }
+        };
+        if replace { best = Some((actor_distance_squared, marker)); }
+    }
+    best.map(|(_, marker)| marker)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -674,6 +805,9 @@ mod tests {
     fn details_reads_both_locations_and_targets_from_pkg1_v1() {
         let mut bytes = test_pkg1((-1, -1, 0, 0, 24), None);
         let at = HEADER_SIZE;
+        put_u32(&mut bytes, at + 8, 0x0100_0000);
+        put_u16(&mut bytes, at + 6, 0x0042);
+        put_u16(&mut bytes, at + 12, 0x0008);
         put_u32(&mut bytes, at + 28, 3);
         put_u32(&mut bytes, at + 32, 0x1234_5678);
         put_i32(&mut bytes, at + 36, 640);
@@ -693,6 +827,9 @@ mod tests {
         let details = table.details(0x100).unwrap();
         assert_eq!(details.form_id, 0x100);
         assert_eq!(details.package_type, 12);
+        assert_eq!(details.general_flags, 0x0100_0000);
+        assert_eq!(details.fallout_flags, 0x0042);
+        assert_eq!(details.type_flags, 0x0008);
         assert_eq!(details.location1, PackageLocation { kind: 3, value: 0x1234_5678, radius: 640 });
         assert_eq!(details.location2, PackageLocation { kind: 2, value: 0x8765_4321, radius: 96 });
         assert_eq!(details.target1.kind, 0);

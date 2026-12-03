@@ -25,7 +25,7 @@
 //! frame); per-frame counters and queues use fixed storage.
 
 use core::fmt;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt::Write as FmtWrite;
 use std::rc::Rc;
@@ -34,10 +34,10 @@ use crate::factions::FactionTable;
 use crate::reputation::ReputationTable;
 use crate::host::{
     register_script_commands, FormMetadata, GameState, GlobalValue,
-    StageScriptRunner, Vec3, MAX_FORMS, MAX_GLOBALS,
+    StageScriptRunner, Vec3, SoundSink, OP_SET_STAGE, MAX_FORMS, MAX_GLOBALS,
 };
-use crate::params::CommandTable;
-use crate::vm::{
+use crate::params::{CommandTable, ParamError};
+use crate::vm::{OP_SET, 
     CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, RunReport, ScriptHost,
     ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError,
 };
@@ -74,6 +74,15 @@ const QUEST_NAME_SIZE: usize = 12;
 const OBJECTIVE_TEXT_SIZE: usize = 16;
 const GMS1_HEADER_SIZE: usize = 16;
 const GMS1_ENTRY_SIZE: usize = 20;
+
+// `run_quest_with_factions` is a diagnostic runner, not the live Vita audio
+// path. Consume sound requests so a headless QPK run does not reject scripts.
+#[derive(Debug, Default, Clone, Copy)]
+struct QuietSoundSink;
+impl SoundSink for QuietSoundSink {
+    fn play_sound(&mut self, _sound_form_id: u32, _source_ref: Option<u32>, _system_sound: bool) {}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QpackError {
     Truncated,
@@ -2008,13 +2017,26 @@ impl<'a> OwnedRuntimeScript<'a> {
 struct FixedCounters {
     command_calls: RefCell<[u32; COMMAND_SLOTS]>,
     unimplemented: RefCell<[u8; COMMAND_SLOTS]>,
+    last_failure: Cell<Option<(u16, VmError)>>,
 }
-
 impl FixedCounters {
-    fn new() -> Self { Self { command_calls: RefCell::new([0; COMMAND_SLOTS]), unimplemented: RefCell::new([0; COMMAND_SLOTS]) } }
+    fn new() -> Self {
+        Self {
+            command_calls: RefCell::new([0; COMMAND_SLOTS]),
+            unimplemented: RefCell::new([0; COMMAND_SLOTS]),
+            last_failure: Cell::new(None),
+        }
+    }
     fn clear_step(&self) {
         self.command_calls.borrow_mut().fill(0);
         self.unimplemented.borrow_mut().fill(0);
+        self.last_failure.set(None);
+    }
+    fn record_failure(&self, opcode: u16, error: VmError) {
+        // SetStage can return an error from a nested result script. Preserve
+        // the inner failing opcode instead of replacing it with 0x1039.
+        if opcode == OP_SET_STAGE && self.last_failure.get().is_some() { return; }
+        self.last_failure.set(Some((opcode, error)));
     }
     fn count(&self, opcode: u16) {
         if let Some(index) = opcode.checked_sub(FIRST_COMMAND_OPCODE).map(usize::from).filter(|i| *i < COMMAND_SLOTS) {
@@ -2039,14 +2061,21 @@ impl ScriptHost for CountingHost<'_> {
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         self.inner.event_matches(event_id, target)
     }
-    fn set_global(&mut self, id: u32, value: f64) -> Result<(), VmError> { self.inner.set_global(id, value) }
+    fn set_global(&mut self, id: u32, value: f64) -> Result<(), VmError> {
+        let result = self.inner.set_global(id, value);
+        if let Err(error) = &result { self.counters.record_failure(OP_SET, *error); }
+        result
+    }
     fn set_reference_variable(&mut self, target: ScriptReference, id: u32, value: f64) -> Result<(), VmError> {
-        self.inner.set_reference_variable(target, id, value)
+        let result = self.inner.set_reference_variable(target, id, value);
+        if let Err(error) = &result { self.counters.record_failure(OP_SET, *error); }
+        result
     }
     fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError> {
         let opcode = call.opcode;
         self.counters.count(opcode);
         let result = self.inner.execute_command(call);
+        if let Err(error) = &result { self.counters.record_failure(opcode, *error); }
         // SetStage can return an error from a nested stage-result script; the
         // nested CountingHost records the actual unsupported opcode.
         if opcode != 0x1039 && matches!(&result, Err(VmError::UnknownCommand)) {
@@ -2066,6 +2095,7 @@ impl ScriptHost for CountingHost<'_> {
             return Ok(f64::from(FIXED_DT_SECONDS));
         }
         let result = self.inner.execute_expression_command(call);
+        if let Err(error) = &result { self.counters.record_failure(opcode, *error); }
         if matches!(&result, Err(VmError::UnknownCommand)) {
             self.counters.mark_unimplemented(opcode, true);
         }
@@ -2075,6 +2105,7 @@ impl ScriptHost for CountingHost<'_> {
         let opcode = call.opcode;
         self.counters.count(opcode);
         let result = self.inner.execute_set_expression_command(call);
+        if let Err(error) = &result { self.counters.record_failure(opcode, *error); }
         if matches!(&result, Err(VmError::UnknownCommand)) {
             self.counters.mark_unimplemented(opcode, true);
         }
@@ -2199,12 +2230,59 @@ fn merge_error_map(target: &mut BTreeMap<String, Ranked>, rows: &[ErrorCount]) {
         if row.steps != 0 { entry.quests += 1; }
     }
 }
-
 fn error_variant_name(debug: &str) -> &str {
     let end = debug.find(|ch| ch == '(' || ch == '{').unwrap_or(debug.len());
     &debug[..end]
 }
-
+fn param_error_label(table: CommandTable<'_>, opcode: u16, error: ParamError) -> String {
+    let command = table.lookup(opcode);
+    let command_name = command.map(|info| info.name).unwrap_or("<not-in-CT1>");
+    let schema_parameter_type = error.parameter_index()
+        .and_then(|index| command.and_then(|info| info.params.get(index)))
+        .map(|parameter| parameter.type_id);
+    let key = error.diagnostic_key(schema_parameter_type);
+    let parameter_type = key.parameter_type.map(|type_id| {
+        let type_name = command.and_then(|info| {
+            (0..info.params.len()).find_map(|index| {
+                let parameter = info.params.get(index)?;
+                (parameter.type_id == type_id).then_some(parameter.type_name)
+            })
+        });
+        match type_name {
+            Some(name) => format!("{name}/0x{type_id:02X}"),
+            None => format!("0x{type_id:02X}"),
+        }
+    });
+    match parameter_type {
+        Some(parameter_type) => format!(
+            "{command_name} 0x{opcode:04X}: {} param_type={parameter_type}",
+            key.variant,
+        ),
+        None => format!("{command_name} 0x{opcode:04X}: {}", key.variant),
+    }
+}
+fn host_rejection_label(opcode: u16, command_name: &str, reason: &str) -> String {
+    format!("{command_name} 0x{opcode:04X}: {reason}")
+}
+fn accumulate_execution_error_details(
+    kind: &str,
+    table: CommandTable<'_>,
+    game: &GameState<'_, '_>,
+    param_errors: &mut BTreeMap<String, u64>,
+    host_rejected: &mut BTreeMap<String, u64>,
+) {
+    if kind == "InvalidCommandParameter" {
+        let label = game.last_param_error
+            .map(|(opcode, error)| param_error_label(table, opcode, error))
+            .unwrap_or_else(|| "<missing ParamError detail>".to_owned());
+        *param_errors.entry(label).or_default() += 1;
+    } else if kind == "HostRejected" {
+        let label = game.last_host_rejection
+            .map(|(opcode, command_name, reason)| host_rejection_label(opcode, command_name, reason))
+            .unwrap_or_else(|| "<missing host rejection detail>".to_owned());
+        *host_rejected.entry(label).or_default() += 1;
+    }
+}
 #[derive(Clone, Copy)]
 struct FixedText {
     bytes: [u8; 64],
@@ -2571,7 +2649,56 @@ fn accumulate_unimplemented(counters: &FixedCounters, totals: &mut [u64; COMMAND
         if flags[index] & 2 != 0 { totals[index * 2 + 1] += 1; }
     }
 }
-
+fn ranked_command_name(table: CommandTable<'_>, opcode: u16) -> String {
+    if opcode == OP_SET { "SET".to_owned() }
+    else { table.lookup(opcode).map(|entry| entry.name.to_owned()).unwrap_or_else(|| "<not-in-CT1>".to_owned()) }
+}
+fn ranked_param_error_site(
+    table: CommandTable<'_>,
+    opcode: Option<u16>,
+    retained: Option<(u16, crate::params::ParamError)>,
+) -> String {
+    let opcode = opcode.or_else(|| retained.map(|(seen, _)| seen));
+    let Some(opcode) = opcode else { return "<opcode unavailable; InvalidCommandParameter>".to_owned(); };
+    let command = table.lookup(opcode);
+    let name = ranked_command_name(table, opcode);
+    let Some(error) = retained.filter(|(seen, _)| *seen == opcode).map(|(_, error)| error) else {
+        return format!("0x{opcode:04X} {name} | host accessor/numeric guard (decoder detail unavailable)");
+    };
+    let schema_type = error.parameter_index().and_then(|index| {
+        command.and_then(|entry| entry.params.get(index)).map(|param| param.type_id)
+    });
+    let key = error.diagnostic_key(schema_type);
+    let parameter_type = key.parameter_type.map(|type_id| {
+        let type_name = command.and_then(|entry| {
+            (0..entry.params.len()).find_map(|index| {
+                entry.params.get(index)
+                    .filter(|param| param.type_id == type_id)
+                    .map(|param| param.type_name)
+            })
+        });
+        type_name.map(|name| format!("{name}(0x{type_id:02X})"))
+            .unwrap_or_else(|| format!("0x{type_id:02X}"))
+    }).unwrap_or_else(|| "<unknown>".to_owned());
+    format!("0x{opcode:04X} {name} | {} + {} ({error})", key.variant, parameter_type)
+}
+fn ranked_host_rejection_site(
+    table: CommandTable<'_>,
+    opcode: Option<u16>,
+    detail: Option<(u16, &str, &'static str)>,
+) -> String {
+    let opcode = opcode.or_else(|| detail.map(|(seen, _, _)| seen));
+    let Some(opcode) = opcode else { return "<opcode unavailable; HostRejected>".to_owned(); };
+    if let Some((seen, name, reason)) = detail.filter(|(seen, _, _)| *seen == opcode) {
+        format!("0x{seen:04X} {name} | {reason}")
+    } else {
+        format!("0x{opcode:04X} {} | no static host rejection reason retained", ranked_command_name(table, opcode))
+    }
+}
+fn bump_ranked_site(counts: &mut BTreeMap<String, u64>, label: String) {
+    let count = counts.entry(label).or_insert(0);
+    *count = count.saturating_add(1);
+}
 fn run_quest_with_factions<'p, 'ct1>(
     pack: &Qpack<'p>,
     quest_index: usize,
@@ -2623,9 +2750,11 @@ fn run_quest_with_factions<'p, 'ct1>(
             conditioned_skips: RefCell::new(0),
         };
         let mut evaluator = crate::operands::ScriptOperandEvaluator;
+        let mut quiet_sound_sink = QuietSoundSink;
         // GameState is intentionally boxed: on Vita its fixed reference,
         // inventory, quest and faction arrays are too large for the main stack.
         let mut game = Box::new(GameState::new(table, PLAYER_REF_ID, &mut evaluator));
+        game.set_sound_sink(&mut quiet_sound_sink);
         game.set_actor_base_level_table(pack.actor_base_level_bytes());
         game.factions = (*base_factions).clone();
         game.reputation = ReputationTable::from_qpack(pack)
@@ -2664,11 +2793,10 @@ fn run_quest_with_factions<'p, 'ct1>(
         let mut registry = CommandRegistry::new();
         register_script_commands(game.command_table(), &mut registry)
             .map_err(|e| format!("registering CT1 script commands: {e:?}"))?;
-
         let mut unimplemented_step_counts = [0u64; COMMAND_SLOTS * 2];
         let mut vm_error_counts = FixedErrorCounts::new();
-        let mut param_error_steps = 0u64;
-        let mut host_rejected_steps = 0u64;
+        let mut param_error_counts = BTreeMap::<String, u64>::new();
+        let mut host_rejected_counts = BTreeMap::<String, u64>::new();
         let mut frame_vm = ScriptVm::new();
         if let Some(script) = quest_script.as_ref() {
             let mut locals = ScriptLocals::from_definitions(&script.locals).map_err(|e| format!("creating quest script locals: {e:?}"))?;
@@ -2676,7 +2804,11 @@ fn run_quest_with_factions<'p, 'ct1>(
             for _frame in 0..steps {
                 report.steps += 1;
                 counters.clear_step();
+                game.last_param_error = None;
+                game.last_host_rejection = None;
                 game.set_active_event(0, None);
+                game.last_param_error = None;
+                game.last_host_rejection = None;
                 let result = {
                     let mut counted = CountingHost { inner: game.as_mut(), counters: &counters, fixed_delta_opcode };
                     frame_vm.run(&program, &mut locals, &mut counted, &mut registry)
@@ -2688,9 +2820,8 @@ fn run_quest_with_factions<'p, 'ct1>(
                     let _ = write!(&mut debug_name, "{:?}", error);
                     let kind = error_variant_name(debug_name.as_str());
                     vm_error_counts.add(kind);
+                    accumulate_execution_error_details(kind, table, game.as_ref(), &mut param_error_counts, &mut host_rejected_counts);
                     if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
-                    if kind == "InvalidCommandParameter" { param_error_steps += 1; }
-                    if kind == "HostRejected" { host_rejected_steps += 1; }
                 }
                 accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
             }
@@ -2702,6 +2833,8 @@ fn run_quest_with_factions<'p, 'ct1>(
             let stage = quest.stage_at(stage_index).ok_or_else(|| "invalid QPK1 quest stage".to_owned())?;
             report.steps += 1;
             counters.clear_step();
+            game.last_param_error = None;
+            game.last_host_rejection = None;
             let (code, references) = build_set_stage_program(quest.quest_id, stage);
             let program = ScriptProgram { form_id: quest.quest_id, code: &code, references: &references };
             let result = {
@@ -2715,9 +2848,8 @@ fn run_quest_with_factions<'p, 'ct1>(
                 let _ = write!(&mut debug_name, "{:?}", error);
                 let kind = error_variant_name(debug_name.as_str());
                 vm_error_counts.add(kind);
+                accumulate_execution_error_details(kind, table, game.as_ref(), &mut param_error_counts, &mut host_rejected_counts);
                 if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
-                if kind == "InvalidCommandParameter" { param_error_steps += 1; }
-                if kind == "HostRejected" { host_rejected_steps += 1; }
             }
             accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
         }
@@ -2737,19 +2869,11 @@ fn run_quest_with_factions<'p, 'ct1>(
                 report.vm_errors.push(ErrorCount { kind: entry.name.as_str().to_owned(), steps: entry.steps, quests: 1 });
             }
         }
-        if param_error_steps != 0 {
-            report.param_errors.push(ErrorCount {
-                kind: "InvalidCommandParameter (host erases ParamError variant)".to_owned(),
-                steps: param_error_steps,
-                quests: 1,
-            });
+        for (kind, steps) in param_error_counts {
+            report.param_errors.push(ErrorCount { kind, steps, quests: 1 });
         }
-        if host_rejected_steps != 0 {
-            report.host_rejected.push(ErrorCount {
-                kind: "HostRejected (host.rs call-site not exposed)".to_owned(),
-                steps: host_rejected_steps,
-                quests: 1,
-            });
+        for (kind, steps) in host_rejected_counts {
+            report.host_rejected.push(ErrorCount { kind, steps, quests: 1 });
         }
         let _ = faction_rejections;
         Ok(())
@@ -2932,7 +3056,57 @@ mod tests {
         push_u32(&mut bytes, 0); // strings
         bytes
     }
-
+    fn diagnostic_ct1() -> Vec<u8> {
+        let strings = b"DoThing\0Do\0Quest\0";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"CT1\0");
+        push_u16(&mut bytes, crate::params::CT1_VERSION);
+        push_u16(&mut bytes, 1); // command count
+        push_u32(&mut bytes, 1); // parameter count
+        push_u32(&mut bytes, strings.len() as u32);
+        push_u32(&mut bytes, 0x1234); // opcode
+        push_u32(&mut bytes, 0); // long name: DoThing
+        push_u32(&mut bytes, 8); // short name: Do
+        push_u16(&mut bytes, 0); // no reference
+        push_u16(&mut bytes, 1); // one parameter
+        push_u32(&mut bytes, 0); // first parameter
+        bytes.push(0); // statement command
+        bytes.push(0); // default parser
+        push_u16(&mut bytes, 0); // reserved
+        push_u32(&mut bytes, 0); // flags
+        push_u32(&mut bytes, 11); // parameter type name: Quest
+        push_u32(&mut bytes, 0x07); // ParamInfo type id
+        push_u32(&mut bytes, 0); // required
+        bytes.extend_from_slice(strings);
+        bytes
+    }
+    #[test]
+    fn ranked_diagnostics_keep_command_reason_variant_and_parameter_type() {
+        let bytes = diagnostic_ct1();
+        let table = CommandTable::parse(&bytes).unwrap();
+        let missing = param_error_label(
+            table,
+            0x1234,
+            ParamError::MissingRequiredParameter { index: 0 },
+        );
+        assert_eq!(
+            missing,
+            "DoThing 0x1234: MissingRequiredParameter param_type=Quest/0x07",
+        );
+        let rejected = param_error_label(
+            table,
+            0x1234,
+            ParamError::ReferenceRejected { type_id: 0x07, index: 1 },
+        );
+        assert_eq!(
+            rejected,
+            "DoThing 0x1234: ReferenceRejected param_type=Quest/0x07",
+        );
+        assert_eq!(
+            host_rejection_label(0x1234, "DoThing", "quest stage was not registered"),
+            "DoThing 0x1234: quest stage was not registered",
+        );
+    }
     #[test]
     fn roundtrips_and_runs_one_synthetic_quest() {
         let mut writer = QpackWriter::new();
