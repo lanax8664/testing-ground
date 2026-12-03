@@ -38,6 +38,7 @@ mod foliage;
 mod actors;
 mod actor_instances; // 54-D part 2: separate ACT1 actor geometry
 mod anim_bake; // ANM1 per-actor idle animation sidecar
+mod anim_check; // ACT1 v4 versus ANM1 shared CPU skinning validator
 mod packages_bake; // c-184 (52-A)
 mod simplify_gpt;
 mod simplify_ds;
@@ -86,6 +87,11 @@ fn main() {
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
             "--detail" => detail = true,
+            "anim-check" => {
+                cmd = a;
+                arg1 = args.next().unwrap_or_default();
+                break;
+            }
             "menu-shot" => {
                 cmd = a;
                 arg1 = args.next().unwrap_or_default();
@@ -125,7 +131,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] [--w N] [--h N] <bake|bake-ext|bake-world|check|render|frame-cost|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats|menu-shot> [args]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] [--w N] [--h N] <bake|bake-ext|bake-world|check|render|frame-cost|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats|menu-shot|anim-check> [args]");
         process::exit(2);
     }
     let result = match cmd.as_str() {
@@ -213,6 +219,7 @@ fn main() {
             println!("wrote {} bytes", b.len());
             Ok(())
         })(),
+        "anim-check" => anim_check::run(&out, &arg1),
         "navmesh" => navmesh_bake::run(&data, &out, &arg1), // c-192 (54-C)
         "talk" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; talk::run(&p, &arg1) })(),
         "items-bake" => (|| -> Result<(), String> {
@@ -254,7 +261,7 @@ fn main() {
                 return Err("usage: fnv-bake --out DIR menu-shot <hud|inventory|dialog|container|start> <baked-ui-dir> <file.png>".to_owned());
             }
             let requested = PathBuf::from(arg3.as_str());
-            let destination = if requested.is_absolute() { requested } else { out.join(requested) };
+            let destination = if requested.is_absolute() || requested.parent().is_some_and(|p| !p.as_os_str().is_empty()) { requested } else { out.join(requested) }; // c-256: a path with a directory is used as given
             menu_shot::run(&arg1, &PathBuf::from(arg2.as_str()), &destination)
         })(),
         "gmst-bake" => (|| -> Result<(), String> {

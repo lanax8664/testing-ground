@@ -22,6 +22,15 @@ pub const INVENTORY_LIST_PATH: &str =
 pub const INVENTORY_TABLINE_PATH: &str = "InventoryMenu/GLOW_BRANCH/IM_Tabline";
 pub const INVENTORY_BUTTON_RECT_PATH: &str =
     "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_ButtonRect";
+pub const INVENTORY_PLAYER_HEADER_PATH: &str =
+    "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_HeadlineRect";
+const PLAYER_HEADER_ROOT_NAMES: [&str; 5] = [
+    "IM_Headline_PlayerHPInfo",
+    "IM_Headline_PlayerDRInfo",
+    "IM_Headline_PlayerDTInfo",
+    "IM_Headline_PlayerWGInfo",
+    "IM_Headline_PlayerCapsInfo",
+];
 pub const INVENTORY_ROW_TEMPLATE: &str = "IM_InventoryListTemplate";
 pub const INVENTORY_TAB_TEMPLATE: &str = "TabButtonTemplate";
 pub const MAX_VISIBLE_ROWS: usize = 14;
@@ -312,6 +321,26 @@ pub struct ListRowData<'a> {
     pub name: &'a str,
     pub count: i32,
 }
+#[derive(Debug, Clone, Copy, Default)]
+struct PlayerHeaderBindings {
+    roots: [Option<usize>; 5],
+    value_texts: [Option<usize>; 5],
+}
+/// Values written to the five native Player*Info headline roots.
+/// The order here is HP, DR, DT, carried weight, and caps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlayerHeaderValues {
+    pub hp: String,
+    pub dr: String,
+    pub dt: String,
+    pub weight: String,
+    pub caps: String,
+}
+impl PlayerHeaderValues {
+    fn slots(&self) -> [&str; 5] {
+        [&self.hp, &self.dr, &self.dt, &self.weight, &self.caps]
+    }
+}
 #[derive(Debug, Clone)]
 pub struct InventoryMenuBuild {
     /// Root tile indices returned by AddTileFromTemplate, in row order.
@@ -327,8 +356,8 @@ pub struct InventoryMenuBuild {
     item_value: Option<usize>,
     item_stats: ItemStatsBindings,
     buttons: InventoryButtonBindings,
+    player_header: PlayerHeaderBindings,
 }
-
 /// Clone the vanilla row template under the list container and discover the
 /// available XML bindings. The list is allocated once and reused on selection
 /// and category changes; it is not rebuilt in the frame draw path.
@@ -401,6 +430,20 @@ pub fn create_inventory_menu(
         }
     }
     let evaluated = menu.evaluate(environment).to_vec();
+    let player_header = find_player_header_bindings(menu, &evaluated);
+    for (slot, root_name) in PLAYER_HEADER_ROOT_NAMES.iter().copied().enumerate() {
+        if let Some(root) = player_header.roots[slot] {
+            // These are the player status-line tiles, not the selected-item cards.
+            // Start hidden until the caller supplies the current player values.
+            menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
+            menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
+            if let Some(text) = player_header.value_texts[slot] {
+                menu.set_trait_index(text, "string", MenuValue::Text(String::new()));
+            }
+        } else {
+            warnings.push(format!("inventory player header tile not found: {root_name}"));
+        }
+    }
     let mut tab_labels = [None; 5];
     for (slot, tab) in InventoryTab::ALL.iter().copied().enumerate() {
         let path = format!("{INVENTORY_TABLINE_PATH}/{}", tab.tile_name());
@@ -510,6 +553,7 @@ pub fn create_inventory_menu(
             item_value,
             item_stats: ItemStatsBindings { roots: item_stats_roots, display_height: item_stats_display_height },
             buttons,
+            player_header,
         },
         warnings,
     ))
@@ -519,6 +563,67 @@ fn resolve_inventory_header_labels(
 ) -> [Option<String>; 5] {
     INVENTORY_HEADER_GMST_ENTITIES
         .map(|entity| environment.resolve_game_string(entity))
+}
+fn player_header_slot(name: &str) -> Option<usize> {
+    let lower = name.to_ascii_lowercase();
+    let suffix = lower
+        .strip_prefix("im_headline_player")?
+        .strip_suffix("info")?;
+    match suffix {
+        "hp" | "health" => Some(0),
+        "dr" | "damageresist" | "damageresistance" => Some(1),
+        "dt" | "damagethreshold" => Some(2),
+        "wg" | "weight" | "inventoryweight" => Some(3),
+        "caps" | "gold" => Some(4),
+        _ => None,
+    }
+}
+fn find_player_header_bindings(
+    menu: &MenuInstance,
+    tiles: &[EvaluatedTile],
+) -> PlayerHeaderBindings {
+    let mut bindings = PlayerHeaderBindings::default();
+    let Some(headline) = menu.tile_index(INVENTORY_PLAYER_HEADER_PATH) else {
+        return bindings;
+    };
+    for (index, tile) in tiles.iter().enumerate() {
+        if tile.parent_index != Some(headline) {
+            continue;
+        }
+        let Some(slot) = tile.name.as_deref().and_then(player_header_slot) else {
+            continue;
+        };
+        if bindings.roots[slot].is_some() {
+            continue;
+        }
+        bindings.roots[slot] = Some(index);
+        let descendants = descendant_indices(tiles, index);
+        bindings.value_texts[slot] = find_descendant(tiles, &descendants, |child| {
+            is_text(child)
+                && child.name.as_deref().map_or(false, |name| {
+                    name.eq_ignore_ascii_case("CI_ValueText")
+                })
+        })
+        .or_else(|| first_text(tiles, &descendants, 0));
+    }
+    bindings
+}
+/// Write the five player status values independently of the selected tab.
+/// Runtime traits intentionally override the XML's initial/copy formulas.
+pub fn update_player_header_menu(
+    menu: &mut MenuInstance,
+    build: &InventoryMenuBuild,
+    values: &PlayerHeaderValues,
+) {
+    for (slot, value) in values.slots().into_iter().enumerate() {
+        if let Some(root) = build.player_header.roots[slot] {
+            menu.set_trait_index(root, "visible", MenuValue::Number(1.0));
+            menu.set_trait_index(root, "_Value", MenuValue::Text(value.to_owned()));
+            if let Some(text) = build.player_header.value_texts[slot] {
+                menu.set_trait_index(text, "string", MenuValue::Text(value.to_owned()));
+            }
+        }
+    }
 }
 /// Instantiate a reusable set of list rows beneath any menu list container.
 /// Native ListBox assigns each row a cumulative `_y` user trait and sets its
@@ -964,6 +1069,23 @@ mod tests {
       <rect name="IM_Details">
         <text name="IM_ItemWeightValue"><string>WG 0</string></text>
         <text name="IM_ItemValueValue"><string>VAL 0</string></text>
+      </rect>
+      <rect name="IM_HeadlineRect">
+        <rect name="IM_Headline_PlayerHPInfo"><visible>0</visible><_Value>old HP</_Value>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="IM_Headline_PlayerDRInfo"><visible>0</visible><_Value>old DR</_Value>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="IM_Headline_PlayerDTInfo"><visible>0</visible><_Value>old DT</_Value>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="IM_Headline_PlayerWGInfo"><visible>0</visible><_Value>old weight</_Value>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
+        <rect name="IM_Headline_PlayerCapsInfo"><visible>0</visible><_Value>old caps</_Value>
+          <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
+        </rect>
       </rect>
       <rect name="ItemStats"><height>240</height>
         <rect name="DamageResistInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
@@ -1468,6 +1590,62 @@ mod tests {
         assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+    }
+    #[test]
+    fn player_header_roots_are_visible_with_native_values_on_every_tab() {
+        let mut menu = fixture_menu();
+        let (build, warnings) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        assert!(warnings.iter().all(|warning| !warning.contains("player header tile not found")), "{warnings:?}");
+        assert!(build.player_header.roots.iter().all(Option::is_some));
+        let items = vec![
+            entry("10mm Pistol", InventoryTab::Weapons, 50),
+            entry("Combat Armor", InventoryTab::Apparel, 80),
+            entry("Stimpak", InventoryTab::Aid, 75),
+            entry("Scrap Metal", InventoryTab::Misc, 4),
+            entry("9mm Round", InventoryTab::Ammo, 1),
+        ];
+        let values = PlayerHeaderValues {
+            hp: "45/50".to_owned(),
+            dr: "25".to_owned(),
+            dt: "12".to_owned(),
+            weight: "46/70".to_owned(),
+            caps: "1250".to_owned(),
+        };
+        let expected = values.slots();
+        let headline = menu.tile_index(INVENTORY_PLAYER_HEADER_PATH).unwrap();
+        for tab in InventoryTab::ALL {
+            update_inventory_menu(&mut menu, &items, &build, 0, tab);
+            update_item_stats_menu(
+                &mut menu, &items, &build, 0, tab, Some("Weight"), Some("Value"),
+            );
+            update_player_header_menu(&mut menu, &build, &values);
+            let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+            let visible_header_count = evaluated.iter().filter(|tile| {
+                tile.parent_index == Some(headline)
+                    && tile.name.as_deref().and_then(player_header_slot).is_some()
+                    && tile.visible.as_ref().and_then(MenuValue::as_number) == Some(1.0)
+            }).count();
+            assert_eq!(visible_header_count, 5, "tab {:?}", tab);
+            for slot in 0..PLAYER_HEADER_ROOT_NAMES.len() {
+                let root = build.player_header.roots[slot].unwrap();
+                assert_eq!(
+                    evaluated[root].visible.as_ref().and_then(MenuValue::as_number),
+                    Some(1.0),
+                    "{} on {:?}", PLAYER_HEADER_ROOT_NAMES[slot], tab,
+                );
+                assert_eq!(
+                    evaluated[root].traits.get("_value").map(MenuValue::as_text).as_deref(),
+                    Some(expected[slot]),
+                    "{} value on {:?}", PLAYER_HEADER_ROOT_NAMES[slot], tab,
+                );
+                let text = build.player_header.value_texts[slot].unwrap();
+                assert_eq!(
+                    evaluated[text].string.as_ref().map(MenuValue::as_text).as_deref(),
+                    Some(expected[slot]),
+                    "{} text on {:?}", PLAYER_HEADER_ROOT_NAMES[slot], tab,
+                );
+            }
+        }
     }
     #[test]
     fn category_headers_and_action_prompts_are_exclusive() {

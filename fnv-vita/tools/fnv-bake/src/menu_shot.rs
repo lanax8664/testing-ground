@@ -406,11 +406,11 @@ fn load_textures(root: &Path, kind: &str) -> Result<HashMap<String, Pixels>, Str
             load_texture_bundles(root, &["hud_main_menu.vui"])?
         }
     };
-
-    // Dialogue and container views append their own dynamic VUI textures only
-    // after consulting the shared renderer. Inventory icons come from IIC1,
-    // not inventory_menu.vui, so unrelated menu bundles must not be scanned.
+    // Append only the VUI1 bundle owned by this menu after the shared HUD pair.
+    // Inventory icons come from IIC1, but inventory_menu.vui also owns XML
+    // image assets such as the Pip-Boy background, dividers, and markers.
     let extra = match kind {
+        "inventory" => Some("inventory_menu.vui"),
         "dialog" => Some("dialog_menu.vui"),
         "container" => Some("container_menu.vui"),
         _ => None,
@@ -829,7 +829,10 @@ mod tests {
         assert!(!hud.contains_key(&normalize_asset_path("Interface\\inventory-only.dds")));
         assert!(!hud.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));
         assert!(!hud.contains_key(&normalize_asset_path("Interface\\container-only.dds")));
-
+        let inventory = load_textures(&root, "inventory").expect("inventory appends its own VUI");
+        assert!(inventory.contains_key(&normalize_asset_path("Interface\\inventory-only.dds")));
+        assert!(!inventory.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));
+        assert!(!inventory.contains_key(&normalize_asset_path("Interface\\container-only.dds")));
         let dialog = load_textures(&root, "dialog").expect("dialog appends its dynamic VUI");
         assert_eq!(dialog[&normalize_asset_path("Interface\\shared.dds")].rgba, [12, 34, 56, 255]);
         assert!(dialog.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));

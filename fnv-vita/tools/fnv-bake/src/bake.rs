@@ -241,11 +241,47 @@ fn chunk_bucket_key(
     group: u16,
     far: bool,
     translucent: bool,
-) -> (i32, i32, i32, u32, u8, u16, bool) {
+    room_id: u32,
+) -> (i32, i32, i32, u32, u8, u16, bool, u32) {
     if translucent {
-        (cx, cy, cz, mat_id, class, group, far)
+        (cx, cy, cz, mat_id, class, group, far, room_id)
     } else {
-        (0, 0, 0, mat_id, class, group, far)
+        (0, 0, 0, mat_id, class, group, far, room_id)
+    }
+}
+
+fn packed_chunk_class(material_flags: u16) -> u8 {
+    if material_flags & 2 != 0 { 2 } else if material_flags & 1 != 0 { 1 } else { 0 }
+}
+/// Mirror PakWriter::build: blend class, material ID, then first vertex.
+fn sort_chunk_room_rows(rows: &mut Vec<(u8, u32, u32, u32)>) {
+    rows.sort_by_key(|row| (row.0, row.1, row.2));
+}
+
+#[cfg(test)]
+mod room_chunk_bucket_tests {
+    use super::{chunk_bucket_key, packed_chunk_class, sort_chunk_room_rows};
+    #[test]
+    fn identical_spatial_material_buckets_do_not_merge_across_rooms() {
+        let a = chunk_bucket_key(1, 2, 3, 7, 0, u16::MAX, false, false, 0x1000);
+        let b = chunk_bucket_key(1, 2, 3, 7, 0, u16::MAX, false, false, 0x2000);
+        let unassigned = chunk_bucket_key(1, 2, 3, 7, 0, u16::MAX, false, false, crate::cell::UNASSIGNED_ROOM);
+        assert_ne!(a, b);
+        assert_ne!(a, unassigned);
+        assert_eq!(a.0, 0);
+        assert_eq!(a.7, 0x1000);
+    }
+    #[test]
+    fn chunk_room_rows_match_final_vpak_chunk_sort() {
+        let mut rows = vec![
+            (packed_chunk_class(0), 0, 100, 0x1000),
+            (packed_chunk_class(2), 0, 200, 0x2000),
+            (packed_chunk_class(1), 0, 150, 0x3000),
+            (packed_chunk_class(0), 1, 50, 0x4000),
+        ];
+        sort_chunk_room_rows(&mut rows);
+        assert_eq!(rows.iter().map(|row| row.3).collect::<Vec<_>>(),
+            vec![0x1000, 0x4000, 0x3000, 0x2000]);
     }
 }
 
@@ -819,6 +855,7 @@ pub fn run_bake(
     struct Tri {
         verts: [BakedVert; 3],
         mat_id: u32,
+        room_id: u32,
         // c-053 LOD: bit0 = in LOD0 (full), bit1 = in LOD1 (simplified); class 0..3 S/M/L/XL or 255; far tier + building group
         lod: u8,
         class: u8,
@@ -1152,6 +1189,7 @@ pub fn run_bake(
                 all_tris.push(Tri {
                     verts: bv,
                     mat_id,
+                    room_id: ri.room_id.unwrap_or(crate::cell::UNASSIGNED_ROOM),
                     lod: *lod_bits,
                     class: job_class,
                     group: job_group,
@@ -1218,7 +1256,6 @@ pub fn run_bake(
         for &r in &tri_ref { n[r as usize] += 1; }
         for (i, r) in cell.refs.iter().enumerate() { if n[i] == 0 { eprintln!("ZERO {:08X} {} {}", r.form_id.0, r.base_kind, r.modl); } }
     }
-
     // [M-18] exterior terrain (round 12): LAND triangles, one material per diffuse, vertex colours
     for t in &terrain {
         let terrain_lights = select_object_lights(&cell.lights, t.pos.iter().copied());
@@ -1230,7 +1267,7 @@ pub fn run_bake(
             bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color: bake_lighting(t.pos[k], t.nrm[k], vc, ambient, directional, &terrain_lights) };
         }
         add_density(&mut density, &diffuse, &bv);
-        all_tris.push(Tri { verts: bv, mat_id, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
+        all_tris.push(Tri { verts: bv, mat_id, room_id: crate::cell::UNASSIGNED_ROOM, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
     }
     // c-067 / 54-D: actor geometry is written to ACT1, not merged into static chunks.
     // Materials remain in this cell's VPAK so ACT1's material indices share one table.
@@ -1542,7 +1579,7 @@ pub fn run_bake(
 
     // spatial chunking + quantisation
     // c-053: key adds size class, building group (XL only) and far flag, so each LOD unit switches as one draw
-    let mut chunk_map: BTreeMap<(i32, i32, i32, u32, u8, u16, bool), Vec<usize>> = BTreeMap::new();
+    let mut chunk_map: BTreeMap<(i32, i32, i32, u32, u8, u16, bool, u32), Vec<usize>> = BTreeMap::new();
     for (ti, t) in all_tris.iter().enumerate() {
         let cx = ((t.verts[0].pos[0] + t.verts[1].pos[0] + t.verts[2].pos[0]) / 3.0 / chunk_size).floor() as i32;
         let cy = ((t.verts[0].pos[1] + t.verts[1].pos[1] + t.verts[2].pos[1]) / 3.0 / chunk_size).floor() as i32;
@@ -1557,6 +1594,7 @@ pub fn run_bake(
             if t.class == 3 { t.group } else { vpak::FAR_NONE },
             t.far,
             translucent,
+            t.room_id,
         );
         chunk_map.entry(key).or_default().push(ti);
     }
@@ -1569,8 +1607,8 @@ pub fn run_bake(
     let mut total_verts = 0u32;
     let mut total_idx = 0u32;
     let mut emitted_chunks = 0usize;
-
-    for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far), tri_indices) in &chunk_map {
+    let mut chunk_room_order: Vec<(u8, u32, u32, u32)> = Vec::new();
+    for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far, ch_room), tri_indices) in &chunk_map {
         // split at 65535 verts
         let mut start = 0;
         while start < tri_indices.len() {
@@ -1652,6 +1690,14 @@ pub fn run_bake(
         }
     }
 
+    sort_chunk_room_rows(&mut chunk_room_order);
+    let chunk_rooms: Vec<u32> = chunk_room_order.into_iter().map(|row| row.3).collect();
+    let rpt1 = crate::cell::encode_room_portal_table(&cell.rooms, &cell.portals, &chunk_rooms, euler)?;
+    fs::write(out.join(format!("{editor_id}.rpt1")), &rpt1).map_err(|e| e.to_string())?;
+    let assigned_room_chunks = chunk_rooms.iter().filter(|id| **id != crate::cell::UNASSIGNED_ROOM).count();
+    eprintln!("rooms/portals: rooms={} portals={} chunks={} assigned={} unassigned={}",
+        cell.rooms.len(), cell.portals.len(), chunk_rooms.len(), assigned_room_chunks,
+        chunk_rooms.len() - assigned_room_chunks);
 
     writer.set_vertices(vert_buf);
     writer.set_indices(idx_buf);
@@ -1712,6 +1758,8 @@ pub fn run_bake(
     report.push_str(&format!("materials: {}\n", mat_map.len()));
     report.push_str(&format!("triangles: {} (hunt removed {})\n", all_tris.len(), hunt_removed));
     report.push_str(&format!("chunks: {emitted_chunks}\n"));
+    report.push_str(&format!("rooms: {}\nportals: {}\nroom-assigned chunks: {} / {}\nRPT1: {}\n",
+        cell.rooms.len(), cell.portals.len(), assigned_room_chunks, chunk_rooms.len(), out.join(format!("{editor_id}.rpt1")).display()));
     report.push_str(&format!("pack bytes: {}\n", pak_bytes.len()));
     report.push_str(&format!(
         "under_80mib: {}\n",

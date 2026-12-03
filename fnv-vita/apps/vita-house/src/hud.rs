@@ -51,6 +51,7 @@ extern "C" {
     fn glDepthMask(flag: u8);
     fn glActiveTexture(texture: c_uint);
     fn glGenTextures(n: c_int, textures: *mut c_uint);
+    fn glDeleteTextures(n: c_int, textures: *const c_uint);
     fn glBindTexture(target: c_uint, texture: c_uint);
     fn glTexParameteri(target: c_uint, pname: c_uint, param: c_int);
     fn glTexImage2D(
@@ -502,30 +503,8 @@ fn alpha_byte(alpha: f32) -> u8 {
         0
     }
 }
-
 fn normalize_texture_path(path: &str) -> String {
-    let raw = path.trim().trim_matches('"').replace('/', "\\");
-    let mut components = Vec::new();
-    for component in raw.split('\\') {
-        match component {
-            "" | "." => {}
-            ".." => { components.pop(); }
-            value => components.push(value.to_ascii_lowercase()),
-        }
-    }
-    let mut normalized = components.join("\\");
-    loop {
-        if let Some(rest) = normalized.strip_prefix("data\\textures\\") {
-            normalized = rest.to_owned();
-        } else if let Some(rest) = normalized.strip_prefix("textures\\") {
-            normalized = rest.to_owned();
-        } else if let Some(rest) = normalized.strip_prefix("data\\") {
-            normalized = rest.to_owned();
-        } else {
-            break;
-        }
-    }
-    normalized.trim_start_matches('\\').to_owned()
+    ::ui::texture_key(path).unwrap_or_default()
 }
 
 fn text_byte(ch: char) -> u8 {
@@ -852,6 +831,9 @@ impl Hud {
         let Some(texture) = self.textures.get(q.texture as usize) else {
             return;
         };
+        if texture.texture == 0 {
+            return;
+        }
         emit_quad(
             &mut self.vertices,
             &mut self.runs,
@@ -967,13 +949,16 @@ impl Hud {
     /// The normalized name table is built once by `load`; this lookup allocates
     /// only when the menu is re-evaluated, never in the steady-state draw pass.
     pub fn texture_index(&self, source_path: &str) -> Option<u32> {
-        let wanted = normalize_texture_path(source_path);
+        let wanted = ::ui::texture_key(source_path)?;
         self.texture_names.iter().position(|name| name == &wanted)
             .and_then(|index| u32::try_from(index).ok())
     }
     /// Natural pixel dimensions for a VUI1 texture-table index.
     pub fn texture_size(&self, index: u32) -> Option<(f32, f32)> {
         let texture = self.textures.get(index as usize)?;
+        if texture.texture == 0 {
+            return None;
+        }
         Some((texture.width as f32, texture.height as f32))
     }
     /// Reserve `N` reusable GL names and append them to the HUD texture table.
@@ -1026,6 +1011,37 @@ impl Hud {
         }
         Ok(indices)
     }
+    /// Reserve one menu-owned texture slot, reusing a released dynamic slot.
+    fn reserve_menu_texture_slot(&mut self) -> Result<u32, String> {
+        if let Some(index) = self.textures.iter()
+            .position(|entry| entry.dynamic && entry.texture == 0)
+        {
+            let table_index = u32::try_from(index)
+                .map_err(|_| "HUD: reusable texture index exceeds u32".to_string())?;
+            let mut names = [0u32; 1];
+            unsafe { glGenTextures(1, names.as_mut_ptr()); }
+            let texture = names[0];
+            if texture == 0 {
+                return Err("HUD: glGenTextures returned 0 for a menu texture".to_string());
+            }
+            unsafe {
+                crate::count_gl_bind_texture();
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            let entry = &mut self.textures[index];
+            entry.texture = texture;
+            entry.width = 0;
+            entry.height = 0;
+            self.texture_names[index].clear();
+            self.texture_names[index].push_str("\0dynamic");
+            return Ok(table_index);
+        }
+        Ok(self.reserve_dynamic_textures::<1>()?[0])
+    }
     /// Replace the pixels in a previously reserved dynamic texture name.
     /// This never creates a GL name or changes the texture-table index.
     pub fn update_dynamic_texture(
@@ -1050,7 +1066,7 @@ impl Hud {
             .map_err(|_| "HUD dynamic texture index exceeds usize".to_string())?;
         let entry = self.textures.get_mut(index)
             .ok_or_else(|| format!("HUD dynamic texture index {texture_index} is out of range"))?;
-        if !entry.dynamic {
+        if !entry.dynamic || entry.texture == 0 {
             return Err(format!("HUD texture index {texture_index} was not dynamically reserved"));
         }
         unsafe {
@@ -1071,6 +1087,53 @@ impl Hud {
         entry.width = width;
         entry.height = height;
         Ok(())
+    }
+    /// Load a menu-owned VUI1 table when its menu opens, not from the frame loop.
+    /// The returned indices are the only dynamic slots this menu owns.
+    pub fn load_vui1_file(&mut self, path: &Path) -> Result<Vec<u32>, String> {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let pixels = parse_vui1_textures(&bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut lease = Vec::with_capacity(pixels.len());
+        for texture in pixels {
+            let Some(key) = ::ui::texture_key(&texture.source_path) else { continue };
+            if self.texture_names.iter().any(|name| name == &key) {
+                continue;
+            }
+            let index = match self.reserve_menu_texture_slot() {
+                Ok(index) => index,
+                Err(error) => {
+                    self.release_dynamic_textures(&lease);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.update_dynamic_texture(
+                index, texture.width, texture.height, &texture.rgba,
+            ) {
+                self.release_dynamic_textures(&lease);
+                self.release_dynamic_textures(&[index]);
+                return Err(error);
+            }
+            self.texture_names[index as usize] = key;
+            lease.push(index);
+        }
+        Ok(lease)
+    }
+    /// Delete only menu-owned GL textures; indices stay stable and slots are reusable.
+    pub fn release_dynamic_textures(&mut self, indices: &[u32]) {
+        for &texture_index in indices {
+            let index = texture_index as usize;
+            let name = match self.textures.get(index) {
+                Some(entry) if entry.dynamic && entry.texture != 0 => entry.texture,
+                _ => continue,
+            };
+            unsafe { glDeleteTextures(1, &name); }
+            let entry = &mut self.textures[index];
+            entry.texture = 0;
+            entry.width = 0;
+            entry.height = 0;
+            self.texture_names[index].clear();
+        }
     }
     /// Upload the queued vertices and issue one draw per contiguous texture
     /// run, preserving submission order. GL calls occur only here (and load).
@@ -1281,12 +1344,17 @@ mod tests {
             normalize_texture_path("Data/Textures/Interface/HUD/compass.dds"),
             normalize_texture_path("interface\\hud\\COMPASS.dds"),
         );
-        assert_eq!(normalize_texture_path("textures\\hud\\meter.dds"), "hud\\meter.dds");
+        assert_eq!(normalize_texture_path("textures\\hud\\meter.dds"), "textures\\hud\\meter.dds");
         assert_eq!(
             normalize_texture_path("Data//Textures/Interface/HUD/./compass.dds"),
             normalize_texture_path("\"textures\\\\interface\\\\hud\\\\COMPASS.dds\""),
         );
-        assert_eq!(normalize_texture_path("data\\textures\\interface\\hud\\..\\hud\\meter.dds"), "interface\\hud\\meter.dds");
+        assert_eq!(normalize_texture_path("data\\textures\\interface\\hud\\..\\hud\\meter.dds"), "textures\\interface\\hud\\meter.dds");
+        assert_eq!(normalize_texture_path("solid.dds"), "textures\\interface\\shared\\solid.dds");
+        assert_eq!(
+            normalize_texture_path("Interface\\Shared\\Background\\pipboy.dds"),
+            "textures\\interface\\shared\\background\\pipboy.dds",
+        );
     }
     #[test]
     fn rejects_bad_vui1_pixel_length_and_out_of_bounds_pixels() {

@@ -462,10 +462,17 @@ impl FormReferenceValidator for GameFormValidator<'_> {
             // ParamInfo 0x07 is SpellItem (SPEL, TESForm type 0x14).
             // Quest is ParamInfo 0x0E and is handled by exact_reference_form_type.
             0x07 => form.form_type == 0x14,
-            0x0b => form.rtti_target_11,
+            // ParamInfo 0x0B is MagicItem: ENCH, SPEL, INGR, or ALCH.
+            // These are the concrete FNV form types for the MagicItem classes.
+            0x0b => matches!(form.form_type, 0x13 | 0x14 | 0x1d | 0x2f),
             0x1f => form.rtti_target_31,
             0x14 => form.form_type == 0x27 || form.form_type == 0x55,
-            0x15 => form.virtual_e8_accepts,
+            // ParamInfo 0x15 is TESObject. GECK SetQuestObject accepts this
+            // concrete subset; QUST (0x47) is the distinct Quest type 0x0E.
+            0x15 => matches!(form.form_type,
+                0x16 | 0x18 | 0x19 | 0x1f | 0x28 | 0x29
+                    | 0x2a | 0x2b | 0x2e | 0x2f | 0x67
+            ),
             0x19 => (0x2a..=0x2b).contains(&form.form_type),
             0x23 => form.form_type == 0x08 || form.form_type == 0x2a,
             0x38 => form.form_type == 0x2a || form.form_type == 0x2d,
@@ -2156,21 +2163,53 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         }
         Ok(())
     }
-
     fn move_reference_to(
         &mut self,
         target: u32,
         marker_id: u32,
         offsets: Vec3,
+        opcode: u16,
     ) -> Result<(), VmError> {
-        let marker = self.reference(marker_id).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1229\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?;
+        // Quest scripts commonly refer to placed markers outside the small
+        // per-quest live-reference array. The QPK world table is authoritative
+        // for those references, including their parent CELL and transform.
+        let (new_cell, marker_position) = match self.reference_position_in_cell(marker_id) {
+            Ok(location) => location,
+            Err(_) => {
+                self.record_host_rejection(opcode, "marker has no resolved live or world-reference cell/position");
+                return Err(VmError::HostRejected);
+            }
+        };
+        let marker_worldspace = self.world_reference(marker_id)
+            .filter(|reference| reference.cell_id() == new_cell)
+            .map(|reference| reference.worldspace_id())
+            .or_else(|| self.world.refs.cell(new_cell).map(|cell| cell.worldspace_id()));
+        let target_world = self.world_reference(target).map(|reference| (
+            reference.cell_id(), reference.worldspace_id(), reference.position(),
+        ));
+        let target_live = self.reference(target).map(|reference| (reference.cell_id, reference.position));
+        if target != self.player_reference_id && target_world.is_none() && target_live.is_none() {
+            self.record_host_rejection(opcode, "move target is not a live or world-registered reference");
+            return Err(VmError::HostRejected);
+        }
         let new_position = Vec3::new(
-            marker.position.x + offsets.x,
-            marker.position.y + offsets.y,
-            marker.position.z + offsets.z,
+            marker_position.x + offsets.x,
+            marker_position.y + offsets.y,
+            marker_position.z + offsets.z,
         );
-        let new_cell = marker.cell_id;
         if target == self.player_reference_id {
+            if opcode == OP_MOVE_TO_MARKER_WITH_FADE
+                && !self.world.effects.set(
+                    EFFECT_MOVE_TO_MARKER_WITH_FADE,
+                    target,
+                    1,
+                    marker_id as i32,
+                    0,
+                )
+            {
+                self.record_host_rejection(opcode, "move-to-marker fade ledger is full");
+                return Err(VmError::HostRejected);
+            }
             self.pending_player_move = Some(PendingPlayerMove {
                 marker_id,
                 cell_id: new_cell,
@@ -2178,9 +2217,48 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             });
             return Ok(());
         }
-        let Some(reference) = self.reference_mut(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1244\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
-        reference.position = new_position;
-        reference.cell_id = new_cell;
+        // Update the complete world-reference overlay as well as any live
+        // per-quest instance. This keeps unloaded actors/objects script-visible.
+        if let Some((old_cell, old_worldspace, old_position)) = target_world {
+            let destination_worldspace = marker_worldspace.unwrap_or(old_worldspace);
+            let position = [new_position.x, new_position.y, new_position.z];
+            if !self.world.refs.set_position(target, position) {
+                self.record_host_rejection(opcode, "world-reference position override capacity is exhausted");
+                return Err(VmError::HostRejected);
+            }
+            if !self.world.refs.set_parent(target, new_cell, destination_worldspace) {
+                let _ = self.world.refs.set_position(target, old_position);
+                let _ = self.world.refs.set_parent(target, old_cell, old_worldspace);
+                self.record_host_rejection(opcode, "world-reference parent override could not be updated");
+                return Err(VmError::HostRejected);
+            }
+        }
+        if let Some(reference) = self.reference_mut(target) {
+            reference.position = new_position;
+            reference.cell_id = new_cell;
+        }
+        if opcode == OP_MOVE_TO_MARKER_WITH_FADE
+            && !self.world.effects.set(
+                EFFECT_MOVE_TO_MARKER_WITH_FADE,
+                target,
+                1,
+                marker_id as i32,
+                0,
+            )
+        {
+            if let Some((old_cell, old_worldspace, old_position)) = target_world {
+                let _ = self.world.refs.set_position(target, old_position);
+                let _ = self.world.refs.set_parent(target, old_cell, old_worldspace);
+            }
+            if let Some((old_cell, old_position)) = target_live {
+                if let Some(reference) = self.reference_mut(target) {
+                    reference.position = old_position;
+                    reference.cell_id = old_cell;
+                }
+            }
+            self.record_host_rejection(opcode, "move-to-marker fade ledger is full");
+            return Err(VmError::HostRejected);
+        }
         Ok(())
     }
     fn reference_position(&self, form_id: u32) -> Option<Vec3> {
@@ -3532,7 +3610,7 @@ OP_COMPLETE_QUEST => {
                     optional_f32(&params, 2, 0.0)?,
                     optional_f32(&params, 3, 0.0)?,
                 );
-                self.move_reference_to(target, marker, offsets)
+                self.move_reference_to(target, marker, offsets, call.opcode)
             }
             OP_START_CONVERSATION => {
                 let source = Self::target_form_id(call.target)?;
@@ -3678,24 +3756,7 @@ OP_COMPLETE_QUEST => {
                     optional_f32(&params, 2, 0.0)?,
                     optional_f32(&params, 3, 0.0)?,
                 );
-                // Validate the same references used by move_reference_to before
-                // recording the request, so a failed move leaves no stale event.
-                if self.reference(marker).is_none()
-                    || (actor != self.player_reference_id && self.reference(actor).is_none())
-                {
-                    return Err(VmError::HostRejected);
-                }
-                if !self.world.effects.set(
-                    EFFECT_MOVE_TO_MARKER_WITH_FADE,
-                    actor,
-                    1,
-                    marker as i32,
-                    0,
-                ) {
-                    return Err(VmError::HostRejected);
-                }
-                // Movement is supported; the fade-out/fade-in renderer is not.
-                self.move_reference_to(actor, marker, offsets)
+                self.move_reference_to(actor, marker, offsets, call.opcode)
             }
             OP_SET_IGNORE_FRIENDLY_HITS => {
                 let actor = Self::target_form_id(call.target)?;
@@ -4488,6 +4549,40 @@ mod tests {
         }
     }
     #[test]
+    fn magic_item_and_set_quest_object_use_concrete_fnv_form_types() {
+        let locals = ScriptLocals::new();
+        let context = ParamEvalContext {
+            script_form_id: 0x0100_0001,
+            line_reference: None,
+            references: &[],
+            locals: &locals,
+        };
+        for (index, form_type) in [0x13, 0x14, 0x1d, 0x2f].iter().copied().enumerate() {
+            let form_id = 0x0100_7100 + index as u32;
+            let forms = [FormMetadata::new(form_id, form_type)];
+            let mut validator = GameFormValidator { forms: &forms };
+            assert!(validator.accepts(0x0b, ScriptReference::from_scro(form_id), &context));
+        }
+        for (index, form_type) in [0x16, 0x18, 0x19, 0x1f, 0x28, 0x29, 0x2a, 0x2b, 0x2e, 0x2f, 0x67]
+            .iter().copied().enumerate()
+        {
+            let form_id = 0x0100_7200 + index as u32;
+            let forms = [FormMetadata::new(form_id, form_type)];
+            let mut validator = GameFormValidator { forms: &forms };
+            assert!(validator.accepts(0x15, ScriptReference::from_scro(form_id), &context));
+        }
+        let quest_id = 0x0100_7300;
+        let quest_forms = [FormMetadata::new(quest_id, 0x47)];
+        let mut validator = GameFormValidator { forms: &quest_forms };
+        let quest_ref = ScriptReference::from_scro(quest_id);
+        assert!(validator.accepts(0x0e, quest_ref, &context));
+        assert!(!validator.accepts(0x15, quest_ref, &context));
+        let activator_id = 0x0100_7301;
+        let activator_forms = [FormMetadata::new(activator_id, 0x15)];
+        let mut validator = GameFormValidator { forms: &activator_forms };
+        assert!(!validator.accepts(0x15, ScriptReference::from_scro(activator_id), &context));
+    }
+    #[test]
     fn lock_records_locked_state_and_preserves_level_for_zero() {
         with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
             let mut lock = Vec::new();
@@ -5023,8 +5118,7 @@ mod tests {
             2,
             Vec3::new(10.0, 20.0, 30.0),
         ));
-
-        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(1.0, -2.0, 3.0)).unwrap();
+        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(1.0, -2.0, 3.0), OP_MOVE_TO).unwrap();
         assert_eq!(game.player_position, Vec3::new(1.0, 2.0, 3.0));
         let pending = game.pending_player_move.unwrap();
         assert_eq!(pending.marker_id, marker_id);
@@ -5036,7 +5130,35 @@ mod tests {
         assert_eq!(game.player_cell_id, 2);
         assert!(game.pending_player_move.is_none());
     }
-
+    #[test]
+    fn move_to_marker_resolves_unloaded_marker_and_target_from_world_refs() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let target_id = 0x0100_4444;
+        let marker_id = 0x0100_5555;
+        let target = crate::world::WorldRefEntry::from_record(
+            target_id, target_id, 0x0100_0002, 0x0100_0003, [0.0, 0.0, 0.0], 0,
+            crate::world::WorldRefKind::PlacedNpc, false,
+        ).unwrap();
+        let marker = crate::world::WorldRefEntry::from_record(
+            marker_id, marker_id, 0x0100_0004, 0x0100_0003, [10.0, 20.0, 30.0], 0,
+            crate::world::WorldRefKind::Reference, false,
+        ).unwrap();
+        let marker_cell = crate::world::WorldCellEntry::new(
+            0x0100_0004, 0x0100_0003, false, false, "MarkerCell",
+        ).unwrap();
+        game.world.refs = crate::world::WorldRefs::new(vec![target, marker], vec![marker_cell]).unwrap();
+        game.move_reference_to(
+            target_id, marker_id, Vec3::new(1.0, -2.0, 3.0), OP_MOVE_TO_MARKER_WITH_FADE,
+        ).unwrap();
+        let moved = game.world_reference(target_id).unwrap();
+        assert_eq!(moved.cell_id(), 0x0100_0004);
+        assert_eq!(moved.worldspace_id(), 0x0100_0003);
+        assert_eq!(moved.position(), [11.0, 18.0, 33.0]);
+        assert_eq!(game.world.effects.get(EFFECT_MOVE_TO_MARKER_WITH_FADE, target_id).unwrap().aux1 as u32, marker_id);
+    }
     #[test]
     fn unsupported_commands_are_logged_once_and_rejected() {
         let ct1 = synthetic_ct1();

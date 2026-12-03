@@ -39,8 +39,7 @@ const ACT1_SKELETON_HEADER: usize = 20;
 const ACT1_SKELETON_ACTOR_STRIDE: usize = 12;
 const ACT1_SKELETON_BONE_STRIDE: usize = 68;
 const ACT1_BIND_VERTEX_STRIDE: usize = 24;
-const MAX_PATH: usize = 128;
-const ACTOR_WALK_SPEED: f32 = 70.0;
+const MAX_PATH: usize = crate::nav::MAX_PATH;
 const PLAYER_REF_ID: u32 = 0x0000_0014;
 const DIALOGUE_ACTIVATE_DISTANCE: f32 = 150.0;
 const DIALOGUE_PACKAGE_TYPE: u8 = 15;
@@ -527,15 +526,7 @@ pub struct ActorBindVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
 }
-#[derive(Clone, Debug)]
-pub struct ActorSkeletonBone {
-    pub skeleton_index: u32,
-    pub parent_index: Option<usize>,
-    pub name: String,
-    pub translation: [f32; 3],
-    pub rotation: [[f32; 3]; 3],
-    pub scale: f32,
-}
+pub use crate::skinning::ActorSkeletonBone;
 pub struct ActorState {
     pub reference_form_id: u32,
     pub base_form_id: u32,
@@ -556,6 +547,8 @@ pub struct ActorState {
     path: [[f32; 3]; MAX_PATH],
     path_len: usize,
     path_at: usize,
+    walk_speed: f32,
+    turn_rate_degrees: f32,
     active_package: u32,
     package_type: u8,
     repath_timer: f32,
@@ -1130,6 +1123,8 @@ impl ActorSet {
                 path: [[0.0; 3]; MAX_PATH],
                 path_len: 0,
                 path_at: 0,
+                walk_speed: 77.0, // B4 default until race/AV speed lands
+                turn_rate_degrees: 90.0,
                 active_package: 0,
                 package_type: 0xFF,
                 repath_timer: 0.0,
@@ -1212,6 +1207,8 @@ impl ActorSet {
                 path: [[0.0; 3]; MAX_PATH],
                 path_len: 0,
                 path_at: 0,
+                walk_speed: 77.0, // B4 default until race/AV speed lands
+                turn_rate_degrees: 90.0,
                 active_package: 0,
                 package_type: 0xFF,
                 repath_timer: 0.0,
@@ -1494,6 +1491,23 @@ impl ActorSet {
             }
         }
     }
+    /// Apply the cell's GMST movement baseline and each actor's runtime SpeedMult.
+    /// The caller supplies 100.0 when an actor value has not been installed.
+    pub fn set_walking_tuning(
+        &mut self,
+        walk_base_speed: f32,
+        turn_rate_degrees: f32,
+        speed_mult_for: &mut dyn FnMut(u32) -> f32,
+    ) {
+        let base = if walk_base_speed.is_finite() { walk_base_speed.max(0.0) } else { 77.0 };
+        let turn = if turn_rate_degrees.is_finite() { turn_rate_degrees.max(0.0) } else { 90.0 };
+        for actor in &mut self.actors {
+            let multiplier = speed_mult_for(actor.reference_form_id);
+            let multiplier = if multiplier.is_finite() { multiplier.max(0.0) } else { 100.0 };
+            actor.walk_speed = base * multiplier * 0.01;
+            actor.turn_rate_degrees = turn;
+        }
+    }
     pub fn update(
         &mut self,
         nav: Option<&NavMesh>,
@@ -1594,7 +1608,7 @@ impl ActorSet {
                 let actor = &mut self.actors[i];
                 actor.repath_timer = (actor.repath_timer - dt).max(0.0);
                 if actor.path_at < actor.path_len {
-                    move_actor(actor, dt);
+                    let _ = step_to(actor, player_position, dt, nav);
                     if actor.path_at >= actor.path_len {
                         actor.path_len = 0;
                         actor.path_at = 0;
@@ -1603,9 +1617,7 @@ impl ActorSet {
                     continue;
                 }
                 if actor.repath_timer > 0.0 { continue; }
-                let planned = nav.find_path(actor.position, player_position, &mut actor.path).unwrap_or(0);
-                actor.path_len = planned;
-                actor.path_at = 0;
+                let planned = step_to(actor, player_position, 0.0, nav);
                 actor.repath_timer = if planned == 0 { 1.0 } else { 0.0 };
                 if !actor.logged_choice {
                     log_package_choice(ref_id, &actor.base_edid, package_id, package_type, planned);
@@ -1634,7 +1646,8 @@ impl ActorSet {
                     continue;
                 }
                 if actor.path_at < actor.path_len {
-                    move_actor(actor, dt);
+                    let target = actor.path[actor.path_len - 1];
+                    let _ = step_to(actor, target, dt, nav);
                     if actor.path_at >= actor.path_len {
                         let was_sandbox_start = actor.path_to_sandbox_start;
                         actor.path_to_sandbox_start = false;
@@ -1660,9 +1673,8 @@ impl ActorSet {
                     let actor = &mut self.actors[i];
                     if distance3(actor.position, start) <= radius {
                         actor.sandbox_start_done = true;
-                    } else if let Some(n) = nav.find_path(actor.position, start, &mut actor.path) {
-                        actor.path_len = n;
-                        actor.path_at = 0;
+                    } else {
+                        let n = step_to(actor, start, 0.0, nav);
                         actor.path_to_sandbox_start = n > 0;
                         planned = n;
                     }
@@ -1680,23 +1692,15 @@ impl ActorSet {
                         let angle = random_unit(&mut actor.rng) * core::f32::consts::TAU;
                         let distance = random_unit(&mut actor.rng).sqrt() * radius;
                         let goal = [center[0] + angle.cos() * distance, center[1] + angle.sin() * distance, center[2]];
-                        if let Some(n) = nav.find_path(actor.position, goal, &mut actor.path) {
-                            actor.path_len = n;
-                            actor.path_at = 0;
-                            planned = n;
-                            if n > 0 { break; }
-                        }
+                        planned = step_to(actor, goal, 0.0, nav);
+                        if planned > 0 { break; }
                     }
                 }
             } else {
                 let goal = package_goal(details, i, &self.actors, items, player_position);
                 if let Some(goal) = goal {
                     let actor = &mut self.actors[i];
-                    if let Some(n) = nav.find_path(actor.position, goal, &mut actor.path) {
-                        actor.path_len = n;
-                        actor.path_at = 0;
-                        planned = n;
-                    }
+                    planned = step_to(actor, goal, 0.0, nav);
                 }
             }
             self.actors[i].repath_timer = if planned == 0 { 2.0 } else { 0.0 };
@@ -1849,33 +1853,34 @@ fn random_unit(state: &mut u32) -> f32 {
     *state = if x == 0 { 0xA341_316C } else { x };
     (*state as f64 / u32::MAX as f64) as f32
 }
+/// Plan across NAV1 triangles and advance this actor without allocating.
+pub fn step_to(actor: &mut ActorState, target: [f32; 3], dt: f32, navmesh: &NavMesh) -> usize {
+    let walk_speed = actor.walk_speed;
+    let turn_rate = actor.turn_rate_degrees;
+    crate::nav::step_to(
+        &mut actor.position,
+        &mut actor.rotation,
+        &mut actor.path,
+        &mut actor.path_len,
+        &mut actor.path_at,
+        target,
+        dt,
+        navmesh,
+        walk_speed,
+        turn_rate,
+    )
+}
 fn move_actor(actor: &mut ActorState, dt: f32) {
-    let mut budget = ACTOR_WALK_SPEED * dt.max(0.0);
-    while budget > 0.0 && actor.path_at < actor.path_len {
-        let goal = actor.path[actor.path_at];
-        let dx = goal[0] - actor.position[0];
-        let dy = goal[1] - actor.position[1];
-        let dz = goal[2] - actor.position[2];
-        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-        if distance <= 1.0e-3 {
-            actor.position = goal;
-            actor.path_at += 1;
-            continue;
-        }
-        let step = budget.min(distance);
-        let scale = step / distance;
-        actor.position[0] += dx * scale;
-        actor.position[1] += dy * scale;
-        actor.position[2] += dz * scale;
-        if dx * dx + dy * dy > 1.0e-5 {
-            // Gamebryo character meshes face local +Y. The baker's xyz
-            // transform negates stored Z, so this maps local +Y to the path.
-            let heading = dy.atan2(dx);
-            actor.rotation[2] = core::f32::consts::FRAC_PI_2 - heading;
-        }
-        budget -= step;
-        if step >= distance { actor.path_at += 1; } else { break; }
-    }
+    crate::nav::advance_path(
+        &mut actor.position,
+        &mut actor.rotation,
+        &actor.path,
+        actor.path_len,
+        &mut actor.path_at,
+        dt,
+        actor.walk_speed,
+        actor.turn_rate_degrees,
+    );
 }
 
 pub fn load_navmesh(data_dir: &str, cell_name: &str) -> Option<NavMesh> {
@@ -1927,6 +1932,8 @@ mod tests {
             path: [[0.0; 3]; MAX_PATH],
             path_len: 0,
             path_at: 0,
+            walk_speed: 77.0,
+            turn_rate_degrees: 90.0,
             active_package: 0,
             package_type: 0xFF,
             repath_timer: 0.0,
@@ -2061,10 +2068,13 @@ mod tests {
     fn model_matrix_turns_local_positive_y_toward_positive_x() {
         let actor = ActorState {
             reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
+            owner_cell: String::new(),
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             initial_rotation: [0.0; 3],
             rotation: [0.0, 0.0, core::f32::consts::FRAC_PI_2], meshes: Vec::new(), skeleton_bones: Vec::new(), animation_bone_count: 0,
-            path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, active_package: 0,
+            animation_row: None, pose_matrices: Vec::new(),
+            path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, walk_speed: 77.0,
+            turn_rate_degrees: 90.0, active_package: 0,
             package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1,
             talk_bound: false, logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
@@ -2096,13 +2106,15 @@ mod tests {
     }
 
     #[test]
-    fn walk_step_is_70_units_per_second_and_faces_path() {
+    fn walk_step_uses_configured_speed_and_turn_rate() {
         let mut actor = ActorState {
             reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
+            owner_cell: String::new(),
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             initial_rotation: [0.0; 3],
             rotation: [0.0; 3], meshes: Vec::new(), skeleton_bones: Vec::new(), animation_bone_count: 0, path: [[0.0; 3]; MAX_PATH],
-            path_len: 1, path_at: 0, active_package: 0, package_type: 0xFF,
+            animation_row: None, pose_matrices: Vec::new(),
+            path_len: 1, path_at: 0, walk_speed: 70.0, turn_rate_degrees: 90.0, active_package: 0, package_type: 0xFF,
             repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
             logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
@@ -2111,17 +2123,19 @@ mod tests {
         move_actor(&mut actor, 0.1);
         assert!((actor.position[0] - 7.0).abs() < 1.0e-5);
         assert!(actor.position[1].abs() < 1.0e-5);
-        assert!((actor.rotation[2] - core::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
+        assert!((actor.rotation[2] - core::f32::consts::FRAC_PI_2 / 10.0).abs() < 1.0e-5);
     }
     #[test]
     fn script_conversation_is_attached_to_the_matching_actor_and_player_only() {
         let actor = ActorState {
             reference_form_id: 0x0100_0001, base_form_id: 0x000A_0001,
+            owner_cell: String::new(),
             base_edid: "TestNpc".to_string(), display_name: String::new(),
             skeleton_path: String::new(), position: [500.0, 0.0, 0.0],
             initial_position: [500.0, 0.0, 0.0], initial_rotation: [0.0; 3], skeleton_bones: Vec::new(), animation_bone_count: 0,
-            rotation: [0.0; 3], meshes: Vec::new(),
+            animation_row: None, pose_matrices: Vec::new(), rotation: [0.0; 3], meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0,
+            walk_speed: 77.0, turn_rate_degrees: 90.0,
             active_package: 0, package_type: 0xFF, repath_timer: 0.0,
             pause_timer: 0.0, rng: 1, talk_bound: false,
             logged_choice: false, logged_default: false,

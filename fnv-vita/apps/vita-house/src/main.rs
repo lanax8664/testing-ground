@@ -15,6 +15,7 @@ mod hud_menu;
 mod ui;
 mod phys; // c-199 (55-B2): dynamic objects simulated with crates/physics
 mod npc_runtime;
+mod nav;
 mod skinning;
 mod pick;
 use std::ffi::CString;
@@ -2167,6 +2168,10 @@ fn real_main() {
         quest_pack.as_ref().and_then(|pack| pack.gmst_f32(name))
             .or_else(|| gmst_view.as_ref().and_then(|view| view.get_f32(name)))
     };
+    let npc_walk_base_speed = gmst_f32("fMoveBaseSpeed")
+        .filter(|value| value.is_finite()).unwrap_or(77.0).max(0.0);
+    let npc_turn_rate_degrees = gmst_f32("fCharacterDefaultTurningSpeed")
+        .filter(|value| value.is_finite()).unwrap_or(90.0).max(0.0);
     let dialog_speech_delay_seconds = gmst_f32(GMST_DIALOG_SPEECH_DELAY_SECONDS)
         .unwrap_or(game::dialogue_timer::DEFAULT_DIALOG_SPEECH_DELAY_SECONDS);
     let notice_text_time_per_character = gmst_f32(GMST_NOTICE_TEXT_TIME_PER_CHARACTER)
@@ -2655,6 +2660,7 @@ fn real_main() {
     let mut dlg_session = DialogueSession::new();
     let mut pending_info_end: Option<u32> = None;
     let mut ui_mode = UiMode::None;
+    let mut menu_assets_mode = UiMode::None;
     let mut pipboy_hum_slot: Option<usize> = None;
     let mut menu_cursor: usize = 0;
     let mut start_was_held_long = false;
@@ -2702,11 +2708,11 @@ fn real_main() {
     };
     let mut inventory_menu_reported = false;
     // ContainerMenu uses its own XML and VUI1 texture bundle.
-    let mut container_menu_view = if let Some(renderer) = hud.as_mut() {
-        match hud_menu::ContainerMenuView::load(DATA_DIR, renderer) {
+    let mut container_menu_view = if hud.is_some() {
+        match hud_menu::ContainerMenuView::load(DATA_DIR) {
             Ok((menu, warnings)) => {
                 for warning in warnings { log_line(&format!("container menu: {warning}")); }
-                log_line("container menu: loaded menus/container_menu.xml and container_menu.vui");
+                log_line("container menu: parsed menus/container_menu.xml; VUI1 loads on entry");
                 Some(menu)
             }
             Err(error) => {
@@ -2719,12 +2725,12 @@ fn real_main() {
         None
     };
     let mut container_menu_reported = container_menu_view.is_none();
-    // Load the original DialogMenu and its separate VUI1 textures once.
-    let mut dialog_menu_view = if let Some(renderer) = hud.as_mut() {
-        match hud_menu::DialogMenuView::load(DATA_DIR, renderer) {
+    // Parse DialogMenu now; acquire its VUI1 textures only on entry.
+    let mut dialog_menu_view = if hud.is_some() {
+        match hud_menu::DialogMenuView::load(DATA_DIR) {
             Ok((menu, warnings)) => {
                 log_line(&format!(
-                    "dialog menu: loaded menus/dialog/dialog_menu.xml and dialog_menu.vui ({} warnings)",
+                    "dialog menu: parsed menus/dialog/dialog_menu.xml; VUI1 loads on entry ({} warnings)",
                     warnings.len(),
                 ));
                 Some(menu)
@@ -2848,6 +2854,12 @@ fn real_main() {
                     open_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                     if let Some(menu) = inventory_menu_view.as_mut() {
                         menu.set_inventory(&inventory, item_catalog.as_ref());
+                        let header_actor_values = quest_game
+                            .as_ref()
+                            .and_then(|state| state.reference(state.player_reference_id))
+                            .map(|player| &player.actor_value_layers)
+                            .or(player_actor_values.as_ref());
+                        menu.set_player_header(&inventory, header_actor_values);
                     }
                 } else {
                     close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
@@ -3141,6 +3153,22 @@ fn real_main() {
         {
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
             let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+            // SpeedMult is AV code 21. Empty host references have no installed
+            // base AVs yet, so zero means "use the documented 100% default".
+            let mut speed_mult_for = |reference_id: u32| {
+                quest_game.as_ref()
+                    .and_then(|state| state.reference(reference_id))
+                    .and_then(|reference| {
+                        reference.actor_values.get(21).copied()
+                            .filter(|value| value.is_finite() && *value > 0.0)
+                            .or_else(|| reference.actor_value_layers.current_value(21)
+                                .filter(|value| value.is_finite() && *value > 0.0))
+                    })
+                    .unwrap_or(100.0)
+            };
+            actor_set.set_walking_tuning(
+                npc_walk_base_speed, npc_turn_rate_degrees, &mut speed_mult_for,
+            );
             // Month/day are not exposed by this save-state path yet. A PACK with
             // a calendar filter therefore remains ineligible rather than being guessed.
             actor_set.update(
@@ -4026,6 +4054,42 @@ fn real_main() {
         } else {
             None
         };
+        // Menu assets are acquired once per mode transition, never per frame.
+        if menu_assets_mode != ui_mode {
+            if let Some(renderer) = hud.as_mut() {
+                match menu_assets_mode {
+                    UiMode::Inventory => {
+                        if let Some(menu) = inventory_menu_view.as_mut() { menu.close(renderer); }
+                    }
+                    UiMode::Container => {
+                        if let Some(menu) = container_menu_view.as_mut() { menu.close(renderer); }
+                    }
+                    UiMode::Dialogue => {
+                        if let Some(menu) = dialog_menu_view.as_mut() { menu.close(renderer); }
+                    }
+                    UiMode::None => {}
+                }
+                match ui_mode {
+                    UiMode::Inventory => {
+                        if let Some(menu) = inventory_menu_view.as_mut() {
+                            if let Err(error) = menu.open(renderer) { log_line(&format!("inventory VUI: {error}")); }
+                        }
+                    }
+                    UiMode::Container => {
+                        if let Some(menu) = container_menu_view.as_mut() {
+                            if let Err(error) = menu.open(renderer) { log_line(&format!("container VUI: {error}")); }
+                        }
+                    }
+                    UiMode::Dialogue => {
+                        if let Some(menu) = dialog_menu_view.as_mut() {
+                            if let Err(error) = menu.open(renderer) { log_line(&format!("dialog VUI: {error}")); }
+                        }
+                    }
+                    UiMode::None => {}
+                }
+            }
+            menu_assets_mode = ui_mode;
+        }
         let hud_frame = hud_menu::HudFrame {
             camera_yaw: cam.yaw,
             player_pos: feet,

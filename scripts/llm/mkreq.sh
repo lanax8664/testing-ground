@@ -8,6 +8,9 @@ out=$R/llm2llm/current/${id}_LINKS_PASTE_GPT.md
 { cat $SP/hdr.md; cat "$body"; echo
   echo "## Start here (pinned at \`${PIN:0:7}\`; copy context lines EXACTLY)"
   for p in "$@"; do [ -f "$R/$p" ] || { echo "MISSING FILE $p" >&2; exit 1; }; echo "- \`$p\`: $RAW/$p"; done
+  # c-256: compiler-accurate wiring map (rust-analyzer SCIP + tools/codemap) for the start-here .rs files
+  IDX=$R/logs/codemap/index.scip; FILES=$(for p in "$@"; do case $p in fnv-vita/*.rs) echo "${p#fnv-vita/}";; esac; done)
+  if [ -n "$FILES" ] && [ -s "$IDX" ]; then echo; echo "## Wiring map (callers, callees, call chain up to an entry point; from the compiler index at this commit)"; (cd $R/fnv-vita && ./target/release/codemap focus "$IDX" $FILES 2>/dev/null) | sed "s/^# Codemap — focus//"; fi
   echo; echo "## Repository index — every source file at this commit (read any of them; do not ask for them)"
   git -C "$MIR" ls-tree -r --name-only "$PIN" | grep -E '\.(rs|toml)$' | while read -r p; do echo "- $RAW/$p"; done
 } > "$out"

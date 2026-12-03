@@ -268,6 +268,7 @@ fn push_reference(plugin: &esm::Plugin, entry: &esm::RecordEntry,
     let base_eid = plugin.editor_id_of(base_entry).ok().flatten().unwrap_or_default();
     data.refs.push(RefInstance {
         form_id: entry.header.form_id, base_fid, base_kind, base_eid, modl, pos, rot, scale,
+        room_id: None,
     });
 }
 
@@ -326,6 +327,7 @@ pub fn load_exterior(plugin: &esm::Plugin, world_edid: &str, center_xy: [f32; 2]
         editor_id: name.to_string(), form_id: center_cell,
         ambient: [150, 165, 185, 255], directional: [255, 244, 220, 255],
         refs: Vec::new(), lights: Vec::new(), skipped: Vec::new(), idle_markers: Vec::new(),
+        rooms: Vec::new(), portals: Vec::new(),
     };
     let min_x = cx as f32 * CELL_SIZE;
     let min_y = cy as f32 * CELL_SIZE;

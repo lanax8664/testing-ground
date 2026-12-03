@@ -6,9 +6,9 @@ publish = false
 # Build: cd fnv-vita/apps/vita-house && cargo vita build vpk --release   (nightly + build-std, VitaSDK, vitaGL installed)
 
 [workspace]  # standalone: not part of the host workspace
-
 [dependencies]
 game = { path = "../../crates/game" }
+nif = { path = "../../crates/nif" }
 vpak = { path = "../../crates/vpak" }
 physics = { path = "../../crates/physics" }
 vitagl-sys = "0.1.3"

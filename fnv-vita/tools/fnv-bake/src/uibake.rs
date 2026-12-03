@@ -119,35 +119,7 @@ fn value_text(value: &Option<MenuValue>) -> String {
     value.as_ref().map(MenuValue::as_text).unwrap_or_default()
 }
 fn texture_path(filename: &str) -> Option<String> {
-    // Canonicalize exactly like Hud::texture_index: collapse separators and
-    // dot segments, lowercase, and remove repeated Data/Textures prefixes.
-    let raw = filename.trim().trim_matches('"').replace('/', "\\");
-    let mut components = Vec::new();
-    for component in raw.split('\\') {
-        match component {
-            "" | "." => {}
-            ".." => { components.pop(); }
-            value => components.push(value.to_ascii_lowercase()),
-        }
-    }
-    let bare_name = components.len() == 1;
-    let mut path = components.join("\\");
-    loop {
-        if let Some(rest) = path.strip_prefix("data\\textures\\") {
-            path = rest.to_owned();
-        } else if let Some(rest) = path.strip_prefix("textures\\") {
-            path = rest.to_owned();
-        } else if let Some(rest) = path.strip_prefix("data\\") {
-            path = rest.to_owned();
-        } else {
-            break;
-        }
-    }
-    if path.is_empty() || !path.ends_with(".dds") { return None; }
-    if bare_name {
-        path = format!("interface\\shared\\{path}");
-    }
-    Some(format!("textures\\{path}"))
+    ui::texture_key(filename)
 }
 /// A TAI file and its backing DDS live under textures\interface; unlike a
 /// bare image filename, a bare atlas name is rooted at interface, not shared.

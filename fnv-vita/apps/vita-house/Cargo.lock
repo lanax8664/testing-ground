@@ -19,6 +19,13 @@ name = "game"
 version = "0.1.0"
 
 [[package]]
+name = "nif"
+version = "0.1.0"
+dependencies = [
+ "game",
+]
+
+[[package]]
 name = "physics"
 version = "0.1.0"
 dependencies = [
@@ -36,6 +43,7 @@ dependencies = [
  "cells",
  "collide",
  "game",
+ "nif",
  "physics",
  "ui",
  "vitagl-sys",

@@ -2268,18 +2268,22 @@ fn accumulate_execution_error_details(
     kind: &str,
     table: CommandTable<'_>,
     game: &GameState<'_, '_>,
+    counters: &FixedCounters,
     param_errors: &mut BTreeMap<String, u64>,
     host_rejected: &mut BTreeMap<String, u64>,
 ) {
+    let failure = counters.last_failure.get();
     if kind == "InvalidCommandParameter" {
-        let label = game.last_param_error
-            .map(|(opcode, error)| param_error_label(table, opcode, error))
-            .unwrap_or_else(|| "<missing ParamError detail>".to_owned());
+        let opcode = failure
+            .filter(|(_, error)| *error == VmError::InvalidCommandParameter)
+            .map(|(opcode, _)| opcode);
+        let label = ranked_param_error_site(table, opcode, game.last_param_error);
         *param_errors.entry(label).or_default() += 1;
     } else if kind == "HostRejected" {
-        let label = game.last_host_rejection
-            .map(|(opcode, command_name, reason)| host_rejection_label(opcode, command_name, reason))
-            .unwrap_or_else(|| "<missing host rejection detail>".to_owned());
+        let opcode = failure
+            .filter(|(_, error)| *error == VmError::HostRejected)
+            .map(|(opcode, _)| opcode);
+        let label = ranked_host_rejection_site(table, opcode, game.last_host_rejection);
         *host_rejected.entry(label).or_default() += 1;
     }
 }
@@ -2824,7 +2828,7 @@ fn run_quest_with_factions<'p, 'ct1>(
                     let _ = write!(&mut debug_name, "{:?}", error);
                     let kind = error_variant_name(debug_name.as_str());
                     vm_error_counts.add(kind);
-                    accumulate_execution_error_details(kind, table, game.as_ref(), &mut param_error_counts, &mut host_rejected_counts);
+                    accumulate_execution_error_details(kind, table, game.as_ref(), &counters, &mut param_error_counts, &mut host_rejected_counts);
                     if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
                 }
                 accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
@@ -2852,7 +2856,7 @@ fn run_quest_with_factions<'p, 'ct1>(
                 let _ = write!(&mut debug_name, "{:?}", error);
                 let kind = error_variant_name(debug_name.as_str());
                 vm_error_counts.add(kind);
-                accumulate_execution_error_details(kind, table, game.as_ref(), &mut param_error_counts, &mut host_rejected_counts);
+                accumulate_execution_error_details(kind, table, game.as_ref(), &counters, &mut param_error_counts, &mut host_rejected_counts);
                 if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
             }
             accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
@@ -3110,6 +3114,36 @@ mod tests {
             host_rejection_label(0x1234, "DoThing", "quest stage was not registered"),
             "DoThing 0x1234: quest stage was not registered",
         );
+    }
+    #[test]
+    fn execution_error_details_keep_param_error_variant_and_report_accessor_failures() {
+        let bytes = diagnostic_ct1();
+        let table = CommandTable::parse(&bytes).unwrap();
+        let mut evaluator = crate::operands::ScriptOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_REF_ID, &mut evaluator);
+        game.last_param_error = Some((
+            0x1234,
+            ParamError::ReferenceRejected { type_id: 0x07, index: 1 },
+        ));
+        let counters = FixedCounters::new();
+        counters.record_failure(0x1234, VmError::InvalidCommandParameter);
+        let mut param_errors = BTreeMap::new();
+        let mut host_rejected = BTreeMap::new();
+        accumulate_execution_error_details(
+            "InvalidCommandParameter", table, &game, &counters,
+            &mut param_errors, &mut host_rejected,
+        );
+        assert!(param_errors.keys().any(|label| {
+            label.contains("ReferenceRejected") && label.contains("Quest(0x07)")
+        }));
+        game.last_param_error = None;
+        counters.clear_step();
+        counters.record_failure(0x1234, VmError::InvalidCommandParameter);
+        accumulate_execution_error_details(
+            "InvalidCommandParameter", table, &game, &counters,
+            &mut param_errors, &mut host_rejected,
+        );
+        assert!(param_errors.keys().any(|label| label.contains("host accessor/numeric guard")));
     }
     #[test]
     fn roundtrips_and_runs_one_synthetic_quest() {

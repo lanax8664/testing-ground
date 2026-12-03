@@ -6,11 +6,11 @@
 //! texture indices and text strings are cached at that point so the ordinary
 //! frame draw pass does not allocate.
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 use game::actor_values::{
     ActorBaseTable, ActorValueLayers,
-    AV_ACTION_POINTS, AV_HEALTH,
+    AV_ACTION_POINTS, AV_CARRY_WEIGHT, AV_HEALTH,
 };
 use game::qpack::Qpack;
 use ui::gmst::{GmstMenuEnvironment, GmstView};
@@ -41,7 +41,9 @@ const DIALOG_VUI_TEXTURE_SIZE: usize = 24;
 const PLAYER_NPC_FORM_ID: u32 = 0x0000_0007;
 const ICON_GPU_SLOTS: usize = 32;
 const NO_ICON_INDEX: usize = usize::MAX;
-
+const AV_DAMAGE_RESISTANCE: usize = 18;
+const AV_DAMAGE_THRESHOLD: usize = 76;
+const BOTTLE_CAP_FORM_ID: u32 = 0x0000_000F;
 #[derive(Clone, Copy)]
 struct GpuIconSlot {
     icon_index: usize,
@@ -604,15 +606,61 @@ fn update_cached_text(slot: &mut Option<String>, value: Option<&MenuValue>) {
 /// Retained renderer for the vanilla InventoryMenu XML and its generated rows.
 /// Item strings and evaluated tile data are rebuilt only on open/navigation;
 /// the ordinary draw path reuses the cached vectors.
+fn player_header_number(value: Option<f32>) -> String {
+    value
+        .filter(|value| value.is_finite())
+        .map(|value| format!("{value:.0}"))
+        .unwrap_or_default()
+}
+fn player_header_pair(current: Option<f32>, maximum: Option<f32>) -> String {
+    match (
+        current.filter(|value| value.is_finite()),
+        maximum.filter(|value| value.is_finite()),
+    ) {
+        (Some(current), Some(maximum)) => format!("{current:.0}/{maximum:.0}"),
+        _ => String::new(),
+    }
+}
+fn player_inventory_weight(inventory: &Inventory) -> Option<f32> {
+    let weight = inventory.total_weight();
+    weight.is_finite().then_some(weight)
+}
+fn build_player_header_values(
+    inventory: &Inventory,
+    actor_values: Option<&ActorValueLayers>,
+    gmst: GmstView<'_>,
+) -> inventory_driver::PlayerHeaderValues {
+    let caps = inventory.count_of(BOTTLE_CAP_FORM_ID).max(0);
+    let caps = gmst.get_i32("iCapsLimit").map_or(caps, |limit| caps.min(limit));
+    let dr_limit = gmst.get_f32("fMaxArmorRating").unwrap_or(85.0);
+    let dr = actor_values
+        .and_then(|values| values.current_value(AV_DAMAGE_RESISTANCE))
+        .map(|value| value.min(dr_limit));
+    let dt = actor_values.and_then(|values| values.current_value(AV_DAMAGE_THRESHOLD));
+    let hp = actor_values.and_then(|values| values.current_value(AV_HEALTH));
+    let hp_base = actor_values.and_then(|values| values.base_value(AV_HEALTH));
+    let max_weight = actor_values.and_then(|values| values.current_value(AV_CARRY_WEIGHT));
+    inventory_driver::PlayerHeaderValues {
+        hp: player_header_pair(hp, hp_base),
+        dr: player_header_number(dr),
+        dt: player_header_number(dt),
+        weight: player_header_pair(player_inventory_weight(inventory), max_weight),
+        caps: caps.to_string(),
+    }
+}
 pub struct InventoryMenuView {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
     icon_bytes: Vec<u8>,
+    vui_path: PathBuf,
+    texture_lease: Vec<u32>,
+    vui_loaded: bool,
     icon_cache: Box<IconCache<ICON_GPU_SLOTS>>,
     gpu_icon_slots: [GpuIconSlot; ICON_GPU_SLOTS],
     gpu_icon_clock: u64,
     gpu_icon_textures: Option<[u32; ICON_GPU_SLOTS]>,
     build: InventoryMenuBuild,
+    player_header: inventory_driver::PlayerHeaderValues,
     entries: Vec<InventoryEntry>,
     evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
@@ -660,11 +708,15 @@ impl InventoryMenuView {
                 menu,
                 gmst_bytes,
                 icon_bytes,
+                vui_path: root.join("ui").join("inventory_menu.vui"),
+                texture_lease: Vec::new(),
+                vui_loaded: false,
                 icon_cache: Box::new(IconCache::new()),
                 gpu_icon_slots: [GpuIconSlot::EMPTY; ICON_GPU_SLOTS],
                 gpu_icon_clock: 0,
                 gpu_icon_textures: None,
                 build,
+                player_header: inventory_driver::PlayerHeaderValues::default(),
                 entries: Vec::with_capacity(64),
                 evaluated: Vec::new(),
                 texture_indices: Vec::new(),
@@ -678,7 +730,25 @@ impl InventoryMenuView {
             warnings,
         ))
     }
-
+    /// Load the inventory menu's VUI1 rows once on entry.
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+    /// Release this menu's texture lease on exit.
+    pub fn close(&mut self, renderer: &mut Hud) {
+        renderer.release_dynamic_textures(&self.texture_lease);
+        self.texture_lease.clear();
+        self.vui_loaded = false;
+        self.texture_indices.clear();
+        self.missing_texture_names.clear();
+        self.textures_missing = 0;
+        self.dirty = true;
+    }
     /// Snapshot the current player inventory when the menu opens. Unknown
     /// FormIDs remain visible in Misc. rather than being silently discarded.
     pub fn set_inventory(&mut self, inventory: &Inventory, catalog: Option<&ItemTable<'_>>) {
@@ -726,7 +796,17 @@ impl InventoryMenuView {
         self.selected = 0;
         self.dirty = true;
     }
-
+    /// Snapshot the player's native status-line values with the inventory.
+    pub fn set_player_header(
+        &mut self,
+        inventory: &Inventory,
+        actor_values: Option<&ActorValueLayers>,
+    ) {
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
+            .expect("GMS1 bytes changed after successful InventoryMenu load");
+        self.player_header = build_player_header_values(inventory, actor_values, gmst);
+        self.dirty = true;
+    }
     /// D-pad up/down selects rows; left/right selects the vanilla category tabs.
     pub fn navigate(&mut self, up: bool, down: bool, left: bool, right: bool) {
         let old_tab = self.tab;
@@ -864,6 +944,7 @@ impl InventoryMenuView {
             gmst.get_string("sWeight"),
             gmst.get_string("sValue"),
         );
+        inventory_driver::update_player_header_menu(&mut self.menu, &self.build, &self.player_header);
         // `load` has no renderer argument. Lay out the tabs on the first
         // renderer-backed rebuild, and repeat only on subsequent menu rebuilds
         // (never in the steady-state draw pass).
@@ -948,15 +1029,16 @@ struct ContainerMenuEntry {
     /// change the index passed to game::containers::take_one.
     source_index: usize,
 }
-
 /// Retained renderer for the vanilla ContainerMenu and its two native list
-/// boxes. All parsing, VUI uploads, and row instantiation happen at load; the
-/// ordinary draw path reuses cached evaluated tiles and text strings.
+/// boxes. XML/GMST parsing happens at load; VUI1 textures are leased on entry.
+/// The ordinary draw path reuses cached evaluated tiles and text strings.
 pub struct ContainerMenuView {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
     build: ContainerMenuBuild,
-    texture_bindings: Vec<DialogTextureBinding>,
+    vui_path: PathBuf,
+    texture_lease: Vec<u32>,
+    vui_loaded: bool,
     player_items: Vec<ContainerMenuEntry>,
     container_items: Vec<ContainerMenuEntry>,
     title: String,
@@ -970,7 +1052,7 @@ pub struct ContainerMenuView {
 }
 
 impl ContainerMenuView {
-    pub fn load(data_dir: &str, renderer: &mut Hud) -> Result<(Self, Vec<String>), String> {
+    pub fn load(data_dir: &str) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
         let gmst_path = root.join(GMST_FILE);
         let gmst_bytes = fs::read(&gmst_path)
@@ -1004,33 +1086,14 @@ impl ContainerMenuView {
             ))?;
         let (build, mut warnings) =
             container_driver::create_container_menu(&mut menu, &item_template_name, &environment)?;
-        let vui_path = root.join("ui").join("container_menu.vui");
-        let vui_bytes = fs::read(&vui_path)
-            .map_err(|error| format!("{}: {error}", vui_path.display()))?;
-        let vui_textures = parse_dialog_vui_textures(&vui_bytes)
-            .map_err(|error| format!("{}: {error}", vui_path.display()))?;
-        let mut texture_bindings = Vec::with_capacity(vui_textures.len());
-        for texture in &vui_textures {
-            let texture_index = renderer.reserve_dynamic_textures::<1>()?[0];
-            renderer.update_dynamic_texture(
-                texture_index,
-                texture.width,
-                texture.height,
-                &texture.rgba,
-            )?;
-            if !texture.source_path.is_empty() {
-                texture_bindings.push(DialogTextureBinding {
-                    normalized_path: normalize_dialog_texture_path(&texture.source_path),
-                    texture_index,
-                });
-            }
-        }
         warnings.extend(menu.warnings().iter().cloned());
         Ok((Self {
             menu,
             gmst_bytes,
             build,
-            texture_bindings,
+            vui_path: root.join("ui").join("container_menu.vui"),
+            texture_lease: Vec::new(),
+            vui_loaded: false,
             player_items: Vec::with_capacity(64),
             container_items: Vec::new(),
             title: String::new(),
@@ -1043,7 +1106,23 @@ impl ContainerMenuView {
             dirty: true,
         }, warnings))
     }
-
+    /// Load the container menu's VUI1 rows once on entry.
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+    /// Release this menu's texture lease on exit.
+    pub fn close(&mut self, renderer: &mut Hud) {
+        renderer.release_dynamic_textures(&self.texture_lease);
+        self.texture_lease.clear();
+        self.vui_loaded = false;
+        self.texture_indices.clear();
+        self.dirty = true;
+    }
     /// Snapshot both sides on open and after a successful transfer.
     pub fn refresh(
         &mut self,
@@ -1196,14 +1275,8 @@ impl ContainerMenuView {
         for (index, tile) in next.iter().enumerate() {
             let texture = if tile.kind.eq_ignore_ascii_case("image") && tile_is_visible(&next, index) {
                 let filename = tile.filename.as_ref().and_then(value_as_str);
-                let found = filename.filter(|path| !path.is_empty()).and_then(|path| {
-                    renderer.texture_index(path).or_else(|| {
-                        let normalized = normalize_dialog_texture_path(path);
-                        self.texture_bindings.iter()
-                            .find(|binding| binding.normalized_path.as_str() == normalized.as_str())
-                            .map(|binding| binding.texture_index)
-                    })
-                });
+                let found = filename.filter(|path| !path.is_empty())
+                    .and_then(|path| renderer.texture_index(path));
                 if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
                     self.textures_missing += 1;
                 }
@@ -1264,7 +1337,9 @@ mod container_menu_tests {
             menu,
             gmst_bytes: Vec::new(),
             build,
-            texture_bindings: Vec::new(),
+            vui_path: PathBuf::new(),
+            texture_lease: Vec::new(),
+            vui_loaded: false,
             player_items: Vec::new(),
             container_items: Vec::new(),
             title: String::new(),
@@ -1333,11 +1408,6 @@ struct DialogVuiTexture {
     height: u32,
     source_path: String,
     rgba: Vec<u8>,
-}
-
-struct DialogTextureBinding {
-    normalized_path: String,
-    texture_index: u32,
 }
 
 fn dialog_vui_u16(bytes: &[u8], offset: usize, field: &str) -> Result<u16, String> {
@@ -1554,24 +1624,24 @@ impl DialogMenuSnapshot {
             && self.showing_text == view.showing_text
     }
 }
-
 /// Retained renderer for the vanilla DialogMenu XML and its dedicated VUI1
-/// textures. Evaluated tiles, texture bindings, and text values are rebuilt
+/// textures, acquired on entry. Evaluated tiles and text values are rebuilt
 /// only when the visible dialogue view changes.
 pub struct DialogMenuView {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
     build: dialog_driver::DialogMenuBuild,
-    dialog_texture_indices: Vec<DialogTextureBinding>,
+    vui_path: PathBuf,
+    texture_lease: Vec<u32>,
+    vui_loaded: bool,
     last_view: Option<DialogMenuSnapshot>,
     evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
     textures_missing: usize,
 }
-
 impl DialogMenuView {
-    pub fn load(data_dir: &str, renderer: &mut Hud) -> Result<(Self, Vec<String>), String> {
+    pub fn load(data_dir: &str) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
         let gmst_path = root.join(GMST_FILE);
         let gmst_bytes = fs::read(&gmst_path)
@@ -1588,36 +1658,15 @@ impl DialogMenuView {
             &environment,
         )?;
         let (build, mut warnings) = dialog_driver::create_dialog_menu(&mut menu)?;
-        let dialog_vui_path = root.join("ui").join("dialog_menu.vui");
-        let dialog_vui_bytes = fs::read(&dialog_vui_path)
-            .map_err(|error| format!("{}: {error}", dialog_vui_path.display()))?;
-        let dialog_vui_textures = parse_dialog_vui_textures(&dialog_vui_bytes)
-            .map_err(|error| format!("{}: {error}", dialog_vui_path.display()))?;
-        let mut dialog_texture_indices = Vec::with_capacity(dialog_vui_textures.len());
-        for texture in &dialog_vui_textures {
-            // Reserve exactly one GL name per real VUI row; the const-generic
-            // renderer API otherwise reserves every requested slot up front.
-            let texture_index = renderer.reserve_dynamic_textures::<1>()?[0];
-            renderer.update_dynamic_texture(
-                texture_index,
-                texture.width,
-                texture.height,
-                &texture.rgba,
-            )?;
-            if !texture.source_path.is_empty() {
-                dialog_texture_indices.push(DialogTextureBinding {
-                    normalized_path: normalize_dialog_texture_path(&texture.source_path),
-                    texture_index,
-                });
-            }
-        }
         warnings.extend(menu.warnings().iter().cloned());
         Ok((
             Self {
                 menu,
                 gmst_bytes,
                 build,
-                dialog_texture_indices,
+                vui_path: root.join("ui").join("dialog_menu.vui"),
+                texture_lease: Vec::new(),
+                vui_loaded: false,
                 last_view: None,
                 evaluated: Vec::new(),
                 texture_indices: Vec::new(),
@@ -1627,7 +1676,25 @@ impl DialogMenuView {
             warnings,
         ))
     }
-
+    /// Load the dialog menu's VUI1 rows once on entry.
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.last_view = None;
+        Ok(())
+    }
+    /// Release this menu's texture lease on exit.
+    pub fn close(&mut self, renderer: &mut Hud) {
+        renderer.release_dynamic_textures(&self.texture_lease);
+        self.texture_lease.clear();
+        self.vui_loaded = false;
+        self.last_view = None;
+        self.texture_indices.clear();
+        self.text_values.clear();
+        self.textures_missing = 0;
+    }
     pub fn frame(
         &mut self,
         renderer: &mut Hud,
@@ -1662,15 +1729,7 @@ impl DialogMenuView {
                 let filename = tile.filename.as_ref().and_then(value_as_str);
                 let found = filename
                     .filter(|path| !path.is_empty())
-                    .and_then(|path| {
-                        renderer.texture_index(path).or_else(|| {
-                            let normalized = normalize_dialog_texture_path(path);
-                            self.dialog_texture_indices
-                                .iter()
-                                .find(|binding| binding.normalized_path.as_str() == normalized.as_str())
-                                .map(|binding| binding.texture_index)
-                        })
-                    });
+                    .and_then(|path| renderer.texture_index(path));
                 if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
                     self.textures_missing += 1;
                 }

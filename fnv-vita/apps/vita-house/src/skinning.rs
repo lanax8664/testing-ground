@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod legacy {
 //! Allocation-free ACT1/ANM1 skeletal pose and skin-matrix math.
 //!
 //! Matrices use row-major storage and multiply column vectors. ACT1 skeleton
@@ -569,3 +571,8 @@ mod tests {
         assert!(child_vertex[2].abs() < 1.0e-4);
     }
 }
+}
+
+pub use nif::skin::{
+    pose_bones, skin_matrices, skin_vertex, ActorSkeletonBone, Mat4, SkinBone, SkinningError,
+};

@@ -5,11 +5,11 @@ use strict; use warnings;
 my ($answer, $root) = @ARGV; open my $h, '<', $answer or die "$answer: $!"; my @lines = <$h>; close $h;
 for (my $i = 0; $i < @lines; $i++) {
   my $l = $lines[$i];
-  next unless $l =~ /^#{2,4}\s.*`([^`]+\.(?:rs|toml))`/; my $path = $1;
+  next unless $l =~ /^#{2,4}\s.*`([^`]+\.(?:rs|toml|sh))`/; my $path = $1;
   next unless $l =~ /(replace|new file|— new|- new)/i; $path =~ s{^fnv-vita/}{};
-  my $j = $i + 1; $j++ while $j < @lines && $lines[$j] !~ /^```(rust|toml)\s*$/ && $lines[$j] !~ /^#{2,4}\s/;
-  next unless $j < @lines && $lines[$j] =~ /^```(rust|toml)/;
-  my @body; for (my $k = $j + 1; $k < @lines; $k++) { last if $lines[$k] =~ /^```\s*$/; push @body, $lines[$k]; }
+  my $j = $i + 1; $j++ while $j < @lines && $lines[$j] !~ /^(`{3,})(rust|toml|bash|sh)\s*$/ && $lines[$j] !~ /^#{2,4}\s/;
+  next unless $j < @lines && $lines[$j] =~ /^(`{3,})(rust|toml|bash|sh)/; my $fence = $1; # c-256: 4-backtick fences
+  my @body; for (my $k = $j + 1; $k < @lines; $k++) { last if $lines[$k] =~ /^$fence\s*$/; push @body, $lines[$k]; }
   my $out = "$root/$path"; (my $dir = $out) =~ s{/[^/]+$}{}; system('mkdir', '-p', $dir);
   open my $o, '>', $out or die "$out: $!"; print $o @body; close $o; print "headed file $path (", scalar(@body), " lines)\n";
 }

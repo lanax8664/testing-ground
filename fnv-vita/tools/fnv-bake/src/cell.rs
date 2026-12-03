@@ -12,6 +12,8 @@ pub struct RefInstance {
     pub pos: [f32; 3],
     pub rot: [f32; 3], // radians
     pub scale: f32,
+    /// XLRM: placed room-marker REFR FormID; None means the source has no link.
+    pub room_id: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -29,7 +31,58 @@ pub struct IdleMarkerInstance {
     pub pos: [f32; 3],
     pub yaw: f32,
 }
-
+#[derive(Clone, Debug)]
+pub struct RoomInstance {
+    pub form_id: u32,
+    pub linked_rooms_count: u16,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3],
+    /// XPRM X/Y/Z Bound values are stored verbatim (the schema does not say
+    /// whether a particular consumer treats them as half-extents).
+    pub bounds: [f32; 3],
+}
+#[derive(Clone, Debug)]
+pub struct PortalInstance {
+    pub form_id: u32,
+    pub room_ids: Vec<u32>,
+    pub width: f32,
+    pub height: f32,
+    pub ref_pos: [f32; 3],
+    pub ref_rot: [f32; 3],
+    pub local_pos: [f32; 3],
+    /// XPTL quaternion components retained in record order (interpretation provisional).
+    pub local_rot: [f32; 4],
+}
+impl PortalInstance {
+    /// Calculate the four corners using XPTL as a REFR-local frame.
+    /// Width/height span local X/Y; the portal plane is local XY.
+    pub fn quad(&self, euler_mode: &str) -> [[f32; 3]; 4] {
+        let parent = euler_matrix(self.ref_rot, euler_mode);
+        let local = quat_matrix(self.local_rot);
+        let world_rot = mul_mat3(parent, local);
+        let offset = mul_vec3(parent, self.local_pos);
+        let center = [
+            self.ref_pos[0] + offset[0],
+            self.ref_pos[1] + offset[1],
+            self.ref_pos[2] + offset[2],
+        ];
+        let half_w = self.width * 0.5;
+        let half_h = self.height * 0.5;
+        let local_corners = [
+            [-half_w, -half_h, 0.0],
+            [ half_w, -half_h, 0.0],
+            [ half_w,  half_h, 0.0],
+            [-half_w,  half_h, 0.0],
+        ];
+        let mut out = [[0.0; 3]; 4];
+        for i in 0..4 {
+            let p = mul_vec3(world_rot, local_corners[i]);
+            out[i] = [center[0] + p[0], center[1] + p[1], center[2] + p[2]];
+        }
+        out
+    }
+}
+pub const UNASSIGNED_ROOM: u32 = u32::MAX;
 pub struct CellData {
     pub editor_id: String,
     pub form_id: FormId,
@@ -38,6 +91,8 @@ pub struct CellData {
     pub refs: Vec<RefInstance>,
     pub lights: Vec<LightInstance>,
     pub idle_markers: Vec<IdleMarkerInstance>,
+    pub rooms: Vec<RoomInstance>,
+    pub portals: Vec<PortalInstance>,
     pub skipped: Vec<(String, String)>, // form_id / reason
 }
 pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
@@ -60,6 +115,8 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
     let mut refs = Vec::new();
     let mut lights = Vec::new();
     let mut idle_markers = Vec::new();
+    let mut rooms = Vec::new();
+    let mut portals = Vec::new();
     let mut skipped = Vec::new();
     for ent in plugin.records() {
         if ent.cell != Some(fid) {
@@ -96,8 +153,31 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
 
         let (base_kind, base_eid, modl, is_light, light_data) =
             resolve_base(plugin, base_fid);
-
         let (pos, rot) = parse_data(&rrec);
+        // FNV REFR room/portal data is independent of the referenced base's
+        // render model. Collect these marker records before the generic
+        // marker/no-MODL filters below.
+        if let Some(xrmr) = rrec.get(FourCC::new(b"XRMR")) {
+            let xprm = rrec.get(FourCC::new(b"XPRM")).map(|s| s.data.as_slice()).unwrap_or(&[]);
+            let data = rrec.get(FourCC::new(b"DATA")).map(|s| s.data.as_slice()).unwrap_or(&[]);
+            match parse_room_marker(ent.header.form_id.0, &xrmr.data, xprm, data) {
+                Ok(room) => rooms.push(room),
+                Err(reason) => skipped.push((format!("{:08X}", ent.header.form_id.0), reason)),
+            }
+            continue;
+        }
+        if let Some(xpod) = rrec.get(FourCC::new(b"XPOD")) {
+            let xptl = rrec.get(FourCC::new(b"XPTL")).map(|s| s.data.as_slice()).unwrap_or(&[]);
+            let xprm = rrec.get(FourCC::new(b"XPRM")).map(|s| s.data.as_slice()).unwrap_or(&[]);
+            let data = rrec.get(FourCC::new(b"DATA")).map(|s| s.data.as_slice()).unwrap_or(&[]);
+            match parse_portal_marker(ent.header.form_id.0, &xpod.data, xptl, xprm, data) {
+                Ok(portal) => portals.push(portal),
+                Err(reason) => skipped.push((format!("{:08X}", ent.header.form_id.0), reason)),
+            }
+            continue;
+        }
+        let room_id = rrec.get(FourCC::new(b"XLRM"))
+            .and_then(|s| parse_linked_room(&s.data));
         if base_kind == "IDLM" {
             let valid_data = rrec.get(FourCC::new(b"DATA"))
                 .map(|s| s.data.len() >= 24)
@@ -193,6 +273,7 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
             pos,
             rot,
             scale,
+            room_id,
         });
     }
 
@@ -204,8 +285,137 @@ pub fn load_cell(plugin: &Plugin, editor_id: &str) -> Result<CellData, String> {
         refs,
         lights,
         idle_markers,
+        rooms,
+        portals,
         skipped,
     })
+}
+fn read_u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn read_f32_at(data: &[u8], at: usize) -> Option<f32> {
+    read_u32_at(data, at).map(f32::from_bits)
+}
+fn parse_linked_room(data: &[u8]) -> Option<u32> {
+    read_u32_at(data, 0).filter(|id| *id != 0)
+}
+fn read_ref_transform(data: &[u8]) -> Result<([f32; 3], [f32; 3]), String> {
+    if data.len() < 24 { return Err("REFR DATA shorter than 24 bytes".into()); }
+    let pos = [read_f32_at(data, 0).unwrap(), read_f32_at(data, 4).unwrap(), read_f32_at(data, 8).unwrap()];
+    let rot = [read_f32_at(data, 12).unwrap(), read_f32_at(data, 16).unwrap(), read_f32_at(data, 20).unwrap()];
+    if pos.iter().chain(rot.iter()).any(|v| !v.is_finite()) {
+        return Err("non-finite REFR DATA".into());
+    }
+    Ok((pos, rot))
+}
+fn parse_room_marker(form_id: u32, xrmr: &[u8], xprm: &[u8], data: &[u8]) -> Result<RoomInstance, String> {
+    if form_id == 0 { return Err("room marker has zero FormID".into()); }
+    if xrmr.len() < 4 { return Err("XRMR shorter than 4 bytes".into()); }
+    if xprm.len() < 32 { return Err("room XPRM shorter than 32 bytes".into()); }
+    if read_u32_at(xprm, 28) != Some(1) { return Err("room XPRM primitive type is not Box (1)".into()); }
+    let bounds = [read_f32_at(xprm, 0).unwrap(), read_f32_at(xprm, 4).unwrap(), read_f32_at(xprm, 8).unwrap()];
+    if bounds.iter().any(|v| !v.is_finite() || *v <= 0.0) { return Err("room XPRM has invalid bounds".into()); }
+    let (pos, rot) = read_ref_transform(data)?;
+    Ok(RoomInstance {
+        form_id,
+        linked_rooms_count: u16::from_le_bytes([xrmr[0], xrmr[1]]),
+        pos,
+        rot,
+        bounds,
+    })
+}
+fn parse_portal_marker(form_id: u32, xpod: &[u8], xptl: &[u8], xprm: &[u8], data: &[u8]) -> Result<PortalInstance, String> {
+    if form_id == 0 { return Err("portal marker has zero FormID".into()); }
+    if xpod.len() < 8 || xpod.len() % 4 != 0 { return Err("XPOD must contain at least two FormIDs".into()); }
+    if xpod.len() / 4 > u16::MAX as usize { return Err("XPOD room list exceeds u16 count".into()); }
+    if xptl.len() < 36 { return Err("XPTL shorter than 36 bytes".into()); }
+    if xprm.len() < 32 || read_u32_at(xprm, 28) != Some(3) {
+        return Err("portal XPRM primitive type is not Portal Box (3)".into());
+    }
+    let mut room_ids = Vec::with_capacity(xpod.len() / 4);
+    for at in (0..xpod.len()).step_by(4) {
+        let id = read_u32_at(xpod, at).unwrap();
+        if id != 0 { room_ids.push(id); }
+    }
+    if room_ids.len() < 2 { return Err("XPOD does not link two non-null rooms".into()); }
+    let width = read_f32_at(xptl, 0).unwrap();
+    let height = read_f32_at(xptl, 4).unwrap();
+    let local_pos = [read_f32_at(xptl, 8).unwrap(), read_f32_at(xptl, 12).unwrap(), read_f32_at(xptl, 16).unwrap()];
+    let local_rot = [read_f32_at(xptl, 20).unwrap(), read_f32_at(xptl, 24).unwrap(), read_f32_at(xptl, 28).unwrap(), read_f32_at(xptl, 32).unwrap()];
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0
+        || local_pos.iter().chain(local_rot.iter()).any(|v| !v.is_finite()) {
+        return Err("XPTL contains invalid dimensions or transform".into());
+    }
+    let qlen = local_rot.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if qlen < 1.0e-6 { return Err("XPTL quaternion is zero".into()); }
+    let (ref_pos, ref_rot) = read_ref_transform(data)?;
+    Ok(PortalInstance { form_id, room_ids, width, height, ref_pos, ref_rot, local_pos, local_rot })
+}
+fn mul_mat3(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 { for j in 0..3 { for k in 0..3 { out[i][j] += a[i][k] * b[k][j]; } } }
+    out
+}
+fn mul_vec3(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [m[0][0]*v[0] + m[0][1]*v[1] + m[0][2]*v[2],
+     m[1][0]*v[0] + m[1][1]*v[1] + m[1][2]*v[2],
+     m[2][0]*v[0] + m[2][1]*v[1] + m[2][2]*v[2]]
+}
+fn quat_matrix(q: [f32; 4]) -> [[f32; 3]; 3] {
+    let len = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0e-8);
+    let (x, y, z, w) = (q[0]/len, q[1]/len, q[2]/len, q[3]/len);
+    [[1.0-2.0*(y*y+z*z), 2.0*(x*y-z*w), 2.0*(x*z+y*w)],
+     [2.0*(x*y+z*w), 1.0-2.0*(x*x+z*z), 2.0*(y*z-x*w)],
+     [2.0*(x*z-y*w), 2.0*(y*z+x*w), 1.0-2.0*(x*x+y*y)]]
+}
+const RPT1_HEADER_SIZE: usize = 20;
+const RPT1_ROOM_ROW_SIZE: usize = 44;
+const MAX_RPT1_ROWS: usize = 262_144;
+/// RPT1 v1: room rows, variable-length portal rows (quad + linked room IDs),
+/// then one u32 room FormID per VPAK chunk in `Pak.chunks` order.
+pub fn encode_room_portal_table(rooms: &[RoomInstance], portals: &[PortalInstance], chunk_rooms: &[u32], euler_mode: &str) -> Result<Vec<u8>, String> {
+    if rooms.len() > MAX_RPT1_ROWS || portals.len() > MAX_RPT1_ROWS || chunk_rooms.len() > u32::MAX as usize {
+        return Err("RPT1 row count exceeds limit".into());
+    }
+    let mut rooms: Vec<&RoomInstance> = rooms.iter().collect();
+    let mut portals: Vec<&PortalInstance> = portals.iter().collect();
+    rooms.sort_by_key(|r| r.form_id);
+    portals.sort_by_key(|p| p.form_id);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RPT1");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&(RPT1_HEADER_SIZE as u16).to_le_bytes());
+    out.extend_from_slice(&(rooms.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(portals.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(chunk_rooms.len() as u32).to_le_bytes());
+    let mut previous = 0u32;
+    for room in rooms {
+        if room.form_id == 0 || room.form_id <= previous { return Err("RPT1 duplicate/zero room FormID".into()); }
+        if room.pos.iter().chain(room.rot.iter()).chain(room.bounds.iter()).any(|v| !v.is_finite()) {
+            return Err("RPT1 room contains non-finite data".into());
+        }
+        previous = room.form_id;
+        out.extend_from_slice(&room.form_id.to_le_bytes());
+        out.extend_from_slice(&room.linked_rooms_count.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        for v in room.pos.iter().chain(room.rot.iter()).chain(room.bounds.iter()) { out.extend_from_slice(&v.to_bits().to_le_bytes()); }
+    }
+    previous = 0;
+    for portal in portals {
+        if portal.form_id == 0 || portal.form_id <= previous { return Err("RPT1 duplicate/zero portal FormID".into()); }
+        if portal.room_ids.len() < 2 || portal.room_ids.len() > u16::MAX as usize { return Err("RPT1 portal room count outside 2..=65535".into()); }
+        previous = portal.form_id;
+        out.extend_from_slice(&portal.form_id.to_le_bytes());
+        out.extend_from_slice(&(portal.room_ids.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&portal.width.to_bits().to_le_bytes());
+        out.extend_from_slice(&portal.height.to_bits().to_le_bytes());
+        for corner in portal.quad(euler_mode) { for v in corner { out.extend_from_slice(&v.to_bits().to_le_bytes()); } }
+        for room_id in &portal.room_ids { out.extend_from_slice(&room_id.to_le_bytes()); }
+    }
+    for room_id in chunk_rooms { out.extend_from_slice(&room_id.to_le_bytes()); }
+    Ok(out)
 }
 
 const IDM1_HEADER_SIZE: usize = 12;
@@ -378,5 +588,66 @@ mod idle_marker_encode_tests {
         assert_eq!(u32::from_le_bytes(empty[8..12].try_into().unwrap()), 0);
         assert!(encode_idle_markers(&[marker(0, 0x500, [0.0; 3], 0.0)]).is_err());
         assert!(encode_idle_markers(&[marker(0x100, 0x500, [f32::NAN, 0.0, 0.0], 0.0)]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod room_portal_record_tests {
+    use super::*;
+
+    fn push_f32(out: &mut Vec<u8>, value: f32) { out.extend_from_slice(&value.to_bits().to_le_bytes()); }
+    fn xprm(kind: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        for v in [10.0, 20.0, 30.0, 0.0, 0.0, 0.0] { push_f32(&mut b, v); }
+        b.extend_from_slice(&[0; 4]); // XPRM unknown bytes
+        b.extend_from_slice(&kind.to_le_bytes());
+        b
+    }
+    fn refr_data(pos: [f32; 3], rot: [f32; 3]) -> Vec<u8> {
+        let mut b = Vec::new();
+        for v in pos.into_iter().chain(rot) { push_f32(&mut b, v); }
+        b
+    }
+
+    #[test]
+    fn decodes_a_hand_built_room_marker_refr() {
+        // These byte vectors are the XRMR, XPRM and DATA subrecords of a synthetic REFR.
+        let room = parse_room_marker(0x0100_0001, &[2, 0, 0, 0], &xprm(1),
+            &refr_data([100.0, 200.0, 300.0], [0.0, 0.0, 1.0])).unwrap();
+        assert_eq!(room.form_id, 0x0100_0001);
+        assert_eq!(room.linked_rooms_count, 2);
+        assert_eq!(room.pos, [100.0, 200.0, 300.0]);
+        assert_eq!(room.bounds, [10.0, 20.0, 30.0]);
+        assert_eq!(parse_linked_room(&0x0100_0001u32.to_le_bytes()), Some(0x0100_0001));
+        assert_eq!(parse_linked_room(&0u32.to_le_bytes()), None);
+        assert_eq!(parse_linked_room(&[1, 2]), None);
+        assert!(parse_room_marker(1, &[0; 4], &xprm(3), &refr_data([0.0; 3], [0.0; 3])).is_err());
+    }
+
+    #[test]
+    fn decodes_portal_rooms_and_emits_quad_and_chunk_room_rows() {
+        // XPOD, XPTL, XPRM and DATA below are synthetic REFR subrecords.
+        let mut pod = Vec::new();
+        pod.extend_from_slice(&0x0100_0001u32.to_le_bytes());
+        pod.extend_from_slice(&0x0100_0002u32.to_le_bytes());
+        let mut ptl = Vec::new();
+        for v in [4.0, 6.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0] { push_f32(&mut ptl, v); }
+        let portal = parse_portal_marker(0x0100_0010, &pod, &ptl, &xprm(3),
+            &refr_data([100.0, 200.0, 300.0], [0.0; 3])).unwrap();
+        assert_eq!(portal.room_ids.as_slice(), &[0x0100_0001, 0x0100_0002]);
+        assert_eq!(portal.quad("xyz")[0], [99.0, 199.0, 303.0]);
+        assert_eq!(portal.quad("xyz")[2], [103.0, 205.0, 303.0]);
+
+        let room = RoomInstance { form_id: 0x0100_0001, linked_rooms_count: 2,
+            pos: [100.0, 200.0, 300.0], rot: [0.0; 3], bounds: [10.0, 20.0, 30.0] };
+        let bytes = encode_room_portal_table(&[room], &[portal], &[0x0100_0001, UNASSIGNED_ROOM], "xyz").unwrap();
+        assert_eq!(&bytes[0..4], b"RPT1");
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 2);
+        assert_eq!(bytes.len(), RPT1_HEADER_SIZE + RPT1_ROOM_ROW_SIZE + 72 + 8);
+        assert_eq!(u32::from_le_bytes(bytes[bytes.len()-8..bytes.len()-4].try_into().unwrap()), 0x0100_0001);
+        assert_eq!(u32::from_le_bytes(bytes[bytes.len()-4..].try_into().unwrap()), UNASSIGNED_ROOM);
     }
 }

@@ -6,3 +6,4 @@ publish.workspace = true
 description = "Minimal NIF 20.2.0.7 (FO3/FNV, bsver 34) reader for the PC-side baker"
 
 [dependencies]
+game = { path = "../game" }

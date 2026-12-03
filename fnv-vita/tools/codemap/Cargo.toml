@@ -1,0 +1,9 @@
+[package]
+name = "codemap"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+scip = "=0.10.0"
+protobuf = "=3.7.2"
