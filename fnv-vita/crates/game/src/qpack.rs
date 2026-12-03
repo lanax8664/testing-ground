@@ -2234,6 +2234,7 @@ fn error_variant_name(debug: &str) -> &str {
     let end = debug.find(|ch| ch == '(' || ch == '{').unwrap_or(debug.len());
     &debug[..end]
 }
+#[allow(dead_code)] // c-256: superseded by B5 reporting
 fn param_error_label(table: CommandTable<'_>, opcode: u16, error: ParamError) -> String {
     let command = table.lookup(opcode);
     let command_name = command.map(|info| info.name).unwrap_or("<not-in-CT1>");
@@ -2261,6 +2262,7 @@ fn param_error_label(table: CommandTable<'_>, opcode: u16, error: ParamError) ->
         None => format!("{command_name} 0x{opcode:04X}: {}", key.variant),
     }
 }
+#[allow(dead_code)] // c-256: superseded by B5 reporting
 fn host_rejection_label(opcode: u16, command_name: &str, reason: &str) -> String {
     format!("{command_name} 0x{opcode:04X}: {reason}")
 }
