@@ -794,6 +794,28 @@ impl WorldCommandLedger {
             .ok()
             .and_then(|index| self.entries.get(index).copied())
     }
+    /// Read the sorted, keyed world-effect rows for save serialization.
+    pub fn entries(&self) -> &[WorldCommandState] {
+        &self.entries
+    }
+
+    /// Restore a complete, already-sorted snapshot without allocating.
+    ///
+    /// The normal `set` path keeps rows ordered by `(kind, form_id)`; reject
+    /// malformed snapshots rather than silently sorting or merging them.
+    pub fn restore_entries(&mut self, entries: &[WorldCommandState]) -> bool {
+        if entries.len() > WORLD_COMMAND_LEDGER_CAPACITY
+            || entries.windows(2).any(|pair| {
+                (pair[0].kind, pair[0].form_id) >= (pair[1].kind, pair[1].form_id)
+            })
+        {
+            return false;
+        }
+        self.entries.clear();
+        self.entries.extend_from_slice(entries);
+        true
+    }
+
     /// Insert or replace a keyed effect without allocating during script execution.
     pub fn set(&mut self, kind: u16, form_id: u32, value: i32, aux1: i32, aux2: i32) -> bool {
         match self.entries.binary_search_by_key(&(kind, form_id), |row| (row.kind, row.form_id)) {
@@ -817,6 +839,29 @@ impl WorldState {
     /// mutations and cloning the quest runtime state.
     pub fn fresh_clone(&self) -> Self {
         Self { refs: self.refs.fresh_clone(), quests: self.quests.clone(), effects: self.effects.clone() }
+    }
+
+    /// Fresh save-restore baseline: authored references and quest definitions
+    /// remain, while all mutable world overlays return to their initial state.
+    pub(crate) fn fresh_save_clone(&self) -> Self {
+        let mut quests = self.quests.clone();
+        for quest in &mut quests.entries {
+            quest.current_stage = 0;
+            quest.running = quest.initially_running;
+            quest.completed = false;
+            for stage in &mut quest.stages {
+                stage.done = false;
+            }
+            for objective in &mut quest.objectives {
+                objective.displayed = false;
+                objective.completed = false;
+            }
+        }
+        Self {
+            refs: self.refs.fresh_clone(),
+            quests,
+            effects: WorldCommandLedger::default(),
+        }
     }
 }
 
@@ -852,6 +897,24 @@ mod tests {
         assert_eq!(ledger.get(world_effect::MAP_MARKER, 0x100).unwrap().aux1, 1);
         assert_eq!(ledger.get(world_effect::FAST_TRAVEL, 0x14).unwrap().value, 0);
         assert!(ledger.get(world_effect::UNLOCKED, 0x100).is_none());
+    }
+    #[test]
+    fn restore_entries_rejects_unsorted_and_duplicate_keys_without_mutating() {
+        let mut ledger = WorldCommandLedger::default();
+        let valid = [
+            WorldCommandState { kind: 1, form_id: 0x100, value: 1, aux1: 0, aux2: 0 },
+            WorldCommandState { kind: 3, form_id: 0x100, value: 0, aux1: 75, aux2: 0x1234 },
+        ];
+        assert!(ledger.restore_entries(&valid));
+        assert_eq!(ledger.entries(), &valid);
+
+        let reversed = [valid[1], valid[0]];
+        assert!(!ledger.restore_entries(&reversed));
+        assert_eq!(ledger.entries(), &valid);
+
+        let duplicate = [valid[0], valid[0]];
+        assert!(!ledger.restore_entries(&duplicate));
+        assert_eq!(ledger.entries(), &valid);
     }
     #[test]
     fn complete_all_objectives_only_completes_visible_objectives() {

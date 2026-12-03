@@ -118,6 +118,23 @@ impl FactionTable {
             .filter(|entry| entry.used && entry.runtime)
             .map(|entry| (entry.actor_id, entry.faction_id, entry.rank))
     }
+
+    /// Remove save-restored/session rank rows while retaining authored NPC_ SNAM rows.
+    pub(crate) fn clear_runtime_rank_overrides(&mut self) {
+        let mut kept = 0usize;
+        for read in 0..self.rank_count {
+            let row = self.ranks[read];
+            if !row.runtime {
+                self.ranks[kept] = row;
+                kept += 1;
+            }
+        }
+        for row in &mut self.ranks[kept..self.rank_count] {
+            *row = RankEntry::EMPTY;
+        }
+        self.rank_count = kept;
+    }
+
     /// Add one FACT XNAM (exactly 12 bytes).
     ///
     /// Duplicate `(faction, target)` pairs replace the earlier authored entry,
@@ -555,7 +572,19 @@ mod tests {
         assert!(table.mod_actor_faction_rank(base, actor_ref, faction, 1));
         assert_eq!(table.get_actor_faction_rank(actor_ref, base, faction), -1);
     }
-
+    #[test]
+    fn clearing_runtime_rank_rows_restores_authored_snam_membership() {
+        let base = 0x0010_4E84;
+        let actor_ref = 0x0000_1234;
+        let faction = 0x0010_4C6E;
+        let mut table = FactionTable::new();
+        assert!(table.add_npc_snam(base, &snam(faction, 2)));
+        assert!(table.set_actor_faction_rank(base, actor_ref, faction, -1));
+        assert_eq!(table.get_actor_faction_rank(actor_ref, base, faction), -1);
+        table.clear_runtime_rank_overrides();
+        assert_eq!(table.get_actor_faction_rank(actor_ref, base, faction), 2);
+        assert_eq!(table.runtime_rank_overrides().count(), 0);
+    }
     #[test]
     fn relation_between_actors_uses_their_base_and_instance_memberships() {
         let mut table = FactionTable::new();

@@ -208,6 +208,8 @@ pub const OP_IS_HARDCORE: u16 = 0x124a;
 pub const OP_GET_CASINO_WINNINGS_LEVEL: u16 = 0x125c;
 pub const OP_IS_PLAYER_IN_REGION: u16 = 0x1260;
 pub const OP_COMPLETE_QUEST: u16 = 0x1071;
+pub const OP_RESET_QUEST: u16 = 0x11db;
+pub const OP_SET_QUEST_DELAY: u16 = 0x11dc;
 pub const OP_ADD_ITEM_HEALTH_PERCENT: u16 = 0x11bc;
 pub const OP_CAST_IMMEDIATE_ON_SELF: u16 = 0x11d9;
 pub const OP_REWARD_KARMA: u16 = 0x1204;
@@ -276,6 +278,9 @@ const EFFECT_AGE_RACE: u16 = 34;
 const EFFECT_SHOW_ALL_MAP_MARKERS: u16 = 35;
 const EFFECT_ADD_TAG_SKILLS: u16 = 36;
 const EFFECT_PC_CAN_USE_POWER_ARMOR: u16 = 37;
+// Host-local quest effects; world_effect's shared IDs remain unchanged.
+const EFFECT_RESET_QUEST: u16 = 38;
+const EFFECT_SET_QUEST_DELAY: u16 = 39;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. The game-data loader can replace these through
@@ -3208,6 +3213,68 @@ impl ScriptHost for GameState<'_, '_> {
     self.refresh_quest_schedule(quest_id);
     Ok(())
 }
+OP_RESET_QUEST => {
+    let quest_id = param_form(&params, 0)?;
+    let world_quest_known = self.world.quests.get(quest_id).is_some();
+    let initially_running = self.world.quests.get(quest_id)
+        .map_or(false, |quest| quest.initially_running());
+
+    // Record the reset even when a wider engine subsystem is not represented.
+    if !self.world.effects.set(
+        EFFECT_RESET_QUEST,
+        quest_id,
+        1,
+        world_quest_known as i32,
+        initially_running as i32,
+    ) {
+        return Err(VmError::HostRejected);
+    }
+
+    if let Some(quest) = self.world.quests.get_mut(quest_id) {
+        if !quest.restore_runtime_state(0, initially_running, false, &[], &[]) {
+            return Err(VmError::HostRejected);
+        }
+    }
+
+    let quest_count = self.quests.count;
+    if let Some(state) = self.quests.quests[..quest_count]
+        .iter_mut()
+        .find(|state| state.quest_id == quest_id)
+    {
+        *state = QuestState::new(quest_id);
+        state.active = initially_running;
+    }
+    for variable in &mut self.script_variables {
+        if variable.used && variable.form_id == quest_id {
+            variable.value = 0.0;
+        }
+    }
+    if let Ok(index) = self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
+        self.stopped_quests[index..self.stopped_quest_count].rotate_left(1);
+        self.stopped_quest_count -= 1;
+        self.stopped_quests[self.stopped_quest_count] = 0;
+    }
+    self.reset_quest_runtime_clock(quest_id);
+    self.refresh_quest_schedule(quest_id);
+    Ok(())
+}
+OP_SET_QUEST_DELAY => {
+    let quest_id = param_form(&params, 0)?;
+    let seconds = param_f32(&params, 1)?;
+    // Keep the original operand in the ledger if this quest has no runtime row
+    // yet; the scheduler applies it immediately whenever the row is present.
+    if !self.world.effects.set(
+        EFFECT_SET_QUEST_DELAY,
+        quest_id,
+        seconds.to_bits() as i32,
+        0,
+        0,
+    ) {
+        return Err(VmError::HostRejected);
+    }
+    let _ = self.set_quest_processing_delay(quest_id, f64::from(seconds));
+    Ok(())
+}
 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA => Ok(()), // c-102: RemoveScriptPackage, AddAchievement, Autosave, Apply/RemoveImageSpaceModifier — accepted, no runtime effect yet (shortcut)
 0x11DD => { // ForceActiveQuest (c-103)
     self.quests.active_quest = param_form(&params, 0)?;
@@ -3956,6 +4023,8 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
 | 0x1061 // DisablePlayerControls
 | 0x1060 // EnablePlayerControls
 | 0x1036 // StartQuest
+| OP_RESET_QUEST
+| OP_SET_QUEST_DELAY
 | 0x11DD // ForceActiveQuest
 | 0x11E1 // GetPlayerName
 | 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA // c-102 (+ ResetAI)
@@ -4080,7 +4149,7 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 60 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 62 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
@@ -4093,6 +4162,8 @@ mod tests {
             (OP_IS_WEAPON_OUT as u32, "IsWeaponOut", true, true, &[]),
             (OP_GET_WEAPON_ANIM_TYPE as u32, "GetWeaponAnimType", true, true, &[]),
             (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x07, 0)]),
+            (OP_RESET_QUEST as u32, "ResetQuest", false, false, &[(0x07, 0)]),
+            (OP_SET_QUEST_DELAY as u32, "SetQuestDelay", false, false, &[(0x07, 0), (0x02, 0)]),
             (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
             (OP_HAS_BEEN_EATEN as u32, "HasBeenEaten", true, true, &[]),
@@ -4659,7 +4730,153 @@ mod tests {
         assert_eq!(game.quests.get_stage(quest_id), 20);
         assert_eq!(game.globals.iter().find(|g| g.used && g.form_id == 0x0100_7777).unwrap().value, 20.0);
     }
+    #[test]
+    fn reset_quest_restores_authored_defaults_and_clears_supported_variables() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let quest_id = 0x0100_2100;
+        let mut quest_form = FormMetadata::new(quest_id, FORM_TYPE_QUEST);
+        quest_form.has_script = true;
+        assert!(game.register_form(quest_form));
+        assert!(game.register_quest_definition(quest_id, &[10, 20], &[30]));
+        game.world.quests = crate::world::WorldQuests::new(vec![
+            crate::world::WorldQuestEntry::new(quest_id, true, &[10, 20], &[30]).unwrap(),
+        ]).unwrap();
+        assert!(game.world.quests.get_mut(quest_id).unwrap().restore_runtime_state(
+            20,
+            false,
+            true,
+            &[(10, true), (20, true)],
+            &[(30, true, true)],
+        ));
+        {
+            let state = game.quests.get_or_create(quest_id).unwrap();
+            state.set_stage(20);
+            state.set_objective_displayed(30, true);
+            state.set_objective_completed(30, true);
+            state.vars[2] = 9.5;
+            state.completed = true;
+            state.active = false;
+        }
+        game.script_variables[0] = ScriptVariable {
+            form_id: quest_id,
+            variable_id: 2,
+            value: 9.5,
+            used: true,
+        };
+        game.mark_quest_stopped(quest_id).unwrap();
+        assert!(game.quest_is_stopped(quest_id));
 
+        let references = [ScriptReference::from_scro(quest_id)];
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 1);
+        ref_param(&mut payload, 1);
+        let mut locals = ScriptLocals::new();
+        run_statement(
+            &mut game,
+            OP_RESET_QUEST,
+            "ResetQuest",
+            &payload,
+            None,
+            &references,
+            &mut locals,
+        ).unwrap();
+
+        let state = game.quests.get(quest_id).unwrap();
+        assert!(state.active);
+        assert!(!state.completed);
+        assert_eq!(state.current_stage, 0);
+        assert_eq!(state.reached_stage_count, 0);
+        assert_eq!(state.objective_count, 0);
+        assert_eq!(state.vars[2], 0.0);
+        let world_quest = game.world.quests.get(quest_id).unwrap();
+        assert_eq!(world_quest.current_stage(), 0);
+        assert!(world_quest.is_running());
+        assert!(!world_quest.is_completed());
+        assert!(!game.world.quests.stage_done(quest_id, 10));
+        assert!(!game.world.quests.objective_displayed(quest_id, 30));
+        assert!(!game.world.quests.objective_completed(quest_id, 30));
+        assert!(!game.quest_is_stopped(quest_id));
+        assert_eq!(game.script_variables[0].value, 0.0);
+        let effect = game.world.effects.get(EFFECT_RESET_QUEST, quest_id).unwrap();
+        assert_eq!((effect.value, effect.aux1, effect.aux2), (1, 1, 1));
+    }
+    #[test]
+    fn set_quest_delay_updates_runtime_and_records_unregistered_requests() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let quest_id = 0x0100_2200;
+        let unregistered_id = 0x0100_2300;
+        for id in [quest_id, unregistered_id] {
+            let mut quest_form = FormMetadata::new(id, FORM_TYPE_QUEST);
+            quest_form.has_script = true;
+            assert!(game.register_form(quest_form));
+        }
+        assert!(game.register_quest_definition(quest_id, &[], &[]));
+        let references = [
+            ScriptReference::from_scro(quest_id),
+            ScriptReference::from_scro(unregistered_id),
+        ];
+        let mut locals = ScriptLocals::new();
+
+        let mut zero_delay = Vec::new();
+        put_u16(&mut zero_delay, 2);
+        ref_param(&mut zero_delay, 1);
+        float_operand(&mut zero_delay, 0.0);
+        run_statement(
+            &mut game,
+            OP_SET_QUEST_DELAY,
+            "SetQuestDelay",
+            &zero_delay,
+            None,
+            &references,
+            &mut locals,
+        ).unwrap();
+        assert_eq!(game.quest_script_timing(quest_id).unwrap().1, 5.0);
+        assert_eq!(game.world.effects.get(EFFECT_SET_QUEST_DELAY, quest_id).unwrap().value, 0);
+
+        let mut custom_delay = Vec::new();
+        put_u16(&mut custom_delay, 2);
+        ref_param(&mut custom_delay, 1);
+        float_operand(&mut custom_delay, 2.5);
+        run_statement(
+            &mut game,
+            OP_SET_QUEST_DELAY,
+            "SetQuestDelay",
+            &custom_delay,
+            None,
+            &references,
+            &mut locals,
+        ).unwrap();
+        assert_eq!(game.quest_script_timing(quest_id).unwrap().1, 2.5);
+        assert_eq!(
+            game.world.effects.get(EFFECT_SET_QUEST_DELAY, quest_id).unwrap().value,
+            2.5f32.to_bits() as i32,
+        );
+
+        let mut no_runtime_delay = Vec::new();
+        put_u16(&mut no_runtime_delay, 2);
+        ref_param(&mut no_runtime_delay, 2);
+        float_operand(&mut no_runtime_delay, 3.25);
+        run_statement(
+            &mut game,
+            OP_SET_QUEST_DELAY,
+            "SetQuestDelay",
+            &no_runtime_delay,
+            None,
+            &references,
+            &mut locals,
+        ).unwrap();
+        assert_eq!(game.quest_script_timing(unregistered_id), None);
+        assert_eq!(
+            game.world.effects.get(EFFECT_SET_QUEST_DELAY, unregistered_id).unwrap().value,
+            3.25f32.to_bits() as i32,
+        );
+    }
     #[test]
     fn objective_changes_queue_notifications_and_bad_indices_are_ignored() {
         let ct1 = synthetic_ct1();

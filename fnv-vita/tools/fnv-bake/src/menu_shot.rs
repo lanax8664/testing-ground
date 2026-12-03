@@ -1,0 +1,807 @@
+//! PC snapshot renderer for the retained UI draw list.
+//!
+//! Reads the same VUI1 texture bundles and VFN1 font atlases used by the Vita
+//! HUD renderer. Menu XML remains authoritative; this module only supplies a
+//! deterministic snapshot environment and rasterises RetainedMenu::items().
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ui::container_driver::{self, ContainerListSide};
+use ui::dialog_driver::{self, DialogView};
+use ui::gmst::{GmstMenuEnvironment, GmstView};
+use ui::hud_driver::{self, HudEnv, HudInputs};
+use ui::inventory_driver::{self, InventoryEntry, InventoryTab, ListRowData};
+use ui::menu_eval::{EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
+use ui::menu_retained::{DrawItem, DrawKind, RetainedMenu};
+
+const SCREEN_W: u32 = 960;
+const SCREEN_H: u32 = 544;
+const VIRTUAL_H: f32 = 960.0;
+const VIRTUAL_W: f32 = VIRTUAL_H * SCREEN_W as f32 / SCREEN_H as f32;
+const VIRTUAL_TO_SCREEN: f32 = SCREEN_H as f32 / VIRTUAL_H;
+const VUI_HEADER: usize = 44;
+const VUI_TILE_ROW: usize = 72;
+const VUI_TEXTURE_ROW: usize = 24;
+const VFN_HEADER: usize = 28;
+const VFN_GLYPH_ROW: usize = 40;
+const VFN_GLYPHS: usize = 256;
+
+#[derive(Clone)]
+struct Pixels {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Glyph {
+    atlas: i32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    width: f32,
+    height: f32,
+    leading: f32,
+    spacing: f32,
+    top: f32,
+}
+
+struct Font {
+    line_spacing: f32,
+    baseline: f32,
+    atlases: Vec<Pixels>,
+    glyphs: Vec<Glyph>,
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self { Self { bytes, at: 0 } }
+
+    fn take(&mut self, len: usize, what: &str) -> Result<&'a [u8], String> {
+        let end = self.at.checked_add(len).ok_or_else(|| format!("{what}: offset overflow"))?;
+        let slice = self.bytes.get(self.at..end).ok_or_else(|| format!("{what}: truncated"))?;
+        self.at = end;
+        Ok(slice)
+    }
+
+    fn u32(&mut self, what: &str) -> Result<u32, String> {
+        let b = self.take(4, what)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn i32(&mut self, what: &str) -> Result<i32, String> {
+        let b = self.take(4, what)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn f32(&mut self, what: &str) -> Result<f32, String> {
+        let value = f32::from_bits(self.u32(what)?);
+        if !value.is_finite() { return Err(format!("{what}: non-finite value")); }
+        Ok(value)
+    }
+}
+
+/// Render one named menu. `ui_dir` is either the baked `ui` directory or the
+/// parent output directory containing `ui/`; its parent must contain the
+/// sibling `gmst.gms1` required by the Vita menu environment.
+pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
+    let ui_root = resolve_ui_root(ui_dir)?;
+    let data_root = ui_root.parent().unwrap_or(&ui_root);
+    let gmst_bytes = data_root.join("gmst.gms1");
+    let gmst_storage = fs::read(&gmst_bytes)
+        .map_err(|e| format!("read {}: {e}", gmst_bytes.display()))?;
+    let gmst = GmstView::parse(&gmst_storage)?;
+    let env = GmstMenuEnvironment { gmst };
+    let fonts = load_fonts(&ui_root)?;
+    let mut menu = match kind {
+        "hud" => MenuInstance::load(
+            "menus\\main\\hud_main_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), &env,
+        )?,
+        "inventory" => MenuInstance::load(
+            inventory_driver::INVENTORY_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), &env,
+        )?,
+        "dialog" => MenuInstance::load(
+            dialog_driver::DIALOG_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), &env,
+        )?,
+        "container" => MenuInstance::load(
+            container_driver::CONTAINER_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), &env,
+        )?,
+        "start" => MenuInstance::load(
+            "menus\\options\\start_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), &env,
+        )?,
+        other => return Err(format!("unknown menu kind {other:?}; expected hud, inventory, dialog, container, or start")),
+    };
+
+    match kind {
+        "hud" => {
+            let env = HudEnv { screen_w: SCREEN_W as f32, screen_h: SCREEN_H as f32, bracket_w: 15, bracket_h: 15 };
+            let warnings = hud_driver::create_hud(&mut menu, &env);
+            report_warnings("hud", &warnings);
+            hud_driver::update_hud(&mut menu, &HudInputs {
+                health: 80.0,
+                health_max: 100.0,
+                action_points: 45.0,
+                action_points_max: 100.0,
+                action_points_player_vcall_22c: 0,
+            });
+        }
+        "inventory" => {
+            let (build, warnings) = inventory_driver::create_inventory_menu(&mut menu, &env)?;
+            report_warnings("inventory", &warnings);
+            let entries = vec![
+                InventoryEntry { name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 45, icon_path: String::new(), category: InventoryTab::Weapons },
+                InventoryEntry { name: "Service Rifle".to_owned(), count: 1, weight: 6.0, value: 120, icon_path: String::new(), category: InventoryTab::Weapons },
+                InventoryEntry { name: "Cowboy Repeater".to_owned(), count: 1, weight: 4.0, value: 85, icon_path: String::new(), category: InventoryTab::Weapons },
+                InventoryEntry { name: "Stimpak".to_owned(), count: 3, weight: 0.1, value: 75, icon_path: String::new(), category: InventoryTab::Aid },
+                InventoryEntry { name: "Sunset Sarsaparilla".to_owned(), count: 2, weight: 1.0, value: 10, icon_path: String::new(), category: InventoryTab::Aid },
+            ];
+            inventory_driver::update_inventory_menu(&mut menu, &entries, &build, 0, InventoryTab::Weapons);
+        }
+        "dialog" => {
+            let (mut build, warnings) = dialog_driver::create_dialog_menu(&mut menu)?;
+            report_warnings("dialog", &warnings);
+            let topics = ["Tell me about this place."];
+            dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
+                speaker_name: "Doc Mitchell",
+                speaker_text: None,
+                topics: &topics,
+                selected: 0,
+                showing_text: false,
+            })?;
+        }
+        "container" => {
+            let template = menu.template_names()
+                .find(|name| name.eq_ignore_ascii_case(container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("container menu has no '{}' template; executable ITEM_TEMPLATE_NAME is not verified", container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))?;
+            let (build, warnings) = container_driver::create_container_menu(&mut menu, &template, &env)?;
+            report_warnings("container", &warnings);
+            container_driver::set_container_title(&mut menu, &build, "Footlocker");
+            let player = [
+                ListRowData { name: "9mm Pistol", count: 1 },
+                ListRowData { name: "Stimpak", count: 3 },
+            ];
+            let stored = [ListRowData { name: "Bottle Cap", count: 12 }];
+            container_driver::update_container_menu(&mut menu, &build, &player, &stored, ContainerListSide::Container, 0);
+        }
+        "start" => {
+            populate_start_menu(&mut menu, &env, gmst, &fonts)?;
+        }
+        _ => unreachable!(),
+    }
+
+    let retained = RetainedMenu::new(menu, &env);
+    let textures = load_textures(&ui_root, kind)?;
+    let missing = retained.items().iter()
+        .filter(|item| item.visible && item.kind == DrawKind::Image)
+        .filter_map(|item| item.filename.as_deref())
+        .filter(|path| !textures.contains_key(&normalize_asset_path(path)))
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let mut unique = missing;
+        unique.sort_unstable();
+        unique.dedup();
+        eprintln!("menu-shot: {} visible image texture(s) not present in the supplied VUI1 bundles", unique.len());
+        for path in unique.iter().take(12) { eprintln!("  {path}"); }
+    }
+    let image = rasterize(retained.items(), &textures, &fonts, SCREEN_W, SCREEN_H);
+    if let Some(parent) = output_png.parent() {
+        if !parent.as_os_str().is_empty() { fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?; }
+    }
+    write_png_rgba(output_png, SCREEN_W, SCREEN_H, &image)?;
+    println!("menu-shot: {} menu draw items -> {}", retained.items().len(), output_png.display());
+    Ok(())
+}
+
+fn resolve_ui_root(input: &Path) -> Result<PathBuf, String> {
+    if input.join("menus").is_dir() { return Ok(input.to_path_buf()); }
+    if input.join("ui").join("menus").is_dir() { return Ok(input.join("ui")); }
+    Err(format!("{} contains neither menus/ nor ui/menus/", input.display()))
+}
+
+fn read_menu_file(root: &Path, requested: &str) -> Option<(Vec<u8>, String)> {
+    let normalized = requested.replace('\\', "/");
+    let mut parts = Vec::new();
+    for part in normalized.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            value => parts.push(value),
+        }
+    }
+    let mut path = root.to_path_buf();
+    for part in parts {
+        path.push(part);
+    }
+    let resolved = if path.is_file() { path } else { find_case_insensitive(root, &normalized)? };
+    let bytes = fs::read(&resolved).ok()?;
+    Some((bytes, resolved.display().to_string()))
+}
+
+fn find_case_insensitive(root: &Path, relative: &str) -> Option<PathBuf> {
+    let mut current = root.to_path_buf();
+    let portable = relative.replace('\\', "/");
+    for component in portable.split('/').filter(|part| !part.is_empty() && *part != ".") {
+        if component == ".." { return None; }
+        let entry = fs::read_dir(&current).ok()?.filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_str().is_some_and(|name| name.eq_ignore_ascii_case(component)))?;
+        current = entry.path();
+    }
+    current.is_file().then_some(current)
+}
+
+fn report_warnings(label: &str, warnings: &[String]) {
+    for warning in warnings { eprintln!("menu-shot: {label}: {warning}"); }
+}
+
+fn populate_start_menu(
+    menu: &mut MenuInstance,
+    env: &dyn MenuEnvironment,
+    gmst: GmstView<'_>,
+    fonts: &[Option<Font>],
+) -> Result<(), String> {
+    const LABELS: [&str; 7] = ["sContinue", "sNew", "sLoad", "sSettings", "sCrew", "sDownloads", "sExit"];
+    let labels = LABELS.iter().map(|name| {
+        gmst.get_string(name).map(str::to_owned)
+            .ok_or_else(|| format!("missing start-menu string GameSetting {name}"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    if !menu.template_names().any(|name| name.eq_ignore_ascii_case("lb_item_template")) {
+        return Err("start menu is missing native lb_item_template".to_owned());
+    }
+    let initial = menu.evaluate(env).to_vec();
+    let (_, parent_path) = find_named_tile(&initial, "main_container")
+        .ok_or_else(|| "start menu is missing native main_container tile".to_owned())?;
+    let mut roots = Vec::with_capacity(labels.len());
+    for index in 0..labels.len() {
+        let row_name = format!("main_option_{index}");
+        roots.push(menu.add_template_instance(&parent_path, "lb_item_template", Some(row_name.as_str()))?);
+    }
+    let rows = menu.evaluate(env).to_vec();
+    for (index, (root_index, label)) in roots.iter().copied().zip(labels.iter()).enumerate() {
+        let text_index = rows.iter().enumerate().find(|(tile_index, tile)| {
+            tile.kind.eq_ignore_ascii_case("text") && is_descendant(&rows, *tile_index, root_index)
+        }).map(|(tile_index, _)| tile_index)
+            .ok_or_else(|| format!("lb_item_template row {index} has no text tile"))?;
+        let row_height = trait_number(&rows[root_index], "height")
+            .filter(|height| *height > 1.0)
+            .or_else(|| trait_number(&rows[text_index], "height").filter(|height| *height > 1.0))
+            .or_else(|| {
+                let font = trait_number(&rows[text_index], "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as usize;
+                fonts.get(font - 1).and_then(Option::as_ref).map(|font| font.line_spacing)
+            })
+            .filter(|height| height.is_finite() && *height > 1.0)
+            .ok_or_else(|| format!("lb_item_template row {index} has no positive row height or baked font metrics"))?;
+        if trait_number(&rows[text_index], "height").filter(|height| *height > 1.0).is_none() {
+            let _ = menu.set_trait_index(text_index, "height", MenuValue::Number(f64::from(row_height)));
+        }
+        if trait_number(&rows[root_index], "height").filter(|height| *height > 1.0).is_none() {
+            let _ = menu.set_trait_index(root_index, "height", MenuValue::Number(f64::from(row_height)));
+        }
+        let base_y = trait_number(&rows[root_index], "y").unwrap_or(0.0);
+        if !menu.set_trait_index(root_index, "y", MenuValue::Number(f64::from(base_y + row_height * index as f32))) {
+            return Err(format!("could not position main-menu row {index}"));
+        }
+        if !menu.set_trait_text_index(text_index, "string", label) {
+            return Err(format!("could not set main-menu row {index} text"));
+        }
+    }
+    for (name, visible) in [
+        ("main_container", true), ("main_title", true), ("options_container", false),
+        ("saveload_container", false), ("confirm_container", false),
+    ] {
+        let (index, _) = find_named_tile(&rows, name).ok_or_else(|| format!("start menu is missing native {name} tile"))?;
+        let (visible_value, alpha) = if visible { (1.0, 255.0) } else { (0.0, 0.0) };
+        for (trait_name, value) in [("visible", visible_value), ("_alpha", alpha), ("alpha", alpha)] {
+            if !menu.set_trait_index(index, trait_name, MenuValue::Number(value)) {
+                return Err(format!("could not set {trait_name} on {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_named_tile(tiles: &[EvaluatedTile], wanted: &str) -> Option<(usize, String)> {
+    tiles.iter().enumerate().find_map(|(index, tile)| {
+        tile.name.as_deref().filter(|name| name.eq_ignore_ascii_case(wanted))
+            .map(|_| (index, tile.path.clone()))
+    })
+}
+
+fn is_descendant(tiles: &[EvaluatedTile], index: usize, ancestor: usize) -> bool {
+    let mut at = Some(index);
+    let mut remaining = tiles.len();
+    while let Some(index) = at {
+        if index >= tiles.len() || remaining == 0 { return false; }
+        if index == ancestor { return true; }
+        at = tiles[index].parent_index;
+        remaining -= 1;
+    }
+    false
+}
+
+fn trait_number(tile: &EvaluatedTile, name: &str) -> Option<f32> {
+    let value = tile.traits.get(name)?.as_number()? as f32;
+    value.is_finite().then_some(value)
+}
+
+fn load_textures(root: &Path, kind: &str) -> Result<HashMap<String, Pixels>, String> {
+    // Hud::load_with_vuis tries the shared pair as a unit. Any read/parse
+    // failure retries the gameplay HUD bundle alone, so mirror that fallback
+    // instead of deciding from file existence only.
+    let mut textures = match load_texture_bundles(root, &["start_menu.vui", "hud_main_menu.vui"]) {
+        Ok(textures) => textures,
+        Err(error) => {
+            eprintln!("menu-shot: StartMenu VUI load failed: {error}; trying gameplay HUD VUI1 only");
+            load_texture_bundles(root, &["hud_main_menu.vui"])?
+        }
+    };
+
+    // Dialogue and container views append their own dynamic VUI textures only
+    // after consulting the shared renderer. Inventory icons come from IIC1,
+    // not inventory_menu.vui, so unrelated menu bundles must not be scanned.
+    let extra = match kind {
+        "dialog" => Some("dialog_menu.vui"),
+        "container" => Some("container_menu.vui"),
+        _ => None,
+    };
+    if let Some(name) = extra {
+        for (path, pixels) in load_texture_bundles(root, &[name])? {
+            // Shared Hud::texture_index is checked before the dynamic view
+            // bindings, so a duplicate shared key must retain its first image.
+            textures.entry(path).or_insert(pixels);
+        }
+    }
+    Ok(textures)
+}
+
+fn load_texture_bundles(root: &Path, names: &[&str]) -> Result<HashMap<String, Pixels>, String> {
+    let mut textures = HashMap::new();
+    for name in names {
+        let path = root.join(*name);
+        let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let entries = parse_vui1(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        for (name, pixels) in entries {
+            if !name.is_empty() {
+                textures.entry(normalize_asset_path(&name)).or_insert(pixels);
+            }
+        }
+    }
+    Ok(textures)
+}
+
+fn load_fonts(root: &Path) -> Result<Vec<Option<Font>>, String> {
+    let mut fonts = Vec::with_capacity(9);
+    for index in 1..=9 {
+        let path = root.join(format!("font_{index}.vfn"));
+        if path.is_file() {
+            let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            fonts.push(Some(parse_vfn1(&bytes)?));
+        } else {
+            eprintln!("menu-shot: {} missing; text using font slot {} will be skipped", path.display(), index);
+            fonts.push(None);
+        }
+    }
+    Ok(fonts)
+}
+
+fn parse_vui1(bytes: &[u8]) -> Result<Vec<(String, Pixels)>, String> {
+    if bytes.len() < VUI_HEADER { return Err("VUI1: truncated header".to_owned()); }
+    if &bytes[..4] != b"VUI1" { return Err("VUI1: bad magic".to_owned()); }
+    let u16_at = |offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+    let u32_at = |offset: usize| u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
+    if u16_at(4) != 1 || usize::from(u16_at(6)) != VUI_HEADER { return Err("VUI1: unsupported version/header size".to_owned()); }
+    let tile_count = u32_at(16) as usize;
+    let texture_count = u32_at(20) as usize;
+    let tile_offset = u32_at(24) as usize;
+    let texture_offset = u32_at(28) as usize;
+    let strings_offset = u32_at(32) as usize;
+    let pixel_offset = u32_at(36) as usize;
+    if u32_at(40) as usize != bytes.len() { return Err("VUI1: total_len mismatch".to_owned()); }
+    checked_slice(bytes, tile_offset, tile_count.checked_mul(VUI_TILE_ROW).ok_or("VUI1: tile table overflow")?, "tile table")?;
+    let table = checked_slice(bytes, texture_offset, texture_count.checked_mul(VUI_TEXTURE_ROW).ok_or("VUI1: texture table overflow")?, "texture table")?;
+    let mut result = Vec::with_capacity(texture_count);
+    for row_index in 0..texture_count {
+        let row = &table[row_index * VUI_TEXTURE_ROW..(row_index + 1) * VUI_TEXTURE_ROW];
+        let read = |offset: usize| u32::from_le_bytes([row[offset], row[offset + 1], row[offset + 2], row[offset + 3]]);
+        let width = read(0);
+        let height = read(4);
+        let data_offset = read(8) as usize;
+        let data_len = read(12) as usize;
+        let name_offset = read(16) as usize;
+        let name_len = read(20) as usize;
+        let expected = (width as usize).checked_mul(height as usize).and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| format!("VUI1 texture {row_index}: pixel size overflow"))?;
+        if width == 0 || height == 0 || data_len != expected { return Err(format!("VUI1 texture {row_index}: invalid dimensions/pixel length")); }
+        if data_offset < pixel_offset { return Err(format!("VUI1 texture {row_index}: pixel payload precedes pixel-data offset")); }
+        let rgba = checked_slice(bytes, data_offset, data_len, "texture pixels")?.to_vec();
+        let name = if name_len == 0 { String::new() } else {
+            if name_offset < strings_offset { return Err(format!("VUI1 texture {row_index}: path precedes string pool")); }
+            String::from_utf8(checked_slice(bytes, name_offset, name_len, "texture path")?.to_vec())
+                .map_err(|_| format!("VUI1 texture {row_index}: path is not UTF-8"))?.trim_end_matches('\0').to_owned()
+        };
+        result.push((name, Pixels { width, height, rgba }));
+    }
+    Ok(result)
+}
+
+fn checked_slice<'a>(bytes: &'a [u8], offset: usize, len: usize, what: &str) -> Result<&'a [u8], String> {
+    let end = offset.checked_add(len).ok_or_else(|| format!("{what}: range overflow"))?;
+    bytes.get(offset..end).ok_or_else(|| format!("{what}: range {offset}..{end} exceeds {} bytes", bytes.len()))
+}
+
+fn parse_vfn1(bytes: &[u8]) -> Result<Font, String> {
+    if bytes.len() < VFN_HEADER { return Err("VFN1: truncated header".to_owned()); }
+    let mut reader = Reader::new(bytes);
+    if reader.take(4, "VFN1 magic")? != b"VFN1" { return Err("VFN1: bad magic".to_owned()); }
+    if reader.u32("VFN1 version")? != 1 { return Err("VFN1: unsupported version".to_owned()); }
+    let atlas_count = reader.u32("VFN1 atlas count")? as usize;
+    if atlas_count > 8 { return Err(format!("VFN1: atlas count {atlas_count} exceeds eight")); }
+    let _font_height = reader.f32("VFN1 font height")?;
+    let line_spacing = reader.f32("VFN1 line spacing")?;
+    let baseline = reader.f32("VFN1 baseline")?;
+    let _max_drop = reader.f32("VFN1 max drop")?;
+    let mut atlases = Vec::with_capacity(atlas_count);
+    for index in 0..atlas_count {
+        let width = reader.u32("VFN1 atlas width")?;
+        let height = reader.u32("VFN1 atlas height")?;
+        let len = (width as usize).checked_mul(height as usize).and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| format!("VFN1 atlas {index}: size overflow"))?;
+        if width == 0 || height == 0 { return Err(format!("VFN1 atlas {index}: zero dimension")); }
+        atlases.push(Pixels { width, height, rgba: reader.take(len, "VFN1 atlas RGBA")?.to_vec() });
+    }
+    let mut glyphs = Vec::with_capacity(VFN_GLYPHS);
+    for index in 0..VFN_GLYPHS {
+        let start = reader.at;
+        let atlas = reader.i32("VFN1 glyph atlas")?;
+        let x = reader.u32("VFN1 glyph x")?;
+        let y = reader.u32("VFN1 glyph y")?;
+        let w = reader.u32("VFN1 glyph width pixels")?;
+        let h = reader.u32("VFN1 glyph height pixels")?;
+        let width = reader.f32("VFN1 glyph width metric")?;
+        let height = reader.f32("VFN1 glyph height metric")?;
+        let leading = reader.f32("VFN1 glyph leading edge")?;
+        let spacing = reader.f32("VFN1 glyph spacing")?;
+        let top = reader.f32("VFN1 glyph top edge")?;
+        if reader.at - start != VFN_GLYPH_ROW { return Err(format!("VFN1 glyph {index}: bad record size")); }
+        if atlas < -1 { return Err(format!("VFN1 glyph {index}: invalid atlas index {atlas}")); }
+        if atlas >= 0 {
+            let texture = atlases.get(atlas as usize).ok_or_else(|| format!("VFN1 glyph {index}: atlas index out of range"))?;
+            if x.checked_add(w).map_or(true, |right| right > texture.width) || y.checked_add(h).map_or(true, |bottom| bottom > texture.height) {
+                return Err(format!("VFN1 glyph {index}: atlas rectangle out of bounds"));
+            }
+        }
+        glyphs.push(Glyph { atlas, x, y, w, h, width, height, leading, spacing, top });
+    }
+    if reader.at != bytes.len() { return Err(format!("VFN1: {} trailing bytes", bytes.len() - reader.at)); }
+    Ok(Font { line_spacing, baseline, atlases, glyphs })
+}
+
+fn normalize_asset_path(path: &str) -> String {
+    let raw = path.trim().trim_matches('"').replace('/', "\\");
+    let mut parts = Vec::new();
+    for part in raw.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => { parts.pop(); }
+            value => parts.push(value.to_ascii_lowercase()),
+        }
+    }
+    let mut normalized = parts.join("\\");
+    loop {
+        if let Some(rest) = normalized.strip_prefix("data\\textures\\") { normalized = rest.to_owned(); }
+        else if let Some(rest) = normalized.strip_prefix("textures\\") { normalized = rest.to_owned(); }
+        else if let Some(rest) = normalized.strip_prefix("data\\") { normalized = rest.to_owned(); }
+        else { break; }
+    }
+    normalized
+}
+
+fn rasterize(items: &[DrawItem], textures: &HashMap<String, Pixels>, fonts: &[Option<Font>], width: u32, height: u32) -> Vec<u8> {
+    let mut output = vec![0u8; width as usize * height as usize * 4];
+    for pixel in output.chunks_exact_mut(4) { pixel[3] = 255; }
+    for item in items {
+        if !item.visible || !item.alpha.is_finite() || item.alpha <= 0.0 { continue; }
+        match item.kind {
+            DrawKind::Image => {
+                let Some(name) = item.filename.as_deref() else { continue; };
+                let Some(texture) = textures.get(&normalize_asset_path(name)) else { continue; };
+                let zoom = item.zoom.unwrap_or(100.0) / 100.0;
+                let w = item.width.unwrap_or(texture.width as f32) * zoom * VIRTUAL_TO_SCREEN;
+                let h = item.height.unwrap_or(texture.height as f32) * zoom * VIRTUAL_TO_SCREEN;
+                draw_pixels(&mut output, width, height, texture, 0, 0, texture.width, texture.height,
+                    virtual_x(item.x), item.y * VIRTUAL_TO_SCREEN, w, h, item.rgb, item.alpha);
+            }
+            DrawKind::Text => {
+                let Some(text) = item.text.as_deref() else { continue; };
+                let Some(font) = fonts.get(item.font.saturating_sub(1) as usize).and_then(Option::as_ref) else { continue; };
+                draw_text(&mut output, width, height, font, item, text);
+            }
+            DrawKind::Other => {}
+        }
+    }
+    output
+}
+
+fn virtual_x(x: f32) -> f32 { (x - VIRTUAL_W * 0.5) * VIRTUAL_TO_SCREEN + SCREEN_W as f32 * 0.5 }
+
+fn draw_text(output: &mut [u8], width: u32, height: u32, font: &Font, item: &DrawItem, text: &str) {
+    let mut line_y = item.y;
+    for line in text.split('\n') {
+        let measured = measure_line(font, line);
+        let measured_i = measured as i32;
+        let align = match item.justify { 2 => -((measured_i / 2) as f32), 4 => -(measured_i as f32), _ => 0.0 };
+        let mut pen_x = item.x + align;
+        let baseline = line_y + font.baseline;
+        for ch in line.chars() {
+            if ch == '\t' {
+                let remainder = pen_x.rem_euclid(75.0);
+                pen_x += if remainder == 0.0 { 75.0 } else { 75.0 - remainder };
+                continue;
+            }
+            let code = if (ch as u32) <= 0xff { ch as usize } else { b'?' as usize };
+            let glyph = font.glyphs[code];
+            pen_x += glyph.leading;
+            if glyph.atlas >= 0 && glyph.w != 0 && glyph.h != 0 {
+                if let Some(atlas) = font.atlases.get(glyph.atlas as usize) {
+                    draw_pixels(output, width, height, atlas, glyph.x, glyph.y, glyph.w, glyph.h,
+                        virtual_x(pen_x), (baseline - glyph.top) * VIRTUAL_TO_SCREEN,
+                        glyph.width * VIRTUAL_TO_SCREEN, glyph.height * VIRTUAL_TO_SCREEN,
+                        item.rgb, item.alpha);
+                }
+            }
+            let spacing = if glyph.width > 0.0 { glyph.spacing } else { 0.0 };
+            pen_x += (glyph.width as f64 + spacing as f64) as f32;
+        }
+        line_y += font.line_spacing;
+    }
+}
+
+fn measure_line(font: &Font, line: &str) -> f32 {
+    let mut width = 0.0f32;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let remainder = width.rem_euclid(75.0);
+            width += if remainder == 0.0 { 75.0 } else { 75.0 - remainder };
+            continue;
+        }
+        let code = if (ch as u32) <= 0xff { ch as usize } else { b'?' as usize };
+        let glyph = font.glyphs[code];
+        // Font::PrepText measures with per-glyph CRT truncation; leading-edge
+        // offsets are applied only while drawing, not while centering.
+        width += ((glyph.width as f64 + glyph.spacing as f64).trunc() as i32) as f32;
+    }
+    width
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pixels(
+    output: &mut [u8], screen_w: u32, screen_h: u32, source: &Pixels,
+    src_x: u32, src_y: u32, src_w: u32, src_h: u32,
+    dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32,
+    tint: [u8; 3], alpha: f32,
+) {
+    if src_w == 0 || src_h == 0 || dst_w <= 0.0 || dst_h <= 0.0 || !dst_x.is_finite() || !dst_y.is_finite() || !dst_w.is_finite() || !dst_h.is_finite() { return; }
+    // GL rasterises fragments at pixel centres. These integer bounds include
+    // exactly the samples in [left, right) x [top, bottom), even for fractional
+    // menu positions and widths.
+    let left = (dst_x - 0.5).ceil().max(0.0).min(screen_w as f32) as u32;
+    let top = (dst_y - 0.5).ceil().max(0.0).min(screen_h as f32) as u32;
+    let right = (dst_x + dst_w - 0.5).ceil().max(0.0).min(screen_w as f32) as u32;
+    let bottom = (dst_y + dst_h - 0.5).ceil().max(0.0).min(screen_h as f32) as u32;
+    let opacity = (alpha.clamp(0.0, 255.0) as u8) as f32 / 255.0;
+    if opacity == 0.0 { return; }
+    for y in top..bottom {
+        let v = (((y as f32 + 0.5 - dst_y) / dst_h) * src_h as f32).floor().clamp(0.0, (src_h - 1) as f32) as u32;
+        for x in left..right {
+            let u = (((x as f32 + 0.5 - dst_x) / dst_w) * src_w as f32).floor().clamp(0.0, (src_w - 1) as f32) as u32;
+            let sx = src_x + u;
+            let sy = src_y + v;
+            if sx >= source.width || sy >= source.height { continue; }
+            let si = (sy as usize * source.width as usize + sx as usize) * 4;
+            let di = (y as usize * screen_w as usize + x as usize) * 4;
+            let src_a = source.rgba[si + 3] as f32 / 255.0 * opacity;
+            let dst_a = output[di + 3] as f32 / 255.0;
+            let out_a = src_a + dst_a * (1.0 - src_a);
+            if out_a <= 0.0 { continue; }
+            for channel in 0..3 {
+                let src = source.rgba[si + channel] as f32 * tint[channel] as f32 / 255.0;
+                let dst = output[di + channel] as f32;
+                output[di + channel] = ((src * src_a + dst * dst_a * (1.0 - src_a)) / out_a).round().clamp(0.0, 255.0) as u8;
+            }
+            output[di + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn write_png_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() != expected { return Err(format!("PNG: got {} RGBA bytes, expected {expected}", rgba.len())); }
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    let stride = width as usize * 4;
+    for row in rgba.chunks_exact(stride) { raw.push(0); raw.extend_from_slice(row); }
+    let mut zlib = vec![0x78, 0x01];
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let count = (raw.len() - cursor).min(65_535);
+        let final_block = cursor + count == raw.len();
+        zlib.push(if final_block { 1 } else { 0 });
+        let len = count as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw[cursor..cursor + count]);
+        cursor += count;
+    }
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for byte in &raw { a = (a + u32::from(*byte)) % 65_521; b = (b + a) % 65_521; }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &zlib);
+    png_chunk(&mut png, b"IEND", &[]);
+    fs::write(path, png).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    output.extend_from_slice(kind);
+    output.extend_from_slice(data);
+    let mut crc = 0xffff_ffffu32;
+    for byte in kind.iter().chain(data) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 }; }
+    }
+    output.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_vui1_fixture(names: [&[u8]; 2], colors: [[u8; 4]; 2]) -> Vec<u8> {
+        let tile_offset = VUI_HEADER;
+        let texture_offset = tile_offset + 2 * VUI_TILE_ROW;
+        let strings_offset = texture_offset + 2 * VUI_TEXTURE_ROW;
+        let strings_len = names.iter().map(|name| name.len()).sum::<usize>();
+        let pixel_offset = (strings_offset + strings_len + 3) & !3;
+        let total_len = pixel_offset + 8;
+        let mut bytes = Vec::with_capacity(total_len);
+        bytes.extend_from_slice(b"VUI1");
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(VUI_HEADER as u16).to_le_bytes());
+        bytes.extend_from_slice(&SCREEN_W.to_le_bytes());
+        bytes.extend_from_slice(&SCREEN_H.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&(tile_offset as u32).to_le_bytes());
+        bytes.extend_from_slice(&(texture_offset as u32).to_le_bytes());
+        bytes.extend_from_slice(&(strings_offset as u32).to_le_bytes());
+        bytes.extend_from_slice(&(pixel_offset as u32).to_le_bytes());
+        bytes.extend_from_slice(&(total_len as u32).to_le_bytes());
+        assert_eq!(bytes.len(), VUI_HEADER);
+        // Two reserved-layout tile records make this a full table-bearing bundle.
+        bytes.resize(texture_offset, 0);
+        let mut name_at = strings_offset;
+        for (index, name) in names.iter().enumerate() {
+            for value in [1u32, 1, (pixel_offset + index * 4) as u32, 4, name_at as u32, name.len() as u32] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            name_at += name.len();
+        }
+        for name in names { bytes.extend_from_slice(name); }
+        bytes.resize(pixel_offset, 0);
+        for color in colors { bytes.extend_from_slice(&color); }
+        assert_eq!(bytes.len(), total_len);
+        bytes
+    }
+
+    fn write_vui1_two_texture_fixture() -> Vec<u8> {
+        write_vui1_fixture(
+            [
+                &b"textures\\interface\\first.dds"[..],
+                &b"textures\\interface\\second.dds"[..],
+            ],
+            [[12, 34, 56, 255], [90, 120, 150, 255]],
+        )
+    }
+
+    #[test]
+    fn texture_loading_matches_vita_bundle_order_and_excludes_unrelated_vuis() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "fnv-menu-shot-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(&root).expect("create temporary UI directory");
+
+        let shared: &[u8] = b"textures\\interface\\shared.dds";
+        let start_only: &[u8] = b"textures\\interface\\start-only.dds";
+        let hud_only: &[u8] = b"textures\\interface\\hud-only.dds";
+        let inventory_only: &[u8] = b"textures\\interface\\inventory-only.dds";
+        let dialog_only: &[u8] = b"textures\\interface\\dialog-only.dds";
+        let container_only: &[u8] = b"textures\\interface\\container-only.dds";
+        let bundle = |second: &[u8], first_color: [u8; 4], second_color: [u8; 4]| {
+            write_vui1_fixture([shared, second], [first_color, second_color])
+        };
+        fs::write(root.join("start_menu.vui"), bundle(start_only, [12, 34, 56, 255], [1, 1, 1, 255])).unwrap();
+        fs::write(root.join("hud_main_menu.vui"), bundle(hud_only, [90, 120, 150, 255], [2, 2, 2, 255])).unwrap();
+        fs::write(root.join("inventory_menu.vui"), bundle(inventory_only, [3, 3, 3, 255], [4, 4, 4, 255])).unwrap();
+        fs::write(root.join("dialog_menu.vui"), bundle(dialog_only, [5, 5, 5, 255], [6, 6, 6, 255])).unwrap();
+        fs::write(root.join("container_menu.vui"), bundle(container_only, [7, 7, 7, 255], [8, 8, 8, 255])).unwrap();
+
+        let hud = load_textures(&root, "hud").expect("shared HUD bundles load");
+        assert_eq!(hud[&normalize_asset_path("Interface\\shared.dds")].rgba, [12, 34, 56, 255]);
+        assert!(hud.contains_key(&normalize_asset_path("Interface\\start-only.dds")));
+        assert!(hud.contains_key(&normalize_asset_path("Interface\\hud-only.dds")));
+        assert!(!hud.contains_key(&normalize_asset_path("Interface\\inventory-only.dds")));
+        assert!(!hud.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));
+        assert!(!hud.contains_key(&normalize_asset_path("Interface\\container-only.dds")));
+
+        let dialog = load_textures(&root, "dialog").expect("dialog appends its dynamic VUI");
+        assert_eq!(dialog[&normalize_asset_path("Interface\\shared.dds")].rgba, [12, 34, 56, 255]);
+        assert!(dialog.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));
+        assert!(!dialog.contains_key(&normalize_asset_path("Interface\\container-only.dds")));
+
+        let container = load_textures(&root, "container").expect("container appends its dynamic VUI");
+        assert!(container.contains_key(&normalize_asset_path("Interface\\container-only.dds")));
+        assert!(!container.contains_key(&normalize_asset_path("Interface\\dialog-only.dds")));
+
+        fs::write(root.join("start_menu.vui"), b"corrupt StartMenu VUI").unwrap();
+        let fallback = load_textures(&root, "hud").expect("bad StartMenu bundle falls back to HUD only");
+        assert_eq!(fallback[&normalize_asset_path("Interface\\shared.dds")].rgba, [90, 120, 150, 255]);
+        assert!(fallback.contains_key(&normalize_asset_path("Interface\\hud-only.dds")));
+        assert!(!fallback.contains_key(&normalize_asset_path("Interface\\start-only.dds")));
+
+        fs::remove_dir_all(&root).expect("remove temporary UI directory");
+    }
+
+    #[test]
+    fn hand_built_two_tile_menu_samples_the_expected_center_pixels() {
+        let scale = VIRTUAL_TO_SCREEN;
+        let first_x = (100.0 - SCREEN_W as f32 * 0.5) / scale + VIRTUAL_W * 0.5;
+        let second_x = (220.0 - SCREEN_W as f32 * 0.5) / scale + VIRTUAL_W * 0.5;
+        let y = 100.0 / scale;
+        let xml = format!(r#"
+            <menu name="TwoTileMenu">
+                <image name="first"><x>{first_x}</x><y>{y}</y><width>32</width><height>32</height><filename>Interface\first.dds</filename></image>
+                <image name="second"><x>{second_x}</x><y>{y}</y><width>32</width><height>32</height><filename>Interface\second.dds</filename></image>
+            </menu>
+        "#);
+        let menu = MenuInstance::load(
+            "two_tile_fixture.xml",
+            f64::from(VIRTUAL_W),
+            f64::from(VIRTUAL_H),
+            |requested| (requested == "two_tile_fixture.xml").then(|| (xml.as_bytes().to_vec(), "hand-built two-tile menu".to_owned())),
+            &ui::menu_eval::EmptyMenuEnvironment,
+        ).expect("fixture XML parses");
+        let retained = RetainedMenu::new(menu, &ui::menu_eval::EmptyMenuEnvironment);
+        let textures = parse_vui1(&write_vui1_two_texture_fixture()).expect("two-texture VUI1 parses")
+            .into_iter().map(|(name, pixels)| (normalize_asset_path(&name), pixels))
+            .collect::<HashMap<_, _>>();
+        let pixels = rasterize(retained.items(), &textures, &[], SCREEN_W, SCREEN_H);
+        let sample = |x: usize, y: usize| {
+            let at = (y * SCREEN_W as usize + x) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        };
+        assert_eq!(sample(109, 109), [12, 34, 56, 255]);
+        assert_eq!(sample(229, 109), [90, 120, 150, 255]);
+    }
+}

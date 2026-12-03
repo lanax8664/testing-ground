@@ -9,6 +9,7 @@ while (my $l = <>) {
       my $has = grep { /^\+\+\+ / } @buf;
       print $buf[0]; print "diff --git a/$p b/$p\n--- a/$p\n+++ b/$p\n" if !$has && $p; print @buf[1..$#buf]; print $l; $in = 0; next;
     }
+    next if @buf == 1 && $l =~ /^\s*$/; # c-251: blank line after the fence
     push @buf, $l; next;
   }
   print $l;

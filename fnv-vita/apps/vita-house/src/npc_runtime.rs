@@ -351,7 +351,8 @@ pub struct ActorState {
     pub skeleton_path: String,
     pub position: [f32; 3],
     pub initial_position: [f32; 3],
-    /// Original Euler angles are retained; only Z is changed while walking.
+    pub initial_rotation: [f32; 3],
+    /// Current Euler angles; only Z is changed while walking.
     pub rotation: [f32; 3],
     pub meshes: Vec<ActorMesh>,
     path: [[f32; 3]; MAX_PATH],
@@ -425,6 +426,235 @@ fn transform_bounds(model: &[f32; 16], min: [f32; 3], max: [f32; 3]) -> ([f32; 3
     }
     (out_min, out_max)
 }
+// CPU skinning core (W5 part 1). Matrices are row-major and multiply column
+// vectors, matching the ACT1 v3 matrix rows read by ActorFile::skin_shape.
+type SkinMatrix = [[f32; 4]; 4];
+const ACT1_MAX_SKIN_BONES: usize = 256;
+
+#[derive(Clone, Copy, Debug)]
+struct SkinLocalPose {
+    translation: [f32; 3],
+    // ANM1 stores the quaternion in w, x, y, z order.
+    rotation: [f32; 4],
+    scale: f32,
+}
+
+impl SkinLocalPose {
+    const fn identity() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            scale: 1.0,
+        }
+    }
+}
+
+fn skin_pose_from_quantized(value: game::anm::QuantizedTransform) -> SkinLocalPose {
+    SkinLocalPose {
+        translation: [
+            value.translation[0] as f32 * 0.01,
+            value.translation[1] as f32 * 0.01,
+            value.translation[2] as f32 * 0.01,
+        ],
+        rotation: [
+            value.rotation[0] as f32 / 32767.0,
+            value.rotation[1] as f32 / 32767.0,
+            value.rotation[2] as f32 / 32767.0,
+            value.rotation[3] as f32 / 32767.0,
+        ],
+        scale: value.scale as f32 / 4096.0,
+    }
+}
+
+fn skin_matrix_identity() -> SkinMatrix {
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+fn skin_matrix_mul(a: &SkinMatrix, b: &SkinMatrix) -> SkinMatrix {
+    let mut out = [[0.0f32; 4]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            out[row][col] = a[row][0] * b[0][col]
+                + a[row][1] * b[1][col]
+                + a[row][2] * b[2][col]
+                + a[row][3] * b[3][col];
+        }
+    }
+    out
+}
+
+fn skin_local_matrix(pose: SkinLocalPose) -> SkinMatrix {
+    let mut q = pose.rotation;
+    let q_len_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if q_len_sq.is_finite() && q_len_sq > 1.0e-12 {
+        let inv_len = 1.0 / q_len_sq.sqrt();
+        for component in &mut q { *component *= inv_len; }
+    } else {
+        q = [1.0, 0.0, 0.0, 0.0];
+    }
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    let s = pose.scale;
+    let mut out = skin_matrix_identity();
+    out[0][0] = (1.0 - 2.0 * (y * y + z * z)) * s;
+    out[0][1] = (2.0 * (x * y - z * w)) * s;
+    out[0][2] = (2.0 * (x * z + y * w)) * s;
+    out[1][0] = (2.0 * (x * y + z * w)) * s;
+    out[1][1] = (1.0 - 2.0 * (x * x + z * z)) * s;
+    out[1][2] = (2.0 * (y * z - x * w)) * s;
+    out[2][0] = (2.0 * (x * z - y * w)) * s;
+    out[2][1] = (2.0 * (y * z + x * w)) * s;
+    out[2][2] = (1.0 - 2.0 * (x * x + y * y)) * s;
+    out[0][3] = pose.translation[0];
+    out[1][3] = pose.translation[1];
+    out[2][3] = pose.translation[2];
+    out
+}
+
+// `parents[i]` is -1 for a root, otherwise a local bone index. This mapping
+// must come from the source NIF hierarchy; ACT1 v3 does not encode it yet.
+// CPU budget per NPC/frame: O(B + 4V), with three 4x4 multiplies per bone and
+// at most four weighted point/normal transforms per vertex; no heap allocation.
+fn build_bone_skin_matrices(
+    poses: &[SkinLocalPose],
+    parents: &[i16],
+    inverse_bind: &[SkinMatrix],
+    root_parent_to_skin: &SkinMatrix,
+    out: &mut [SkinMatrix],
+) -> bool {
+    let count = poses.len();
+    if count > ACT1_MAX_SKIN_BONES
+        || parents.len() != count
+        || inverse_bind.len() != count
+        || out.len() != count
+    {
+        return false;
+    }
+
+    // Resolve parent chains iteratively: bounded stack use, cycle detection,
+    // and each local-to-world matrix is computed once per update.
+    let mut state = [0u8; ACT1_MAX_SKIN_BONES]; // 0=unseen, 1=visiting, 2=done
+    let mut chain = [0usize; ACT1_MAX_SKIN_BONES];
+    for start in 0..count {
+        let mut current = start;
+        let mut depth = 0usize;
+        loop {
+            if state[current] == 2 { break; }
+            if state[current] == 1 { return false; }
+            state[current] = 1;
+            chain[depth] = current;
+            depth += 1;
+
+            let parent = parents[current];
+            if parent == -1 { break; }
+            if parent < 0 || parent as usize >= count { return false; }
+            current = parent as usize;
+        }
+
+        while depth != 0 {
+            depth -= 1;
+            let bone = chain[depth];
+            let local = skin_local_matrix(poses[bone]);
+            let parent = parents[bone];
+            out[bone] = if parent == -1 {
+                local
+            } else {
+                skin_matrix_mul(&out[parent as usize], &local)
+            };
+            state[bone] = 2;
+        }
+    }
+
+    // Gamebryo skin transform: root-parent-to-skin * bone-to-root-parent
+    // * skin-to-bone (the ACT1 inverse-bind matrix).
+    for bone in 0..count {
+        let world_then_bind = skin_matrix_mul(&out[bone], &inverse_bind[bone]);
+        out[bone] = skin_matrix_mul(root_parent_to_skin, &world_then_bind);
+    }
+    true
+}
+
+fn skin_matrix_point(matrix: &SkinMatrix, point: [f32; 3]) -> [f32; 3] {
+    [
+        matrix[0][0] * point[0] + matrix[0][1] * point[1]
+            + matrix[0][2] * point[2] + matrix[0][3],
+        matrix[1][0] * point[0] + matrix[1][1] * point[1]
+            + matrix[1][2] * point[2] + matrix[1][3],
+        matrix[2][0] * point[0] + matrix[2][1] * point[1]
+            + matrix[2][2] * point[2] + matrix[2][3],
+    ]
+}
+
+// Normals use the inverse transpose of the matrix's 3x3 linear part.
+fn skin_matrix_normal(matrix: &SkinMatrix, normal: [f32; 3]) -> Option<[f32; 3]> {
+    let (a, b, c) = (matrix[0][0], matrix[0][1], matrix[0][2]);
+    let (d, e, f) = (matrix[1][0], matrix[1][1], matrix[1][2]);
+    let (g, h, i) = (matrix[2][0], matrix[2][1], matrix[2][2]);
+    let c00 = e * i - f * h;
+    let c01 = f * g - d * i;
+    let c02 = d * h - e * g;
+    let c10 = c * h - b * i;
+    let c11 = a * i - c * g;
+    let c12 = b * g - a * h;
+    let c20 = b * f - c * e;
+    let c21 = c * d - a * f;
+    let c22 = a * e - b * d;
+    let determinant = a * c00 + b * c01 + c * c02;
+    if !determinant.is_finite() || determinant.abs() < 1.0e-12 { return None; }
+    let inv_det = 1.0 / determinant;
+    Some([
+        (c00 * normal[0] + c01 * normal[1] + c02 * normal[2]) * inv_det,
+        (c10 * normal[0] + c11 * normal[1] + c12 * normal[2]) * inv_det,
+        (c20 * normal[0] + c21 * normal[1] + c22 * normal[2]) * inv_det,
+    ])
+}
+
+fn skin_normalize(normal: [f32; 3]) -> [f32; 3] {
+    let length_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+    if length_sq.is_finite() && length_sq > 1.0e-20 {
+        let inv_len = 1.0 / length_sq.sqrt();
+        [normal[0] * inv_len, normal[1] * inv_len, normal[2] * inv_len]
+    } else {
+        normal
+    }
+}
+
+fn skin_vertex(
+    position: [f32; 3],
+    normal: [f32; 3],
+    bone_indices: [u8; 4],
+    weights: [u8; 4],
+    matrices: &[SkinMatrix],
+) -> Option<([f32; 3], [f32; 3])> {
+    let mut total_weight = 0u32;
+    let mut out_position = [0.0f32; 3];
+    let mut out_normal = [0.0f32; 3];
+    for slot in 0..4 {
+        let weight = weights[slot];
+        if weight == 0 { continue; }
+        let matrix = matrices.get(bone_indices[slot] as usize)?;
+        let point = skin_matrix_point(matrix, position);
+        let transformed_normal = skin_matrix_normal(matrix, normal)?;
+        let weight_f = weight as f32;
+        for axis in 0..3 {
+            out_position[axis] += point[axis] * weight_f;
+            out_normal[axis] += transformed_normal[axis] * weight_f;
+        }
+        total_weight += weight as u32;
+    }
+    if total_weight == 0 {
+        return Some((position, skin_normalize(normal)));
+    }
+    let inv_weight = 1.0 / total_weight as f32;
+    for axis in 0..3 { out_position[axis] *= inv_weight; }
+    for axis in 0..3 { out_normal[axis] *= inv_weight; }
+    Some((out_position, skin_normalize(out_normal)))
+}
+
 pub(super) fn log_act1_mesh_draw(actor: &ActorState, mesh_index: usize, mesh: &ActorMesh, model: &[f32; 16]) {
     let (draw_min, draw_max) = transform_bounds(model, mesh.gpu.aabb_min, mesh.gpu.aabb_max);
     super::log_line(&format!(
@@ -539,6 +769,7 @@ impl ActorSet {
                 skeleton_path: row.skeleton_path.to_string(),
                 position: row.position,
                 initial_position: row.position,
+                initial_rotation: row.rotation,
                 rotation: row.rotation,
                 meshes,
                 path: [[0.0; 3]; MAX_PATH],
@@ -604,6 +835,7 @@ impl ActorSet {
                 skeleton_path: row.skeleton_path.to_string(),
                 position: row.position,
                 initial_position: row.position,
+                initial_rotation: row.rotation,
                 rotation: row.rotation,
                 meshes: Vec::with_capacity(mesh_capacity),
                 path: [[0.0; 3]; MAX_PATH],
@@ -809,6 +1041,7 @@ impl ActorSet {
         for target in targets {
             target.actor_index = None;
             target.form_id = 0;
+            target.pick_transform_valid = false;
             let feet = [target.pos[0], target.pos[1], target.pos[2] - TALK_HEIGHT];
             let mut best: Option<(usize, f32)> = None;
             for (index, actor) in self.actors.iter().enumerate() {
@@ -825,6 +1058,11 @@ impl ActorSet {
                 self.actors[index].talk_bound = true;
                 target.actor_index = Some(index);
                 target.form_id = self.actors[index].reference_form_id;
+                target.pick_initial_position = self.actors[index].initial_position;
+                target.pick_current_position = self.actors[index].position;
+                target.pick_initial_rotation = self.actors[index].initial_rotation;
+                target.pick_current_rotation = self.actors[index].rotation;
+                target.pick_transform_valid = true;
             }
         }
     }
@@ -832,6 +1070,8 @@ impl ActorSet {
         for target in targets {
             if let Some(actor) = target.actor_index.and_then(|i| self.actors.get(i)) {
                 target.pos = [actor.position[0], actor.position[1], actor.position[2] + TALK_HEIGHT];
+                target.pick_current_position = actor.position;
+                target.pick_current_rotation = actor.rotation;
             }
         }
     }
@@ -1219,6 +1459,7 @@ mod tests {
             skeleton_path: String::new(),
             position: [10.0, 20.0, 30.0],
             initial_position: [1.0, 2.0, 3.0],
+            initial_rotation: [0.0; 3],
             rotation: [0.0; 3],
             meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH],
@@ -1356,6 +1597,7 @@ mod tests {
         let actor = ActorState {
             reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
+            initial_rotation: [0.0; 3],
             rotation: [0.0, 0.0, core::f32::consts::FRAC_PI_2], meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, active_package: 0,
             package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1,
@@ -1393,6 +1635,7 @@ mod tests {
         let mut actor = ActorState {
             reference_form_id: 1, base_form_id: 2, base_edid: String::new(), display_name: String::new(),
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
+            initial_rotation: [0.0; 3],
             rotation: [0.0; 3], meshes: Vec::new(), path: [[0.0; 3]; MAX_PATH],
             path_len: 1, path_at: 0, active_package: 0, package_type: 0xFF,
             repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
@@ -1411,7 +1654,8 @@ mod tests {
             reference_form_id: 0x0100_0001, base_form_id: 0x000A_0001,
             base_edid: "TestNpc".to_string(), display_name: String::new(),
             skeleton_path: String::new(), position: [500.0, 0.0, 0.0],
-            initial_position: [500.0, 0.0, 0.0], rotation: [0.0; 3], meshes: Vec::new(),
+            initial_position: [500.0, 0.0, 0.0], initial_rotation: [0.0; 3],
+            rotation: [0.0; 3], meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0,
             active_package: 0, package_type: 0xFF, repath_timer: 0.0,
             pause_timer: 0.0, rng: 1, talk_bound: false,
@@ -1432,5 +1676,48 @@ mod tests {
         actors.actors[0].dialogue_request = Some(request);
         assert_eq!(actors.pop_dialogue_request(), Some(request));
         assert!(actors.pop_dialogue_request().is_none());
+    }
+    #[test]
+    fn two_bone_skinning_blends_a_quarter_turn() {
+        let poses = [
+            SkinLocalPose::identity(),
+            skin_pose_from_quantized(game::anm::QuantizedTransform {
+                translation: [0, 0, 0],
+                // ANM1 w,x,y,z quaternion for a 90-degree turn around +Z.
+                rotation: [23170, 0, 0, 23170],
+                scale: 4096,
+            }),
+        ];
+        let parents = [-1i16, 0];
+        let inverse_bind = [skin_matrix_identity(); 2];
+        let root_parent_to_skin = skin_matrix_identity();
+        let mut matrices = [skin_matrix_identity(); 2];
+        assert!(build_bone_skin_matrices(
+            &poses,
+            &parents,
+            &inverse_bind,
+            &root_parent_to_skin,
+            &mut matrices,
+        ));
+
+        let turned = skin_matrix_point(&matrices[1], [1.0, 0.0, 0.0]);
+        assert!(turned[0].abs() < 2.0e-4);
+        assert!((turned[1] - 1.0).abs() < 2.0e-4);
+
+        // One mesh vertex is split between the unmoved root and its rotated child.
+        let (position, normal) = skin_vertex(
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0, 1, 0, 0],
+            [128, 127, 0, 0],
+            &matrices,
+        ).unwrap();
+        let expected_x = 128.0 / 255.0;
+        let expected_y = 127.0 / 255.0;
+        assert!((position[0] - expected_x).abs() < 2.0e-4);
+        assert!((position[1] - expected_y).abs() < 2.0e-4);
+        let expected_len = (expected_x * expected_x + expected_y * expected_y).sqrt();
+        assert!((normal[0] - expected_x / expected_len).abs() < 2.0e-4);
+        assert!((normal[1] - expected_y / expected_len).abs() < 2.0e-4);
     }
 }

@@ -15,7 +15,7 @@ const ENTRY_SIZE: usize = 20;
 const VERSION: u16 = 1;
 const KIND_STRING: u8 = 1;
 const KIND_F32: u8 = 2; // c-209: as written by tools/fnv-bake/src/gmst.rs
-
+const KIND_I32: u8 = 3; // signed integer GameSettings (e.g. iActivatePickLength)
 #[derive(Debug, Clone, Copy)]
 pub struct GmstView<'a> {
     bytes: &'a [u8],
@@ -201,6 +201,13 @@ impl<'a> GmstView<'a> {
         Some(f32::from_bits(entry.value_a))
     }
 
+    /// Look up an `i`-prefixed GameSetting as a signed i32.
+    pub fn get_i32(&self, name: &str) -> Option<i32> {
+        let entry = self.find(name)?;
+        if entry.kind != KIND_I32 { return None; }
+        Some(entry.value_a as i32)
+    }
+
     pub fn len(&self) -> usize { self.entry_count }
     pub fn is_empty(&self) -> bool { self.entry_count == 0 }
 }
@@ -274,7 +281,7 @@ mod tests {
         assert_eq!(view.get_string("saccept"), Some("Accept label"));
         assert_eq!(view.get_string("SACTION"), Some("Action label"));
         assert_eq!(view.get_string("iTest"), None);
-
+        assert_eq!(view.get_i32("iTest"), Some(42));
         let env = GmstMenuEnvironment { gmst: view };
         assert_eq!(env.resolve_game_string("-sAccept").as_deref(), Some("Accept label"));
         assert_eq!(env.resolve_game_string("-SACTION").as_deref(), Some("Action label"));

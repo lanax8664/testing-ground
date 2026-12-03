@@ -59,7 +59,11 @@ struct ActorRecord {
 /// Bake the shared vanilla standing-idle sequence for the exact ACT1 actor list.
 /// If the game asset is absent, actors are retained in the sidecar with no clip
 /// data; the cell bake itself remains usable and a stale previous ANM1 is cleared.
-pub fn bake(actors: &[ActorInstance], archives: &ArchiveSet) -> Result<Vec<u8>, String> {
+pub fn bake(
+    actors: &[ActorInstance],
+    skeleton_bind_poses: &[&[BoneTransform]],
+    archives: &ArchiveSet,
+) -> Result<Vec<u8>, String> {
     if actors.is_empty() {
         return encode_records(&[]);
     }
@@ -88,19 +92,44 @@ pub fn bake(actors: &[ActorInstance], archives: &ArchiveSet) -> Result<Vec<u8>, 
     };
     let clip = AnimClip::from_kf(animation);
     let mut records = Vec::with_capacity(actors.len());
-    for actor in actors {
+    if skeleton_bind_poses.len() != actors.len() {
+        return Err(format!("ANM1 actor row count {} differs from skeleton bind-pose count {}", actors.len(), skeleton_bind_poses.len()));
+    }
+    for (actor_index, actor) in actors.iter().enumerate() {
         let bones = act1_bones(actor, &clip)?;
         let mut frames = Vec::new();
         if !bones.is_empty() {
+            let bind_pose = skeleton_bind_poses[actor_index];
+            let mut track_bind_pose = vec![BoneTransform::default(); clip.bone_count()];
+            let mut bone_bind_pose = Vec::with_capacity(bones.len());
+            for bone in &bones {
+                let bind = bind_pose.get(bone.skeleton_index as usize).copied().ok_or_else(|| {
+                    format!(
+                        "ANM1 bone {} references missing skeleton node {}",
+                        bone.name, bone.skeleton_index,
+                    )
+                })?;
+                bone_bind_pose.push(bind);
+                if let Some(track_index) = bone.track_index {
+                    let slot = track_bind_pose.get_mut(usize::from(track_index)).ok_or_else(|| {
+                        format!("ANM1 bone {} references missing KF track {}", bone.name, track_index)
+                    })?;
+                    *slot = bind;
+                }
+            }
             let mut sampled = vec![BoneTransform::default(); clip.bone_count()];
             frames.reserve(times_ms.len());
             for &time_ms in &times_ms {
-                clip.sample(f32::from(time_ms) / 1000.0, &mut sampled);
+                clip.sample_with_bind(
+                    f32::from(time_ms) / 1000.0,
+                    &track_bind_pose,
+                    &mut sampled,
+                );
                 let mut transforms = Vec::with_capacity(bones.len());
-                for bone in &bones {
+                for (bone, bind) in bones.iter().zip(&bone_bind_pose) {
                     let value = match bone.track_index {
                         Some(index) => sampled[index as usize],
-                        None => BoneTransform::default(),
+                        None => *bind,
                     };
                     transforms.push(quantize_transform(value)?);
                 }

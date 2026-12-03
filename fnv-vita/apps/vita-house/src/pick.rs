@@ -1,0 +1,496 @@
+use std::fs;
+use std::path::Path;
+
+pub const PICK_KIND_ITEM: u8 = 1;
+pub const PICK_KIND_CONTAINER: u8 = 2;
+pub const PICK_KIND_ACTOR: u8 = 3;
+pub const PICK_KIND_DOOR: u8 = 4;
+const HEADER_BYTES: usize = 12;
+const RECORD_BYTES: usize = 53;
+const MAX_RECORDS: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickBox {
+    pub kind: u8,
+    pub index: u32,
+    pub center: [f32; 3],
+    /// Three mutually perpendicular half-extent vectors in world space.
+    pub half_axes: [[f32; 3]; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickHit {
+    pub kind: u8,
+    pub index: u32,
+    pub distance: f32,
+    pub point: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PickTable {
+    boxes: Vec<PickBox>,
+}
+
+impl PickTable {
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() < HEADER_BYTES || bytes.get(0..4) != Some(&b"PCK1"[..]) {
+            return Err("bad or truncated PCK1 header");
+        }
+        let version = u16_at(bytes, 4).ok_or("PCK1 version missing")?;
+        let record_bytes = u16_at(bytes, 6).ok_or("PCK1 record size missing")? as usize;
+        let count = u32_at(bytes, 8).ok_or("PCK1 count missing")? as usize;
+        if version != 1 || record_bytes != RECORD_BYTES {
+            return Err("unsupported PCK1 version or record size");
+        }
+        if count > MAX_RECORDS {
+            return Err("PCK1 record count exceeds limit");
+        }
+        let expected = count.checked_mul(RECORD_BYTES)
+            .and_then(|size| HEADER_BYTES.checked_add(size))
+            .ok_or("PCK1 size overflow")?;
+        if expected != bytes.len() {
+            return Err("PCK1 length does not match record count");
+        }
+        let mut boxes = Vec::with_capacity(count);
+        for row in 0..count {
+            let at = HEADER_BYTES + row * RECORD_BYTES;
+            let kind = bytes[at];
+            if !(PICK_KIND_ITEM..=PICK_KIND_DOOR).contains(&kind) {
+                return Err("PCK1 contains an unknown object kind");
+            }
+            let index = u32_at(bytes, at + 1).ok_or("PCK1 index truncated")?;
+            let center = [
+                f32_at(bytes, at + 5)?,
+                f32_at(bytes, at + 9)?,
+                f32_at(bytes, at + 13)?,
+            ];
+            let mut half_axes = [[0.0; 3]; 3];
+            for axis in 0..3 {
+                for component in 0..3 {
+                    half_axes[axis][component] = f32_at(bytes, at + 17 + (axis * 3 + component) * 4)?;
+                }
+            }
+            if center.iter().chain(half_axes.iter().flatten()).any(|v| !v.is_finite())
+                || half_axes.iter().any(|axis| length(*axis) <= 1.0e-5)
+            {
+                return Err("PCK1 contains non-finite or degenerate bounds");
+            }
+            boxes.push(PickBox { kind, index, center, half_axes });
+        }
+        Ok(Self { boxes })
+    }
+
+    pub fn len(&self) -> usize { self.boxes.len() }
+    pub fn is_empty(&self) -> bool { self.boxes.is_empty() }
+
+    /// Return the nearest ray/OBB hit. `direction` need not already be unit length;
+    /// the returned distance and max_distance are world units.
+    pub fn raycast(&self, origin: [f32; 3], direction: [f32; 3], max_distance: f32) -> Option<PickHit> {
+        self.raycast_where(origin, direction, max_distance, |_, _| true)
+    }
+
+    /// As `raycast`, but skip boxes whose references are no longer pickable.
+    /// The predicate is evaluated without allocating and lets nearer disabled
+    /// references leave the ray available to a farther active object.
+    pub fn raycast_where<F>(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        mut accept: F,
+    ) -> Option<PickHit>
+    where
+        F: FnMut(u8, u32) -> bool,
+    {
+        if !max_distance.is_finite() || max_distance < 0.0
+            || origin.iter().any(|v| !v.is_finite())
+            || direction.iter().any(|v| !v.is_finite())
+        {
+            return None;
+        }
+        let dir_len = length(direction);
+        if dir_len <= 1.0e-8 { return None; }
+        let dir = scale(direction, 1.0 / dir_len);
+        let mut best: Option<PickHit> = None;
+        for bounds in &self.boxes {
+            if !accept(bounds.kind, bounds.index) { continue; }
+            let delta = sub(origin, bounds.center);
+            let mut near = 0.0f32;
+            let mut far = max_distance;
+            let mut hit = true;
+            for half_axis in bounds.half_axes {
+                let extent = length(half_axis);
+                let axis = scale(half_axis, 1.0 / extent);
+                let o = dot(delta, axis);
+                let d = dot(dir, axis);
+                if d.abs() <= 1.0e-7 {
+                    if o < -extent || o > extent { hit = false; break; }
+                    continue;
+                }
+                let mut t0 = (-extent - o) / d;
+                let mut t1 = (extent - o) / d;
+                if t0 > t1 { std::mem::swap(&mut t0, &mut t1); }
+                near = near.max(t0);
+                far = far.min(t1);
+                if near > far { hit = false; break; }
+            }
+            if hit && far >= 0.0 && near <= max_distance {
+                let distance = near.max(0.0);
+                if best.map_or(true, |current| distance < current.distance) {
+                    best = Some(PickHit {
+                        kind: bounds.kind,
+                        index: bounds.index,
+                        distance,
+                        point: add(origin, scale(dir, distance)),
+                    });
+                }
+            }
+        }
+        best
+    }
+    /// Like `raycast_where`, but lets the caller supply a world-space copy of a
+    /// box (used for ACT1 actors whose position and facing change at runtime).
+    /// Returning `None` skips that record. No candidate vector is allocated.
+    pub fn raycast_map_where<F>(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        mut map: F,
+    ) -> Option<PickHit>
+    where
+        F: FnMut(&PickBox) -> Option<PickBox>,
+    {
+        if !max_distance.is_finite() || max_distance < 0.0
+            || origin.iter().any(|v| !v.is_finite())
+            || direction.iter().any(|v| !v.is_finite())
+        {
+            return None;
+        }
+        let dir_len = length(direction);
+        if dir_len <= 1.0e-8 { return None; }
+        let dir = scale(direction, 1.0 / dir_len);
+        let mut best: Option<PickHit> = None;
+        for source_bounds in &self.boxes {
+            let Some(bounds) = map(source_bounds) else { continue };
+            let delta = sub(origin, bounds.center);
+            let mut near = 0.0f32;
+            let mut far = max_distance;
+            let mut hit = true;
+            for half_axis in bounds.half_axes {
+                let extent = length(half_axis);
+                let axis = scale(half_axis, 1.0 / extent);
+                let o = dot(delta, axis);
+                let d = dot(dir, axis);
+                if d.abs() <= 1.0e-7 {
+                    if o < -extent || o > extent { hit = false; break; }
+                    continue;
+                }
+                let mut t0 = (-extent - o) / d;
+                let mut t1 = (extent - o) / d;
+                if t0 > t1 { std::mem::swap(&mut t0, &mut t1); }
+                near = near.max(t0);
+                far = far.min(t1);
+                if near > far { hit = false; break; }
+            }
+            if hit && far >= 0.0 && near <= max_distance {
+                let distance = near.max(0.0);
+                if best.map_or(true, |current| distance < current.distance) {
+                    best = Some(PickHit {
+                        kind: bounds.kind,
+                        index: bounds.index,
+                        distance,
+                        point: add(origin, scale(dir, distance)),
+                    });
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Loads a cell's sidecar once per cell transition. A present but malformed file
+/// deliberately suppresses the legacy cone picker: fallback is only for absence.
+#[derive(Default)]
+pub struct PickCache {
+    cell_name: String,
+    actor_cells: Vec<(String, usize)>,
+    present: bool,
+    table: Option<PickTable>,
+}
+
+impl PickCache {
+    /// Load static picks for the current cell, then merge ACTOR rows from the
+    /// exact ordered list used to build `cell_npcs`. Each offset rebases a
+    /// cell-local NPC index into the concatenated runtime target vector.
+    pub fn load_for_cells(
+        &mut self,
+        directory: &Path,
+        cell_name: &str,
+        actor_cells: &[(String, usize)],
+    ) -> Option<String> {
+        if self.cell_name == cell_name && self.actor_cells.as_slice() == actor_cells { return None; }
+        self.cell_name.clear();
+        self.cell_name.push_str(cell_name);
+        self.actor_cells.clear();
+        self.actor_cells.extend_from_slice(actor_cells);
+        self.table = None;
+        self.present = false;
+
+        let mut merged = Vec::new();
+        let primary_path = directory.join(format!("{cell_name}.pick"));
+        match read_pick_file(&primary_path) {
+            Ok(Some(table)) => {
+                self.present = true;
+                merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR));
+            }
+            Ok(None) => {}
+            Err(error) => { self.present = true; return Some(error); }
+        }
+
+        for (actor_cell, offset) in actor_cells {
+            let path = directory.join(format!("{actor_cell}.pick"));
+            match read_pick_file(&path) {
+                Ok(Some(table)) => {
+                    self.present = true;
+                    if let Err(error) = append_rebased_actors(&mut merged, &table, *offset) {
+                        return Some(format!("pick sidecar {}: {error}", path.display()));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => { self.present = true; return Some(error); }
+            }
+        }
+
+        self.table = Some(PickTable { boxes: merged });
+        None
+    }
+
+    pub fn table(&self) -> Option<&PickTable> { self.table.as_ref() }
+    pub fn is_present(&self) -> bool { self.present }
+}
+
+fn read_pick_file(path: &Path) -> Result<Option<PickTable>, String> {
+    match fs::read(path) {
+        Ok(bytes) => PickTable::parse(&bytes)
+            .map(Some)
+            .map_err(|error| format!("pick sidecar {}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("reading pick sidecar {}: {error}", path.display())),
+    }
+}
+
+fn append_rebased_actors(
+    output: &mut Vec<PickBox>,
+    table: &PickTable,
+    offset: usize,
+) -> Result<(), &'static str> {
+    let offset = u32::try_from(offset).map_err(|_| "actor target offset exceeds u32")?;
+    for bounds in &table.boxes {
+        if bounds.kind != PICK_KIND_ACTOR { continue; }
+        let mut rebased = *bounds;
+        rebased.index = rebased.index.checked_add(offset).ok_or("actor target index overflow")?;
+        output.push(rebased);
+    }
+    Ok(())
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+fn f32_at(bytes: &[u8], at: usize) -> Result<f32, &'static str> {
+    let value = f32::from_bits(u32_at(bytes, at).ok_or("PCK1 float truncated")?);
+    if value.is_finite() { Ok(value) } else { Err("PCK1 float is not finite") }
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn length(v: [f32; 3]) -> f32 { dot(v, v).sqrt() }
+fn scale(v: [f32; 3], s: f32) -> [f32; 3] { [v[0] * s, v[1] * s, v[2] * s] }
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+
+/// Move an actor's baked world-space OBB from its ACT1 initial transform to
+/// its current transform. ACT1's renderer uses Rx(-x) * Ry(-y) * Rz(-z),
+/// matching fnv-bake's default `--euler xyz` convention.
+pub fn transform_actor_box(
+    bounds: PickBox,
+    initial_position: [f32; 3],
+    current_position: [f32; 3],
+    initial_rotation: [f32; 3],
+    current_rotation: [f32; 3],
+) -> Option<PickBox> {
+    if initial_position.iter().chain(current_position.iter())
+        .chain(initial_rotation.iter()).chain(current_rotation.iter())
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    let initial = actor_rotation_matrix(initial_rotation);
+    let current = actor_rotation_matrix(current_rotation);
+    let relative = matrix_mul(current, matrix_transpose(initial));
+    let local_center = sub(bounds.center, initial_position);
+    let offset = matrix_vector(relative, local_center);
+    let center = add(current_position, offset);
+    let half_axes = [
+        matrix_vector(relative, bounds.half_axes[0]),
+        matrix_vector(relative, bounds.half_axes[1]),
+        matrix_vector(relative, bounds.half_axes[2]),
+    ];
+    if center.iter().chain(half_axes.iter().flatten()).any(|value| !value.is_finite()) {
+        return None;
+    }
+    Some(PickBox { center, half_axes, ..bounds })
+}
+
+fn actor_rotation_matrix(rotation: [f32; 3]) -> [[f32; 3]; 3] {
+    let (x, y, z) = (-rotation[0], -rotation[1], -rotation[2]);
+    let (cx, sx) = (x.cos(), x.sin());
+    let (cy, sy) = (y.cos(), y.sin());
+    let (cz, sz) = (z.cos(), z.sin());
+    let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+    let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    matrix_mul(matrix_mul(rx, ry), rz)
+}
+
+fn matrix_mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for row in 0..3 {
+        for column in 0..3 {
+            out[row][column] = a[row][0] * b[0][column]
+                + a[row][1] * b[1][column]
+                + a[row][2] * b[2][column];
+        }
+    }
+    out
+}
+
+fn matrix_transpose(matrix: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    [
+        [matrix[0][0], matrix[1][0], matrix[2][0]],
+        [matrix[0][1], matrix[1][1], matrix[2][1]],
+        [matrix[0][2], matrix[1][2], matrix[2][2]],
+    ]
+}
+
+fn matrix_vector(matrix: [[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
+    [dot(matrix[0], vector), dot(matrix[1], vector), dot(matrix[2], vector)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(records: &[PickBox]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PCK1");
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&(RECORD_BYTES as u16).to_le_bytes());
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        for record in records {
+            out.push(record.kind);
+            out.extend_from_slice(&record.index.to_le_bytes());
+            for value in record.center { out.extend_from_slice(&value.to_le_bytes()); }
+            for axis in record.half_axes {
+                for value in axis { out.extend_from_slice(&value.to_le_bytes()); }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ray_hits_a_rotated_box_off_centre() {
+        let table = PickTable::parse(&fixture(&[PickBox {
+            kind: PICK_KIND_ITEM,
+            index: 7,
+            center: [5.0, 0.0, 0.0],
+            half_axes: [
+                [1.4142135, 1.4142135, 0.0],
+                [-1.0606601, 1.0606601, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+        }])).unwrap();
+        let hit = table.raycast([0.0, 1.2, 0.0], [1.0, 0.0, 0.0], 150.0).unwrap();
+        assert_eq!(hit.index, 7);
+        assert!(hit.distance > 0.0 && hit.distance < 10.0);
+    }
+
+    #[test]
+    fn nearer_box_wins() {
+        let table = PickTable::parse(&fixture(&[
+            PickBox { kind: PICK_KIND_CONTAINER, index: 9, center: [8.0, 0.0, 0.0], half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] },
+            PickBox { kind: PICK_KIND_DOOR, index: 3, center: [4.0, 0.0, 0.0], half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] },
+        ])).unwrap();
+        let hit = table.raycast([0.0; 3], [1.0, 0.0, 0.0], 150.0).unwrap();
+        assert_eq!(hit.kind, PICK_KIND_DOOR);
+        assert_eq!(hit.index, 3);
+    }
+
+    #[test]
+    fn misses_a_box_beyond_the_pick_length() {
+        let table = PickTable::parse(&fixture(&[PickBox {
+            kind: PICK_KIND_ACTOR,
+            index: 1,
+            center: [200.0, 0.0, 0.0],
+            half_axes: [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        }])).unwrap();
+        assert!(table.raycast([0.0; 3], [1.0, 0.0, 0.0], 150.0).is_none());
+    }
+
+    #[test]
+    fn empty_table_is_a_valid_sidecar() {
+        let bytes = fixture(&[]);
+        let table = PickTable::parse(&bytes).unwrap();
+        assert!(table.is_empty());
+        assert!(table.raycast([0.0; 3], [1.0, 0.0, 0.0], 150.0).is_none());
+    }
+
+    #[test]
+    fn filtered_near_box_does_not_hide_a_farther_active_box() {
+        let table = PickTable::parse(&fixture(&[
+            PickBox { kind: PICK_KIND_ITEM, index: 1, center: [4.0, 0.0, 0.0], half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] },
+            PickBox { kind: PICK_KIND_ITEM, index: 2, center: [8.0, 0.0, 0.0], half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] },
+        ])).unwrap();
+        let hit = table.raycast_where([0.0; 3], [1.0, 0.0, 0.0], 150.0, |_, index| index != 1).unwrap();
+        assert_eq!(hit.index, 2);
+    }
+
+    #[test]
+    fn actor_indices_from_neighbour_cells_are_rebased_in_ring_order() {
+        let first = PickTable { boxes: vec![PickBox {
+            kind: PICK_KIND_ACTOR, index: 0, center: [1.0, 0.0, 0.0],
+            half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }] };
+        let next = PickTable { boxes: vec![PickBox {
+            kind: PICK_KIND_ACTOR, index: 2, center: [2.0, 0.0, 0.0],
+            half_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }] };
+        let mut merged = Vec::new();
+        append_rebased_actors(&mut merged, &first, 0).unwrap();
+        append_rebased_actors(&mut merged, &next, 3).unwrap();
+        assert_eq!(merged.iter().map(|bounds| bounds.index).collect::<Vec<_>>(), vec![0, 5]);
+    }
+
+    #[test]
+    fn actor_box_tracks_translation_and_runtime_facing() {
+        let original = PickBox {
+            kind: PICK_KIND_ACTOR,
+            index: 4,
+            center: [3.0, 0.0, 0.0],
+            half_axes: [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]],
+        };
+        let moved = transform_actor_box(
+            original,
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, 0.0, core::f32::consts::FRAC_PI_2],
+        ).unwrap();
+        assert!((moved.center[0] - 10.0).abs() < 1.0e-5);
+        assert!((moved.center[1] + 3.0).abs() < 1.0e-5);
+        assert!(moved.half_axes[0][0].abs() < 1.0e-5);
+        assert!((moved.half_axes[0][1] + 1.0).abs() < 1.0e-5);
+    }
+}

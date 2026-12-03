@@ -15,6 +15,7 @@ mod hud_menu;
 mod ui;
 mod phys; // c-199 (55-B2): dynamic objects simulated with crates/physics
 mod npc_runtime;
+mod pick;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -54,11 +55,11 @@ static RENDER_HEIGHT: AtomicU32 = AtomicU32::new(DEFAULT_RENDER_SIZE.height);
 static FRAME_GL_DRAWS: AtomicU32 = AtomicU32::new(0);
 static FRAME_GL_TEX_BINDS: AtomicU32 = AtomicU32::new(0);
 type OpaqueDraw = (f32, u32, u8, u16, i32, i32);
-
-fn sort_opaque_by_texture(draws: &mut [OpaqueDraw]) {
+fn sort_opaque_front_to_back(draws: &mut [OpaqueDraw]) {
     draws.sort_unstable_by(|a, b| {
-        a.1.cmp(&b.1)
-            .then_with(|| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.3.cmp(&b.3))
     });
@@ -145,7 +146,7 @@ pub(crate) fn frame_gl_counts() -> (u32, u32) {
 }
 #[cfg(test)]
 mod render_size_tests {
-    use super::{parse_render_size, sort_opaque_by_texture, OpaqueDraw, RenderSize, DEFAULT_RENDER_SIZE};
+    use super::{parse_render_size, sort_opaque_front_to_back, OpaqueDraw, RenderSize, DEFAULT_RENDER_SIZE};
     #[test]
     fn parser_accepts_only_supported_sizes_and_defaults_other_input() {
         assert_eq!(parse_render_size("960x544\n"), RenderSize { width: 960, height: 544 });
@@ -162,21 +163,22 @@ mod render_size_tests {
             .map_hud_rect([120.0, 80.0, 240.0, 160.0], 960.0, 544.0);
         assert_eq!(mapped, [90.0, 60.0, 180.0, 120.0]);
     }
-
     #[test]
-    fn opaque_draws_are_grouped_by_texture_without_changing_their_ranges() {
-        let mut draws: [OpaqueDraw; 4] = [
+    fn opaque_draws_are_front_to_back_with_texture_ties_and_keep_their_ranges() {
+        let mut draws: [OpaqueDraw; 5] = [
             (9.0, 7, 0, 0, 2, 6),
+            (2.0, 7, 0, 2, 10, 3),
             (2.0, 3, 0, 1, 4, 9),
             (1.0, 7, 1, 0, 8, 12),
             (4.0, 3, 1, 1, 6, 3),
         ];
-        sort_opaque_by_texture(&mut draws);
-        assert_eq!(draws.map(|draw| draw.1), [3, 3, 7, 7]);
-        assert_eq!(draws[0], (2.0, 3, 0, 1, 4, 9));
-        assert_eq!(draws[1], (4.0, 3, 1, 1, 6, 3));
-        assert_eq!(draws[2], (1.0, 7, 1, 0, 8, 12));
-        assert_eq!(draws[3], (9.0, 7, 0, 0, 2, 6));
+        sort_opaque_front_to_back(&mut draws);
+        assert_eq!(draws.map(|draw| draw.0), [1.0, 2.0, 2.0, 4.0, 9.0]);
+        assert_eq!(draws[1], (2.0, 3, 0, 1, 4, 9));
+        assert_eq!(draws[2], (2.0, 7, 0, 2, 10, 3));
+        assert_eq!(draws[0], (1.0, 7, 1, 0, 8, 12));
+        assert_eq!(draws[3], (4.0, 3, 1, 1, 6, 3));
+        assert_eq!(draws[4], (9.0, 7, 0, 0, 2, 6));
     }
 }
 
@@ -1309,6 +1311,11 @@ struct NpcTarget {
     edid: String,
     name: String,
     actor_index: Option<usize>,
+    pick_initial_position: [f32; 3],
+    pick_current_position: [f32; 3],
+    pick_initial_rotation: [f32; 3],
+    pick_current_rotation: [f32; 3],
+    pick_transform_valid: bool,
 }
 /// Parse one NPC sidecar row. NPCS2 stores `EDID x y z<TAB>display name`;
 /// legacy rows contain only `EDID x y z` and use the EDID as the display name.
@@ -1344,7 +1351,18 @@ fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
             log_line(&format!("npc {edid}: no dialogue"));
             continue;
         }
-        out.push(NpcTarget { form_id: 0, pos: [x, y, z + 90.0], edid, name, actor_index: None });
+        out.push(NpcTarget {
+            form_id: 0,
+            pos: [x, y, z + 90.0],
+            edid,
+            name,
+            actor_index: None,
+            pick_initial_position: [x, y, z],
+            pick_current_position: [x, y, z],
+            pick_initial_rotation: [0.0; 3],
+            pick_current_rotation: [0.0; 3],
+            pick_transform_valid: false,
+        });
     }
     out
 }
@@ -1678,8 +1696,56 @@ fn find_look_target<'a>(
     items: &[PlacedItem],
     containers: &[game::containers::ContainerRecord],
     npcs: &[NpcTarget],
-    doors: impl IntoIterator<Item = &'a cells::Door>,
+    doors: &'a [cells::Door],
+    pick_table: Option<&pick::PickTable>,
+    pick_present: bool,
+    pick_length: f32,
 ) -> Option<LookTarget<'a>> {
+    if pick_present {
+        let table = pick_table?;
+        let direction = cam.forward();
+        let hit = table.raycast_map_where(cam.pos, direction, pick_length, |bounds| {
+            let index = bounds.index as usize;
+            match bounds.kind {
+                pick::PICK_KIND_ITEM => items.get(index)
+                    .filter(|item| !item.picked && item.kind_code != 9).map(|_| *bounds),
+                pick::PICK_KIND_CONTAINER => containers.get(index)
+                    .filter(|container| !container.disabled).map(|_| *bounds),
+                pick::PICK_KIND_ACTOR => npcs.get(index).map(|target| {
+                    if target.pick_transform_valid {
+                        pick::transform_actor_box(
+                            *bounds,
+                            target.pick_initial_position,
+                            target.pick_current_position,
+                            target.pick_initial_rotation,
+                            target.pick_current_rotation,
+                        ).unwrap_or(*bounds)
+                    } else {
+                        *bounds
+                    }
+                }),
+                pick::PICK_KIND_DOOR => doors.get(index).map(|_| *bounds),
+                _ => None,
+            }
+        })?;
+        let index = hit.index as usize;
+        let target = match hit.kind {
+            pick::PICK_KIND_ITEM => Some(LookTarget::Item(index)),
+            pick::PICK_KIND_CONTAINER => Some(LookTarget::Container(index)),
+            pick::PICK_KIND_ACTOR => Some(LookTarget::Npc(index)),
+            pick::PICK_KIND_DOOR => doors.get(index).map(LookTarget::Door),
+            _ => None,
+        }?;
+        let endpoint = [
+            hit.point[0] - direction[0] * 2.0,
+            hit.point[1] - direction[1] * 2.0,
+            hit.point[2] - direction[2] * 2.0,
+        ];
+        if hit.distance <= 2.0 || world.map_or(true, |collision| !collision.segment_occluded(cam.pos, endpoint)) {
+            return Some(target);
+        }
+        return None;
+    }
     let fwd = cam.forward();
     let mut candidates: [Option<(f32, LookTarget<'a>)>; LOOK_OCCLUSION_CANDIDATES] =
         [None; LOOK_OCCLUSION_CANDIDATES];
@@ -2034,6 +2100,10 @@ fn real_main() {
     };
     let gmst_bytes = fs::read(quest_dir.join("gmst.gms1")).unwrap_or_default();
     let gmst_view = ::ui::gmst::GmstView::parse(&gmst_bytes).ok();
+    let pick_length = gmst_view.as_ref()
+        .and_then(|view| view.get_i32("iActivatePickLength"))
+        .unwrap_or(150).max(0) as f32;
+    let mut pick_cache = pick::PickCache::default();
     let gmst_f32 = |name: &str| {
         quest_pack.as_ref().and_then(|pack| pack.gmst_f32(name))
             .or_else(|| gmst_view.as_ref().and_then(|view| view.get_f32(name)))
@@ -2623,9 +2693,9 @@ fn real_main() {
         dialog_speech_delay_seconds, notice_text_time_per_character,
     );
     cell_npcs = load_cell_npcs(&cell.name); // c-076
+    let mut npc_pick_cells: Vec<(String, usize)> = vec![(cell.name.clone(), 0)];
     actor_set.bind_talk_targets(&mut cell_npcs);
     let mut npc_key: Option<(i32, i32)> = None; // c-162
-
     // v7: analog sticks report nothing until analog sampling is enabled (v1–v6 never did this)
     let rc = unsafe { sceCtrlSetSamplingMode(1 /* SCE_CTRL_MODE_ANALOG */) };
     log_line(&format!("sceCtrlSetSamplingMode(ANALOG) -> {rc}"));
@@ -2874,6 +2944,8 @@ fn real_main() {
             active_container_idx = None;
             ui_mode = UiMode::None;
             cell_npcs = load_cell_npcs(&cell.name); // c-076
+            npc_pick_cells.clear();
+            npc_pick_cells.push((cell.name.clone(), 0));
             actor_set.bind_talk_targets(&mut cell_npcs);
             npc_key = None; // c-162: re-evaluate the outdoor ring after a door
             if let Some(i) = CELL_CYCLE.iter().position(|n| *n == cell.name) { cell_idx = i; }
@@ -3103,8 +3175,12 @@ fn real_main() {
             if npc_key != Some(here) {
                 npc_key = Some(here);
                 cell_npcs.clear();
+                npc_pick_cells.clear();
                 for dy in -1..=1 { for dx in -1..=1 {
-                    cell_npcs.extend(load_cell_npcs(&format!("WastelandNV_{}_{}", here.0 + dx, here.1 + dy)));
+                    let name = format!("WastelandNV_{}_{}", here.0 + dx, here.1 + dy);
+                    let offset = cell_npcs.len();
+                    cell_npcs.extend(load_cell_npcs(&name));
+                    npc_pick_cells.push((name, offset));
                 } }
                 actor_set.bind_talk_targets(&mut cell_npcs);
                 log_line(&format!("npcs: {} talk targets around cell {},{}", cell_npcs.len(), here.0, here.1));
@@ -3114,13 +3190,19 @@ fn real_main() {
         }
         actor_set.update_talk_targets(&mut cell_npcs);
         let look_target = if ui_mode == UiMode::None {
+            if let Some(error) = pick_cache.load_for_cells(Path::new(DATA_DIR), &cell.name, &npc_pick_cells) {
+                log_line(&error);
+            }
             find_look_target(
                 &cam,
                 cell.world.as_ref(),
                 &cell_items,
                 &cell_containers.containers,
                 &cell_npcs,
-                cell.doors.iter(),
+                &cell.doors,
+                pick_cache.table(),
+                pick_cache.is_present(),
+                pick_length,
             )
         } else { None };
         if ui_mode == UiMode::Dialogue {
@@ -3673,7 +3755,7 @@ fn real_main() {
             item.4 = range.0;
             item.5 = range.1;
         }
-        sort_opaque_by_texture(&mut opaque_q);
+        sort_opaque_front_to_back(&mut opaque_q);
         for &(_, _, slot, ci, off, cnt) in opaque_q.iter() {
             let Some(dc) = dcells[slot as usize] else { continue };
             let Some(ch) = dc.chunks.get(ci as usize) else { continue };

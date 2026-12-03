@@ -107,15 +107,36 @@ impl AnimClip {
     /// sampler. If `out` is shorter than `bone_count`, only its prefix is
     /// written. Extra slots are reset to identity.
     pub fn sample(&self, time: f32, out: &mut [BoneTransform]) {
+        self.sample_with_bind(time, &[], out);
+    }
+
+    /// Sample tracks while retaining caller-supplied bind components for
+    /// NiQuatTransform channels marked unset. `bind_pose[i]` corresponds to
+    /// controlled-block / track index `i`; a missing entry uses identity.
+    pub fn sample_with_bind(
+        &self,
+        time: f32,
+        bind_pose: &[BoneTransform],
+        out: &mut [BoneTransform],
+    ) {
         let sampled = out.len().min(self.sequence.tracks.len());
         let kf_time = self.start_time + time;
         for (index, dst) in out[..sampled].iter_mut().enumerate() {
             let (translation, rotation, scale) = self.sequence.sample(index, kf_time);
-            *dst = BoneTransform {
+            let mut value = BoneTransform {
                 translation,
                 rotation,
                 scale,
             };
+            let bind = bind_pose.get(index).copied().unwrap_or_default();
+            let track = &self.sequence.tracks[index];
+            if track.translation_is_unset() {
+                value.translation = bind.translation;
+            }
+            if track.rotation_is_unset() {
+                value.rotation = bind.rotation;
+            }
+            *dst = value;
         }
         for dst in out[sampled..].iter_mut() {
             *dst = BoneTransform::default();
@@ -291,7 +312,95 @@ mod tests {
             0,
         )
     }
+    fn synthetic_unset_translation_kf() -> Vec<u8> {
+        // Full sequence/data/text-key layout; only the translation channel is absent.
+        let mut sequence = Vec::new();
+        push_u32(&mut sequence, 0); // sequence name: "unset"
+        push_u32(&mut sequence, 1); // controlled block count
+        push_u32(&mut sequence, 1); // array grow by
+        push_i32(&mut sequence, 1); // interpolator block
+        push_i32(&mut sequence, -1); // controller
+        push_u8(&mut sequence, 0); // priority
+        for index in [1u32, 0, 0, 0, 0] {
+            push_u32(&mut sequence, index);
+        }
+        push_f32(&mut sequence, 1.0); // weight
+        push_i32(&mut sequence, 3); // text keys block
+        push_u32(&mut sequence, 2); // clamp
+        push_f32(&mut sequence, 1.0); // frequency
+        push_f32(&mut sequence, 0.0); // start
+        push_f32(&mut sequence, 1.0); // stop
+        push_i32(&mut sequence, -1); // manager
+        push_u32(&mut sequence, 0); // accumulation root string
+        push_u16(&mut sequence, 0); // BS34 animation note references
 
+        let mut interpolator = Vec::new();
+        push_transform(
+            &mut interpolator,
+            [-f32::MAX, -f32::MAX, -f32::MAX],
+            [1.0, 0.0, 0.0, 0.0],
+            1.0,
+        );
+        push_i32(&mut interpolator, 2); // NiTransformData block
+
+        let mut data = Vec::new();
+        push_u32(&mut data, 2); // rotation key count
+        push_u32(&mut data, 1); // linear rotation interpolation
+        push_f32(&mut data, 0.0);
+        for value in [1.0, 0.0, 0.0, 0.0] {
+            push_f32(&mut data, value);
+        }
+        push_f32(&mut data, 1.0);
+        for value in [0.0, 0.0, 0.0, 1.0] {
+            push_f32(&mut data, value);
+        }
+        push_u32(&mut data, 0); // no translation keys
+        push_u32(&mut data, 2); // scale key count
+        push_u32(&mut data, 1); // linear scale interpolation
+        push_f32(&mut data, 0.0);
+        push_f32(&mut data, 1.0);
+        push_f32(&mut data, 1.0);
+        push_f32(&mut data, 1.0);
+
+        let mut text_keys = Vec::new();
+        push_u32(&mut text_keys, 0); // NiExtraData name
+        push_u32(&mut text_keys, 2);
+        push_f32(&mut text_keys, 0.0);
+        push_u32(&mut text_keys, 2); // "start"
+        push_f32(&mut text_keys, 1.0);
+        push_u32(&mut text_keys, 3); // "end"
+        make_nif(
+            &[
+                "NiControllerSequence",
+                "NiTransformInterpolator",
+                "NiTransformData",
+                "NiTextKeyExtraData",
+            ],
+            &[sequence, interpolator, data, text_keys],
+            &["unset", "Bip01", "start", "end"],
+            0,
+        )
+    }
+    #[test]
+    fn unset_translation_samples_the_supplied_bind_translation() {
+        let parsed = kf::parse(&synthetic_unset_translation_kf())
+            .expect("synthetic unset-component KF parses");
+        assert_eq!(parsed.tracks[0].default_translation, None);
+        assert!(!parsed.tracks[0].rotation_is_unset());
+        let clip = AnimClip::from_kf(parsed);
+        let bind = [BoneTransform {
+            translation: [12.5, -3.25, 8.0],
+            rotation: [0.0, 1.0, 0.0, 0.0],
+            scale: 2.0,
+        }];
+        let mut output = [BoneTransform::default()];
+        clip.sample_with_bind(0.5, &bind, &mut output);
+        assert_eq!(output[0].translation, bind[0].translation);
+        let half_angle = core::f32::consts::FRAC_1_SQRT_2;
+        assert!((output[0].rotation[0] - half_angle).abs() < 0.001);
+        assert!((output[0].rotation[3] - half_angle).abs() < 0.001);
+        assert_eq!(output[0].scale, 1.0);
+    }
     #[test]
     fn samples_two_key_linear_clip_at_start_midpoint_and_end() {
         let parsed = kf::parse(&synthetic_linear_kf(2)).expect("synthetic KF parses");

@@ -269,8 +269,74 @@ fn estimated_merged_chunk_count(
     }
     after
 }
+#[derive(Debug, Default)]
+struct MaterialChunkStats {
+    material_id: usize,
+    chunks: u32,
+    triangles: u64,
+    projected_bounds_px2: f64,
+}
 
-pub fn run_chunk_stats(path: &str) -> Result<(), String> {
+// Approximate one chunk by its AABB's bounding sphere at a fixed reference
+// distance. Summing these areas intentionally does not claim to model overlap.
+fn projected_chunk_bounds_px2(chunk: &ChunkEntry, distance: f32) -> f64 {
+    let extent = [
+        (chunk.aabb_max[0] - chunk.aabb_min[0]) as f64,
+        (chunk.aabb_max[1] - chunk.aabb_min[1]) as f64,
+        (chunk.aabb_max[2] - chunk.aabb_min[2]) as f64,
+    ];
+    if extent.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return 0.0;
+    }
+    let radius = 0.5 * (extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]).sqrt();
+    if !radius.is_finite() || radius <= 0.0 || !distance.is_finite() || distance <= 0.0 {
+        return 0.0;
+    }
+    let focal_px = 544.0f64 / (2.0 * (35.0f64.to_radians()).tan());
+    let radius_px = focal_px * radius / distance as f64;
+    (std::f64::consts::PI * radius_px * radius_px).min((960.0 * 544.0) as f64)
+}
+
+fn collect_material_chunk_stats(pak: &Pak<'_>, distance: f32) -> Vec<MaterialChunkStats> {
+    let mut rows: Vec<MaterialChunkStats> = (0..pak.materials.len())
+        .map(|material_id| MaterialChunkStats { material_id, ..MaterialChunkStats::default() })
+        .collect();
+    for chunk in &pak.chunks {
+        let Some(row) = rows.get_mut(chunk.material as usize) else { continue };
+        row.chunks = row.chunks.saturating_add(1);
+        row.triangles = row.triangles.saturating_add((chunk.index_count / 3) as u64);
+        row.projected_bounds_px2 += projected_chunk_bounds_px2(chunk, distance);
+    }
+    rows.retain(|row| row.chunks != 0);
+    rows.sort_by(|a, b| {
+        b.projected_bounds_px2
+            .partial_cmp(&a.projected_bounds_px2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.triangles.cmp(&a.triangles))
+            .then_with(|| a.material_id.cmp(&b.material_id))
+    });
+    rows
+}
+
+fn texture_description(pak: &Pak<'_>, texture_id: u32) -> String {
+    if texture_id == u32::MAX {
+        return "none".to_string();
+    }
+    match pak.textures.get(texture_id as usize) {
+        Some(texture) => format!(
+            "{}x{} {} mips={} bytes={} hash={:016X}",
+            texture.width,
+            texture.height,
+            std::str::from_utf8(&texture.fourcc).unwrap_or("????"),
+            texture.mips,
+            texture.data_len,
+            texture.name_hash,
+        ),
+        None => format!("invalid-texture-{texture_id}"),
+    }
+}
+
+pub fn run_chunk_stats(path: &str, detail: bool) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let pak = Pak::parse(&bytes).map_err(|e| format!("parsing {path}: {e}"))?;
     let after = estimated_merged_chunk_count(&pak.chunks, &pak.materials);
@@ -278,7 +344,114 @@ pub fn run_chunk_stats(path: &str) -> Result<(), String> {
     println!("chunks_before: {}", pak.chunks.len());
     println!("chunks_after_estimated: {after}");
     println!("draw_calls_saved_estimated: {}", pak.chunks.len().saturating_sub(after));
+    if detail {
+        let distance = std::env::var("FNV_CHUNK_STATS_DISTANCE")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(500.0);
+        let light_radius_sum: f64 = pak.lights.iter().map(|light| light.radius.max(0.0) as f64).sum();
+        let max_light_radius = pak.lights.iter().map(|light| light.radius).fold(0.0f32, f32::max);
+        println!("lights: count={} radius_sum={:.1} max_radius={:.1}", pak.lights.len(), light_radius_sum, max_light_radius);
+        println!("area_estimate: sum of projected chunk bounding-sphere areas at {distance:.1}u; 960x544, 70deg vertical FOV; no overlap/occlusion removal");
+        for row in collect_material_chunk_stats(&pak, distance) {
+            let material = pak.materials[row.material_id];
+            println!(
+                "material {:4}: chunks={:4} tris={:7} bounds_px2~{:10.0} alpha_test={} alpha_blend={} translucent={} two_sided={} alpha_ref={:3} flags={:#06x} diffuse=[{}] glow=[{}]",
+                row.material_id,
+                row.chunks,
+                row.triangles,
+                row.projected_bounds_px2,
+                material.flags & 1 != 0,
+                material.flags & 2 != 0,
+                material.flags & 32 != 0,
+                material.flags & 4 != 0,
+                material.alpha_ref,
+                material.flags,
+                texture_description(&pak, material.diffuse_tex),
+                texture_description(&pak, material.glow_tex),
+            );
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod chunk_stats_detail_tests {
+    use super::{collect_material_chunk_stats, texture_description};
+    use vpak::{ChunkEntry, MaterialEntry, Pak, PakWriter};
+
+    #[test]
+    fn detail_stats_read_a_textured_vpak_with_alpha_test_and_translucent_materials() {
+        let mut writer = PakWriter::new();
+        let diffuse = writer.add_texture(*b"DXT1", 64, 64, 7, 0x1122, vec![0; 2744]);
+        let glow = writer.add_texture(*b"DXT5", 32, 32, 6, 0x3344, vec![0; 1392]);
+        writer.add_material(MaterialEntry {
+            diffuse_tex: diffuse,
+            glow_tex: glow,
+            flags: 1,
+            alpha_ref: 128,
+        });
+        writer.add_material(MaterialEntry {
+            diffuse_tex: glow,
+            glow_tex: u32::MAX,
+            flags: 2 | 32,
+            alpha_ref: 0,
+        });
+        writer.add_chunk(ChunkEntry {
+            material: 0,
+            first_index: 0,
+            index_count: 3,
+            first_vertex: 0,
+            vertex_count: 3,
+            aabb_min: [-5.0, -5.0, -5.0],
+            aabb_max: [5.0, 5.0, 5.0],
+            quant_origin: [0.0; 3],
+            quant_scale: 1.0,
+            lod1_first_index: 0,
+            lod1_index_count: 3,
+            size_class: 0,
+            flags: 0,
+            far_group: u16::MAX,
+            group_center: [0.0; 3],
+        });
+        writer.add_chunk(ChunkEntry {
+            material: 1,
+            first_index: 3,
+            index_count: 6,
+            first_vertex: 3,
+            vertex_count: 3,
+            aabb_min: [-40.0, -20.0, -10.0],
+            aabb_max: [40.0, 20.0, 10.0],
+            quant_origin: [0.0; 3],
+            quant_scale: 1.0,
+            lod1_first_index: 3,
+            lod1_index_count: 6,
+            size_class: 1,
+            flags: 0,
+            far_group: u16::MAX,
+            group_center: [0.0; 3],
+        });
+        writer.set_vertices(vec![0; 6 * 16]);
+        let mut indices = Vec::new();
+        for index in [0u16, 1, 2, 0, 1, 2, 2, 1, 0] {
+            indices.extend_from_slice(&index.to_le_bytes());
+        }
+        writer.set_indices(indices);
+
+        let bytes = writer.build();
+        let pak = Pak::parse(&bytes).unwrap();
+        let rows = collect_material_chunk_stats(&pak, 500.0);
+        assert_eq!(rows.len(), 2);
+        let cutout = rows.iter().find(|row| row.material_id == 0).unwrap();
+        let translucent = rows.iter().find(|row| row.material_id == 1).unwrap();
+        assert_eq!((cutout.chunks, cutout.triangles), (1, 1));
+        assert_eq!((translucent.chunks, translucent.triangles), (1, 2));
+        assert!(translucent.projected_bounds_px2 > cutout.projected_bounds_px2);
+        assert_eq!(texture_description(&pak, diffuse), "64x64 DXT1 mips=7 bytes=2744 hash=0000000000001122");
+        assert!(pak.materials[0].flags & 1 != 0);
+        assert!(pak.materials[1].flags & 32 != 0);
+    }
 }
 
 /// [c-022] texel density: world units covered by one UV unit, sqrt(world area / uv area) per triangle.
@@ -467,11 +640,12 @@ pub fn run_bake(
         None => (load_cell(&plugin, editor_id)?, Vec::new()),
     };
     eprintln!("{editor_id}: {} refs, {} terrain tris", cell.refs.len(), terrain.len());
-
     let meshes_bsa = ArchiveSet::open(
         data,
         &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"],
     )?;
+    let mut pick_builder = crate::pick_bake::PickBuilder::new(&meshes_bsa, euler);
+    pick_builder.append_cell_rows(&plugin, &cell, editor_id)?;
     let tex_bsa = ArchiveSet::open(
         data,
         &[
@@ -922,6 +1096,7 @@ pub fn run_bake(
     // c-067 / 54-D: actor geometry is written to ACT1, not merged into static chunks.
     // Materials remain in this cell's VPAK so ACT1's material indices share one table.
     let mut actor_instances = Vec::new();
+    let mut skeleton_bind_poses: Vec<&[nif::anim::BoneTransform]> = Vec::new();
     let mut actor_animation_bytes: Option<Vec<u8>> = None;
     // c-067 (round 23 BIG-1): placed NPCs (ACHR) in bind pose, one material per skinned shape (its diffuse),
     // no LOD class (always drawn near), excluded from collision/occluders. FNV_ACTORS=0 disables.
@@ -1007,8 +1182,9 @@ pub fn run_bake(
                         skeleton_path: a.skeleton_path.clone(),
                         shapes: instance_shapes,
                     });
+                    skeleton_bind_poses.push(a.skeleton_bind_pose.as_slice());
                 }
-                actor_animation_bytes = Some(match crate::anim_bake::bake(&instances, &meshes_bsa) {
+                actor_animation_bytes = Some(match crate::anim_bake::bake(&instances, &skeleton_bind_poses, &meshes_bsa) {
                     Ok(bytes) => bytes,
                     Err(error) => {
                         eprintln!("actors animation: skipped ({error})");
@@ -1063,6 +1239,7 @@ pub fn run_bake(
                     }
                 }
                 eprintln!("dialogue: wrote {dialogue_written} tables; skipped {dialogue_skipped} empty/unavailable NPCs");
+                pick_builder.append_talkable_actors(&actors, out);
             }
             Err(e) => eprintln!("actors: skipped ({e})"),
         }
@@ -1160,6 +1337,40 @@ pub fn run_bake(
         crate::doors::doors_text_where(&plugin, &|e, p| e.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
     };
     fs::write(out.join(format!("{editor_id}.doors")), &doors).map_err(|e| e.to_string())?;
+    if terrain.is_empty() {
+        pick_builder.append_doors(&plugin, &|entry, _pos| entry.cell == Some(cell.form_id));
+    } else {
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for triangle in &terrain {
+            for point in &triangle.pos {
+                for axis in 0..2 {
+                    mn[axis] = mn[axis].min(point[axis]);
+                    mx[axis] = mx[axis].max(point[axis]);
+                }
+            }
+        }
+        pick_builder.append_doors(&plugin, &|entry, position| {
+            entry.world.is_some()
+                && position[0] >= mn[0] && position[0] <= mx[0]
+                && position[1] >= mn[1] && position[1] <= mx[1]
+        });
+    }
+    let (pick_boxes, pick_stats) = pick_builder.finish();
+    let pick_path = out.join(format!("{editor_id}.pick"));
+    if pick_boxes.is_empty() {
+        if let Err(error) = fs::remove_file(&pick_path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("removing stale {}: {error}", pick_path.display()));
+            }
+        }
+    } else {
+        crate::pick::write_cell_sidecar(out, editor_id, &pick_boxes)?;
+    }
+    eprintln!(
+        "pick: {} boxes; rows item={} container={} actor={} door={}; {} missing/degenerate bounds",
+        pick_stats.boxes_written, pick_stats.item_rows, pick_stats.container_rows,
+        pick_stats.actor_rows, pick_stats.door_rows, pick_stats.missing_bounds,
+    );
     eprintln!("doors: {} linked, {} skipped", doors.lines().filter(|l| !l.starts_with('#')).count(), doors.lines().filter(|l| l.starts_with("# skip")).count());
     eprintln!("collision: {} tris, {} bytes; spawn {:?}", world.tri_count(), vcol.len(), spawn);
 

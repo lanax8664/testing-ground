@@ -119,8 +119,8 @@ pub struct BoneTrack {
     pub translation_interpolation: KeyInterpolation,
     pub rotation_interpolation: KeyInterpolation,
     pub scale_interpolation: KeyInterpolation,
-    pub default_translation: [f32; 3],
-    pub default_rotation: [f32; 4],
+    pub default_translation: Option<[f32; 3]>,
+    pub default_rotation: Option<[f32; 4]>,
     pub default_scale: f32,
     spline: Option<SplineTrack>,
 }
@@ -137,14 +137,32 @@ impl BoneTrack {
             translation_interpolation: KeyInterpolation::Linear,
             rotation_interpolation: KeyInterpolation::Linear,
             scale_interpolation: KeyInterpolation::Linear,
-            default_translation: [0.0, 0.0, 0.0],
-            default_rotation: [1.0, 0.0, 0.0, 0.0],
+            default_translation: Some([0.0, 0.0, 0.0]),
+            default_rotation: Some([1.0, 0.0, 0.0, 0.0]),
             default_scale: 1.0,
             spline: None,
         }
     }
-}
 
+    /// True when no translation key/channel overrides the unset default.
+    pub fn translation_is_unset(&self) -> bool {
+        let has_spline_keys = self.spline.as_ref().map_or(false, |spline| {
+            spline.translation.as_ref().map_or(false, |keys| !keys.is_empty())
+        });
+        self.default_translation.is_none() && self.translation.is_empty() && !has_spline_keys
+    }
+
+    /// True when no rotation key/channel overrides the unset default.
+    pub fn rotation_is_unset(&self) -> bool {
+        let has_xyz_keys = self.xyz_rotation.as_ref()
+            .map_or(false, |axes| axes.iter().any(|axis| !axis.is_empty()));
+        let has_spline_keys = self.spline.as_ref().map_or(false, |spline| {
+            spline.rotation.as_ref().map_or(false, |keys| !keys.is_empty())
+        });
+        self.default_rotation.is_none() && self.rotation.is_empty()
+            && !has_xyz_keys && !has_spline_keys
+    }
+}
 #[derive(Debug, Clone)]
 pub struct KfAnimation {
     pub name: String,
@@ -202,12 +220,12 @@ impl KfAnimation {
                 .translation
                 .as_ref()
                 .map(|p| sample_spline(p, spline.start, spline.stop, local_t))
-                .unwrap_or(tr.default_translation);
+                .unwrap_or(tr.default_translation.unwrap_or([0.0, 0.0, 0.0]));
             let mut rot = spline
                 .rotation
                 .as_ref()
                 .map(|p| sample_spline(p, spline.start, spline.stop, local_t))
-                .unwrap_or(tr.default_rotation);
+                .unwrap_or(tr.default_rotation.unwrap_or([1.0, 0.0, 0.0, 0.0]));
             normalize_quat(&mut rot);
             let scale = spline
                 .scale
@@ -220,7 +238,7 @@ impl KfAnimation {
             &tr.translation,
             tr.translation_interpolation,
             local_t,
-            tr.default_translation,
+            tr.default_translation.unwrap_or([0.0, 0.0, 0.0]),
         );
         let rotation = if let Some(xyz) = &tr.xyz_rotation {
             let x = sample_float(&xyz[0], tr.xyz_rotation_interpolation[0], local_t, 0.0);
@@ -228,7 +246,7 @@ impl KfAnimation {
             let z = sample_float(&xyz[2], tr.xyz_rotation_interpolation[2], local_t, 0.0);
             euler_xyz_to_quat(x, y, z)
         } else {
-            sample_quat(&tr.rotation, tr.rotation_interpolation, local_t, tr.default_rotation)
+            sample_quat(&tr.rotation, tr.rotation_interpolation, local_t, tr.default_rotation.unwrap_or([1.0, 0.0, 0.0, 0.0]))
         };
         let scale = sample_float(
             &tr.scale,
@@ -852,10 +870,9 @@ fn parse_spline_interpolator(
         (0.0, 1.0, 0.0, 1.0, 0.0, 1.0)
     };
     c.finish(block_type).map_err(|e| error(block_type, "Size", e))?;
-    track.default_translation = default_t;
-    track.default_rotation = default_r;
+    track.default_translation = valid_translation(default_t);
+    track.default_rotation = valid_rotation(default_r);
     track.default_scale = valid_scale(default_s);
-
     let data_index = optional_ref(data_raw, "NiBSplineData reference")
         .map_err(|e| error(block_type, "Reference", e))?;
     let basis_index = optional_ref(basis_raw, "NiBSplineBasisData reference")
@@ -928,8 +945,8 @@ fn parse_transform_interpolator(
     let (t, r, s) = parse_transform(&mut c).map_err(|e| error(block_type, "Bounds", e))?;
     let data_raw = c.i32().map_err(|e| error(block_type, "Bounds", e))?;
     c.finish(block_type).map_err(|e| error(block_type, "Size", e))?;
-    track.default_translation = t;
-    track.default_rotation = r;
+    track.default_translation = valid_translation(t);
+    track.default_rotation = valid_rotation(r);
     track.default_scale = valid_scale(s);
     let data_index = match optional_ref(data_raw, "NiTransformData reference")
         .map_err(|e| error(block_type, "Reference", e))? {
@@ -1731,4 +1748,22 @@ mod tests {
 /// skeleton bones are unscaled, so an unset scale samples as 1.0.
 fn valid_scale(s: f32) -> f32 {
     if s.is_finite() && s.abs() < 1.0e30 { s } else { 1.0 }
+}
+
+/// NiQuatTransform uses -FLT_MAX to mark an unset translation component.
+fn valid_translation(value: [f32; 3]) -> Option<[f32; 3]> {
+    if value.iter().all(|v| v.is_finite() && v.abs() < 1.0e30) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// NiQuatTransform uses -FLT_MAX to mark an unset rotation component.
+fn valid_rotation(value: [f32; 4]) -> Option<[f32; 4]> {
+    if value.iter().all(|v| v.is_finite() && v.abs() < 1.0e30) {
+        Some(value)
+    } else {
+        None
+    }
 }

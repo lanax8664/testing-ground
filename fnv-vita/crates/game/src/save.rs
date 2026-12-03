@@ -11,6 +11,7 @@
 //! unlisted values rebuild as base-only. v1 also rebuilds base-only layers.
 //! v3 appends a bounded table of per-container, per-CNTO remaining counts.
 //! v4 appends the rolled contents of containers that have been opened.
+//! v5 appends the sorted runtime world-effect ledger, including door state.
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
 use crate::containers::{ContainerRollState, ContainerTakeState, MAX_CONTAINER_ROLLS, MAX_CONTAINER_ROLL_ITEMS, MAX_CONTAINER_TAKES};
 use crate::factions::FactionTable;
@@ -22,10 +23,11 @@ use crate::quests::{
     QuestLog, QuestState, MAX_OBJECTIVES_PER_QUEST,
     MAX_STAGES_PER_QUEST,
 };
-use crate::world::WorldState;
+use crate::world::{WorldCommandState, WorldState, WORLD_COMMAND_LEDGER_CAPACITY};
 use core::fmt;
-const MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 4;
+const MAGIC: &[u8; 4] = b"SAV1";
+const LEGACY_MAGIC: &[u8; 8] = b"FNVSV001";
+const VERSION: u16 = 5;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -148,6 +150,7 @@ struct ParsedSave {
     world_quests: Vec<WorldQuestSave>,
     stopped_quests: Vec<u32>,
     runtime_clocks: Vec<(u32, f64, f64)>,
+    world_effects: Option<Vec<WorldCommandState>>,
 }
 /// Encode the currently tracked runtime state. The output vector is replaced.
 pub fn write_save(game: &GameState<'_, '_>, extra: &SaveExtra, out: &mut Vec<u8>) {
@@ -401,6 +404,18 @@ fn write_save_version(
             }
         }
     }
+    if version >= 5 {
+        let rows = game.world.effects.entries();
+        put_u32(out, rows.len() as u32);
+        for row in rows {
+            put_u16(out, row.kind);
+            put_u16(out, 0);
+            put_u32(out, row.form_id);
+            put_i32(out, row.value);
+            put_i32(out, row.aux1);
+            put_i32(out, row.aux2);
+        }
+    }
     let checksum = crc32(out);
     put_u32(out, checksum);
 }
@@ -413,19 +428,25 @@ pub fn read_save(
     if bytes.len() < MAGIC.len() + 2 + 4 {
         return Err(SaveError::Truncated);
     }
-    if bytes.get(..MAGIC.len()) != Some(&MAGIC[..]) {
+    let header_len = if bytes.starts_with(MAGIC) {
+        MAGIC.len()
+    } else if bytes.starts_with(LEGACY_MAGIC) {
+        LEGACY_MAGIC.len()
+    } else {
         return Err(SaveError::BadMagic);
+    };
+    if bytes.len() < header_len + 2 + 4 {
+        return Err(SaveError::Truncated);
     }
     let data_len = bytes.len().checked_sub(4).ok_or(SaveError::Truncated)?;
     let expected_checksum = u32::from_le_bytes(bytes[data_len..].try_into().map_err(|_| SaveError::Truncated)?);
     if crc32(&bytes[..data_len]) != expected_checksum {
         return Err(SaveError::ChecksumMismatch);
     }
-
     let mut cursor = Cursor::new(&bytes[..data_len]);
-    if cursor.take(8)? != MAGIC { return Err(SaveError::BadMagic); }
+    cursor.take(header_len)?;
     let version = cursor.u16()?;
-    if version != 1 && version != 2 && version != 3 && version != VERSION {
+    if version != 1 && version != 2 && version != 3 && version != 4 && version != VERSION {
         return Err(SaveError::VersionMismatch(version));
     }
     if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
@@ -756,6 +777,32 @@ pub fn read_save(
             }
         }
     }
+    let world_effects = if version >= 5 {
+        let count = cursor.count(WORLD_COMMAND_LEDGER_CAPACITY)?;
+        let mut rows = Vec::with_capacity(count);
+        let mut previous_key = None;
+        for _ in 0..count {
+            let kind = cursor.u16()?;
+            if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
+            let form_id = cursor.u32()?;
+            let row = WorldCommandState {
+                kind,
+                form_id,
+                value: cursor.i32()?,
+                aux1: cursor.i32()?,
+                aux2: cursor.i32()?,
+            };
+            let key = (row.kind, row.form_id);
+            if previous_key.map_or(false, |previous| previous >= key) {
+                return Err(SaveError::InvalidData);
+            }
+            previous_key = Some(key);
+            rows.push(row);
+        }
+        Some(rows)
+    } else {
+        None
+    };
     if !cursor.is_empty() { return Err(SaveError::InvalidData); }
     let parsed = ParsedSave {
         extra: save_extra,
@@ -772,6 +819,7 @@ pub fn read_save(
         world_quests,
         stopped_quests,
         runtime_clocks,
+        world_effects,
     };
 
     // Stage every subsystem in temporary values. Any failure below leaves the
@@ -783,22 +831,17 @@ pub fn read_save(
         *slot = *state;
     }
 
-    let mut globals = game.globals.clone();
+    let mut globals = vec![GlobalValue::default(); game.globals.len()];
     for row in &parsed.globals {
-        let index = globals.iter().position(|entry| entry.used && entry.form_id == row.form_id)
-            .or_else(|| globals.iter().position(|entry| !entry.used))
-            .ok_or(SaveError::Capacity)?;
+        let index = globals.iter().position(|entry| !entry.used).ok_or(SaveError::Capacity)?;
         globals[index] = *row;
     }
-    let mut script_variables = game.script_variables.clone();
+    let mut script_variables = vec![ScriptVariable::default(); game.script_variables.len()];
     for row in &parsed.script_variables {
-        let index = script_variables.iter().position(|entry| entry.used && entry.form_id == row.form_id && entry.variable_id == row.variable_id)
-            .or_else(|| script_variables.iter().position(|entry| !entry.used))
-            .ok_or(SaveError::Capacity)?;
+        let index = script_variables.iter().position(|entry| !entry.used).ok_or(SaveError::Capacity)?;
         script_variables[index] = *row;
     }
-
-    let mut world: WorldState = game.world.clone();
+    let mut world: WorldState = game.world.fresh_save_clone();
     for row in &parsed.world_references {
         // c-198: copy the flag out so the immutable borrow ends before the setters
         let Some(is_actor) = world.refs.authored_entry(row.form_id).map(|authored| authored.is_actor()) else {
@@ -828,14 +871,22 @@ pub fn read_save(
             return Err(SaveError::InvalidData);
         }
     }
-
-    let mut references: Vec<GameReferenceState> = game.references.iter().map(copy_reference).collect();
+    if let Some(rows) = parsed.world_effects.as_deref() {
+        if !world.effects.restore_entries(rows) {
+            return Err(SaveError::Capacity);
+        }
+    } else if !world.effects.restore_entries(&[]) {
+        return Err(SaveError::Capacity);
+    }
+    let mut references: Vec<GameReferenceState> = game.references.iter()
+        .map(|reference| reset_reference(reference, &world))
+        .collect();
     let mut reference_count = game.reference_count;
     for row in &parsed.references {
         insert_reference(&mut references, &mut reference_count, row)?;
     }
-
     let mut factions: FactionTable = game.factions.clone();
+    factions.clear_runtime_rank_overrides();
     for (actor_id, faction_id, rank) in &parsed.faction_ranks {
         let base_form = references[..reference_count].binary_search_by_key(actor_id, |row| row.form_id)
             .ok().map(|index| references[index].base_form_id)
@@ -867,29 +918,48 @@ pub fn read_save(
     Ok(())
 }
 
-fn copy_inventory(source: &Inventory) -> Inventory {
-    Inventory {
-        slots: source.slots,
-        slot_count: source.slot_count,
-        picked_refs: source.picked_refs,
-        picked_count: source.picked_count,
-    }
+/// Encode a save snapshot into a newly allocated byte vector.
+/// `extra` carries scene/player rotation and container state owned by the app.
+pub fn save(game: &GameState<'_, '_>, extra: &SaveExtra) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_save(game, extra, &mut bytes);
+    bytes
 }
 
-fn copy_reference(source: &GameReferenceState) -> GameReferenceState {
-    GameReferenceState {
-        form_id: source.form_id,
-        base_form_id: source.base_form_id,
-        disabled: source.disabled,
-        dead: source.dead,
-        position: source.position,
-        cell_id: source.cell_id,
-        inventory: copy_inventory(&source.inventory),
-        actor_values: source.actor_values,
-        actor_value_layers: source.actor_value_layers, // c-207: v2 persists all modified layers
-    }
+/// Restore the host state and return the app-owned portion of the snapshot.
+/// The caller applies the returned rotation/metadata and retains its container state.
+pub fn load(bytes: &[u8], game: &mut GameState<'_, '_>) -> Result<SaveExtra, SaveError> {
+    let mut extra = SaveExtra::default();
+    read_save(bytes, game, &mut extra)?;
+    Ok(extra)
 }
 
+fn reset_reference(source: &GameReferenceState, world: &WorldState) -> GameReferenceState {
+    if source.form_id == 0 {
+        return GameReferenceState::empty();
+    }
+    let mut reference = GameReferenceState::empty();
+    reference.form_id = source.form_id;
+    if let Some(authored) = world.refs.authored_entry(source.form_id) {
+        reference.base_form_id = authored.base_form_id();
+        reference.disabled = authored.initially_disabled();
+        reference.dead = authored.initially_dead();
+        reference.cell_id = authored.cell_id();
+        let position = authored.position();
+        reference.position = Vec3::new(position[0], position[1], position[2]);
+    } else {
+        // Non-world references keep their registered base identity; their
+        // mutable transform and inventory are restored only from the save row.
+        reference.base_form_id = source.base_form_id;
+    }
+    // Keep record-derived actor bases but discard all destination-only AV mods.
+    let (base, _, _, _) = source.actor_value_layers.layer_arrays();
+    reference.actor_value_layers = ActorValueLayers::from_base_values(base);
+    for (index, value) in base.iter().copied().enumerate() {
+        reference.actor_values[index] = value;
+    }
+    reference
+}
 fn insert_reference(
     references: &mut [GameReferenceState],
     count: &mut usize,
@@ -1004,8 +1074,9 @@ mod tests {
     use super::*;
     use crate::actor_values::{AV_FIRST_SPECIAL, AV_HEALTH};
     use crate::params::{CommandTable, ImmediateOperandEvaluator};
-    use crate::world::{WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefKind, WorldRefs};
-
+    use crate::world::{
+        world_effect, WorldQuestEntry, WorldQuests, WorldRefEntry, WorldRefKind, WorldRefs,
+    };
     const PLAYER_ID: u32 = 0x14;
     const REF_ID: u32 = 0x0100_1000;
     const ACTOR_ID: u32 = 0x0100_1001;
@@ -1050,7 +1121,69 @@ mod tests {
         let checksum = crc32(&bytes[..split]);
         bytes[split..].copy_from_slice(&checksum.to_le_bytes());
     }
+    #[test]
+    fn loading_replaces_destination_only_runtime_state() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        let bytes = save(&source, &SaveExtra::default());
 
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.register_reference(PLAYER_ID, PLAYER_ID, 10, Vec3::new(7.0, 8.0, 9.0)));
+        assert!(target.register_reference(ACTOR_ID, 0x0100_1200, 10, Vec3::new(4.0, 5.0, 6.0)));
+        assert!(target.reference_mut(ACTOR_ID).unwrap().inventory.add_item(0x0100_9009, 1, 1.0, 1));
+        let mut base_values = [0.0; ACTOR_VALUE_COUNT];
+        base_values[AV_FIRST_SPECIAL] = 5.0;
+        assert!(target.install_actor_base_values(ACTOR_ID, 0x0100_1200, &base_values));
+        {
+            let actor = target.reference_mut(ACTOR_ID).unwrap();
+            assert!(actor.actor_value_layers.mod_actor_value(AV_FIRST_SPECIAL, 2.5));
+            actor.actor_values[AV_FIRST_SPECIAL] = actor.actor_value_layers.current_value(AV_FIRST_SPECIAL).unwrap();
+        }
+        assert!(target.world.refs.set_disabled(REF_ID, true));
+        assert!(target.world.refs.set_position(REF_ID, [9.0, 8.0, 7.0]));
+        assert!(target.world.quests.set_stage(QUEST_ID, 10));
+        assert!(target.world.quests.set_objective_displayed(QUEST_ID, 100, true));
+        assert!(target.world.effects.set(world_effect::UNLOCKED, REF_ID, 1, 75, 0x1234));
+        target.globals[0] = GlobalValue { form_id: GLOBAL_ID, value: 99.0, used: true };
+        target.script_variables[0] = ScriptVariable {
+            form_id: SCRIPT_REF_ID, variable_id: 7, value: 99.0, used: true,
+        };
+        assert!(target.factions.set_actor_faction_rank(0x0100_1200, ACTOR_ID, FACTION_ID, 3));
+        target.quests.active_quest = QUEST_ID;
+        target.quests.get_or_create(QUEST_ID).unwrap().set_stage(10);
+        assert!(target.register_quest_definition(QUEST_ID, &[10, 20], &[100, 200])); // c-251: timers need a registered quest
+        target.tick(90.0).unwrap();
+        assert_eq!(target.begin_script_run(QUEST_ID), 90.0);
+        assert!(target.set_quest_processing_delay(QUEST_ID, 2.5));
+
+        let mut extra = SaveExtra::default();
+        read_save(&bytes, &mut target, &mut extra).unwrap();
+
+        let reference = target.world.refs.get(REF_ID).unwrap();
+        assert!(!reference.is_disabled());
+        assert_eq!(reference.position(), [1.0, 2.0, 3.0]);
+        let quest = target.world.quests.get(QUEST_ID).unwrap();
+        assert_eq!(quest.current_stage(), 0);
+        assert!(!quest.is_running() && !quest.is_completed());
+        assert!(!quest.stage_done(10));
+        assert!(!quest.objective_displayed(100) && !quest.objective_completed(100));
+        assert!(target.world.effects.is_empty());
+        assert!(target.globals.iter().all(|row| !row.used));
+        assert!(target.script_variables.iter().all(|row| !row.used));
+        let actor = target.reference(ACTOR_ID).unwrap();
+        assert_eq!(actor.inventory.slot_count, 0);
+        assert_eq!(actor.actor_values[AV_FIRST_SPECIAL], 5.0);
+        assert_eq!(actor.actor_value_layers.permanent_modifier(AV_FIRST_SPECIAL), Some(0.0));
+        assert_eq!(target.factions.get_actor_faction_rank(ACTOR_ID, 0x0100_1200, FACTION_ID), -1);
+        assert!(target.quests.get(QUEST_ID).is_none());
+        assert_eq!(target.quests.active_quest, 0);
+        assert_eq!(target.save_game_time_seconds(), 0.0);
+        assert!(target.save_quest_runtime_clocks().all(|(_, delay, last)| delay == 5.0 && last == 0.0)); // c-251: authored quests stay registered; load resets their timers
+    }
     #[test]
     fn save_round_trip_restores_quests_globals_inventory_and_world_ledger() {
         let ct1 = empty_ct1();
@@ -1078,7 +1211,8 @@ mod tests {
         source.world.quests.set_stage(QUEST_ID, 20);
         source.world.quests.set_objective_displayed(QUEST_ID, 100, true);
         source.world.quests.set_objective_completed(QUEST_ID, 100, true);
-
+        assert!(source.world.effects.set(world_effect::UNLOCKED, REF_ID, 0, 75, 0x1234));
+        assert!(source.world.effects.set(7, REF_ID, 1, 0, 0)); // host EFFECT_OPEN_STATE
         let state = source.quests.get_or_create(QUEST_ID).unwrap();
         state.set_stage(10);
         state.set_stage(20);
@@ -1112,16 +1246,15 @@ mod tests {
             container_takes,
             container_rolls,
         };
-        let mut bytes = Vec::new();
-        write_save(&source, &extra, &mut bytes);
+        let bytes = save(&source, &extra);
+        assert_eq!(&bytes[..4], b"SAV1");
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), VERSION);
         assert!(bytes.len() < 16_384);
-
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);
         install_base_world(&mut target);
         assert!(target.register_quest_definition(QUEST_ID, &[10, 20], &[100, 200]));
-        let mut loaded_extra = SaveExtra::default();
-        read_save(&bytes, &mut target, &mut loaded_extra).unwrap();
+        let loaded_extra = load(&bytes, &mut target).unwrap();
         assert_eq!(loaded_extra, extra);
         assert_eq!(loaded_extra.container_takes.remaining_count(0x0100_7000, 2, 9), 1);
         assert_eq!(loaded_extra.container_rolls.items_for(0x0100_7001).unwrap()[0].count, 2);
@@ -1133,8 +1266,7 @@ mod tests {
             target.save_quest_runtime_clocks().collect::<Vec<_>>(),
             vec![(QUEST_ID, 2.5, 12.5)],
         );
-        let mut reencoded = Vec::new();
-        write_save(&target, &loaded_extra, &mut reencoded);
+        let reencoded = save(&target, &loaded_extra);
         assert_eq!(bytes, reencoded);
         let quest = target.quests.get(QUEST_ID).unwrap();
         assert_eq!(quest.current_stage, 20);
@@ -1158,6 +1290,10 @@ mod tests {
         assert_eq!(world_quest.current_stage(), 20);
         assert!(world_quest.stage_done(10) && world_quest.stage_done(20));
         assert!(world_quest.objective_displayed(100) && world_quest.objective_completed(100));
+        let lock = target.world.effects.get(world_effect::UNLOCKED, REF_ID).unwrap();
+        assert_eq!((lock.value, lock.aux1, lock.aux2), (0, 75, 0x1234));
+        let open = target.world.effects.get(7, REF_ID).unwrap();
+        assert_eq!(open.value, 1);
     }
 
     #[test]
@@ -1202,9 +1338,8 @@ mod tests {
         let original_extra = SaveExtra::default();
         let mut bytes = Vec::new();
         write_save(&game, &original_extra, &mut bytes);
-        bytes[8..10].copy_from_slice(&99u16.to_le_bytes());
+        bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
         patch_checksum(&mut bytes);
-
         let mut before = Vec::new();
         write_save(&game, &original_extra, &mut before);
         let mut output_extra = SaveExtra { player_name: "do not overwrite".to_owned(), ..SaveExtra::default() };
@@ -1230,6 +1365,30 @@ mod tests {
         let mut loaded = SaveExtra::default();
         read_save(&bytes, &mut target, &mut loaded).unwrap();
         assert!(loaded.container_rolls.entries().is_empty());
+    }
+    #[test]
+    fn legacy_fnvsv001_v4_saves_still_load() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        let extra = SaveExtra::default();
+        let mut sav1 = Vec::new();
+        write_save_version(&source, &extra, &mut sav1, 4);
+        let mut legacy = Vec::with_capacity(sav1.len() + 4);
+        legacy.extend_from_slice(LEGACY_MAGIC);
+        legacy.extend_from_slice(&sav1[MAGIC.len()..sav1.len() - 4]);
+        let checksum = crc32(&legacy);
+        put_u32(&mut legacy, checksum);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.world.effects.set(world_effect::UNLOCKED, REF_ID, 1, 75, 0x1234));
+        let mut loaded = SaveExtra::default();
+        read_save(&legacy, &mut target, &mut loaded).unwrap();
+        assert_eq!(loaded, extra);
+        assert!(target.world.effects.get(world_effect::UNLOCKED, REF_ID).is_none());
     }
     fn install_actor_value_base(game: &mut GameState<'_, '_>) {
         game.register_reference(PLAYER_ID, PLAYER_ID, 10, Vec3::new(7.0, 8.0, 9.0));
@@ -1261,7 +1420,7 @@ mod tests {
         let extra = SaveExtra::default();
         let mut bytes = Vec::new();
         write_save(&source, &extra, &mut bytes);
-        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), VERSION); // v4: opened-container rolls are saved alongside the existing state
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), VERSION); // v5: world-effect ledger follows container rolls
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);
         install_base_world(&mut target);
@@ -1290,8 +1449,7 @@ mod tests {
         let extra = SaveExtra::default();
         let mut bytes = Vec::new();
         write_save_version(&source, &extra, &mut bytes, 1);
-        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 1);
-
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 1);
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);
         install_base_world(&mut target);

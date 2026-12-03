@@ -31,6 +31,8 @@ mod bake;
 mod cell;
 mod blend;
 mod doors;
+mod pick;
+mod pick_bake;
 mod foliage;
 #[allow(dead_code)]
 mod actors;
@@ -49,6 +51,7 @@ mod dxt;
 mod tex_stats;
 mod glb;
 mod raster;
+mod menu_shot;
 mod physics_scan;
 use std::env;
 use std::path::PathBuf;
@@ -68,6 +71,7 @@ fn main() {
     let mut arg3 = String::new();
     let mut w = 960u32;
     let mut h = 544u32;
+    let mut detail = false;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -78,6 +82,14 @@ fn main() {
             "--euler" => euler = args.next().unwrap_or_else(|| "xyz".into()),
             "--w" => w = args.next().unwrap_or_default().parse().unwrap_or(960),
             "--h" => h = args.next().unwrap_or_default().parse().unwrap_or(544),
+            "--detail" => detail = true,
+            "menu-shot" => {
+                cmd = a;
+                arg1 = args.next().unwrap_or_default();
+                arg2 = args.next().unwrap_or_default();
+                arg3 = args.next().unwrap_or_default();
+                break;
+            }
             "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
@@ -86,7 +98,10 @@ fn main() {
                     arg2 = args.next().unwrap_or_default();
                     arg3 = args.next().unwrap_or_default();
                 } else if let Some(v) = args.next() {
-                    if !v.starts_with('-') || v.contains(',') { // c-192: grid args like -17,0 are values, not options (from 54-C)
+                    if v == "--detail" {
+                        detail = true;
+                        arg1 = args.next().unwrap_or_default();
+                    } else if !v.starts_with('-') || v.contains(',') { // c-192: grid args like -17,0 are values, not options (from 54-C)
                         arg1 = v;
                     }
                 }
@@ -98,7 +113,7 @@ fn main() {
         }
     }
     if cmd.is_empty() {
-        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats> [args]");
+        eprintln!("usage: fnv-bake [--data DIR] [--out DIR] [--cap N] [--chunk F] [--euler xyz|zyx] <bake|bake-ext|bake-world|check|render|scan-scene|physics-scan|asset-bake|asset-inspect|asset-store|music|music-markers|tex-stats|menu-shot> [args]");
         process::exit(2);
     }
     let result = match cmd.as_str() {
@@ -222,6 +237,14 @@ fn main() {
         "cmdtable" => (|| -> Result<(), String> { cmdtable::run(&data, &out) })(),
         "menus" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa", "Fallout - Meshes.bsa", "Fallout - Textures.bsa"])?; let paths: Vec<String> = arch.archives.iter().flat_map(|(_, a)| a.files().iter().map(|f| f.path.clone())).filter(|p| p.starts_with("menus\\")).collect(); let dump = if arg1.is_empty() { None } else { Some(arg1.as_str()) }; let r = menus::build_report(&data, paths, |p| arch.read(p), dump)?; print!("{}", menus::format_report(&r)); Ok(()) })(),
         "menu-eval" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa"])?; let s = menu_eval::run_menu_eval(&arg1, |p| arch.read(p), &menu_eval::EmptyMenuEnvironment)?; print!("{s}"); Ok(()) })(),
+        "menu-shot" => (|| -> Result<(), String> {
+            if arg1.is_empty() || arg2.is_empty() || arg3.is_empty() {
+                return Err("usage: fnv-bake --out DIR menu-shot <hud|inventory|dialog|container|start> <baked-ui-dir> <file.png>".to_owned());
+            }
+            let requested = PathBuf::from(arg3.as_str());
+            let destination = if requested.is_absolute() { requested } else { out.join(requested) };
+            menu_shot::run(&arg1, &PathBuf::from(arg2.as_str()), &destination)
+        })(),
         "gmst-bake" => (|| -> Result<(), String> {
             let mut layers = Vec::<gmst::GmstTable>::new();
             let print_layer = |label: &str, table: &gmst::GmstTable| {
@@ -452,7 +475,7 @@ fn main() {
         })(),
         "card-test" => bake::run_card_test(&data),
         "check" => bake::run_check(&arg1),
-        "chunk-stats" => bake::run_chunk_stats(&arg1),
+        "chunk-stats" => bake::run_chunk_stats(&arg1, detail),
         "render" => raster::run_render(&arg1, &out, w, h),
         "scan-scene" => bake::run_scan_scene(&data),
         "physics-scan" => physics_scan::run(&data, &arg1, std::env::var("FNV_SCAN_WORLD_N").ok().and_then(|v| v.parse().ok())), // c-192 (53-A2)

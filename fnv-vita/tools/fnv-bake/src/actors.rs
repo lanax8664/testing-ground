@@ -9,11 +9,10 @@
 //! 20.2.0.7 / User 11 / BS 34 format); see the companion scene.rs additions.
 //! FaceGen geometry/texture morph payloads (FGGS/FGGA/FGTS) are intentionally
 //! not applied yet; only the base head-part geometry is baked here.
-
 use esm::{FormId, FourCC};
 use crate::cell::RefInstance;
+use nif::anim::BoneTransform;
 use std::collections::{BTreeMap, HashMap};
-
 pub struct ActorBake {
     pub form_id: FormId,
     /// ACHR's NAME target; used to select the NPC_'s package list at runtime.
@@ -23,6 +22,8 @@ pub struct ActorBake {
     pub pos: [f32; 3],
     pub rot: [f32; 3],
     pub skeleton_path: String,
+    /// Local skeleton-node transforms in NIF block order, for ANM1 bind fallback.
+    pub skeleton_bind_pose: Vec<BoneTransform>,
     pub triangles: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 2])>,
     /// Per-shape source NIF path, diffuse texture path, and expanded local vertices.
     pub shapes: Vec<(String, String, Vec<([f32; 3], [f32; 3], [f32; 2])>)>,
@@ -165,6 +166,7 @@ pub fn bake_actors_where(
             continue;
         };
         let skel_scene = nif::scene::parse_scene(&skel_nif, &skel_bytes);
+        let skeleton_bind_pose = scene_local_bind_pose(&skel_scene);
         let bone_transforms = build_bone_map(&skel_scene);
         let skeleton_indices = build_skeleton_index_map(&skel_scene);
         let posed_bone_transforms = idle_animation.as_ref().map(|anim| build_posed_bone_map(&skel_scene, anim));
@@ -270,6 +272,7 @@ pub fn bake_actors_where(
             pos,
             rot,
             skeleton_path,
+            skeleton_bind_pose,
             triangles: all_tris,
             shapes,
             shape_skinning,
@@ -693,6 +696,57 @@ fn quat_to_rotation(mut q: [f32; 4]) -> [[f32; 3]; 3] {
         [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
     ]
 }
+/// Convert a row-major NIF rotation matrix into a KF (w,x,y,z) quaternion.
+fn rotation_to_quat(r: [[f32; 3]; 3]) -> [f32; 4] {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    if r.iter().flatten().any(|value| !value.is_finite()) {
+        return identity;
+    }
+    let trace = r[0][0] + r[1][1] + r[2][2];
+    let mut q;
+    if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        if s <= 1.0e-12 { return identity; }
+        q = [0.25 * s, (r[2][1] - r[1][2]) / s,
+            (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s];
+    } else if r[0][0] > r[1][1] && r[0][0] > r[2][2] {
+        let s = (1.0 + r[0][0] - r[1][1] - r[2][2]).max(0.0).sqrt() * 2.0;
+        if s <= 1.0e-12 { return identity; }
+        q = [(r[2][1] - r[1][2]) / s, 0.25 * s,
+            (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s];
+    } else if r[1][1] > r[2][2] {
+        let s = (1.0 + r[1][1] - r[0][0] - r[2][2]).max(0.0).sqrt() * 2.0;
+        if s <= 1.0e-12 { return identity; }
+        q = [(r[0][2] - r[2][0]) / s, (r[0][1] + r[1][0]) / s,
+            0.25 * s, (r[1][2] + r[2][1]) / s];
+    } else {
+        let s = (1.0 + r[2][2] - r[0][0] - r[1][1]).max(0.0).sqrt() * 2.0;
+        if s <= 1.0e-12 { return identity; }
+        q = [(r[1][0] - r[0][1]) / s, (r[0][2] + r[2][0]) / s,
+            (r[1][2] + r[2][1]) / s, 0.25 * s];
+    }
+    let length_sq = q.iter().map(|value| value * value).sum::<f32>();
+    if !length_sq.is_finite() || length_sq <= 1.0e-12 { return identity; }
+    let inverse = 1.0 / length_sq.sqrt();
+    for value in &mut q { *value *= inverse; }
+    q
+}
+
+fn scene_transform_to_bone(value: nif::scene::Transform) -> BoneTransform {
+    BoneTransform {
+        translation: value.translation,
+        rotation: rotation_to_quat(value.rotation),
+        scale: value.scale,
+    }
+}
+
+/// Preserve local transforms in the same NIF block-index order used by ACT1.
+fn scene_local_bind_pose(scene: &nif::scene::Scene) -> Vec<BoneTransform> {
+    scene.nodes.iter().map(|node| match node {
+        nif::scene::SceneNode::Node(node) => scene_transform_to_bone(node.transform),
+        _ => BoneTransform::default(),
+    }).collect()
+}
 
 /// Build world-space bone transforms from the skeleton hierarchy. Each KF
 /// track is sampled exactly once at t=0; nodes without a matching track retain
@@ -705,16 +759,14 @@ fn build_posed_bone_map(
     let bad = |v: f32| !v.is_finite() || v.abs() > 1.0e30;
     for (track_index, track) in animation.tracks.iter().enumerate() {
         let (translation, rotation, scale) = animation.sample(track_index, 0.0);
-        // KfAnimation::sample normalizes an unset FLT_MAX default quaternion
-        // to identity before returning it. Detect that missing channel from
-        // the raw track metadata, before the marker is lost.
-        let has_xyz_rotation_keys = track.xyz_rotation.as_ref()
-            .is_some_and(|axes| axes.iter().any(|axis| !axis.is_empty()));
-        let rotation_is_unset = track.rotation.is_empty()
-            && !has_xyz_rotation_keys
-            && track.default_rotation.iter().any(|v| bad(*v));
+        let translation_is_unset = track.translation_is_unset();
+        let rotation_is_unset = track.rotation_is_unset();
         sampled_tracks.insert(track.bone_name.clone(), nif::scene::Transform {
-            translation,
+            translation: if translation_is_unset || translation.iter().any(|v| bad(*v)) {
+                [f32::MAX; 3]
+            } else {
+                translation
+            },
             // Preserve a marker for visit(): an absent rotation channel must
             // keep this bone's NIF bind-local rotation, not become identity.
             rotation: if rotation_is_unset || rotation.iter().any(|v| bad(*v)) {
