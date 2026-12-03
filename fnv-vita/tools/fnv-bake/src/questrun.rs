@@ -1111,6 +1111,7 @@ fn format_failure_diagnostic(
     }
     out
 }
+#[allow(dead_code)] // c-255: superseded by qpack.rs reporting (A3); remove after codemap check
 fn ranked_host_rejection_site(
     game: &GameState<'_, '_>,
     failure: Option<StepFailure>,
