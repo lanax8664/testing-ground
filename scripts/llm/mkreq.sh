@@ -4,7 +4,7 @@
 # (every .rs/.toml at the pin), so helpers never need to ask for a file.
 # Run scripts/llm/codemap_index.sh once per round first (builds logs/codemap/index.scip + vita.scip).
 set -eu; SP=$(cd "$(dirname "$0")" && pwd); id=$1; body=$2; shift 2
-PIN=4406021234681372ca758df1dadbeb69d964b531; R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
+PIN=149def05aeb6e3639daf1909be8d6348aa6700fd; R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
 RAW="https://raw.githubusercontent.com/lanax8664/testing-ground/$PIN"
 out=$R/llm2llm/current/${id}_LINKS_PASTE_GPT.md
 CM=$R/fnv-vita/target/release/codemap

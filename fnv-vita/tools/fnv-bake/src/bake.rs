@@ -1608,7 +1608,7 @@ pub fn run_bake(
     let mut total_idx = 0u32;
     let mut emitted_chunks = 0usize;
     let mut chunk_room_order: Vec<(u8, u32, u32, u32)> = Vec::new();
-    for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far, ch_room), tri_indices) in &chunk_map {
+    for ((_cx, _cy, _cz, mat_id, ch_class, ch_group, ch_far, _ch_room), tri_indices) in &chunk_map {
         // split at 65535 verts
         let mut start = 0;
         while start < tri_indices.len() {
