@@ -35,6 +35,7 @@ mod foliage;
 #[allow(dead_code)]
 mod actors;
 mod actor_instances; // 54-D part 2: separate ACT1 actor geometry
+mod anim_bake; // ANM1 per-actor idle animation sidecar
 mod packages_bake; // c-184 (52-A)
 mod simplify_gpt;
 mod simplify_ds;

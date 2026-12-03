@@ -922,6 +922,7 @@ pub fn run_bake(
     // c-067 / 54-D: actor geometry is written to ACT1, not merged into static chunks.
     // Materials remain in this cell's VPAK so ACT1's material indices share one table.
     let mut actor_instances = Vec::new();
+    let mut actor_animation_bytes: Option<Vec<u8>> = None;
     // c-067 (round 23 BIG-1): placed NPCs (ACHR) in bind pose, one material per skinned shape (its diffuse),
     // no LOD class (always drawn near), excluded from collision/occluders. FNV_ACTORS=0 disables.
     if std::env::var("FNV_ACTORS").as_deref() != Ok("0") {
@@ -1007,6 +1008,13 @@ pub fn run_bake(
                         shapes: instance_shapes,
                     });
                 }
+                actor_animation_bytes = Some(match crate::anim_bake::bake(&instances, &meshes_bsa) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        eprintln!("actors animation: skipped ({error})");
+                        crate::anim_bake::encode_without_tracks(&instances)?
+                    }
+                });
                 actor_instances = instances;
                 eprintln!("actors: {} NPCs, {n_tris} tris", actors.len());
                 // NPCS2 keeps the dialogue EDID and display name separate. The
@@ -1063,6 +1071,8 @@ pub fn run_bake(
     // no ACHRs could be baked, so a previous cell bake cannot leave stale actors.
     let actor_bytes = crate::actor_instances::encode(&actor_instances)?;
     fs::write(out.join(format!("{editor_id}.act1")), actor_bytes).map_err(|e| e.to_string())?;
+    let animation_bytes = actor_animation_bytes.unwrap_or_else(crate::anim_bake::encode_empty);
+    fs::write(out.join(format!("{editor_id}.anm1")), animation_bytes).map_err(|e| e.to_string())?;
     if let Ok(pat) = std::env::var("FNV_GROUND") { // c-030: ref geometry vs LAND height under it (roads should sit on the terrain)
         let tz = |x: f32, y: f32| -> Option<f32> { for t in &terrain { let [a, b, c] = t.pos; let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]); if d.abs() < 1e-6 { continue; }
             let l1 = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (y - c[1])) / d; let l2 = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (y - c[1])) / d; let l3 = 1.0 - l1 - l2;

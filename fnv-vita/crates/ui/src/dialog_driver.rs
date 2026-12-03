@@ -57,6 +57,7 @@ pub struct DialogMenuBuild {
     speaker_name: usize,
     speaker_text: usize,
     topic_list: usize,
+    highlight_box: Option<usize>,
     scrollbar: Option<usize>,
     viewport_height: f64,
     row_y: f64,
@@ -87,13 +88,6 @@ pub fn create_dialog_menu(
     // Resolve them from the evaluated tree instead of baking renderer coordinates.
     let highlight_box = named_descendant(&evaluated, topic_list, "lb_highlight_box");
     let scrollbar = named_descendant(&evaluated, topic_list, "scrollbar");
-    if let Some(index) = highlight_box {
-        let _ = menu.set_trait_index(index, "x", MenuValue::Number(VANILLA_DIALOG_INSET));
-        let _ = menu.set_trait_index(index, "width", MenuValue::Number(VANILLA_DIALOG_WIDTH));
-    }
-    if let Some(index) = scrollbar {
-        let _ = menu.set_trait_index(index, "y", MenuValue::Number(VANILLA_DIALOG_INSET));
-    }
     let viewport_height = evaluated
         .get(topic_list)
         .and_then(|tile| tile.height.as_ref())
@@ -132,23 +126,35 @@ pub fn create_dialog_menu(
     if menu.tile_index(&format!("{DIALOG_BRANCH_PATH}/DM_BottomBracket")).is_none() {
         warnings.push("DialogMenu DM_BottomBracket tile was not found".to_owned());
     }
+    let build = DialogMenuBuild {
+        topic_roots: Vec::new(),
+        rows: Vec::new(),
+        root,
+        speaker_name,
+        speaker_text,
+        topic_list,
+        highlight_box,
+        scrollbar,
+        viewport_height,
+        row_y: 0.0,
+        row_height: 22.0,
+        visible_rows: FALLBACK_VISIBLE_TOPIC_ROWS,
+    };
+    apply_engine_create_placements(menu, &build);
+    Ok((build, warnings))
+}
 
-    Ok((
-        DialogMenuBuild {
-            topic_roots: Vec::new(),
-            rows: Vec::new(),
-            root,
-            speaker_name,
-            speaker_text,
-            topic_list,
-            scrollbar,
-            viewport_height,
-            row_y: 0.0,
-            row_height: 22.0,
-            visible_rows: FALLBACK_VISIBLE_TOPIC_ROWS,
-        },
-        warnings,
-    ))
+/// Reapply the geometry written by `DialogMenu::Create` after menu evaluation.
+/// nv-rs sets the highlight box's x/width and the scrollbar's y; the speaker
+/// name and response-text tile geometry remains authored by dialog_menu.xml.
+fn apply_engine_create_placements(menu: &mut MenuInstance, build: &DialogMenuBuild) {
+    if let Some(index) = build.highlight_box {
+        let _ = menu.set_trait_index(index, "x", MenuValue::Number(VANILLA_DIALOG_INSET));
+        let _ = menu.set_trait_index(index, "width", MenuValue::Number(VANILLA_DIALOG_WIDTH));
+    }
+    if let Some(index) = build.scrollbar {
+        let _ = menu.set_trait_index(index, "y", MenuValue::Number(VANILLA_DIALOG_INSET));
+    }
 }
 
 /// Update speaker text, the visible topic window, and the XML list-box
@@ -318,7 +324,7 @@ pub fn update_dialog_menu(
             MenuValue::Number(0.0),
         );
     }
-
+    apply_engine_create_placements(menu, build);
     Ok(selected)
 }
 
@@ -451,18 +457,16 @@ mod tests {
   <rect name="NOGLOW_BRANCH">
     <image name="DM_TextBackground"><width>500</width><height>150</height></image>
     <hotrect name="DM_ClickRect"><visible>1</visible></hotrect>
-    <text name="DM_SpeakerNameLabel"><string></string></text>
+    <text name="DM_SpeakerNameLabel"><x>101</x><y>201</y><width>301</width><height>31</height><string></string></text>
     <rect name="DM_CenterHeight"><height>110</height></rect>
     <text name="DM_SpeakerText">
-      <x><copy src="screen" trait="cropx"/></x>
-      <y><copy src="screen" trait="cropy"/></y>
+      <x>111</x><y>311</y><width>701</width><height>91</height>
       <string></string>
     </text>
     <hotrect name="DM_TopicList">
-      <x><copy src="screen" trait="cropx"/></x>
-      <y><copy src="screen" trait="cropy"/></y>
+      <x>21</x><y>401</y><width>901</width>
       <height>110</height>
-      <image name="ScrollBar"><y>0</y><height>110</height></image>
+      <image name="ScrollBar"><x>0</x><y>0</y><width>16</width><height>110</height></image>
       <rect name="lb_highlight_box">
         <rect name="top"></rect><rect name="bottom"></rect>
         <rect name="left"></rect><rect name="right"></rect>
@@ -537,16 +541,38 @@ mod tests {
     #[test]
     fn vanilla_create_positions_scrollbar_and_highlight_box_at_960x544() {
         let mut menu = fixture_menu();
-        let (build, warnings) = create_dialog_menu(&mut menu).unwrap();
+        let (mut build, warnings) = create_dialog_menu(&mut menu).unwrap();
         assert!(warnings.is_empty(), "fixture should include all native dialog children: {warnings:?}");
+        let topics = ["Barter", "Rumors", "Goodbye"];
+        let view = DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: Some("Welcome to Goodsprings."),
+            topics: &topics,
+            selected: 2,
+            showing_text: true,
+        };
+        assert_eq!(update_dialog_menu(&mut menu, &mut build, &view).unwrap(), 2);
         assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/lb_highlight_box", "x"), Some(40.0));
         assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/lb_highlight_box", "width"), Some(960.0));
         assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/ScrollBar", "y"), Some(40.0));
+        assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "height"), Some(66.0));
+        assert_eq!(number(&menu, "DialogMenu/NOGLOW_BRANCH/DM_TopicList/ScrollBar", "height"), Some(110.0));
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-        assert_eq!(evaluated[build.speaker_text].x.as_ref().and_then(MenuValue::as_number), Some(15.0));
-        assert_eq!(evaluated[build.speaker_text].y.as_ref().and_then(MenuValue::as_number), Some(15.0));
-        assert_eq!(evaluated[build.topic_list].x.as_ref().and_then(MenuValue::as_number), Some(15.0));
-        assert_eq!(evaluated[build.topic_list].y.as_ref().and_then(MenuValue::as_number), Some(15.0));
+        // The native functions set strings and list-box geometry, not the
+        // speaker tiles' base layout. Those positions and sizes come from XML.
+        assert_eq!(evaluated[build.speaker_name].x.as_ref().and_then(MenuValue::as_number), Some(101.0));
+        assert_eq!(evaluated[build.speaker_name].y.as_ref().and_then(MenuValue::as_number), Some(201.0));
+        assert_eq!(evaluated[build.speaker_name].width.as_ref().and_then(MenuValue::as_number), Some(301.0));
+        assert_eq!(evaluated[build.speaker_name].height.as_ref().and_then(MenuValue::as_number), Some(31.0));
+        assert_eq!(evaluated[build.speaker_text].x.as_ref().and_then(MenuValue::as_number), Some(111.0));
+        assert_eq!(evaluated[build.speaker_text].y.as_ref().and_then(MenuValue::as_number), Some(311.0));
+        assert_eq!(evaluated[build.speaker_text].width.as_ref().and_then(MenuValue::as_number), Some(701.0));
+        assert_eq!(evaluated[build.speaker_text].height.as_ref().and_then(MenuValue::as_number), Some(91.0));
+        assert_eq!(evaluated[build.topic_list].x.as_ref().and_then(MenuValue::as_number), Some(21.0));
+        assert_eq!(evaluated[build.topic_list].y.as_ref().and_then(MenuValue::as_number), Some(401.0));
+        assert_eq!(evaluated[build.topic_list].width.as_ref().and_then(MenuValue::as_number), Some(901.0));
+        assert_eq!(evaluated[build.speaker_name].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Sunny Smiles"));
+        assert_eq!(evaluated[build.speaker_text].string.as_ref().map(MenuValue::as_text).as_deref(), Some("Welcome to Goodsprings."));
     }
 
     #[test]

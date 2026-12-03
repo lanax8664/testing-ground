@@ -36,12 +36,19 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - **Generic systems on the PC (verified on the real ESM):** form store (all 72 910 records), script VM (100 % of scripts frame; SCRO indices are **1-based**), expression evaluator (95.7 % of IF/ELSEIF evaluate with a zero stub; float→int truncates like `_ftol2_sse`), VM↔expr wiring, **command table from the owner's exe** (640 commands, 250 condition-capable; `logs/bake/cmdtable.ct1`), dialogue flow (GREETING 0xC8 start, DIAL DATA flag 0x02 = top-level), quest log, items sidecar.
 - Scaffolding to be replaced by generic versions (see [D-00] point 7): per-NPC `.dialogue`, `.items`, `quests.qst`, `.npcs` sidecars, the 5×7 font, Gemini's hand-patched UI.
 
-## 6. Open work (in order)
-1. **Now (c-224): v77 on the card (untested): HUD notifications + original prompt, Pip-Boy item stats, region ambience. v76 measured 33 fps outside / ~40 inside at 166/83 (target met). Batch 65 (5 requests) ready; 67C2a still out. Patch tools: scripts/llm/.**
-2. Then: a script host that implements commands over the form store + quest log (SetStage, Get/SetObjective…, AddItem/RemoveItem, Enable/Disable, MoveTo, StartConversation, ShowMessage…) driven by `cmdtable.ct1`; conditions from the same table (condition id = opcode − 0x1000); run quest scripts + INFO result scripts → VCG01 plays from the data.
-3. Original UI: evaluate the menu XML (after 30-D), game fonts. Then KF animation + skinning, AI packages, sound playback (after 30-E2), saves.
-4. Vita: split forms loading (after 30-C2), swap the scaffolding for the generic systems, autopilot runs.
-5. Performance is active again since c-219 (owner: 4 fps unacceptable). FO3: FNV only for now, but log every FNV-specific detail in `fo3-notes.md` (owner: ≥ 60 % reusable).
+## 6. Open work (in order) — owner 2026-12-03: "you choose the order, finish into fully working order, speed up"
+**State (v90, c-248):** HUD bars/prompt/crosshair/compass correct; main menu options work (no background); loading screens show; sounds OK; doors/containers via prompt; questrun 378/436. Doc house 37–44 fps, saloon 15–17 fps (GPU 99 %).
+**Owner 2026-12-03 (hand-over):** the project is in Claude's hands; Claude picks the order, verifies on PC, and asks for a Vita test only every ~5–10 rounds with a checklist (do X/Y/Z; right? crash?). FO3 1:1 comes right after FNV — keep fo3-notes.md current.
+**Speed rules:** (a) verify UI on PC with `fnv-bake menu-shot` (V7) before any device trip; (b) answers must carry diff headers (hdr.md rule 3; apply.sh injects them anyway); (c) the lead fixes ≤ 20-line bugs directly instead of a helper round; (d) device builds only when a round has visible changes.
+**Priority ladder (do top-down; each item = 1–3 short helper tasks):**
+1. Core loop playable: crosshair picking by real bounds (V8) · Pip-Boy/dialogue/HUD code-placed positions (V1–V3) · main-menu background (V4) · taken items stay taken (V5).
+2. Saves: original-format-independent save/load of world state (taken items, doors, quests, inventory, player) — Continue must restore everything.
+3. NPCs alive: idle animation (bake X_idle_bake → runtime skinning) → AI packages (sandbox/travel/eat/sleep from PACK) → NPC movement on navmesh.
+4. Combat: weapons (fire/reload/damage from WEAP), VATS later, NPC combat AI, death/loot.
+5. World: walk the Goodsprings exteriors seamlessly → whole Mojave streaming; saloon GPU cost (fill/overdraw) before that.
+6. Remaining scripts/quests to 100 % (X_quest_cmds and onwards), leveled lists, barter, repair, levelling/perks, radio.
+7. Performance pass to the 166/83 target (22–30 fps out, 25–60 in), load times (V6 file read first).
+**Queued for round 73:** llm2llm/round73/bodies/X_quest_cmds.md, X_idle_bake.md.
 
 ## 7. How to work with the helpers (what proved itself)
 - **Every request and follow-up is written for a brand-new chat** (owner 2026-12-01: chats get reset; old chats get lost). Full task + decisions + links; never "your earlier answer".
@@ -64,3 +71,4 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 
 ## 9. Switching Claude accounts (owner, 2026-11-29)
 The owner may continue on a second subscription: `/logout` → `/login` with the other account in Claude Code, same project folder. All continuity is local (repo, `handoff.md`, `INDEX.md`, memory in `~/.claude/projects/-home-lana-edits-projects-fo-nv-vita/memory/`), so nothing is lost. Start a fresh session with "read handoff.md and continue". Done in v44 (c-106, test pending): **dialogue responses auto-advance** — an INFO's responses play one after another (voice `_1`, `_2`, …); when a line's audio ends (or a text-length timer if no voice) go to the next response; X only skips the current one (apps/vita-house/src/main.rs dialogue block + audio play length).
+**Owner 2026-12-03:** the second account is for handoff when limits get tight (no slowdown), not for parallel sessions. Before limits run out: finish or snapshot the current step, update §6 + the context log, so the next account resumes with "read handoff.md and continue". The lead keeps a free hand on order and decisions; goal = finish faster under the same rules.

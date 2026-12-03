@@ -854,7 +854,7 @@ fn parse_spline_interpolator(
     c.finish(block_type).map_err(|e| error(block_type, "Size", e))?;
     track.default_translation = default_t;
     track.default_rotation = default_r;
-    track.default_scale = default_s;
+    track.default_scale = valid_scale(default_s);
 
     let data_index = optional_ref(data_raw, "NiBSplineData reference")
         .map_err(|e| error(block_type, "Reference", e))?;
@@ -930,7 +930,7 @@ fn parse_transform_interpolator(
     c.finish(block_type).map_err(|e| error(block_type, "Size", e))?;
     track.default_translation = t;
     track.default_rotation = r;
-    track.default_scale = s;
+    track.default_scale = valid_scale(s);
     let data_index = match optional_ref(data_raw, "NiTransformData reference")
         .map_err(|e| error(block_type, "Reference", e))? {
         Some(v) => v,
@@ -1725,4 +1725,10 @@ mod tests {
         assert!((rotation[0] - 0.7071067).abs() < 0.001);
         assert!((rotation[3] - 0.7071067).abs() < 0.001);
     }
+}
+
+/// c-250: Gamebryo NiQuatTransform marks an unset component with -FLT_MAX ("keep the node's own value");
+/// skeleton bones are unscaled, so an unset scale samples as 1.0.
+fn valid_scale(s: f32) -> f32 {
+    if s.is_finite() && s.abs() < 1.0e30 { s } else { 1.0 }
 }

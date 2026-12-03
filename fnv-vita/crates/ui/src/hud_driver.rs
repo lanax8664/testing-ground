@@ -296,7 +296,7 @@ const HUD_MESSAGES_Y_OFFSET: f64 = 75.0; // 0x0107_31a8
 const HUD_RIGHT_EDGE_GAP: f64 = 20.0; // 0x0102_fc70
 const HUD_ENEMY_HEALTH_Y_OFFSET: f64 = 40.0; // 0x0103_5810
 const HUD_HOTKEYS_X_OFFSET: f64 = 15.0; // 0x0101_5a38
-const HUD_XP_METER_Y_OFFSET: f64 = 80.0; // 0x0107_2310
+const HUD_BREATH_METER_Y_OFFSET: f64 = 80.0; // 0x0107_2310
 /// Construct the HP/AP-related portion of the HUDMainMenu tile tree.
 ///
 /// The order and template names follow nv-rs `create_action_points` and
@@ -535,19 +535,38 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
             None,
             &mut warnings,
         );
-        // XPMeter is positioned relative to the SneakMeter root.
-        let xp_y = menu
-            .trait_value("HUDMainMenu/SneakMeter", "y")
-            .and_then(|value| value.as_number())
-            .map(|y| y + HUD_XP_METER_Y_OFFSET);
-        if xp_y.is_none() {
-            warnings.push("HUD SneakMeter y could not be evaluated; XPMeter vertical placement was skipped".to_owned());
-        }
+        // XPMeter is bottom/right anchored by the native Create routine. The
+        // 0x1007 write is the native user7 mirror of the computed y value.
+        let xp_x = screen_width
+            .wrapping_sub(env.bracket_w.wrapping_mul(2))
+            .wrapping_sub(0x186);
+        let xp_y = screen_height
+            .wrapping_sub(env.bracket_h.wrapping_mul(2))
+            .wrapping_sub(0x118);
         set_layout_values(
             menu,
             "HUDMainMenu/XPMeter",
+            Some(f64::from(xp_x)),
+            Some(f64::from(xp_y)),
+            false,
+            None,
+            &mut warnings,
+        );
+        set_tile_number(menu, "HUDMainMenu/XPMeter", "user7", f64::from(xp_y));
+
+        // BreathMeter, not XPMeter, is centered above the SneakMeter.
+        let breath_y = menu
+            .trait_value("HUDMainMenu/SneakMeter", "y")
+            .and_then(|value| value.as_number())
+            .map(|y| y + HUD_BREATH_METER_Y_OFFSET);
+        if breath_y.is_none() {
+            warnings.push("HUD SneakMeter y could not be evaluated; BreathMeter vertical placement was skipped".to_owned());
+        }
+        set_layout_values(
+            menu,
+            "HUDMainMenu/BreathMeter",
             Some(f64::from(screen_width / 2)),
-            xp_y,
+            breath_y,
             false,
             None,
             &mut warnings,
@@ -561,7 +580,14 @@ pub fn create_hud(menu: &mut MenuInstance, env: &HudEnv) -> Vec<String> {
             None,
             &mut warnings,
         );
-
+        // HUDMainMenu::Create creates six copies of template_explosive_indicator
+        // under this centered rect. This is create-time work, not per-frame work.
+        if let Some(parent_index) = menu.tile_index("HUDMainMenu/Explosive_positioning_rect") {
+            add_repeated_named_at_index(
+                menu, parent_index, "template_explosive_indicator", "explosive_indicator", 6,
+                &mut warnings,
+            );
+        }
         // create_crippled_limbs: the root position is fixed; scaled child
         // dimensions and offsets depend on globals that are not in this port.
         set_layout_values(
@@ -1319,6 +1345,7 @@ mod hud_driver_tests {
                 <rect name="EnemyHealth"><width>350</width><height>52</height></rect>
                 <rect name="Region_Location"><width>300</width><height>60</height></rect>
                 <rect name="XPMeter"><width>512</width><height>256</height></rect>
+                <rect name="BreathMeter"><width>64</width><height>64</height></rect>
                 <rect name="Hotkeys"><width>300</width><height>80</height></rect>
                 <rect name="Explosive_positioning_rect"><width>1</width><height>1</height></rect>
                 <rect name="crippled_limb_indicator"><width>200</width><height>200</height></rect>
@@ -1331,6 +1358,17 @@ mod hud_driver_tests {
                         <image name="fill">
                             <width><copy src="parent" trait="width"/></width>
                         </image>
+                    </image>
+                </template>
+                <template name="template_explosive_indicator">
+                    <image name="explosive_indicator">
+                        <width>151</width>
+                        <height>187</height>
+                        <x>-75</x>
+                        <y>-93</y>
+                        <zoom>120</zoom>
+                        <visible>1</visible>
+                        <alpha>0</alpha>
                     </image>
                 </template>
             </menu>
@@ -1401,6 +1439,36 @@ mod hud_driver_tests {
         assert_eq!(menu.trait_value("HUDMainMenu/HitPoints", "y").and_then(|value| value.as_number()), Some(900.0));
     }
     #[test]
+    fn create_hud_places_xp_breath_and_explosive_tiles_like_native_create() {
+        let mut menu = test_menu();
+        let env = HudEnv {
+            screen_w: 960.0,
+            screen_h: 544.0,
+            bracket_w: 15,
+            bracket_h: 15,
+        };
+        let _warnings = create_hud(&mut menu, &env);
+
+        // 960x544 scales to the native 1694x960 HUD coordinate space.
+        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "x").and_then(|v| v.as_number()), Some(1274.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "y").and_then(|v| v.as_number()), Some(650.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "user7").and_then(|v| v.as_number()), Some(650.0));
+
+        // BreathMeter uses SneakMeter.y + 0x01072310 (80), not XPMeter's edge formula.
+        assert_eq!(menu.trait_value("HUDMainMenu/BreathMeter", "x").and_then(|v| v.as_number()), Some(847.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/BreathMeter", "y").and_then(|v| v.as_number()), Some(110.0));
+
+        assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "x").and_then(|v| v.as_number()), Some(847.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "y").and_then(|v| v.as_number()), Some(480.0));
+        for index in 0..6 {
+            let path = format!("HUDMainMenu/Explosive_positioning_rect/explosive_indicator_{index:02}");
+            assert!(menu.tile_index(&path).is_some(), "missing {path}");
+            assert_eq!(menu.trait_value(&path, "x").and_then(|v| v.as_number()), Some(-75.0));
+            assert_eq!(menu.trait_value(&path, "y").and_then(|v| v.as_number()), Some(-93.0));
+        }
+        assert!(menu.tile_index("HUDMainMenu/Explosive_positioning_rect/explosive_indicator_06").is_none());
+    }
+    #[test]
     fn create_hud_places_info_and_subtitles_above_the_bottom_bracket() {
         let mut menu = test_menu();
         let env = HudEnv {
@@ -1426,7 +1494,7 @@ mod hud_driver_tests {
         assert_eq!(menu.trait_value("HUDMainMenu/EnemyHealth", "x").and_then(|v| v.as_number()), Some(672.0));
         assert_eq!(menu.trait_value("HUDMainMenu/Region_Location", "x").and_then(|v| v.as_number()), Some(25.0));
         assert_eq!(menu.trait_value("HUDMainMenu/Region_Location", "y").and_then(|v| v.as_number()), Some(55.0));
-        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "x").and_then(|v| v.as_number()), Some(847.0));
+        assert_eq!(menu.trait_value("HUDMainMenu/XPMeter", "x").and_then(|v| v.as_number()), Some(1274.0)); // c-250: V1 ports create_hotkeys_xp_breath_explosives (XPMeter beside Hotkeys);
         assert_eq!(menu.trait_value("HUDMainMenu/Hotkeys", "locus").and_then(|v| v.as_number()), Some(1.0));
         assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "x").and_then(|v| v.as_number()), Some(847.0));
         assert_eq!(menu.trait_value("HUDMainMenu/Explosive_positioning_rect", "y").and_then(|v| v.as_number()), Some(480.0));

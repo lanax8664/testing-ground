@@ -201,12 +201,15 @@ impl Worker {
 }
 impl Drop for Worker { fn drop(&mut self) { self.stop(); } }
 
-fn read_sidecar(dir: &str, base: &str, ext: &str, optional: bool)
+fn read_sidecar(dir: &str, base: &str, ext: &str, optional: bool, file_read: &mut Duration)
     -> Result<Vec<u8>, String>
 {
     let mut p = PathBuf::from(dir);
     p.push(format!("{base}.{ext}"));
-    match fs::read(&p) {
+    let timer = StepTimer::start();
+    let result = crate::read_whole(&p);
+    *file_read += timer.elapsed();
+    match result {
         Ok(v) => Ok(v),
         Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{}: {e}", p.display())),
@@ -217,13 +220,12 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
 {
     let base = key.name(world);
     // Whole-file reads keep card I/O sequential rather than random 4 KB reads.
-    let timer = StepTimer::start();
-    let vpak = read_sidecar(dir, &base, "vpak", false)?;
-    let vcol = read_sidecar(dir, &base, "vcol", false)?;
-    let doors_b = read_sidecar(dir, &base, "doors", true)?;
-    let spawn_b = read_sidecar(dir, &base, "spawn", true)?;
-    let actor_data = read_sidecar(dir, &base, "act1", true)?;
-    let file_read = timer.elapsed();
+    let mut file_read = Duration::ZERO;
+    let vpak = read_sidecar(dir, &base, "vpak", false, &mut file_read)?;
+    let vcol = read_sidecar(dir, &base, "vcol", false, &mut file_read)?;
+    let doors_b = read_sidecar(dir, &base, "doors", true, &mut file_read)?;
+    let spawn_b = read_sidecar(dir, &base, "spawn", true, &mut file_read)?;
+    let actor_data = read_sidecar(dir, &base, "act1", true, &mut file_read)?;
     let timer = StepTimer::start();
     let render = decoder.decode_vpak(&vpak)?;
     let parse = timer.elapsed();

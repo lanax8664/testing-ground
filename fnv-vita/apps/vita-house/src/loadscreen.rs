@@ -966,5 +966,9 @@ mod tests {
             normalize_icon_path("Data\\Textures\\Interface\\LoadScreens\\Test.DDS"),
             Some("textures\\interface\\loadscreens\\test.dds".to_owned())
         );
+        assert_eq!(
+            normalize_icon_path("Interface\\Main\\main_background.dds"),
+            Some("textures\\interface\\main\\main_background.dds".to_owned())
+        );
     }
 }

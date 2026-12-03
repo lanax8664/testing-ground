@@ -53,12 +53,11 @@ const ITEM_STATS_CARD_NAMES: [&str; ITEM_STATS_CARD_COUNT] = [
 ];
 const ITEM_STATS_WEIGHT: usize = 2;
 const ITEM_STATS_VALUE: usize = 3;
-
 #[derive(Debug, Clone, Copy)]
 struct ItemStatsBindings {
     roots: [Option<usize>; ITEM_STATS_CARD_COUNT],
+    display_height: Option<f64>,
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryTab {
     Weapons,
@@ -233,12 +232,12 @@ pub struct RowBinding {
     pub marker: Option<usize>,
 }
 /// A fixed set of instantiated rows shared by InventoryMenu and ContainerMenu.
-/// The XML remains authoritative for each row's geometry and child structure.
+/// The XML remains authoritative for each row's template and child structure;
+/// the driver applies ListBox's cumulative `_y` and computed height traits.
 #[derive(Debug, Clone)]
 pub struct ListRows {
     pub row_roots: Vec<usize>,
     rows: Vec<RowBinding>,
-    row_y: f64,
     row_height: f64,
 }
 impl std::ops::Deref for ListRows {
@@ -422,6 +421,14 @@ pub fn create_inventory_menu(
             item_stats_roots[card_slot] = Some(index);
         }
     }
+    let item_stats_display_height = item_stats_roots
+        .iter()
+        .flatten()
+        .find_map(|root| {
+            let parent = evaluated.get(*root)?.parent_index?;
+            evaluated.get(parent)?.height.as_ref().and_then(MenuValue::as_number)
+        })
+        .filter(|height| height.is_finite() && *height > 0.0);
     for (card_slot, card_name) in ITEM_STATS_CARD_NAMES.iter().enumerate() {
         if item_stats_roots[card_slot].is_none() {
             warnings.push(format!("inventory item stat card tile not found: {card_name}"));
@@ -454,7 +461,7 @@ pub fn create_inventory_menu(
             tab_labels,
             weight_value,
             item_value,
-            item_stats: ItemStatsBindings { roots: item_stats_roots },
+            item_stats: ItemStatsBindings { roots: item_stats_roots, display_height: item_stats_display_height },
             buttons,
         },
         warnings,
@@ -466,10 +473,10 @@ fn resolve_inventory_header_labels(
     INVENTORY_HEADER_GMST_ENTITIES
         .map(|entity| environment.resolve_game_string(entity))
 }
-
 /// Instantiate a reusable set of list rows beneath any menu list container.
-/// The first instance supplies the XML-authored row Y and height; subsequent
-/// instances retain the same vertical step, matching the inventory driver.
+/// Native ListBox assigns each row a cumulative `_y` user trait and sets its
+/// height. The XML derives the rendered Y from `_y`; row art and child geometry
+/// remain owned by the menu template.
 pub fn create_list_rows(
     menu: &mut MenuInstance,
     list_path: &str,
@@ -482,25 +489,32 @@ pub fn create_list_rows(
     }
     let mut row_roots = Vec::with_capacity(capacity);
     if capacity == 0 {
-        return Ok((ListRows { row_roots, rows: Vec::new(), row_y: 0.0, row_height: 24.0 }, Vec::new()));
+        return Ok((ListRows { row_roots, rows: Vec::new(), row_height: 24.0 }, Vec::new()));
     }
     let first = menu.add_template_instance(list_path, template_name, None)?;
     let first_evaluated = menu.evaluate(environment).to_vec();
-    let row_y = first_evaluated
-        .get(first)
-        .and_then(|tile| tile.y.as_ref())
-        .and_then(MenuValue::as_number)
-        .unwrap_or(0.0);
-    let row_height = first_evaluated
-        .get(first)
+    let first_tile = first_evaluated.get(first);
+    let explicit_row_height = first_tile
         .and_then(|tile| tile.height.as_ref())
         .and_then(MenuValue::as_number)
-        .filter(|height| height.is_finite() && *height > 1.0)
-        .or_else(|| {
-            menu.trait_value(list_path, "_scroll_delta")
-                .and_then(|value| value.as_number())
-                .filter(|height| height.is_finite() && *height > 1.0)
-        })
+        .filter(|height| height.is_finite() && *height > 1.0);
+    let first_descendants = descendant_indices(&first_evaluated, first);
+    let wrapped_text_height = first_text(&first_evaluated, &first_descendants, 0)
+        .and_then(|index| first_evaluated.get(index))
+        .and_then(|tile| tile.height.as_ref())
+        .and_then(MenuValue::as_number)
+        .filter(|height| height.is_finite() && *height > 1.0);
+    let vertical_spacing = first_tile
+        .and_then(|tile| tile.traits.get("_verticalspacing"))
+        .and_then(MenuValue::as_number)
+        .filter(|spacing| spacing.is_finite())
+        .unwrap_or(0.0);
+    let row_height = explicit_row_height
+        .or_else(|| wrapped_text_height.map(|height| height + vertical_spacing)
+            .filter(|height| height.is_finite() && *height > 1.0))
+        // The native path measures wrapped text with FontManager. This
+        // renderer-free crate has no font metrics, so use a single-line
+        // fallback rather than treating _scroll_delta as a row height.
         .unwrap_or(24.0);
     row_roots.push(first);
     for _ in 1..capacity {
@@ -530,7 +544,7 @@ pub fn create_list_rows(
         rows.push(RowBinding { root, name, count, marker });
         menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
     }
-    Ok((ListRows { row_roots, rows, row_y, row_height }, warnings))
+    Ok((ListRows { row_roots, rows, row_height }, warnings))
 }
 /// Update an existing row set. `selected == None` leaves every row unselected;
 /// otherwise the index is relative to the complete `entries` slice.
@@ -545,10 +559,13 @@ pub fn update_list_rows(
         _ => None,
     };
     let page_start = selected.map_or(0, |index| (index / rows.rows.len().max(1)) * rows.rows.len());
+    let mut total_height = 0.0;
     for (slot, row) in rows.rows.iter().enumerate() {
         let entry = entries.get(page_start + slot);
         menu.set_trait_index(row.root, "visible", MenuValue::Number(if entry.is_some() { 1.0 } else { 0.0 }));
-        menu.set_trait_index(row.root, "y", MenuValue::Number(rows.row_y + rows.row_height * slot as f64));
+        menu.set_trait_index(row.root, "_y", MenuValue::Number(total_height));
+        menu.set_trait_index(row.root, "height", MenuValue::Number(rows.row_height));
+        total_height += rows.row_height;
         if let Some(entry) = entry {
             let display_name = if entry.count > 1 { format!("{} ({})", entry.name, entry.count) } else { entry.name.to_owned() };
             if row.count.is_some() {
@@ -696,6 +713,22 @@ pub fn update_item_stats_menu(
     value_title: Option<&str>,
 ) {
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
+    // PopulateItemStatsDisplay writes trait 0xFA2 (tile Y) on cells 6..9.
+    // Its base is (display height / 2) - 20; weapon and armor form flags
+    // 0x10/0x20 double that base. InventoryEntry carries the baked WEAP/ARMO
+    // category but not mod-slot state, so height_a/height_b remain zero here.
+    if let Some(display_height) = build.item_stats.display_height {
+        let extent = display_height as f32;
+        let mut base_y = ((f64::from(extent) / 2.0) - 20.0) as f32;
+        if matches!(tab, InventoryTab::Weapons | InventoryTab::Apparel) {
+            base_y += base_y;
+        }
+        for card_slot in 6..=9 {
+            if let Some(root) = build.item_stats.roots[card_slot] {
+                menu.set_trait_index(root, "y", MenuValue::Number(f64::from(base_y)));
+            }
+        }
+    }
     for (card_slot, root) in build.item_stats.roots.iter().copied().enumerate() {
         let Some(root) = root else {
             continue;
@@ -820,7 +853,7 @@ mod tests {
         <text name="IM_ItemWeightValue"><string>WG 0</string></text>
         <text name="IM_ItemValueValue"><string>VAL 0</string></text>
       </rect>
-      <rect name="ItemStats">
+      <rect name="ItemStats"><height>240</height>
         <rect name="DamageResistInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
           <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
           <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
@@ -829,11 +862,11 @@ mod tests {
           <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
           <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
         </rect>
-        <rect name="WeightInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+        <rect name="WeightInfo"><x>12</x><y>16</y><visible>0</visible><_Title></_Title><_Value></_Value>
           <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
           <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
         </rect>
-        <rect name="ValueInfo"><visible>0</visible><_Title></_Title><_Value></_Value>
+        <rect name="ValueInfo"><x>34</x><y>16</y><visible>0</visible><_Title></_Title><_Value></_Value>
           <text name="CI_TitleText"><string><copy src="parent()" trait="_Title"/></string></text>
           <text name="CI_ValueText"><string><copy src="parent()" trait="_Value"/></string></text>
         </rect>
@@ -874,7 +907,7 @@ mod tests {
     </rect>
   </rect>
   <template name="IM_InventoryListTemplate">
-    <image name="IM_InventoryListTemplateRect"><x>0</x><y>2</y><height>20</height>
+    <image name="IM_InventoryListTemplateRect"><x>0</x><y><copy src="me()" trait="_y"/><add>2</add></y><height>20</height>
       <image name="IM_Template_ItemIcon"><width>18</width><height>18</height></image>
       <rect name="IM_Template_ItemMarker"><visible>0</visible></rect>
       <text name="IM_Template_ItemName"><string></string></text>
@@ -963,7 +996,7 @@ mod tests {
   </rect>
   <template name="IM_InventoryListTemplate">
     <hotrect name="IM_InventoryListTemplateRect">
-      <y>2</y>
+      <y><copy src="me()" trait="_y"/><add>2</add></y>
       <height>0</height>
       <width>393</width>
       <target>1</target>
@@ -1027,7 +1060,7 @@ mod tests {
             evaluated[build.rows[1].marker.unwrap()].filename.as_ref().map(MenuValue::as_text).as_deref(),
             Some("square_filled.dds")
         );
-        assert_eq!(second.y.as_ref().and_then(MenuValue::as_number), Some(28.0));
+        assert_eq!(second.y.as_ref().and_then(MenuValue::as_number), Some(26.0));
         assert_eq!(evaluated[build.rows[1].marker.unwrap()].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
         assert_eq!(evaluated[build.row_roots[2]].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
 
@@ -1059,6 +1092,9 @@ mod tests {
         assert_eq!(first.y.as_ref().and_then(MenuValue::as_number), Some(2.0));
         assert_eq!(second.y.as_ref().and_then(MenuValue::as_number), Some(22.0));
         assert_eq!(third.y.as_ref().and_then(MenuValue::as_number), Some(42.0));
+        assert_eq!(evaluated[build.row_roots[0]].traits.get("_y").and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[build.row_roots[1]].traits.get("_y").and_then(MenuValue::as_number), Some(20.0));
+        assert_eq!(evaluated[build.row_roots[2]].traits.get("_y").and_then(MenuValue::as_number), Some(40.0));
         assert_eq!(inventory_tile_position(&evaluated, build.row_roots[0]).1, 42.0);
         assert_eq!(inventory_tile_position(&evaluated, build.row_roots[1]).1, 62.0);
         assert_eq!(inventory_tile_position(&evaluated, build.row_roots[2]).1, 82.0);
@@ -1225,8 +1261,8 @@ mod tests {
         let items = vec![
             entry("10mm Pistol", InventoryTab::Weapons, 120),
             entry("Stimpak", InventoryTab::Aid, 75),
+            entry("Armored Vault Suit", InventoryTab::Apparel, 80),
         ];
-
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons), 0);
         update_item_stats_menu(
             &mut menu,
@@ -1238,6 +1274,20 @@ mod tests {
             Some("Value"),
         );
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        let effects = build.item_stats.roots[6].unwrap();
+        let mod_one = build.item_stats.roots[7].unwrap();
+        let mod_two = build.item_stats.roots[8].unwrap();
+        let mod_three = build.item_stats.roots[9].unwrap();
+        assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        let weight_info = build.item_stats.roots[ITEM_STATS_WEIGHT].unwrap();
+        let value_info = build.item_stats.roots[ITEM_STATS_VALUE].unwrap();
+        assert_eq!(evaluated[weight_info].x.as_ref().and_then(MenuValue::as_number), Some(12.0));
+        assert_eq!(evaluated[weight_info].y.as_ref().and_then(MenuValue::as_number), Some(16.0));
+        assert_eq!(evaluated[value_info].x.as_ref().and_then(MenuValue::as_number), Some(34.0));
+        assert_eq!(evaluated[value_info].y.as_ref().and_then(MenuValue::as_number), Some(16.0));
         let weight = build.item_stats.roots[ITEM_STATS_WEIGHT].unwrap();
         let value = build.item_stats.roots[ITEM_STATS_VALUE].unwrap();
         assert_eq!(evaluated[weight].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
@@ -1268,8 +1318,18 @@ mod tests {
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
         assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("2.50"));
         assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("75"));
-        let effects = build.item_stats.roots[6].unwrap();
         assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
+        assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
+        assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
+        assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
+        assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Apparel), 0);
+        update_item_stats_menu(&mut menu, &items, &build, 0, InventoryTab::Apparel, Some("Weight"), Some("Value"));
+        let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
     }
 
     #[test]

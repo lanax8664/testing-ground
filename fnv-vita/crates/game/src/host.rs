@@ -30,10 +30,20 @@ use crate::reputation::ReputationTable;
 pub const OP_GET_BUTTON_PRESSED: u16 = 0x101F;
 pub const OP_GET_LEVEL: u16 = 0x1050;
 pub const OP_HAS_MAGIC_EFFECT: u16 = 0x10D6;
+pub const OP_GET_SHOULD_ATTACK: u16 = 0x1042;
+pub const OP_GET_DESTROYED: u16 = 0x10CB;
+pub const OP_GET_XP_FOR_NEXT_LEVEL: u16 = 0x1215;
 pub const OP_IS_PS3: u16 = 0x120B;
 pub const OP_GET_REPUTATION: u16 = 0x123D;
 pub const OP_IS_ALWAYS_HARDCORE: u16 = 0x126B;
 pub const OP_IS_DLC_INSTALLED: u16 = 0x126F;
+pub const OP_REMOVE_FROM_FACTION: u16 = 0x1180;
+pub const OP_AGE_RACE: u16 = 0x11E4;
+pub const OP_SHOW_ALL_MAP_MARKERS: u16 = 0x11F8;
+pub const OP_PLAY_MUSIC: u16 = 0x11FF;
+pub const OP_ADD_TAG_SKILLS: u16 = 0x121B;
+pub const OP_SET_PC_CAN_USE_POWER_ARMOR: u16 = 0x1229;
+pub const OP_CLEAR_SCREEN_SPLATTER: u16 = 0x1241;
 // c-110 (GPT 37-B): faction commands
 pub const OP_GET_IN_FACTION: u16 = 0x1047;
 pub const OP_GET_FACTION_RANK: u16 = 0x1049;
@@ -261,11 +271,19 @@ const EFFECT_REFERENCE_OWNERSHIP: u16 = 29;
 const EFFECT_RESET_HEALTH: u16 = 30;
 const EFFECT_RELEASE_WEATHER_OVERRIDE: u16 = 31;
 const EFFECT_ADD_PERK: u16 = 32;
+const EFFECT_PLAY_MUSIC: u16 = 33;
+const EFFECT_AGE_RACE: u16 = 34;
+const EFFECT_SHOW_ALL_MAP_MARKERS: u16 = 35;
+const EFFECT_ADD_TAG_SKILLS: u16 = 36;
+const EFFECT_PC_CAN_USE_POWER_ARMOR: u16 = 37;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
-// FalloutNV.esm defaults. This host has no runtime i-GMST lookup yet.
+// FalloutNV.esm defaults. The game-data loader can replace these through
+// `set_xp_gmsts` after reading the two i-GMST values.
 const KARMA_MIN: f32 = -1000.0;
 const KARMA_MAX: f32 = 1000.0;
+const DEFAULT_XP_BASE: i32 = 200;
+const DEFAULT_XP_BUMP_BASE: i32 = 150;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
 const FORM_TYPE_QUEST: u8 = 0x19;
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
@@ -838,6 +856,8 @@ pub struct GameState<'ct1, 'hooks> {
     pub player_position: Vec3,
     pub player_cell_id: u32,
     pub player_xp: i64,
+    xp_base: i32,
+    xp_bump_base: i32,
     // The app sets this while any UI menu is open. MenuMode with a nonzero
     // menu ID remains false until the host tracks individual visible menus.
     menu_mode_open: bool,
@@ -930,6 +950,8 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             player_position: Vec3::new(0.0, 0.0, 0.0),
             player_cell_id: 0,
             player_xp: 0,
+            xp_base: DEFAULT_XP_BASE,
+            xp_bump_base: DEFAULT_XP_BUMP_BASE,
             menu_mode_open: false,
             menu_requests: [None; MAX_MENU_REQUESTS],
             menu_request_head: 0,
@@ -972,7 +994,45 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         }
         state
     }
-
+    /// Install the two XP progression i-GMSTs read by the game-data loader.
+    /// The vanilla defaults remain active until the loader calls this method.
+    pub fn set_xp_gmsts(&mut self, i_xp_base: i32, i_xp_bump_base: i32) {
+        self.xp_base = i_xp_base.max(0);
+        self.xp_bump_base = i_xp_bump_base.max(0);
+    }
+    fn xp_for_level(level: i64, base: i32, bump_base: i32) -> i64 {
+        let n = i128::from(level.max(2));
+        let base = i128::from(base.max(0));
+        let bump_base = i128::from(bump_base.max(0));
+        let level_steps = n - 1;
+        let bump = level_steps.saturating_mul(n - 2).saturating_mul(bump_base) / 2;
+        let base_total = level_steps.saturating_mul(base);
+        let total = base_total.saturating_add(bump);
+        total.clamp(0, i128::from(i64::MAX)) as i64
+    }
+    fn xp_to_next_level(&self) -> i64 {
+        let current = self.player_xp.max(0);
+        if self.xp_base == 0 && self.xp_bump_base == 0 {
+            return 0;
+        }
+        let mut high = 2i64;
+        while Self::xp_for_level(high, self.xp_base, self.xp_bump_base) <= current {
+            if high > i64::MAX / 2 {
+                return 0;
+            }
+            high *= 2;
+        }
+        let mut low = 2i64;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if Self::xp_for_level(middle, self.xp_base, self.xp_bump_base) <= current {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        Self::xp_for_level(low, self.xp_base, self.xp_bump_base).saturating_sub(current)
+    }
     pub fn set_stage_runner(&mut self, runner: &'hooks dyn StageScriptRunner) {
         self.stage_runner = Some(Rc::new(BorrowedStageScriptRunner(runner)));
         self.rebuild_quest_schedule();
@@ -2286,6 +2346,22 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let _effect_setting = param_form(&params, 0)?;
                 Ok(0.0)
             }
+            OP_GET_SHOULD_ATTACK => {
+                let _other_actor = param_form(&params, 0)?;
+                let _actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                // The AI/combat decision system is not part of GameState yet.
+                self.log_once(call.opcode, HostLogKind::CombatCommandStub);
+                Ok(0.0)
+            }
+            OP_GET_DESTROYED => {
+                let actor_ref = target.ok_or(VmError::MissingCommandReference)?;
+                Ok(if self.reference_runtime_state(actor_ref).map_or(false, |state| state.destroyed) {
+                    1.0
+                } else {
+                    0.0
+                })
+            }
+            OP_GET_XP_FOR_NEXT_LEVEL => Ok(self.xp_to_next_level() as f64),
             OP_IS_PS3 => Ok(0.0),
             OP_GET_REPUTATION => {
                 let reputation_id = param_form(&params, 0)?;
@@ -3534,6 +3610,92 @@ OP_COMPLETE_QUEST => {
                     Err(VmError::HostRejected)
                 }
             }
+            OP_PLAY_MUSIC => {
+                let music_type = param_form(&params, 0)?;
+                // MusicType playback is owned by the app's music runtime. Keep
+                // the last requested type until that runtime consumes it.
+                if self.world.effects.set(EFFECT_PLAY_MUSIC, self.player_reference_id, music_type as i32, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_REMOVE_FROM_FACTION => {
+                let actor_ref = Self::target_form_id(call.target)?;
+                let faction = param_form(&params, 0)?;
+                // GECK specifies reference-only removal; do not alter the NPC_
+                // base object's authored faction membership.
+                if self.factions.set_actor_faction_rank(actor_ref, actor_ref, faction, -1) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_AGE_RACE => {
+                let actor_ref = Self::target_form_id(call.target)?;
+                let steps = param_i32(&params, 0)?;
+                // RACE older/younger links are not loaded yet. Accumulate the
+                // requested signed steps for the future race runtime.
+                let previous = self.world.effects.get(EFFECT_AGE_RACE, actor_ref).map_or(0, |state| state.value);
+                if self.world.effects.set(EFFECT_AGE_RACE, actor_ref, previous.wrapping_add(steps), 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SHOW_ALL_MAP_MARKERS => {
+                let show_markers = param_i32(&params, 0)?;
+                let can_travel = optional_i32(&params, 1, 1)?;
+                let skip_hidden = optional_i32(&params, 2, 1)?;
+                // The host can update individual markers, but has no complete
+                // map-marker catalogue/hidden-flag index for this global call.
+                if self.world.effects.set(
+                    EFFECT_SHOW_ALL_MAP_MARKERS,
+                    self.player_reference_id,
+                    show_markers,
+                    can_travel,
+                    skip_hidden,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_ADD_TAG_SKILLS => {
+                let added = param_i32(&params, 0)?;
+                // MenuRequest::TagSkills stores a total, while this command
+                // stores an additional allowance. Preserve the delta until a
+                // UI path that understands AddTagSkills is available.
+                let previous = self.world.effects.get(EFFECT_ADD_TAG_SKILLS, self.player_reference_id)
+                    .map_or(0, |state| state.value);
+                if self.world.effects.set(
+                    EFFECT_ADD_TAG_SKILLS,
+                    self.player_reference_id,
+                    previous.wrapping_add(added),
+                    0,
+                    0,
+                ) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_SET_PC_CAN_USE_POWER_ARMOR => {
+                let can_use = if param_i32(&params, 0)? != 0 { 1 } else { 0 };
+                // The player equipment rules do not yet consume this flag.
+                if self.world.effects.set(EFFECT_PC_CAN_USE_POWER_ARMOR, self.player_reference_id, can_use, 0, 0) {
+                    Ok(())
+                } else {
+                    Err(VmError::HostRejected)
+                }
+            }
+            OP_CLEAR_SCREEN_SPLATTER => {
+                let player = self.player_reference_id;
+                let stored = self.world.effects.set(EFFECT_SCREEN_SPLATTER, player, 0, 0, 0)
+                    && self.world.effects.set(EFFECT_SCREEN_SPLATTER_OPACITY, player, 0, 0, 0)
+                    && self.world.effects.set(EFFECT_SCREEN_SPLATTER_FADE, player, 0, 0, 0);
+                if stored { Ok(()) } else { Err(VmError::HostRejected) }
+            }
             _ => Err(self.log_unknown_and_reject(call.opcode)),
         }
     }
@@ -3857,6 +4019,13 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_PIPBOY_RADIO_OFF
             | OP_TRIGGER_SCREEN_SPLATTER
             | OP_SET_SCREEN_SPLATTER_FADE
+            | OP_PLAY_MUSIC
+            | OP_REMOVE_FROM_FACTION
+            | OP_AGE_RACE
+            | OP_SHOW_ALL_MAP_MARKERS
+            | OP_ADD_TAG_SKILLS
+            | OP_SET_PC_CAN_USE_POWER_ARMOR
+            | OP_CLEAR_SCREEN_SPLATTER
     )
 }
 #[cfg(test)]
@@ -3911,7 +4080,7 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 50 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 60 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
@@ -3962,7 +4131,19 @@ mod tests {
             (OP_TRIGGER_SCREEN_SPLATTER as u32, "TriggerScreenSplatter", false, false, &[(0x01, 0), (0x02, 0), (0x02, 0), (0x02, 0)]),
             (OP_SET_SCREEN_SPLATTER_FADE as u32, "SetScreenSplatterFade", false, false, &[(0x02, 0), (0x01, 0)]),
             (OP_MOVE_TO_MARKER_WITH_FADE as u32, "MoveToMarkerWithFade", true, false, &[(0x3d, 0), (0x02, 1), (0x02, 1), (0x02, 1)]),
+            (OP_REMOVE_FROM_FACTION as u32, "RemoveFromFaction", true, false, &[(0x3d, 0)]),
+            (OP_AGE_RACE as u32, "AgeRace", true, false, &[(0x01, 0)]),
+            (OP_SHOW_ALL_MAP_MARKERS as u32, "ShowAllMapMarkers", false, false, &[(0x01, 0), (0x01, 1), (0x01, 1)]),
+            (OP_PLAY_MUSIC as u32, "PlayMusic", false, false, &[(0x3d, 0)]),
+            (OP_ADD_TAG_SKILLS as u32, "AddTagSkills", false, false, &[(0x01, 0)]),
+            (OP_SET_PC_CAN_USE_POWER_ARMOR as u32, "SetPCCanUsePowerArmor", false, false, &[(0x01, 0)]),
+            (OP_CLEAR_SCREEN_SPLATTER as u32, "ClearScreenSplatter", false, false, &[]),
+            (OP_GET_SHOULD_ATTACK as u32, "GetShouldAttack", true, true, &[(0x06, 0)]),
+            (OP_GET_DESTROYED as u32, "GetDestroyed", true, true, &[]),
+            (OP_GET_XP_FOR_NEXT_LEVEL as u32, "GetXPForNextLevel", false, true, &[]),
         ];
+        let mut specs = specs;
+        specs.sort_by_key(|spec| spec.0);
         let mut strings = Vec::new();
         let mut command_records = Vec::new();
         let mut param_records: Vec<(u32, u32, u32)> = Vec::new();
@@ -5721,6 +5902,120 @@ mod tests {
             run_statement(game, OP_ADD_PERK, "AddPerk", &payload, Some(references[0]), &references, locals).unwrap();
             let perk = game.world.effects.get(EFFECT_ADD_PERK, perk_id).unwrap();
             assert_eq!((perk.value, perk.aux1), (actor_id as i32, 1));
+        });
+    }
+    #[test]
+    fn play_music_records_music_type_for_the_music_runtime() {
+        with_actor_fixture(|game, references, locals, _actor_id, music_type| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            run_statement(game, OP_PLAY_MUSIC, "PlayMusic", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_PLAY_MUSIC, game.player_reference_id).unwrap().value, music_type as i32);
+        });
+    }
+    #[test]
+    fn remove_from_faction_removes_only_the_placed_actor_override() {
+        with_actor_fixture(|game, _references, locals, actor_base, _item_id| {
+            let actor_ref = 0x0100_6666;
+            let faction = 0x0100_7777;
+            assert!(game.register_form(FormMetadata::new(actor_ref, 0x3b)));
+            assert!(game.register_form(FormMetadata::new(faction, 0x3a)));
+            assert!(game.register_reference(actor_ref, actor_base, 1, Vec3::default()));
+            assert!(game.factions.set_actor_faction_rank(actor_base, actor_base, faction, 2));
+            let references = [ScriptReference::from_scro(faction)];
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 1);
+            run_statement(game, OP_REMOVE_FROM_FACTION, "RemoveFromFaction", &payload,
+                Some(ScriptReference::from_scro(actor_ref)), &references, locals).unwrap();
+            assert_eq!(game.factions.get_actor_faction_rank(actor_ref, actor_base, faction), -1);
+            assert_eq!(game.factions.get_actor_faction_rank(actor_base, actor_base, faction), 2);
+        });
+    }
+    #[test]
+    fn age_race_records_the_signed_age_step_request() {
+        with_actor_fixture(|game, references, locals, actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, -2);
+            run_statement(game, OP_AGE_RACE, "AgeRace", &payload, Some(references[0]), &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_AGE_RACE, actor_id).unwrap().value, -2);
+        });
+    }
+    #[test]
+    fn show_all_map_markers_records_arguments_and_vanilla_optional_defaults() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SHOW_ALL_MAP_MARKERS, "ShowAllMapMarkers", &payload, None, &references, locals).unwrap();
+            let request = game.world.effects.get(EFFECT_SHOW_ALL_MAP_MARKERS, game.player_reference_id).unwrap();
+            assert_eq!((request.value, request.aux1, request.aux2), (1, 1, 1));
+        });
+    }
+    #[test]
+    fn add_tag_skills_records_an_additional_allowance() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 2);
+            run_statement(game, OP_ADD_TAG_SKILLS, "AddTagSkills", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_ADD_TAG_SKILLS, game.player_reference_id).unwrap().value, 2);
+        });
+    }
+    #[test]
+    fn set_pc_can_use_power_armor_records_the_permission_flag() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_PC_CAN_USE_POWER_ARMOR, "SetPCCanUsePowerArmor", &payload, None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_PC_CAN_USE_POWER_ARMOR, game.player_reference_id).unwrap().value, 1);
+        });
+    }
+    #[test]
+    fn clear_screen_splatter_clears_all_three_splatter_records() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let player = game.player_reference_id;
+            assert!(game.world.effects.set(EFFECT_SCREEN_SPLATTER, player, 3, 10, 20));
+            assert!(game.world.effects.set(EFFECT_SCREEN_SPLATTER_OPACITY, player, 30, 0, 0));
+            assert!(game.world.effects.set(EFFECT_SCREEN_SPLATTER_FADE, player, 40, 50, 0));
+            run_statement(game, OP_CLEAR_SCREEN_SPLATTER, "ClearScreenSplatter", &[0, 0], None, &references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_SCREEN_SPLATTER, player).unwrap().value, 0);
+            assert_eq!(game.world.effects.get(EFFECT_SCREEN_SPLATTER_OPACITY, player).unwrap().value, 0);
+            assert_eq!(game.world.effects.get(EFFECT_SCREEN_SPLATTER_FADE, player).unwrap().value, 0);
+        });
+    }
+    #[test]
+    fn get_should_attack_returns_zero_and_logs_the_missing_ai_system() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 1);
+            let value = run_expression_payload(game, OP_GET_SHOULD_ATTACK, "GetShouldAttack", &payload,
+                Some(references[0]), &references, locals).unwrap();
+            assert_eq!(value, 0.0);
+            assert_eq!(game.pop_log().unwrap().kind, HostLogKind::CombatCommandStub);
+        });
+    }
+    #[test]
+    fn get_destroyed_reads_the_reference_runtime_flag() {
+        with_actor_fixture(|game, references, locals, actor_id, _item_id| {
+            assert_eq!(run_expression(game, OP_GET_DESTROYED, "GetDestroyed", Some(references[0]), &references, locals).unwrap(), 0.0);
+            game.reference_runtime_mut(actor_id).unwrap().destroyed = true;
+            assert_eq!(run_expression(game, OP_GET_DESTROYED, "GetDestroyed", Some(references[0]), &references, locals).unwrap(), 1.0);
+        });
+    }
+    #[test]
+    fn get_xp_for_next_level_uses_the_two_experience_gmsts() {
+        with_actor_fixture(|game, references, locals, _actor_id, _item_id| {
+            assert_eq!(run_expression(game, OP_GET_XP_FOR_NEXT_LEVEL, "GetXPForNextLevel", None, &references, locals).unwrap(), 200.0);
+            game.player_xp = 200;
+            assert_eq!(run_expression(game, OP_GET_XP_FOR_NEXT_LEVEL, "GetXPForNextLevel", None, &references, locals).unwrap(), 350.0);
+            game.set_xp_gmsts(100, 51);
+            game.player_xp = 100;
+            assert_eq!(run_expression(game, OP_GET_XP_FOR_NEXT_LEVEL, "GetXPForNextLevel", None, &references, locals).unwrap(), 151.0);
         });
     }
 }

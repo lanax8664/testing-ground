@@ -4,11 +4,112 @@
 pub mod stream;
 pub mod timing;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use collide::World;
 use vpak::{f32_from_f16, MaterialEntry, Pak};
 use timing::{CellLoadTimings, StepTimer};
+
+// Vita's newlib `fs::read` path performs multiple small reads. For the larger
+// baked cell assets, open once, size once, allocate once, and issue one read.
+#[cfg(target_os = "vita")]
+mod vita_file_io {
+    use std::ffi::CString;
+    use std::io::{self, Error, ErrorKind};
+    use std::os::raw::{c_char, c_int, c_void};
+    use std::path::Path;
+
+    const SCE_O_RDONLY: c_int = 0x0001;
+    const SCE_SEEK_SET: c_int = 0;
+    const SCE_SEEK_END: c_int = 2;
+
+    #[link(name = "SceIofilemgr_stub")] // c-250: no kind=static in a lib crate (search path only at final link)
+    extern "C" {
+        fn sceIoOpen(file: *const c_char, flags: c_int, mode: u32) -> c_int;
+        fn sceIoClose(fd: c_int) -> c_int;
+        fn sceIoRead(fd: c_int, buf: *mut c_void, nbyte: u32) -> c_int;
+        fn sceIoLseek(fd: c_int, offset: i64, whence: c_int) -> i64;
+    }
+
+    fn vita_error(operation: &str, code: i64) -> io::Error {
+        Error::new(ErrorKind::Other, format!("{operation} failed ({code:#x})"))
+    }
+
+    fn read_open_file(fd: c_int) -> io::Result<Vec<u8>> {
+        let end = unsafe { sceIoLseek(fd, 0, SCE_SEEK_END) };
+        if end < 0 {
+            return Err(vita_error("sceIoLseek(SEEK_END)", end));
+        }
+        let len = usize::try_from(end)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "negative file size"))?;
+        // sceIoRead returns a signed SceSSize, so reject sizes it cannot report.
+        if len > i32::MAX as usize {
+            return Err(Error::new(ErrorKind::InvalidData, "file exceeds one-read limit"));
+        }
+        let read_len = u32::try_from(len)
+            .map_err(|_| Error::new(ErrorKind::InvalidData, "file exceeds SceSize"))?;
+
+        let start = unsafe { sceIoLseek(fd, 0, SCE_SEEK_SET) };
+        if start < 0 {
+            return Err(vita_error("sceIoLseek(SEEK_SET)", start));
+        }
+        if start != 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "file seek did not return offset zero"));
+        }
+
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len)
+            .map_err(|e| Error::new(ErrorKind::Other, format!("allocate file buffer: {e}")))?;
+        bytes.resize(len, 0);
+
+        // A single full-size call is intentional. A short read is an error,
+        // not an invitation to fall back to a series of slow small reads.
+        let read = unsafe { sceIoRead(fd, bytes.as_mut_ptr() as *mut c_void, read_len) };
+        if read < 0 {
+            return Err(vita_error("sceIoRead", read as i64));
+        }
+        if read as usize != len {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                format!("short Vita read: got {read} of {len} bytes"),
+            ));
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
+        let path_text = path.to_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Vita path is not valid UTF-8"))?;
+        let c_path = CString::new(path_text)
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "Vita path contains NUL"))?;
+        let fd = unsafe { sceIoOpen(c_path.as_ptr(), SCE_O_RDONLY, 0) };
+        if fd < 0 {
+            return Err(vita_error("sceIoOpen", fd as i64));
+        }
+
+        let result = read_open_file(fd);
+        let close = unsafe { sceIoClose(fd) };
+        match result {
+            Err(error) => Err(error),
+            Ok(_) if close < 0 => Err(vita_error("sceIoClose", close as i64)),
+            Ok(bytes) => Ok(bytes),
+        }
+    }
+}
+
+/// Read a complete file. Vita uses one Sce I/O read into a pre-sized buffer;
+/// host builds keep the standard-library implementation for tests.
+pub(crate) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(target_os = "vita")]
+    {
+        vita_file_io::read_whole(path)
+    }
+    #[cfg(not(target_os = "vita"))]
+    {
+        fs::read(path)
+    }
+}
 
 /// Minimal GL surface used by the cell loader.
 pub trait Gl {
@@ -216,7 +317,7 @@ pub fn load_cell_timed(
     // --- vpak ---
     let vpak_path = base.with_extension("vpak");
     let timer = StepTimer::start();
-    let read_result = fs::read(&vpak_path);
+    let read_result = read_whole(&vpak_path);
     timings.file_read += timer.elapsed();
     let bytes = read_result.map_err(|e| format!("read {}: {e}", vpak_path.display()))?;
     let timer = StepTimer::start();
@@ -349,7 +450,7 @@ fn load_side_files(
 ) {
     let p = base.with_extension("vcol");
     let timer = StepTimer::start();
-    let vcol_result = fs::read(&p);
+    let vcol_result = read_whole(&p);
     timings.file_read += timer.elapsed();
     let timer = StepTimer::start();
     cell.world = match vcol_result {
@@ -668,5 +769,46 @@ impl stream::PackDecoder for VpakDecoder {
     }
     fn decode_spawn(&self, bytes: &[u8]) -> Result<Option<[f32; 3]>, String> {
         Ok(parse_spawn(&String::from_utf8_lossy(bytes)))
+    }
+}
+
+#[cfg(all(test, not(target_os = "vita")))]
+mod read_whole_tests {
+    use super::read_whole;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEST_FILE: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_path() -> PathBuf {
+        let id = NEXT_TEST_FILE.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "fnv_cells_read_whole_{}_{}.bin",
+            std::process::id(),
+            id,
+        ))
+    }
+
+    #[test]
+    fn reads_entire_binary_file_empty_file_and_missing_file() {
+        let path = test_path();
+        // Larger than a typical small stdio buffer, with non-text bytes and a
+        // deterministic pattern so truncation or accidental text handling is visible.
+        let expected: Vec<u8> = (0..1_048_579usize)
+            .map(|i| ((i * 37 + i / 251) & 0xff) as u8)
+            .collect();
+        fs::write(&path, &expected).unwrap();
+        assert_eq!(read_whole(&path).unwrap(), expected);
+
+        let empty = path.with_extension("empty");
+        fs::write(&empty, b"").unwrap();
+        assert!(read_whole(&empty).unwrap().is_empty());
+
+        let missing = path.with_extension("missing");
+        assert_eq!(read_whole(&missing).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        fs::remove_file(path).unwrap();
+        fs::remove_file(empty).unwrap();
     }
 }

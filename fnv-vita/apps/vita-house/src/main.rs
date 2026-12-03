@@ -185,7 +185,7 @@ mod render_size_tests {
 // ---------------------------------------------------------------------------
 // c-219: vita-elf-create needs ~3.5 KiB free between the text and data segments ("Cannot allocate N bytes for SCE data ... segment 1 overlaps"). If it fails again, change this size so the text end lands just past a 4 KiB boundary.
 #[used]
-static ELF_GAP_PAD: [u8; 2560] = [0; 2560];
+static ELF_GAP_PAD: [u8; 3400] = [0; 3400];
 // c-220: the export attribute must stay directly on HEAP_SIZE (v74 first build exported the pad array instead → heap 0 → abort before main)
 #[used]
 #[export_name = "_newlib_heap_size_user"]
@@ -426,7 +426,7 @@ fn log_init() {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => {
             *LOG.lock().unwrap() = Some(f);
-            log_line("=== vita-house start (v90: loading screens + main menu background visible (alpha fix), start menu rows sized, loading screen on Continue, Pip-Boy headers, 15 more quest commands + script fixes (questrun 378/436), NPC skin data (ACT1 v3); v89: doors + containers targetable again (occlusion test stops short of the target), no Button Text placeholder under the prompt, chunks merged per material (Doc house 272 → 119 draws), 9 more quest commands (questrun 372/436), load-step timing log, KF sampler, dialogue line timer; v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
+            log_line("=== vita-house start (v91: HUD tiles placed like the original code, Pip-Boy list + item info positions, dialogue window positions, main menu background, taken items stay taken (saloon), one-read cell loading, 10 more quest commands (questrun 380/436); v90: loading screens + main menu background visible (alpha fix), start menu rows sized, loading screen on Continue, Pip-Boy headers, 15 more quest commands + script fixes (questrun 378/436), NPC skin data (ACT1 v3); v89: doors + containers targetable again (occlusion test stops short of the target), no Button Text placeholder under the prompt, chunks merged per material (Doc house 272 → 119 draws), 9 more quest commands (questrun 372/436), load-step timing log, KF sampler, dialogue line timer; v88: inventory/container menus evaluated with the real settings (S1), remaining HUD placements (S3), dialogue menu layout like DialogMenu (S4), 14 quest commands/functions (S5, S6), fewer texture binds (S7), no targeting through walls (S8); v87: main menu entries + background (R1, R2), load screen kept up during the hold (R3), music streamed from file (R4), outdoor music marker (R5), HUD prompt/subtitles placed like HUDMainMenu::Create (R7), all menu textures resolved, CompleteQuest/RewardKarma/AddItemHealthPercent (questrun 355/436), placed sounds no longer dropped by the random-chance roll unless Play-At-Random; v86: doors targetable again (aim at the door middle, radius reach), NPC talk binding by EditorID again (dialogue camera zoom back), sound start diagnostics per cell, load-screen draw diagnostic; v85: HUD from a retained draw list compiled once from the original XML (P1: ~5 µs per frame on PC instead of ~75); v84: container + door prompts (sTargetTypeOpen), doors open with X instead of walking in, NPC display names, pickup sounds from folders, solid.dds resolved (menu lines/boxes), compass markers fixed, Pip-Boy item buttons per item type; v83: container menu with both lists + leveled-list loot (68A2, 68A3), pickup and Pip-Boy sounds (64F3b), location music with the original closest-marker rule (64E4; music copied only with MUSIC=1), loading screen picked like the original (68B3); v82: main menu loads its real file menus/options/start_menu.xml + baked start_menu.vui (was blank); v81: main menu at start (Continue/New/Quit) + title music (68B2), original loading screens on door transitions (68B1), containers open with X (68A part 1: contents are leveled lists, rolled later), QPK v6 actor levels + 7 script functions (57A3b4), HUD rebuilds draw data only for changed tiles (66C1), Pip-Boy tabs laid out like InitializeTabline (64A5); v80: compass markers on the correct side (clockwise angle), strip back to the game heading; v78: dialogue menu placed by the original safe-zone crop (screen() cropx/cropy = 15, was empty → stuck at the top); v77: HUD notifications + original crosshair prompt (63A2b2), Pip-Boy item stats (64A3), outdoor region ambience (64C3), music baker only (64E part 1, no playback yet); v76: HUD compass ~30x cheaper (tile path index, settings table not re-validated per frame), render default back to 960x544 (resolution.txt opt-in), physics.txt 0 off / 1 on / 2 low, no 10-minute auto-quit, screenshots at the render size; v75: quest tick only touches due quests (67A), sleeping physics ~free + max 2 catch-up steps (67B), 3D at 720x408 by default (ux0:data/fnvhouse/resolution.txt: 960x544|720x408|640x368) + draw counters (67D), CCW backface culling by default (owner), quest pack v5 texts (63A2a), exterior placed sounds (64C2); v74: opt-in full clocks (ux0:data/fnvhouse/maxclocks), HUD re-evaluates only changed tiles (66A), physics borrows the cell collision mesh + old cell released before the next loads (66B), 4 script functions (57A3a), Pip-Boy rows + tabs (64A), original dialog menu (65B2); v73: heap 160 MiB (saloon OOM), quest ticks spread (65A), faces fixed (62A2), Easy Pete streams in, placed sounds baked, compass direction, dialogue camera (65C), item icons (64A2); prof lines = frame times per section; v72: neighbour-cell NPCs stream in with their cell (Easy Pete), placed sounds in interiors, save v2 keeps damaged stats, compass part 1, 14 more script commands, ACT1 v2 + face trace (FNV_ACT1_DEBUG); v71: quest runtime starts on the real QPK (duplicate locals ignored, 64 objectives), HUD stats from gmst.gms1, HUD drawn even without stats; v70 Pip-Boy inventory (hold START), taken items vanish; v69 StartConversation topics; v68 fog in object space; v67 HUD textures + quicksave (SELECT); v62: options stay hidden until the last line ends; v61 dialogue: long lines wrap, options hidden while the NPC speaks (X skips the line), answer choices replace the topic list (branches); v60 prompts + dialogue drawn with the original game fonts (50-C hud.rs, VFN1); v59 outdoor talk list follows the player (3x3 cells); voices baked for every talkable NPC; head parts (eyes/hair/beards) without the 90° bone rotation; v58 every NPC talkable (dialogue tables baked per NPC, loaded on X; 49-C); v57 streaming fills up to 4 nearest existing exterior packs, ready cells no longer count against the 24 MiB budget (49-B); v56 NPC hair/eyebrows/beards/eyes/hats on the head bone (49-A2 parts); v55 interim NPC fix (body raw, head/hands on skeleton, no gore caps); v54 skinned statics (flag) in bind pose; v53 QPK v3 (INFO scripts); v52 streaming worker on cores 1-2, prefetch ring, 3 ms upload budget (42-A); v51 talk spot at shoulder height; v50 NPC heads/hair/eyes (43-A skinned bind pose); v49 no invented far boxes (DUGA fix), cells -18_1 / -19_0 baked; v48 world registry (314k refs, QPK v2); v47 self-test opt-in (ux0:data/fnvhouse/selftest_on); v46 quest-engine self-test; v45 rounds 37-38 compiled in; v44 dialogue responses auto-advance; v43 louder (master 90 %, port 0 dB; v42 was 9 %); v42 mixer 24 kHz BGM port; v41 8-channel mixer; v40 dialogue prompts; v39 NPC voices; v38 UI font; v37 talk/pickup/inventory; v36 PVS removed; 65k triangle budget; v33 shader cache; v30 autopilot; exterior chunks 2048 units (fewer draw calls); v29 far proxies) ===");
         }
         Err(e) => {
             // last resort — nowhere to write
@@ -811,21 +811,13 @@ fn queue_main_menu_background(
     if screen.width == 0 || screen.height == 0 {
         return;
     }
-    // Match the existing LoadingScreen renderer: preserve aspect ratio and fit.
-    let screen_w = 960.0f32;
-    let screen_h = 544.0f32;
-    let scale = (screen_w / screen.width as f32).min(screen_h / screen.height as f32);
-    if !scale.is_finite() || scale <= 0.0 {
-        return;
-    }
-    let width = screen.width as f32 * scale;
-    let height = screen.height as f32 * scale;
+    // The title background covers the complete display; do not letterbox it.
     renderer.quad(&hud::HudQuad {
         texture,
-        x: (screen_w - width) * 0.5,
-        y: (screen_h - height) * 0.5,
-        w: width,
-        h: height,
+        x: 0.0,
+        y: 0.0,
+        w: 960.0,
+        h: 544.0,
         alpha: 255.0,
         rgb: [255; 3],
     });
@@ -1211,6 +1203,103 @@ struct PlacedItem {
     weight: f32,
     name: String,
     picked: bool,
+}
+
+// Inventory's save-backed picked-ref array is deliberately embedded in every
+// reference inventory and is capped at 256 entries. Keep a session-wide mirror
+// so a full save ledger cannot make a successfully picked world reference respawn
+// when its cell's physics/sidecar data is loaded again.
+type SessionPickedRefs = std::collections::HashSet<u32>;
+
+fn seed_session_picked_refs(inventory: &Inventory) -> SessionPickedRefs {
+    inventory.picked_refs[..inventory.picked_count]
+        .iter()
+        .copied()
+        .collect()
+}
+
+/// Record a pick in the session ledger even when the compact save-backed list is full.
+/// The return value reports whether the pick also fit in Inventory's save-backed list.
+fn remember_picked_item(
+    inventory: &mut Inventory,
+    session_picked_refs: &mut SessionPickedRefs,
+    form_id: u32,
+) -> bool {
+    if form_id == 0 {
+        return false;
+    }
+    session_picked_refs.insert(form_id);
+    inventory.mark_ref_picked_up(form_id)
+}
+
+fn apply_session_picked_items(items: &mut [PlacedItem], session_picked_refs: &SessionPickedRefs) {
+    for item in items {
+        if session_picked_refs.contains(&item.form_id) {
+            item.picked = true;
+        }
+    }
+}
+
+fn should_remove_picked_reference(
+    form_id: u32,
+    world_disabled: bool,
+    session_picked_refs: &SessionPickedRefs,
+) -> bool {
+    world_disabled || session_picked_refs.contains(&form_id)
+}
+
+#[cfg(test)]
+mod picked_item_reload_tests {
+    use super::{
+        apply_session_picked_items, remember_picked_item, seed_session_picked_refs,
+        should_remove_picked_reference, PlacedItem,
+    };
+    use game::inventory::{Inventory, MAX_PICKED_REFS};
+
+    fn item(form_id: u32) -> PlacedItem {
+        PlacedItem {
+            form_id,
+            base_fid: 0x0000_1234,
+            kind_code: 1,
+            pos: [0.0, 0.0, 0.0],
+            value: 1,
+            weight: 0.1,
+            name: "Stimpak".to_owned(),
+            picked: false,
+        }
+    }
+
+    #[test]
+    fn picked_item_stays_gone_after_same_cell_reload_when_save_ledger_is_full() {
+        let mut inventory = Inventory::new();
+        for form_id in 1..=MAX_PICKED_REFS as u32 {
+            assert!(inventory.mark_ref_picked_up(form_id));
+        }
+        let mut session_picked_refs = seed_session_picked_refs(&inventory);
+        let picked_form_id = 0x0017_4A8B;
+        assert!(!remember_picked_item(
+            &mut inventory,
+            &mut session_picked_refs,
+            picked_form_id,
+        ));
+
+        // Recreate the same cell's .items rows exactly as a cell reload does.
+        let mut reloaded_items = [item(picked_form_id), item(picked_form_id + 1)];
+        apply_session_picked_items(&mut reloaded_items, &session_picked_refs);
+
+        assert!(reloaded_items[0].picked);
+        assert!(!reloaded_items[1].picked);
+        assert!(should_remove_picked_reference(
+            picked_form_id,
+            false,
+            &session_picked_refs,
+        ));
+        assert!(!should_remove_picked_reference(
+            picked_form_id + 1,
+            false,
+            &session_picked_refs,
+        ));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2069,7 +2158,11 @@ fn real_main() {
         Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
         Err(error) => { log_line(&format!("loadscreen: {error} (StartMenu/door loading images disabled)")); None }
     };
-    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_settings.main_menu_background_path()) {
+    let main_menu_background_path = main_menu_background_settings.main_menu_background_path();
+    if let Some(path) = main_menu_background_path.as_deref() {
+        log_line(&format!("StartMenu: looking up background {path} in LST1"));
+    }
+    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_path) {
         (Some(runtime), Some(path)) => match runtime.prepare_texture_path(&path) {
             Ok(Some(screen)) => {
                 log_line(&format!("StartMenu: selected LoadingMenu image {path} ({}x{})", screen.width, screen.height));
@@ -2079,7 +2172,10 @@ fn real_main() {
             Err(error) => { log_line(&format!("StartMenu background: {error}")); None }
         },
         (_, None) => { log_line("StartMenu: no configured LoadingMenu main-menu background"); None }
-        (None, Some(_)) => None,
+        (None, Some(path)) => {
+            log_line(&format!("StartMenu: cannot look up {path}: LST1 runtime unavailable"));
+            None
+        },
     };
     // One dynamic HUD texture is shared with later door-transition screens.
     let loadscreen_texture = if let Some(renderer) = hud.as_mut() {
@@ -2150,9 +2246,14 @@ fn real_main() {
             {
                 if screen.width != 0 && screen.height != 0 && !screen.rgba.is_empty() {
                     match renderer.update_dynamic_texture(texture, screen.width, screen.height, &screen.rgba) {
-                        Ok(()) => main_menu_background_image_ready = true,
+                        Ok(()) => {
+                            main_menu_background_image_ready = true;
+                            log_line(&format!("StartMenu: uploaded background to dynamic texture slot {texture} ({}x{})", screen.width, screen.height));
+                        }
                         Err(error) => log_line(&format!("StartMenu background texture upload: {error}")),
                     }
+                } else {
+                    log_line("StartMenu: selected background has an empty pixel payload or zero dimensions");
                 }
             }
         }
@@ -2338,12 +2439,24 @@ fn real_main() {
             copy_inventory(&mut inventory, saved_inventory);
         }
     }
+    let mut session_picked_refs = seed_session_picked_refs(&inventory);
+    // The first physics scene is loaded before the save-backed inventory is copied
+    // out of GameState. Apply that picked-reference state now as well.
+    if let Some(scene) = physics.as_mut() {
+        let removed = scene.remove_disabled_refs(&mut gl, |form_id| {
+            session_picked_refs.contains(&form_id)
+        });
+        if removed != 0 {
+            log_line(&format!("physics: removed {removed} previously picked references"));
+        }
+    }
     let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+    apply_session_picked_items(&mut cell_items, &session_picked_refs);
     if let Some(state) = quest_game.as_ref() {
         for item in &mut cell_items {
             let disabled = state.world_reference(item.form_id)
                 .is_some_and(|reference| reference.is_disabled());
-            if disabled || inventory.is_ref_picked_up(item.form_id) {
+            if disabled {
                 item.picked = true;
             }
         }
@@ -2719,12 +2832,14 @@ fn real_main() {
                 Ok(scene) => scene,
                 Err(error) => { log_line(&format!("physics load failed: {error}")); None }
             };
-            if let Some(state) = quest_game.as_ref() {
-                if let Some(scene) = physics.as_mut() {
-                    let removed = scene.remove_disabled_refs(&mut gl, |form_id| {
-                        state.world.refs.is_disabled(form_id) == Some(true)
-                    });
-                    if removed != 0 { log_line(&format!("physics: removed {removed} ledger-disabled references")); }
+            if let Some(scene) = physics.as_mut() {
+                let removed = scene.remove_disabled_refs(&mut gl, |form_id| {
+                    let world_disabled = quest_game.as_ref()
+                        .is_some_and(|state| state.world.refs.is_disabled(form_id) == Some(true));
+                    should_remove_picked_reference(form_id, world_disabled, &session_picked_refs)
+                });
+                if removed != 0 {
+                    log_line(&format!("physics: removed {removed} disabled/picked references"));
                 }
             }
             actor_set = match npc_runtime::ActorSet::load(&mut gl, &cell, DATA_DIR) {
@@ -2735,6 +2850,7 @@ fn real_main() {
             set_clear_for(&cell.name);
             sync_stream(&mut gl, &mut stream, &cell.name);
             cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+            apply_session_picked_items(&mut cell_items, &session_picked_refs);
             cell_containers = parse_container_sidecar(&Path::new(DATA_DIR).join(format!("{}.containers", cell.name)));
             cell_containers.apply_saved_rolls(&save_extra.container_rolls);
             cell_containers.apply_saved_takes(&save_extra.container_takes);
@@ -2748,7 +2864,7 @@ fn real_main() {
                 for item in &mut cell_items {
                     let disabled = state.world_reference(item.form_id)
                         .is_some_and(|reference| reference.is_disabled());
-                    if disabled || inventory.is_ref_picked_up(item.form_id) {
+                    if disabled {
                         item.picked = true;
                     }
                 }
@@ -3164,11 +3280,15 @@ fn real_main() {
                         let ledger_disabled = quest_game.as_mut().map_or(false, |state| {
                             state.world.refs.set_disabled(it.form_id, true)
                         });
-                        inventory.mark_ref_picked_up(it.form_id);
+                        let inventory_recorded = remember_picked_item(
+                            &mut inventory,
+                            &mut session_picked_refs,
+                            it.form_id,
+                        );
                         cell_items.remove(idx);
                         log_line(&format!(
-                            "pickup ref={:08X} base={:08X} dyn_base={:08X} physics_removed={} ledger_disabled={}",
-                            it.form_id, it.base_fid, dynamic_base.unwrap_or(0), physics_removed, ledger_disabled
+                            "pickup ref={:08X} base={:08X} dyn_base={:08X} physics_removed={} ledger_disabled={} inventory_recorded={}",
+                            it.form_id, it.base_fid, dynamic_base.unwrap_or(0), physics_removed, ledger_disabled, inventory_recorded
                         ));
                     }
                 }
