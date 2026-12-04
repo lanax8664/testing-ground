@@ -22,7 +22,12 @@ const MAGIC: &[u8; 4] = b"LST1";
 const VERSION: u32 = 1;
 const HEADER_SIZE: usize = 20;
 const ENTRY_SIZE: usize = 24;
-
+// Vanilla LoadingMenu's Tile3D roulette-wheel texture dependencies.
+const LOADING_WHEEL_TEXTURE_PATHS: [&str; 3] = [
+    "Interface\\Loading\\load_roulette_wheel.dds",
+    "Interface\\Loading\\load_roulette_ball.dds",
+    "Interface\\Loading\\load_roulette_bars.dds",
+];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadScreenTexture {
     pub path: String,
@@ -142,7 +147,9 @@ fn main_menu_texture_paths(data_dir: &Path) -> Vec<String> {
     let game_root = data_dir.parent().unwrap_or(data_dir);
     let defaults = fs::read_to_string(game_root.join("Fallout_default.ini")).unwrap_or_default();
     let user = fs::read_to_string(data_dir.join("Fallout.ini"))
+        .or_else(|_| fs::read_to_string(data_dir.join("fallout.ini")))
         .or_else(|_| fs::read_to_string(game_root.join("Fallout.ini")))
+        .or_else(|_| fs::read_to_string(game_root.join("fallout.ini")))
         .unwrap_or_default();
     main_menu_texture_paths_from_ini(&[&defaults, &user])
 }
@@ -219,6 +226,7 @@ pub fn run(data_dir: &Path, out_dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("decoding {}: {error}", lsc_path.display()))?;
     let mut icon_paths: Vec<String> = screens.rows.iter().map(|row| row.texture_path.clone()).collect();
     icon_paths.extend(main_menu_texture_paths(data_dir));
+    icon_paths.extend(LOADING_WHEEL_TEXTURE_PATHS.iter().map(|path| (*path).to_owned()));
     let (table, report) = bake_textures(data_dir, &icon_paths)?;
     let bytes = encode_lst1(&table)?;
     let path = out_dir.join("ui").join("loadscreen_textures.bin");
@@ -419,6 +427,18 @@ mod tests {
             "Interface\\Loading\\bgs.dds",
             "Interface\\Loading\\welcome4.dds",
             "Interface\\Main\\main_background.dds",
+        ]);
+    }
+    #[test]
+    fn includes_all_three_vanilla_loading_wheel_texture_paths() {
+        let paths: Vec<String> = LOADING_WHEEL_TEXTURE_PATHS
+            .iter()
+            .map(|path| normalize_icon_path(path).unwrap())
+            .collect();
+        assert_eq!(paths, vec![
+            "textures\\interface\\loading\\load_roulette_wheel.dds",
+            "textures\\interface\\loading\\load_roulette_ball.dds",
+            "textures\\interface\\loading\\load_roulette_bars.dds",
         ]);
     }
     #[test]

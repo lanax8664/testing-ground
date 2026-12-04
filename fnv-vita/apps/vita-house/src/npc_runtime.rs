@@ -516,11 +516,20 @@ struct ActorMeshSkin {
     // for the skinned normals and uploaded with the same VBO update.
     buffer: Vec<u8>,
     ready: bool,
+    dirty: std::cell::Cell<bool>,
+    last_pose_hash: u64,
+    pose_hash_valid: bool,
+    last_update_seconds: f32,
+    skinned: bool,
 }
 impl ActorMesh {
     pub fn skin_upload_bytes(&self) -> Option<&[u8]> {
         let skin = self.skin.as_ref()?;
-        if skin.ready { Some(skin.buffer.as_slice()) } else { None }
+        if skin.ready && skin.dirty.replace(false) {
+            Some(skin.buffer.as_slice())
+        } else {
+            None
+        }
     }
 }
 #[derive(Clone, Debug)]
@@ -904,6 +913,9 @@ pub struct ActorSet {
     sandbox_duration_base: f32,
     sandbox_idle_marker_multiplier: f32,
     sandbox_duration_range: f32,
+    last_nav_us: u64,
+    last_package_us: u64,
+    skin_budget_fallback: bool,
 }
 struct PendingActorCell {
     cell_name: String,
@@ -1021,7 +1033,110 @@ fn build_mesh_skin(
         root_parent_to_skin: Mat4 { rows: root_parent_to_skin },
         buffer: Vec::new(),
         ready: false,
+        dirty: std::cell::Cell::new(false),
+        last_pose_hash: 0,
+        pose_hash_valid: false,
+        last_update_seconds: f32::NEG_INFINITY,
+        skinned: false,
     })
+}
+
+const NPC_SKIN_RENDER_FAR_DISTANCE: f32 = 6000.0;
+const NPC_SKIN_BUDGET_US: u128 = 2_000;
+const NPC_SKIN_FAR_UPDATE_SECONDS: f32 = 1.0 / 30.0;
+
+fn skin_update_interval(distance: f32, lod_distance: f32) -> f32 {
+    if distance > lod_distance.max(0.0) {
+        NPC_SKIN_FAR_UPDATE_SECONDS
+    } else {
+        0.0
+    }
+}
+
+fn skin_pose_hash(pose: &[Mat4]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for matrix in pose {
+        for row in &matrix.rows {
+            for value in row {
+                hash ^= value.to_bits() as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        }
+    }
+    hash
+}
+
+fn restore_baked_pose(bind_vertices: &[ActorBindVertex], upload: &mut [u8]) -> bool {
+    let Some(render_bytes) = bind_vertices.len().checked_mul(24) else { return false; };
+    let Some(normal_bytes) = bind_vertices.len().checked_mul(12) else { return false; };
+    if render_bytes.checked_add(normal_bytes) != Some(upload.len()) { return false; }
+    for (index, vertex) in bind_vertices.iter().enumerate() {
+        let vertex_at = index * 24;
+        let normal_at = render_bytes + index * 12;
+        for axis in 0..3 {
+            upload[vertex_at + axis * 4..vertex_at + axis * 4 + 4]
+                .copy_from_slice(&vertex.position[axis].to_le_bytes());
+            upload[normal_at + axis * 4..normal_at + axis * 4 + 4]
+                .copy_from_slice(&vertex.normal[axis].to_le_bytes());
+        }
+    }
+    true
+}
+
+fn skin_bounds_in_view(
+    model: &[f32; 16],
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    camera_position: [f32; 3],
+    camera_forward: [f32; 3],
+    camera_right: [f32; 3],
+    fov_degrees: f32,
+    aspect: f32,
+) -> bool {
+    let local_center = [
+        (bounds_min[0] + bounds_max[0]) * 0.5,
+        (bounds_min[1] + bounds_max[1]) * 0.5,
+        (bounds_min[2] + bounds_max[2]) * 0.5,
+    ];
+    let half = [
+        (bounds_max[0] - bounds_min[0]).abs() * 0.5,
+        (bounds_max[1] - bounds_min[1]).abs() * 0.5,
+        (bounds_max[2] - bounds_min[2]).abs() * 0.5,
+    ];
+    let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+    let center = [
+        model[0] * local_center[0] + model[4] * local_center[1]
+            + model[8] * local_center[2] + model[12],
+        model[1] * local_center[0] + model[5] * local_center[1]
+            + model[9] * local_center[2] + model[13],
+        model[2] * local_center[0] + model[6] * local_center[1]
+            + model[10] * local_center[2] + model[14],
+    ];
+    let delta = [
+        center[0] - camera_position[0],
+        center[1] - camera_position[1],
+        center[2] - camera_position[2],
+    ];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let depth = dot(delta, camera_forward);
+    if depth + radius < 5.0 || depth - radius > NPC_SKIN_RENDER_FAR_DISTANCE {
+        return false;
+    }
+    if !aspect.is_finite() || aspect <= 0.0 { return false; }
+    let fov = if fov_degrees.is_finite() {
+        fov_degrees.clamp(1.0, 179.0)
+    } else {
+        70.0
+    };
+    let half_height = depth.max(0.0) * (fov.to_radians() * 0.5).tan() + radius;
+    let half_width = half_height * aspect;
+    let camera_up = [
+        camera_right[1] * camera_forward[2] - camera_right[2] * camera_forward[1],
+        camera_right[2] * camera_forward[0] - camera_right[0] * camera_forward[2],
+        camera_right[0] * camera_forward[1] - camera_right[1] * camera_forward[0],
+    ];
+    dot(delta, camera_right).abs() <= half_width
+        && dot(delta, camera_up).abs() <= half_height
 }
 
 fn skin_mesh_cpu(
@@ -1029,12 +1144,21 @@ fn skin_mesh_cpu(
     influences: &[SkinInfluence],
     matrices: &[Mat4],
     upload: &mut [u8],
+    budget_started: &Instant,
+    prior_skin_us: u128,
+    budget_exceeded: &mut bool,
 ) -> bool {
     if bind_vertices.len() != influences.len() { return false; }
     let Some(render_bytes) = bind_vertices.len().checked_mul(24) else { return false; };
     let Some(normal_bytes) = bind_vertices.len().checked_mul(12) else { return false; };
     if render_bytes.checked_add(normal_bytes) != Some(upload.len()) { return false; }
     for (index, (vertex, influence)) in bind_vertices.iter().zip(influences).enumerate() {
+        if index & 0xFF == 0
+            && prior_skin_us.saturating_add(budget_started.elapsed().as_micros()) >= NPC_SKIN_BUDGET_US
+        {
+            *budget_exceeded = true;
+            return false;
+        }
         let mut total_weight = 0u32;
         let mut position = [0.0f32; 3];
         let mut normal = [0.0f32; 3];
@@ -1087,6 +1211,9 @@ impl ActorSet {
             sandbox_duration_base: 10.0,
             sandbox_idle_marker_multiplier: 1.5,
             sandbox_duration_range: 0.25,
+            last_nav_us: 0,
+            last_package_us: 0,
+            skin_budget_fallback: false,
         }
     }
     fn for_cell(cell: &Cell, actors: Vec<ActorState>) -> Self {
@@ -1359,50 +1486,126 @@ impl ActorSet {
         }
         changed
     }
-    /// Pose and skin every resident ACT1 v4 mesh that has a matching ANM1 clip.
+    /// Pose and skin only visible ACT1 meshes. CPU skinning is bounded to 2 ms.
     /// All pose, skin, influence, and VBO scratch storage was allocated at load.
-    pub fn skin_frame(&mut self, time_seconds: f32) {
+    pub fn skin_frame(
+        &mut self,
+        time_seconds: f32,
+        camera_position: [f32; 3],
+        camera_forward: [f32; 3],
+        camera_right: [f32; 3],
+        fov_degrees: f32,
+        aspect: f32,
+        lod_distance: f32,
+    ) {
+        if self.skin_budget_fallback { return; }
+        let mut skin_work_us = 0u128;
+        let mut budget_exceeded = false;
         for sidecar in &self.animation_sidecars {
             let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
             for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name) {
                 let Some(animation_row) = actor.animation_row else { continue };
                 let Some(clip) = animation.actor(animation_row) else { continue };
-                let skin_started = Instant::now();
+                if skin_work_us >= NPC_SKIN_BUDGET_US {
+                    budget_exceeded = true;
+                    break;
+                }
+                let actor_skin_started = Instant::now();
+                let model = actor.model_matrix();
+                let visible = actor.meshes.iter().any(|mesh| {
+                    mesh.skin.is_some() && skin_bounds_in_view(
+                        &model, mesh.gpu.aabb_min, mesh.gpu.aabb_max,
+                        camera_position, camera_forward, camera_right,
+                        fov_degrees, aspect,
+                    )
+                });
+                if !visible { continue; }
+                let interval = skin_update_interval(
+                    distance3(actor.position, camera_position), lod_distance,
+                );
+                let update_due = actor.meshes.iter().any(|mesh| {
+                    mesh.skin.as_ref().is_some_and(|skin| {
+                        skin_bounds_in_view(
+                            &model, mesh.gpu.aabb_min, mesh.gpu.aabb_max,
+                            camera_position, camera_forward, camera_right,
+                            fov_degrees, aspect,
+                        ) && time_seconds - skin.last_update_seconds >= interval
+                    })
+                });
+                if !update_due { continue; }
                 if skinning::pose_bones(
                     &actor.skeleton_bones, Some(&clip), time_seconds, &mut actor.pose_matrices,
                 ).is_err() {
-                    for mesh in &mut actor.meshes {
-                        if let Some(skin) = mesh.skin.as_mut() { skin.ready = false; }
-                    }
-                    actor.skin_frame_us = skin_started.elapsed().as_micros() as u64;
                     continue;
                 }
+                let pose_hash = skin_pose_hash(&actor.pose_matrices);
                 for mesh in &mut actor.meshes {
+                    if !skin_bounds_in_view(
+                        &model, mesh.gpu.aabb_min, mesh.gpu.aabb_max,
+                        camera_position, camera_forward, camera_right,
+                        fov_degrees, aspect,
+                    ) { continue; }
                     let Some(skin) = mesh.skin.as_mut() else { continue };
+                    if time_seconds - skin.last_update_seconds < interval { continue; }
+                    skin.last_update_seconds = time_seconds;
+                    if skin.pose_hash_valid && skin.last_pose_hash == pose_hash { continue; }
+                    let mesh_skin_started = Instant::now();
                     if skinning::skin_matrices_with_root_parent(
                         &actor.pose_matrices, &skin.bones, skin.root_parent_pose_index,
                         skin.root_parent_to_skin, &mut skin.matrices,
                     ).is_err() {
-                        skin.ready = false;
                         continue;
                     }
-                    skin.ready = skin_mesh_cpu(
-                        &mesh.bind_pose_vertices, &skin.influences, &skin.matrices, &mut skin.buffer,
+                    let completed = skin_mesh_cpu(
+                        &mesh.bind_pose_vertices, &skin.influences, &skin.matrices,
+                        &mut skin.buffer, &mesh_skin_started, skin_work_us, &mut budget_exceeded,
                     );
+                    skin_work_us = skin_work_us.saturating_add(mesh_skin_started.elapsed().as_micros());
+                    if skin_work_us >= NPC_SKIN_BUDGET_US { budget_exceeded = true; }
+                    if budget_exceeded {
+                        skin.skinned = true;
+                        break;
+                    }
+                    if completed {
+                        skin.ready = true;
+                        skin.dirty.set(true);
+                        skin.skinned = true;
+                        skin.last_pose_hash = pose_hash;
+                        skin.pose_hash_valid = true;
+                    }
                 }
-                actor.skin_frame_us = skin_started.elapsed().as_micros() as u64;
+                actor.skin_frame_us = actor_skin_started.elapsed().as_micros() as u64;
+                if budget_exceeded { break; }
             }
+            if budget_exceeded { break; }
+        }
+        if budget_exceeded {
+            self.skin_budget_fallback = true;
+            for actor in &mut self.actors {
+                for mesh in &mut actor.meshes {
+                    let Some(skin) = mesh.skin.as_mut() else { continue };
+                    if skin.skinned {
+                        if restore_baked_pose(&mesh.bind_pose_vertices, &mut skin.buffer) {
+                            skin.ready = true;
+                            skin.dirty.set(true);
+                        }
+                        skin.skinned = false;
+                    }
+                }
+            }
+            super::log_line(&format!(
+                "npc skin-budget fallback: {}us >= {}us; using ACT1 baked poses until ActorSet reload",
+                skin_work_us, NPC_SKIN_BUDGET_US,
+            ));
         }
         for actor in &mut self.actors {
             if actor.skin_check_reported { continue; }
             let skinned = actor.meshes.iter().any(|mesh| {
-                mesh.skin.as_ref().map_or(false, |skin| skin.ready)
+                mesh.skin.as_ref().is_some_and(|skin| skin.skinned)
             });
             super::log_line(&format!(
                 "check npc-anim {} skinned={} us={}",
-                actor.base_edid,
-                if skinned { "yes" } else { "no" },
-                actor.skin_frame_us,
+                actor.base_edid, if skinned { "yes" } else { "no" }, actor.skin_frame_us,
             ));
             actor.skin_check_reported = true;
         }
@@ -1623,7 +1826,13 @@ impl ActorSet {
         game_time: GameTime,
         on_package_selected: &mut dyn FnMut(u32, &str, Option<PackageRef>),
     ) {
-        let Some(packages) = packages else { return };
+        let update_started = Instant::now();
+        let mut nav_us = 0u64;
+        let Some(packages) = packages else {
+            self.last_nav_us = 0;
+            self.last_package_us = 0;
+            return;
+        };
         self.package_eval_timer = (self.package_eval_timer - dt.max(0.0)).max(0.0);
         let evaluate_packages = self.package_eval_timer <= 0.0;
         if evaluate_packages {
@@ -1718,7 +1927,7 @@ impl ActorSet {
                 let actor = &mut self.actors[i];
                 actor.repath_timer = (actor.repath_timer - dt).max(0.0);
                 if actor.path_at < actor.path_len {
-                    let _ = step_to(actor, player_position, dt, nav);
+                    let _ = step_to_timed(actor, player_position, dt, nav, &mut nav_us);
                     if actor.path_at >= actor.path_len {
                         actor.path_len = 0;
                         actor.path_at = 0;
@@ -1727,7 +1936,7 @@ impl ActorSet {
                     continue;
                 }
                 if actor.repath_timer > 0.0 { continue; }
-                let planned = step_to(actor, player_position, 0.0, nav);
+                let planned = step_to_timed(actor, player_position, 0.0, nav, &mut nav_us);
                 actor.repath_timer = if planned == 0 { 1.0 } else { 0.0 };
                 if !actor.logged_choice {
                     log_package_choice(ref_id, &actor.base_edid, package_id, package_type, planned);
@@ -1757,7 +1966,7 @@ impl ActorSet {
                 }
                 if actor.path_at < actor.path_len {
                     let target = actor.path[actor.path_len - 1];
-                    let _ = step_to(actor, target, dt, nav);
+                    let _ = step_to_timed(actor, target, dt, nav, &mut nav_us);
                     if actor.path_at >= actor.path_len {
                         let was_sandbox_start = actor.path_to_sandbox_start;
                         let was_sandbox_marker = actor.path_to_sandbox_marker;
@@ -1794,7 +2003,7 @@ impl ActorSet {
                     if distance3(actor.position, start) <= radius {
                         actor.sandbox_start_done = true;
                     } else {
-                        let n = step_to(actor, start, 0.0, nav);
+                        let n = step_to_timed(actor, start, 0.0, nav, &mut nav_us);
                         actor.path_to_sandbox_start = n > 0;
                         planned = n;
                     }
@@ -1822,7 +2031,7 @@ impl ActorSet {
                         });
                     if let Some(marker) = marker {
                         let actor = &mut self.actors[i];
-                        let remaining = step_to(actor, marker.position, 0.0, nav);
+                        let remaining = step_to_timed(actor, marker.position, 0.0, nav, &mut nav_us);
                         if remaining != 0 {
                             actor.path_to_sandbox_marker = true;
                             actor.sandbox_marker_ref = Some(marker.reference_form_id);
@@ -1857,7 +2066,7 @@ impl ActorSet {
                         let angle = random_unit(&mut actor.rng) * core::f32::consts::TAU;
                         let distance = random_unit(&mut actor.rng).sqrt() * radius;
                         let goal = [center[0] + angle.cos() * distance, center[1] + angle.sin() * distance, center[2]];
-                        planned = step_to(actor, goal, 0.0, nav);
+                        planned = step_to_timed(actor, goal, 0.0, nav, &mut nav_us);
                         if planned > 0 { break; }
                     }
                 }
@@ -1865,7 +2074,7 @@ impl ActorSet {
                 let goal = package_goal(details, i, &self.actors, items, player_position);
                 if let Some(goal) = goal {
                     let actor = &mut self.actors[i];
-                    planned = step_to(actor, goal, 0.0, nav);
+                    planned = step_to_timed(actor, goal, 0.0, nav, &mut nav_us);
                 }
             }
             self.actors[i].repath_timer = if planned == 0 { 2.0 } else { 0.0 };
@@ -1874,6 +2083,11 @@ impl ActorSet {
                 self.actors[i].logged_choice = true;
             }
         }
+        self.last_nav_us = nav_us;
+        self.last_package_us = (update_started.elapsed().as_micros() as u64).saturating_sub(nav_us);
+    }
+    pub fn update_times_us(&self) -> (u64, u64) {
+        (self.last_nav_us, self.last_package_us)
     }
 }
 
@@ -2062,6 +2276,18 @@ pub fn step_to(actor: &mut ActorState, target: [f32; 3], dt: f32, navmesh: &NavM
         walk_speed,
         turn_rate,
     )
+}
+fn step_to_timed(
+    actor: &mut ActorState,
+    target: [f32; 3],
+    dt: f32,
+    navmesh: &NavMesh,
+    nav_us: &mut u64,
+) -> usize {
+    let started = Instant::now();
+    let result = step_to(actor, target, dt, navmesh);
+    *nav_us = (*nav_us).saturating_add(started.elapsed().as_micros() as u64);
+    result
 }
 fn move_actor(actor: &mut ActorState, dt: f32) {
     crate::nav::advance_path(
@@ -2434,7 +2660,21 @@ mod tests {
         let mut upload = vec![0u8; 2 * 36];
         upload[12..24].copy_from_slice(&attributes[0]);
         upload[36..48].copy_from_slice(&attributes[1]);
-        assert!(skin_mesh_cpu(&vertices, &influences, &matrices, &mut upload));
+        let budget_started = Instant::now();
+        let mut budget_exceeded = false;
+        assert!(skin_mesh_cpu(
+            &vertices, &influences, &matrices, &mut upload,
+            &budget_started, 0, &mut budget_exceeded,
+        ));
+        assert!(!budget_exceeded);
+        let mut budget_upload = vec![0xA5u8; 2 * 36];
+        let mut already_over_budget = false;
+        assert!(!skin_mesh_cpu(
+            &vertices, &influences, &matrices, &mut budget_upload,
+            &budget_started, NPC_SKIN_BUDGET_US, &mut already_over_budget,
+        ));
+        assert!(already_over_budget);
+        assert!(budget_upload.iter().all(|byte| *byte == 0xA5));
         assert!((f32_at(&upload, 0).unwrap() - 1.0).abs() < 1.0e-5);
         assert!((f32_at(&upload, 24).unwrap() - (-127.0 / 255.0)).abs() < 1.0e-5);
         assert!((f32_at(&upload, 28).unwrap() - (128.0 / 255.0)).abs() < 1.0e-5);
@@ -2488,5 +2728,63 @@ mod tests {
         let expected_len = (expected_x * expected_x + expected_y * expected_y).sqrt();
         assert!((normal[0] - expected_x / expected_len).abs() < 2.0e-4);
         assert!((normal[1] - expected_y / expected_len).abs() < 2.0e-4);
+    }
+    #[test]
+    fn distant_skin_sampling_uses_ini_lod_distance_without_changing_near_rate() {
+        assert_eq!(skin_update_interval(499.0, 500.0), 0.0);
+        assert!((skin_update_interval(501.0, 500.0) - 1.0 / 30.0).abs() < 1.0e-6);
+    }
+    #[test]
+    fn skin_culling_rejects_behind_camera_offscreen_and_beyond_render_far_plane() {
+        let identity = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        let forward = [1.0, 0.0, 0.0];
+        let right = [0.0, -1.0, 0.0];
+        let camera = [0.0, 0.0, 0.0];
+        assert!(skin_bounds_in_view(
+            &identity, [99.0, -1.0, -1.0], [101.0, 1.0, 1.0],
+            camera, forward, right, 70.0, 16.0 / 9.0,
+        ));
+        assert!(!skin_bounds_in_view(
+            &identity, [-101.0, -1.0, -1.0], [-99.0, 1.0, 1.0],
+            camera, forward, right, 70.0, 16.0 / 9.0,
+        ));
+        assert!(!skin_bounds_in_view(
+            &identity, [99.0, 999.0, -1.0], [101.0, 1001.0, 1.0],
+            camera, forward, right, 70.0, 16.0 / 9.0,
+        ));
+        assert!(!skin_bounds_in_view(
+            &identity, [6099.0, -1.0, -1.0], [6101.0, 1.0, 1.0],
+            camera, forward, right, 70.0, 16.0 / 9.0,
+        ));
+    }
+    #[test]
+    fn baked_pose_restore_rewrites_positions_and_normals_but_keeps_uv_colour() {
+        let vertices = [ActorBindVertex {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+        }];
+        let mut upload = [0xA5u8; 36];
+        assert!(restore_baked_pose(&vertices, &mut upload));
+        assert_eq!(&upload[0..4], &1.0f32.to_le_bytes());
+        assert_eq!(&upload[4..8], &2.0f32.to_le_bytes());
+        assert_eq!(&upload[8..12], &3.0f32.to_le_bytes());
+        assert!(upload[12..24].iter().all(|byte| *byte == 0xA5));
+        assert_eq!(&upload[24..28], &0.0f32.to_le_bytes());
+        assert_eq!(&upload[28..32], &0.0f32.to_le_bytes());
+        assert_eq!(&upload[32..36], &1.0f32.to_le_bytes());
+    }
+    #[test]
+    fn pose_hash_is_stable_and_tracks_matrix_changes() {
+        let pose = [Mat4::identity()];
+        let original = skin_pose_hash(&pose);
+        assert_eq!(original, skin_pose_hash(&pose));
+        let mut changed = Mat4::identity();
+        changed.rows[0][3] = 1.0;
+        assert_ne!(original, skin_pose_hash(&[changed]));
     }
 }

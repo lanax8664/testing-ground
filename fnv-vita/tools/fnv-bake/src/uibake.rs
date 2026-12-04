@@ -868,6 +868,28 @@ where
     }
     (extras, texture_paths, atlas_paths, warnings)
 }
+/// Collect the filenames the evaluator actually exposes to visible image tiles.
+/// This complements the XML literal scan: a filename assembled from multiple
+/// `<copy>` operands may not exist as one literal DDS string in any XML node.
+fn collect_evaluated_visible_image_paths(
+    evaluation: &MenuEvaluation,
+) -> (BTreeSet<String>, Vec<(String, String)>) {
+    let mut draw_items = Vec::with_capacity(evaluation.tiles.len());
+    ui::menu_retained::build_draw_items(&evaluation.tiles, &mut draw_items);
+    let mut texture_paths = BTreeSet::new();
+    let mut filenames = Vec::new();
+    for (tile, draw_item) in evaluation.tiles.iter().zip(draw_items.iter()) {
+        if draw_item.kind != ui::menu_retained::DrawKind::Image || !draw_item.visible {
+            continue;
+        }
+        let Some(filename) = tile.filename.as_ref().map(MenuValue::as_text) else { continue; };
+        filenames.push((tile.path.clone(), filename.clone()));
+        if let Some(path) = texture_path(&filename) {
+            texture_paths.insert(path);
+        }
+    }
+    (texture_paths, filenames)
+}
 fn build_tiles<F>(evaluation: &MenuEvaluation, extras: &BTreeMap<String, ExtraTileTraits>, mut read_texture: F) -> (Vec<BakedTile>, Vec<BakedTexture>, BuildStats, Vec<String>)
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
@@ -1127,6 +1149,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     }
     let _ = menu_instance.evaluate(&menu_eval::EmptyMenuEnvironment);
     let evaluation = menu_instance.into_evaluation();
+    let (evaluated_texture_paths, evaluated_image_filenames) = collect_evaluated_visible_image_paths(&evaluation);
     let mut item_icon_file: Option<(Vec<u8>, usize, usize, String)> = None;
     if is_inventory_menu {
         match load_items_icon_paths(data_dir, out_dir) {
@@ -1153,7 +1176,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
             }
         }
     }
-    let (extra_traits, extra_texture_paths, extra_texture_atlases, extra_warnings) = collect_menu_extras(menu_path, |path| {
+    let (extra_traits, literal_texture_paths, extra_texture_atlases, extra_warnings) = collect_menu_extras(menu_path, |path| {
         let result = archives.read(path);
         record_menu_xml_read(
             &mut menu_xml_sources,
@@ -1162,6 +1185,8 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         );
         result.map(|(bytes, _)| bytes)
     });
+    let mut extra_texture_paths = literal_texture_paths.clone();
+    extra_texture_paths.extend(evaluated_texture_paths.iter().cloned());
     let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
     let mut tai_cache = BTreeMap::new();
     let mut atlas_cache = BTreeMap::new();
@@ -1199,9 +1224,22 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     } else { 0 };
     let tile_count = evaluation.tiles.len();
     let texture_count = read_u32(&bytes, 20).unwrap_or(0);
-    eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} xml_image_texture_paths={} texture_failures={texture_failures} bytes={}", output.display(), extra_texture_paths.len(), bytes.len());
+    eprintln!("VUI1 {}: tiles={tile_count} resolved_values={resolved} unresolved_values={unresolved} textures={texture_count} xml_image_texture_paths={} evaluated_image_texture_paths={} queued_texture_paths={} texture_failures={texture_failures} bytes={}", output.display(), literal_texture_paths.len(), evaluated_texture_paths.len(), extra_texture_paths.len(), bytes.len());
     if std::env::var("FNV_HUD").ok().as_deref() == Some("1") {
-        eprintln!("FNV_HUD: {} unique literal DDS filename(s) found across expanded menu XML and templates", extra_texture_paths.len());
+        eprintln!("FNV_HUD: menu={menu_path}");
+        eprintln!("FNV_HUD: {} unique literal DDS path(s) found across expanded menu XML and templates", literal_texture_paths.len());
+        for path in &literal_texture_paths {
+            eprintln!("FNV_HUD_LITERAL_TEXTURE {path}");
+        }
+        eprintln!("FNV_HUD: {} visible image <filename> value(s) after evaluation; {} unique DDS key(s)", evaluated_image_filenames.len(), evaluated_texture_paths.len());
+        for (tile_path, filename) in &evaluated_image_filenames {
+            let key = texture_path(filename).unwrap_or_else(|| "<not-a-dds>".to_owned());
+            eprintln!("FNV_HUD_EVALUATED_FILENAME tile={tile_path} value={filename:?} key={key}");
+        }
+        for path in &evaluated_texture_paths {
+            eprintln!("FNV_HUD_EVALUATED_TEXTURE {path}");
+        }
+        eprintln!("FNV_HUD: {} unique texture key(s) queued for VUI", extra_texture_paths.len());
         for path in &extra_texture_paths {
             eprintln!("FNV_HUD_TEXTURE {path}");
         }
@@ -1412,7 +1450,72 @@ mod tests {
         assert!(texture_paths.contains("textures\\interface\\vats\\vats_bar.dds"));
         assert!(!texture_paths.contains("textures\\interface\\vats\\fake.dds"));
     }
+    #[test]
+    fn evaluated_visible_image_filenames_are_added_when_copy_operands_build_the_path() {
+        let mut files = BTreeMap::new();
+        files.insert("menus\\test.xml".to_owned(), br#"<menu name="Root">
+            <image name="VATSBar"><filename>
+                <copy src="globals" trait="_vats_prefix"/>
+                <copy src="globals" trait="_vats_name"/>
+            </filename></image>
+            <image name="VATSBarDuplicate"><filename>
+                <copy src="globals" trait="_vats_prefix"/>
+                <copy src="globals" trait="_vats_name"/>
+            </filename></image>
+            <rect name="HiddenParent"><visible>0</visible>
+                <image name="HiddenVATSBar"><filename>
+                    <copy src="globals" trait="_vats_prefix"/>
+                    <copy src="globals" trait="_vats_name"/>
+                </filename></image>
+            </rect>
+        </menu>"#.to_vec());
+        files.insert("menus\\globals.xml".to_owned(), br#"<globals>
+            <_vats_prefix>Interface\\VATS\\</_vats_prefix>
+            <_vats_name>vats_bar.dds</_vats_name>
+        </globals>"#.to_vec());
 
+        let (extras, literal_paths, _atlases, warnings) =
+            collect_menu_extras("menus\\test.xml", |path| files.get(path).cloned());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let vats_key = "textures\\interface\\vats\\vats_bar.dds";
+        // The literal pass sees only the bare final operand, which canonicalizes
+        // under Interface\Shared; it cannot infer the evaluated VATS directory.
+        assert!(!literal_paths.contains(vats_key));
+        assert!(literal_paths.contains("textures\\interface\\shared\\vats_bar.dds"));
+
+        let mut menu = menu_eval::MenuInstance::load(
+            "menus\\test.xml",
+            960.0,
+            544.0,
+            |path| files.get(path).cloned().map(|bytes| (bytes, "synthetic".to_owned())),
+            &menu_eval::EmptyMenuEnvironment,
+        ).unwrap();
+        let _ = menu.evaluate(&menu_eval::EmptyMenuEnvironment);
+        let evaluation = menu.into_evaluation();
+        let (evaluated_paths, filenames) = collect_evaluated_visible_image_paths(&evaluation);
+        assert_eq!(filenames.len(), 2, "hidden parent must suppress its image child: {filenames:?}");
+        assert!(filenames.iter().all(|(_, value)| value.as_str() == r"Interface\\VATS\\vats_bar.dds"));
+        assert_eq!(evaluated_paths.len(), 1, "duplicate filenames must share one canonical key");
+        assert!(evaluated_paths.contains(vats_key));
+
+        let mut queued_paths = literal_paths;
+        queued_paths.extend(evaluated_paths.iter().cloned());
+        assert!(queued_paths.contains(vats_key));
+
+        // Exercise the same extra-texture encoder path used for uninstantiated
+        // templates, proving the evaluated key reaches the VUI texture table.
+        let dds = test_dds_rgba_4x4();
+        let (vui, _, _, failures, encode_warnings) = encode_vui_with_extra_textures(
+            &MenuEvaluation::default(),
+            &extras,
+            &evaluated_paths,
+            |path| if path == vats_key { Some(dds.clone()) } else { None },
+        ).unwrap();
+        assert_eq!(failures, 0, "{encode_warnings:?}");
+        assert!(encode_warnings.is_empty(), "{encode_warnings:?}");
+        assert_eq!(read_u32(&vui, 20), Some(1));
+        assert!(vui.windows(vats_key.len()).any(|window| window == vats_key.as_bytes()));
+    }
     #[test]
     fn escaped_parent_entity_reference_is_not_reexpanded_in_an_include() {
         let mut files = BTreeMap::new();

@@ -240,6 +240,9 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         RetainedMenu::new(menu, &env)
     };
     let textures = load_textures(&ui_root, kind)?;
+    let background = if kind == "start" {
+        load_main_menu_background(&ui_root)?
+    } else { None };
     let missing = retained.items().iter()
         .filter(|item| item.visible && item.kind == DrawKind::Image)
         .filter_map(|item| item.filename.as_deref())
@@ -252,7 +255,7 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         eprintln!("menu-shot: {} visible image texture(s) not present in the supplied VUI1 bundles", unique.len());
         for path in unique.iter().take(12) { eprintln!("  {path}"); }
     }
-    let image = rasterize(retained.items(), &textures, &fonts, SCREEN_W, SCREEN_H);
+    let image = rasterize(retained.items(), &textures, &fonts, SCREEN_W, SCREEN_H, background.as_ref());
     if let Some(parent) = output_png.parent() {
         if !parent.as_os_str().is_empty() { fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?; }
     }
@@ -260,7 +263,39 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
     println!("menu-shot: {} menu draw items -> {}", retained.items().len(), output_png.display());
     Ok(())
 }
-
+fn load_main_menu_background(ui_root: &Path) -> Result<Option<Pixels>, String> {
+    let path = ui_root.join("loadscreen_textures.bin");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("menu-shot: {} missing; StartMenu background omitted (run fnv-bake loadscreen-textures)", path.display());
+            return Ok(None);
+        }
+        Err(error) => return Err(format!("read {}: {error}", path.display())),
+    };
+    let background = main_menu_background_from_lst1(&bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if background.is_none() {
+        eprintln!("menu-shot: no decoded main-interface background in {}; rerun fnv-bake loadscreen-textures", path.display());
+    }
+    Ok(background)
+}
+fn main_menu_background_from_lst1(bytes: &[u8]) -> Result<Option<Pixels>, String> {
+    let table = crate::loadscreen_textures::decode_lst1(bytes)?;
+    let texture = table.textures.into_iter().find(|texture| {
+        let path = texture.path.replace('/', "\\").to_ascii_lowercase();
+        path.starts_with("textures\\interface\\main\\")
+            && path.ends_with(".dds")
+            && texture.width != 0
+            && texture.height != 0
+            && !texture.rgba.is_empty()
+    });
+    Ok(texture.map(|texture| Pixels {
+        width: texture.width,
+        height: texture.height,
+        rgba: texture.rgba,
+    }))
+}
 fn resolve_ui_root(input: &Path) -> Result<PathBuf, String> {
     if input.join("menus").is_dir() { return Ok(input.to_path_buf()); }
     if input.join("ui").join("menus").is_dir() { return Ok(input.join("ui")); }
@@ -575,9 +610,18 @@ fn parse_vfn1(bytes: &[u8]) -> Result<Font, String> {
 fn normalize_asset_path(path: &str) -> String {
     ui::texture_key(path).unwrap_or_default()
 }
-fn rasterize(items: &[DrawItem], textures: &HashMap<String, Pixels>, fonts: &[Option<Font>], width: u32, height: u32) -> Vec<u8> {
+fn rasterize(
+    items: &[DrawItem], textures: &HashMap<String, Pixels>, fonts: &[Option<Font>],
+    width: u32, height: u32, background: Option<&Pixels>,
+) -> Vec<u8> {
     let mut output = vec![0u8; width as usize * height as usize * 4];
     for pixel in output.chunks_exact_mut(4) { pixel[3] = 255; }
+    if let Some(background) = background {
+        draw_pixels(
+            &mut output, width, height, background, 0, 0, background.width, background.height,
+            0.0, 0.0, width as f32, height as f32, [255; 3], 255.0,
+        );
+    }
     for item in items {
         if !item.visible || !item.alpha.is_finite() || item.alpha <= 0.0 { continue; }
         match item.kind {
@@ -899,13 +943,69 @@ mod tests {
         let textures = parse_vui1(&write_vui1_two_texture_fixture()).expect("two-texture VUI1 parses")
             .into_iter().map(|(name, pixels)| (normalize_asset_path(&name), pixels))
             .collect::<HashMap<_, _>>();
-        let pixels = rasterize(retained.items(), &textures, &[], SCREEN_W, SCREEN_H);
+        let pixels = rasterize(retained.items(), &textures, &[], SCREEN_W, SCREEN_H, None);
         let sample = |x: usize, y: usize| {
             let at = (y * SCREEN_W as usize + x) * 4;
             [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
         };
         assert_eq!(sample(109, 109), [12, 34, 56, 255]);
         assert_eq!(sample(229, 109), [90, 120, 150, 255]);
+    }
+    #[test]
+    fn start_menu_shot_stretches_lst1_background_before_menu_tiles() {
+        let table = crate::loadscreen_textures::LoadScreenTextureTable {
+            textures: vec![
+                crate::loadscreen_textures::LoadScreenTexture {
+                    path: "textures\\interface\\loadscreens\\generic.dds".into(),
+                    width: 1,
+                    height: 1,
+                    rgba: vec![1, 2, 3, 255],
+                },
+                crate::loadscreen_textures::LoadScreenTexture {
+                    path: "textures\\interface\\main\\mainmenu.dds".into(),
+                    width: 2,
+                    height: 1,
+                    rgba: vec![10, 20, 30, 255, 40, 50, 60, 255],
+                },
+                crate::loadscreen_textures::LoadScreenTexture {
+                    path: "textures\\interface\\main\\missing.dds".into(),
+                    width: 0,
+                    height: 0,
+                    rgba: Vec::new(),
+                },
+            ],
+        };
+        let lst1 = crate::loadscreen_textures::encode_lst1(&table).expect("encode realistic LST1 table");
+        let background = main_menu_background_from_lst1(&lst1)
+            .expect("decode LST1").expect("find decoded main-menu background");
+        assert_eq!((background.width, background.height), (2, 1));
+
+        let overlay = Pixels { width: 1, height: 1, rgba: vec![200, 10, 20, 255] };
+        let textures = HashMap::from([("textures\\interface\\overlay.dds".to_owned(), overlay)]);
+        let scale = VIRTUAL_TO_SCREEN;
+        let item = DrawItem {
+            kind: DrawKind::Image,
+            visible: true,
+            x: (100.0 - SCREEN_W as f32 * 0.5) / scale + VIRTUAL_W * 0.5,
+            y: 100.0 / scale,
+            alpha: 255.0,
+            rgb: [255; 3],
+            width: Some(20.0 / scale),
+            height: Some(20.0 / scale),
+            zoom: Some(100.0),
+            font: 1,
+            justify: 1,
+            filename: Some("Interface\\overlay.dds".into()),
+            text: None,
+        };
+        let pixels = rasterize(&[item], &textures, &[], SCREEN_W, SCREEN_H, Some(&background));
+        let sample = |x: usize, y: usize| {
+            let at = (y * SCREEN_W as usize + x) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        };
+        assert_eq!(sample(0, 0), [10, 20, 30, 255]);
+        assert_eq!(sample((SCREEN_W - 1) as usize, (SCREEN_H - 1) as usize), [40, 50, 60, 255]);
+        assert_eq!(sample(110, 110), [200, 10, 20, 255]);
     }
     #[test]
     fn dialog_menu_shot_resolves_io_visibility_and_prefixed_scrollbar() {

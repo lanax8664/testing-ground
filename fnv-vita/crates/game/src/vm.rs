@@ -170,7 +170,7 @@ impl ScriptLocals {
         let local = &mut self.entries[i];
         match kind {
             b'f' => local.value = value,
-            b'l' | b's' => local.value = value.trunc() as i32 as f64,
+            b'l' | b's' => local.value = normalize_set_value(kind, value),
             _ => return Err(VmError::InvalidSetType),
         }
         Ok(())
@@ -735,9 +735,19 @@ impl ScriptVm {
         Ok(())
     }
 }
-
-fn normalize_set_value(kind: u8, value: f64) -> f64 { match kind { b'l' | b's' => value.trunc() as i32 as f64, _ => value } }
-
+#[inline]
+fn cvttsd2si_i32(value: f64) -> i32 {
+    let truncated = value.trunc();
+    if !truncated.is_finite()
+        || truncated < i32::MIN as f64
+        || truncated >= i32::MAX as f64 + 1.0
+    {
+        i32::MIN
+    } else {
+        truncated as i32
+    }
+}
+fn normalize_set_value(kind: u8, value: f64) -> f64 { match kind { b'l' | b's' => f64::from(cvttsd2si_i32(value)), _ => value } }
 fn parse_condition_payload(payload: &[u8]) -> Result<(u32, &[u8]), VmError> {
     let count = read_i16(payload, 0).ok_or(VmError::InvalidFlowPayload)?;
     let size = read_i16(payload, 2).ok_or(VmError::InvalidFlowPayload)?;
@@ -1324,7 +1334,6 @@ mod tests {
         vm.run_with_context_and_expr_override(&p, &mut locals, &mut host, &mut expr, &mut registry, context).unwrap();
         assert_eq!(host.commands, [(0x1021, 0, Some(0x0100_2222))]);
     }
-
     #[test]
     fn set_does_not_change_the_slsd_integer_declaration_flag() {
         let mut slsd = [0u8; 0x18];
@@ -1341,6 +1350,32 @@ mod tests {
         assert_eq!(locals.get(12).unwrap().value, 9.0);
     }
 
+    #[test]
+    fn integer_set_conversion_matches_cvttsd2si_indefinite_edges() {
+        assert_eq!(cvttsd2si_i32(2_147_483_647.9), i32::MAX);
+        assert_eq!(cvttsd2si_i32(-2_147_483_648.9), i32::MIN);
+        assert_eq!(cvttsd2si_i32(2_147_483_648.0), i32::MIN);
+        assert_eq!(cvttsd2si_i32(-2_147_483_649.0), i32::MIN);
+        assert_eq!(cvttsd2si_i32(f64::NAN), i32::MIN);
+        assert_eq!(cvttsd2si_i32(f64::INFINITY), i32::MIN);
+        assert_eq!(cvttsd2si_i32(f64::NEG_INFINITY), i32::MIN);
+        assert_eq!(normalize_set_value(b'l', 2_147_483_648.0), f64::from(i32::MIN));
+        assert_eq!(normalize_set_value(b's', f64::NAN), f64::from(i32::MIN));
+        assert_eq!(normalize_set_value(b'f', 4.75), 4.75);
+    }
+
+    #[test]
+    fn script_locals_set_uses_the_same_integer_conversion() {
+        let mut slsd = [0u8; 0x18];
+        slsd[0..4].copy_from_slice(&12u32.to_le_bytes());
+        slsd[0x10] = 1;
+        let def = LocalDef::from_slsd_scvr(&slsd, b"iValue\0").unwrap();
+        let mut locals = ScriptLocals::from_definitions(&[def]).unwrap();
+        locals.set(12, b'l', 2_147_483_648.0).unwrap();
+        assert_eq!(locals.get(12).unwrap().value, f64::from(i32::MIN));
+        locals.set(12, b's', 5.99).unwrap();
+        assert_eq!(locals.get(12).unwrap().value, 5.0);
+    }
 
     fn expression_call(function_id: u16, params: &[u8]) -> Vec<u8> {
         let mut out = vec![b'X'];

@@ -131,6 +131,8 @@ pub struct SkinningData {
     pub root_parent_to_skin: Transform,
     pub root_parent_world: Transform,
     pub root_parent_name: Option<String>,
+    /// NIF shape-to-model transform applied after the skin matrices.
+    pub shape_transform: Transform,
     pub bone_names: Vec<String>,
     pub skin_to_bone: Vec<Transform>,
     pub vertex_weights: Vec<Vec<(usize, f32)>>,
@@ -1039,24 +1041,36 @@ fn resolve_skin_bone_matrices(
     Ok(bone_matrices)
 }
 fn shape_world_transform(scene: &Scene, target: usize) -> Option<Transform> {
+    shape_world_transform_with_root_transform(scene, target, false)
+}
+fn shape_world_transform_with_root_transform(
+    scene: &Scene,
+    target: usize,
+    preserve_root_transform: bool,
+) -> Option<Transform> {
     fn visit(
         scene: &Scene,
         index: usize,
         parent: &Transform,
         target: usize,
         path: &mut Vec<usize>,
+        preserve_root_transform: bool,
     ) -> Option<Transform> {
         if index >= scene.nodes.len() || path.contains(&index) { return None; }
         match &scene.nodes[index] {
             SceneNode::Node(node) => {
                 if node.name.as_deref().map_or(false, |name| name.contains("EditorMarker"))
                     || node.flags & 1 != 0 { return None; }
-                let is_root = scene.roots.contains(&index) && std::env::var("FNV_ROOT_KEEP").is_err();
+                let is_root = scene.roots.contains(&index)
+                    && !preserve_root_transform
+                    && std::env::var("FNV_ROOT_KEEP").is_err();
                 let world = if is_root { *parent } else { parent.mul(&node.transform) };
                 path.push(index);
                 for &child in &node.children {
                     if child >= 0 {
-                        if let Some(found) = visit(scene, child as usize, &world, target, path) {
+                        if let Some(found) = visit(
+                            scene, child as usize, &world, target, path, preserve_root_transform,
+                        ) {
                             path.pop();
                             return Some(found);
                         }
@@ -1080,7 +1094,7 @@ fn shape_world_transform(scene: &Scene, target: usize) -> Option<Transform> {
     let mut path = Vec::new();
     let identity = Transform::default();
     for &root in &scene.roots {
-        if let Some(found) = visit(scene, root, &identity, target, &mut path) {
+        if let Some(found) = visit(scene, root, &identity, target, &mut path, preserve_root_transform) {
             return Some(found);
         }
     }
@@ -1166,6 +1180,17 @@ pub fn skinning_data(
     scene: &Scene,
     shape_index: usize,
 ) -> Result<SkinningData, NifError> {
+    skinning_data_with_root_transform(nif, bytes, scene, shape_index, false)
+}
+/// Export skinning data using the same root-transform convention as mesh extraction.
+/// Attached NPC parts keep their standalone NIF root; world REFR meshes replace it.
+pub fn skinning_data_with_root_transform(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+    preserve_root_transform: bool,
+) -> Result<SkinningData, NifError> {
     let shape = match scene.nodes.get(shape_index) {
         Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
         _ => return Err(skin_error("shape index is not skinned")),
@@ -1182,6 +1207,9 @@ pub fn skinning_data(
             _ => None,
         }
     } else { None };
+    let shape_transform = shape_world_transform_with_root_transform(
+        scene, shape_index, preserve_root_transform,
+    ).ok_or_else(|| skin_error("skinned shape is not reachable from a visible scene root"))?;
     let local_nodes = node_world_transforms(scene);
     let root_parent_world = root_parent_name.as_ref()
         .and_then(|name| local_nodes.get(name))
@@ -1215,6 +1243,7 @@ pub fn skinning_data(
         root_parent_to_skin,
         root_parent_world,
         root_parent_name,
+        shape_transform,
         bone_names,
         skin_to_bone: bones.into_iter().map(|bone| bone.skin_to_bone).collect(),
         vertex_weights,
@@ -1234,6 +1263,18 @@ pub fn bind_pose_mesh(
     scene: &Scene,
     shape_index: usize,
     external_bones: Option<&HashMap<String, Transform>>,
+) -> Result<Mesh, NifError> {
+    bind_pose_mesh_with_root_transform(nif, bytes, scene, shape_index, external_bones, false)
+}
+/// As `bind_pose_mesh`, but optionally retain the standalone root transform.
+/// Head/hand NIFs attached to actor bones have no world REFR to replace that root.
+pub fn bind_pose_mesh_with_root_transform(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+    external_bones: Option<&HashMap<String, Transform>>,
+    preserve_root_transform: bool,
 ) -> Result<Mesh, NifError> {
     let shape = match scene.nodes.get(shape_index) {
         Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
@@ -1267,7 +1308,7 @@ pub fn bind_pose_mesh(
     if instance.partition_ref >= 0 {
         posed.triangles = partition_triangles;
     }
-    let shape_world = shape_world_transform(scene, shape_index)
+    let shape_world = shape_world_transform_with_root_transform(scene, shape_index, preserve_root_transform)
         .ok_or_else(|| skin_error("skinned shape is not reachable from a visible scene root"))?;
     for position in &mut posed.positions { *position = shape_world.transform_point(*position); }
     for normal in &mut posed.normals { *normal = shape_world.transform_normal(*normal); }
@@ -1286,6 +1327,22 @@ pub fn trace_skin_spikes(
     posed_bones: &HashMap<String, Transform>,
     mesh_path: &str,
     threshold_z: f32,
+) -> Result<(), NifError> {
+    trace_skin_spikes_with_root_transform(
+        nif, bytes, scene, shape_index, bind_bones, posed_bones, mesh_path, threshold_z, false,
+    )
+}
+/// Diagnostic variant using the same attached-part root convention as baking.
+pub fn trace_skin_spikes_with_root_transform(
+    nif: &Nif,
+    bytes: &[u8],
+    scene: &Scene,
+    shape_index: usize,
+    bind_bones: &HashMap<String, Transform>,
+    posed_bones: &HashMap<String, Transform>,
+    mesh_path: &str,
+    threshold_z: f32,
+    preserve_root_transform: bool,
 ) -> Result<(), NifError> {
     let shape = match scene.nodes.get(shape_index) {
         Some(SceneNode::Shape(shape)) if shape.skin >= 0 => shape,
@@ -1316,7 +1373,7 @@ pub fn trace_skin_spikes(
     )?;
     let bind_mesh = apply_skin_matrices(&source_mesh, &bind_matrices, &influences)?;
     let posed_mesh = apply_skin_matrices(&source_mesh, &posed_matrices, &influences)?;
-    let shape_world = shape_world_transform(scene, shape_index)
+    let shape_world = shape_world_transform_with_root_transform(scene, shape_index, preserve_root_transform)
         .ok_or_else(|| skin_error("skinned shape is not reachable from a visible scene root"))?;
     let shape_name = shape.name.as_deref().unwrap_or("<unnamed>");
     let mut printed = 0usize;
@@ -2276,5 +2333,34 @@ mod skin_bind_tests {
         let position = shapes[0].1.transform_point([0.0, 5.0, 0.0]);
         assert!((position[1] + 5.0).abs() < 1.0e-5);
         assert!((position[2] - 9.0).abs() < 1.0e-5);
+    }
+    #[test]
+    fn skinned_attachment_shape_transform_preserves_part_root() {
+        let scene = Scene {
+            roots: vec![0],
+            nodes: vec![
+                SceneNode::Node(NodeData {
+                    name: Some("Part Root".to_owned()),
+                    flags: 0,
+                    transform: Transform { translation: [40.0, -10.0, 3.0], ..Transform::default() },
+                    children: vec![1],
+                    properties: Vec::new(),
+                    extra_data: Vec::new(),
+                }),
+                SceneNode::Shape(ShapeData {
+                    name: Some("Hand".to_owned()),
+                    flags: 0,
+                    transform: Transform { translation: [0.0, 2.0, 0.0], ..Transform::default() },
+                    properties: Vec::new(),
+                    data: -1,
+                    skin: 2,
+                }),
+            ],
+            errors: Vec::new(),
+        };
+        let world_replaced = shape_world_transform_with_root_transform(&scene, 1, false).unwrap();
+        assert_eq!(world_replaced.transform_point([0.0; 3]), [0.0, 2.0, 0.0]);
+        let transform = shape_world_transform_with_root_transform(&scene, 1, true).unwrap();
+        assert_eq!(transform.transform_point([0.0; 3]), [40.0, -8.0, 3.0]);
     }
 }

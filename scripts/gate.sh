@@ -205,6 +205,7 @@ step_anim_check() {
 }
 step_frame_cost() {
     local cell="$1"
+    local yaw="$2"
     (
         cd "$VITA_DIR" || exit 1
         local spawn_file="../logs/bake/${cell}.spawn"
@@ -231,8 +232,8 @@ step_frame_cost() {
             printf 'error: real-data check time budget exhausted before frame-cost %s\n' "$cell" >&2
             exit 124
         fi
-        # The sidecar stores xyz only; use neutral yaw/pitch and the Vita's explicit 960x544 viewport.
-        timeout --kill-after=1s "$remaining" "$BAKE_BIN" --out ../logs/bake --w 960 --h 544 frame-cost "$vpak_file" "$x" "$y" "$z" 0 0
+        # The sidecar stores xyz only; use the requested yaw, neutral pitch, and Vita's 960x544 viewport.
+        timeout --kill-after=1s "$remaining" "$BAKE_BIN" --out ../logs/bake --w 960 --h 544 frame-cost "$vpak_file" "$x" "$y" "$z" "$yaw" 0
     )
 }
 # 0. Refresh release tools before any gate command can use fnv-bake.
@@ -326,5 +327,97 @@ for kind in hud inventory dialog container start; do
     MISSING_TEXTURES="$(sed -nE 's/^menu-shot: ([0-9]+) visible image texture\(s\) not present in the supplied VUI1 bundles.*/\1/p' "$LAST_LOG" | tail -n 1)"
     summary "menu-shot $kind missing textures: ${MISSING_TEXTURES:-0}"
 done
-
+anim_check_summary() {
+    local cell="$1"
+    local log_file="$2"
+    awk -v cell="$cell" '
+        /^anim-check .*: actors=/ {
+            have_totals = 1
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^pass=/) { passes = $i; sub(/^pass=/, "", passes) }
+                if ($i ~ /^fail=/) { fails = $i; sub(/^fail=/, "", fails) }
+            }
+        }
+        /verts=/ && /max=/ && /worstBone=/ {
+            actor = ""
+            for (i = 3; i <= NF && $i !~ /^verts=/; i++) {
+                actor = actor (actor == "" ? "" : " ") $i
+            }
+            actor_max = ""
+            bone = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^max=/) { actor_max = $i; sub(/^max=/, "", actor_max) }
+                if ($i ~ /^worstBone=/) { bone = $i; sub(/^worstBone=/, "", bone) }
+            }
+            if (actor_max ~ /^[0-9]+([.][0-9]+)?$/ && (worst_actor == "" || actor_max + 0 > worst_value)) {
+                worst_actor = actor
+                worst_value = actor_max + 0
+                worst_max = actor_max
+                worst_bone = bone
+            }
+        }
+        END {
+            if (!have_totals) exit 1
+            if (passes == "") passes = "?"
+            if (fails == "") fails = "?"
+            if (worst_actor == "") {
+                worst_actor = "<none>"
+                worst_max = "n/a"
+                worst_bone = "<none>"
+            }
+            printf "anim-check %s: pass %s / fail %s, worst %s max=%s worst bone %s\n", cell, passes, fails, worst_actor, worst_max, worst_bone
+        }
+    ' "$log_file"
+}
+frame_cost_totals() {
+    awk '
+        /^total:/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^raw_pixels=/) { pixels = $i; sub(/^raw_pixels=/, "", pixels) }
+                if ($i ~ /^blended_pixels=/) { blended = $i; sub(/^blended_pixels=/, "", blended) }
+            }
+        }
+        END {
+            if (pixels !~ /^[0-9]+$/ || blended !~ /^[0-9]+$/) exit 1
+            printf "%s %s\n", pixels, blended
+        }
+    ' "$1"
+}
+# 6. These real-data diagnostics are findings, not gate blockers (like menu-shot).
+REAL_CHECK_SECONDS="${FNV_REAL_CHECK_SECONDS:-600}"
+if [[ ! "$REAL_CHECK_SECONDS" =~ ^[0-9]+$ ]] || (( REAL_CHECK_SECONDS < 1 )); then
+    REAL_CHECK_SECONDS=600
+fi
+REAL_CHECK_DEADLINE=$((SECONDS + REAL_CHECK_SECONDS))
+for cell in GSDocMitchellHouse GSProspectorSaloonInterior; do
+    capture_step "anim_check_$cell" step_anim_check "$cell"
+    if ANIM_SUMMARY="$(anim_check_summary "$cell" "$LAST_LOG")"; then
+        if [[ "$LAST_STATUS" -eq 0 ]]; then
+            summary "$ANIM_SUMMARY"
+        else
+            summary "$ANIM_SUMMARY (exit $LAST_STATUS)"
+        fi
+    else
+        ANIM_DETAIL="$(grep -m1 '^error:' "$LAST_LOG" | cut -c1-160 || true)"
+        [[ -n "$ANIM_DETAIL" ]] || ANIM_DETAIL='summary line missing'
+        summary "anim-check $cell FAILED (exit $LAST_STATUS): $ANIM_DETAIL"
+    fi
+    for yaw_spec in "0 0" "pi 3.141592653589793"; do
+        read -r yaw_label yaw_value <<< "$yaw_spec"
+        capture_step "frame_cost_${cell}_${yaw_label}" step_frame_cost "$cell" "$yaw_value"
+        FRAME_TOTALS="$(frame_cost_totals "$LAST_LOG" || true)"
+        if [[ -n "$FRAME_TOTALS" ]]; then
+            read -r PIXELS_DRAWN BLENDED_PIXELS <<< "$FRAME_TOTALS"
+            if [[ "$LAST_STATUS" -eq 0 ]]; then
+                summary "frame-cost $cell yaw=$yaw_label pixels_drawn=$PIXELS_DRAWN blended_pixels=$BLENDED_PIXELS"
+            else
+                summary "frame-cost $cell yaw=$yaw_label pixels_drawn=$PIXELS_DRAWN blended_pixels=$BLENDED_PIXELS (exit $LAST_STATUS)"
+            fi
+        else
+            FRAME_DETAIL="$(grep -m1 '^error:' "$LAST_LOG" | cut -c1-160 || true)"
+            [[ -n "$FRAME_DETAIL" ]] || FRAME_DETAIL='total metrics missing'
+            summary "frame-cost $cell yaw=$yaw_label FAILED (exit $LAST_STATUS): $FRAME_DETAIL"
+        fi
+    done
+done
 summary "gate ok; full logs: ${RUN_DIR#"$ROOT/"}"

@@ -227,8 +227,9 @@ pub fn bake_actors_where(
                 for (shape_index, node) in scene.nodes.iter().enumerate() {
                     let nif::scene::SceneNode::Shape(shape) = node else { continue };
                     if shape.skin < 0 { continue; }
-                    if let Err(error) = nif::scene::trace_skin_spikes(
+                    if let Err(error) = nif::scene::trace_skin_spikes_with_root_transform(
                         &nif, &bytes, &scene, shape_index, &bone_transforms, posed_bones, &path, threshold,
+                        { let l = path.to_ascii_lowercase(); l.contains("\\head\\") || l.contains("\\hair\\") || l.contains("headgear") || l.contains("hand.nif") || l.contains("eye") },
                     ) {
                         eprintln!(
                             "POSE-SPIKE-ERROR mesh={path} shape={shape_index}:{} {error:?}",
@@ -1046,6 +1047,26 @@ fn trace_actor_nif_head_chain(
         );
     }
 }
+/// Convert NIF skin matrices into the model-space frame of ACT1's vertices.
+/// The vertex stream already includes `shape_transform` (S), so the runtime
+/// matrix must be `S * M * inverse(S)` rather than the source-NIF matrix `M`.
+fn actor_skinning_frame(
+    data: &nif::scene::SkinningData,
+    skeleton_indices: &HashMap<String, u32>,
+) -> Option<(nif::scene::Transform, Option<u32>, nif::scene::Transform)> {
+    let inverse_shape = nif::scene::inverse_transform(&data.shape_transform)?;
+    let placed_root_parent_to_skin = data.shape_transform.mul(&data.root_parent_to_skin);
+    let root_parent_skeleton_index = data.root_parent_name.as_ref()
+        .and_then(|name| skeleton_indices.get(name).copied());
+    let root_parent_to_skin = match root_parent_skeleton_index {
+        Some(_) => placed_root_parent_to_skin,
+        None => {
+            let inverse_root_parent = nif::scene::inverse_transform(&data.root_parent_world)?;
+            placed_root_parent_to_skin.mul(&inverse_root_parent)
+        }
+    };
+    Some((root_parent_to_skin, root_parent_skeleton_index, inverse_shape))
+}
 
 fn extract_actor_part_geometry(
     nif: &nif::Nif,
@@ -1090,7 +1111,7 @@ fn extract_actor_part_geometry(
             // Supplying the posed skeleton map therefore evaluates the same
             // skinning path at the sampled idle pose for bodies and outfits too.
             let posed_mesh = posed_bone_transforms.and_then(|bones| {
-                match nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bones)) {
+                match nif::scene::bind_pose_mesh_with_root_transform(nif, bytes, scene, si, Some(bones), bone_local) {
                     Ok(mesh) => Some(mesh),
                     Err(error) => {
                         eprintln!("ACTOR-POSE-FALLBACK shape {si}: {error:?}");
@@ -1102,7 +1123,7 @@ fn extract_actor_part_geometry(
                 placement_path = "skinned/posed-skeleton";
                 mesh
             } else if bone_local {
-                let Ok(mesh) = nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bone_transforms)) else { continue };
+                let Ok(mesh) = nif::scene::bind_pose_mesh_with_root_transform(nif, bytes, scene, si, Some(bone_transforms), true) else { continue };
                 placement_path = "skinned/bind-skeleton";
                 mesh
             } else {
@@ -1214,7 +1235,7 @@ fn extract_actor_part_geometry(
         // Preserve the sampled idle pose in the existing ACT1 vertex stream,
         // but evaluate the same geometry against the skeleton's local bind pose.
         let bind_skin_mesh = if shape.skin >= 0 {
-            nif::scene::bind_pose_mesh(nif, bytes, scene, si, Some(bone_transforms)).ok()
+            nif::scene::bind_pose_mesh_with_root_transform(nif, bytes, scene, si, Some(bone_transforms), bone_local).ok()
         } else { None };
         trace_actor_positions(part_path, si, "ACT1-serialized-space", None, &mesh.positions);
         if std::env::var_os("FNV_ACT1_DEBUG").is_some() {
@@ -1231,7 +1252,7 @@ fn extract_actor_part_geometry(
             .or_else(|| material.textures.first().filter(|s| !s.is_empty()).cloned())
             .unwrap_or_default();
         let source_skin = if shape.skin >= 0 {
-            match nif::scene::skinning_data(nif, bytes, scene, si) {
+            match nif::scene::skinning_data_with_root_transform(nif, bytes, scene, si, bone_local) {
                 Ok(data) => Some(data),
                 Err(error) => {
                     eprintln!("ACT1-SKIN-EXPORT-ERROR part={part_path} shape={si} {error:?}");
@@ -1267,26 +1288,20 @@ fn extract_actor_part_geometry(
         let skinning = source_skin.and_then(|data| {
             if data.bone_names.is_empty() || data.bone_names.len() > 256
                 || raw_expanded_weights.len() != verts.len() { return None; }
+            let (root_parent_to_skin, root_parent_skeleton_index, inverse_shape) =
+                actor_skinning_frame(&data, skeleton_indices)?;
             let bones: Option<Vec<crate::actor_instances::ActorSkinBone>> = data.bone_names.iter()
                 .zip(data.skin_to_bone.iter())
-                .map(|(name, inverse_bind)| skeleton_indices.get(name).map(|&skeleton_index|
+                .map(|(name, inverse_bind)| skeleton_indices.get(name).map(|&skeleton_index| {
+                    let model_space_inverse_bind = inverse_bind.mul(&inverse_shape);
                     crate::actor_instances::ActorSkinBone {
                         skeleton_index,
                         name: name.clone(),
-                        inverse_bind: transform_to_mat4(*inverse_bind),
-                    }))
+                        inverse_bind: transform_to_mat4(model_space_inverse_bind),
+                    }
+                }))
                 .collect();
             let bones = bones?;
-            let (root_parent_to_skin, root_parent_skeleton_index) =
-                match data.root_parent_name.as_ref()
-                    .and_then(|name| skeleton_indices.get(name).copied())
-                {
-                    Some(index) => (data.root_parent_to_skin, Some(index)),
-                    None => {
-                        let inverse = nif::scene::inverse_transform(&data.root_parent_world)?;
-                        (data.root_parent_to_skin.mul(&inverse), None)
-                    }
-                };
             let influences = raw_expanded_weights.iter()
                 .map(|weights| crate::actor_instances::quantize_vertex_influences(weights))
                 .collect::<Result<Vec<_>, _>>().ok()?;
@@ -1607,5 +1622,58 @@ mod head_part_frame_tests {
         assert!((right[0] - 2.23).abs() < 0.03, "right={right:?}");
         assert!((left[2] - 100.36).abs() < 0.03, "left={left:?}");
         assert!((right[2] - 100.36).abs() < 0.03, "right={right:?}");
+    }
+}
+#[cfg(test)]
+mod actor_skin_frame_tests {
+    use super::*;
+
+    #[test]
+    fn act1_skin_matrices_are_conjugated_into_part_model_space() {
+        let shape = nif::scene::Transform {
+            translation: [100.0, 0.0, 0.0],
+            rotation: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+        };
+        let source = nif::scene::SkinningData {
+            root_parent_to_skin: nif::scene::Transform::default(),
+            root_parent_world: nif::scene::Transform::default(),
+            root_parent_name: Some("Bip01 Head".to_owned()),
+            shape_transform: shape,
+            bone_names: vec!["Bip01 Head".to_owned()],
+            skin_to_bone: vec![nif::scene::Transform::default()],
+            vertex_weights: Vec::new(),
+        };
+        let skeleton_indices = HashMap::from([("Bip01 Head".to_owned(), 7)]);
+        let (root_parent_to_skin, parent_index, inverse_shape) =
+            actor_skinning_frame(&source, &skeleton_indices).unwrap();
+        assert_eq!(parent_index, Some(7));
+
+        // The source NIF pose moves this vertex five units along local Y.
+        let posed_bone = nif::scene::Transform {
+            translation: [0.0, 5.0, 0.0],
+            ..nif::scene::Transform::default()
+        };
+        let source_vertex = [1.0, 2.0, 3.0];
+        let original_matrix = source.root_parent_to_skin.mul(&posed_bone)
+            .mul(&nif::scene::Transform::default());
+        let adjusted_inverse_bind = nif::scene::Transform::default().mul(&inverse_shape);
+        let root_parent_pose = nif::scene::Transform::default();
+        let root_parent_inverse = nif::scene::inverse_transform(&root_parent_pose).unwrap();
+        let runtime_matrix = root_parent_to_skin.mul(&root_parent_inverse)
+            .mul(&posed_bone).mul(&adjusted_inverse_bind);
+        let bind_model_vertex = shape.transform_point(source_vertex);
+        let expected = shape.transform_point(original_matrix.transform_point(source_vertex));
+        let actual = runtime_matrix.transform_point(bind_model_vertex);
+        for axis in 0..3 {
+            assert!((actual[axis] - expected[axis]).abs() < 1.0e-5);
+        }
+
+        let old_actual = original_matrix.transform_point(bind_model_vertex);
+        let old_error = (0..3)
+            .map(|axis| (old_actual[axis] - expected[axis]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(old_error > 0.5, "old frame mismatch was only {old_error}");
     }
 }
