@@ -1891,6 +1891,7 @@ mod door_prompt_tests {
     #[test]
     fn door_prompt_uses_the_destination_full_name() {
         let door = cells::Door {
+            form_id: 0x0000_1234,
             pos: [0.0, 0.0, 0.0],
             radius: 80.0,
             dest_cell: "GoodspringsSaloon".to_owned(),
@@ -2589,6 +2590,7 @@ fn real_main() {
     }
     if quicksave_loaded {
         log_line(&format!("quicksave: restored player inventory: {} stacks", inventory.slot_count));
+        log_line(&format!("check continue-restored cell={} items={}", cell.name, inventory.slot_count));
     }
     let mut session_picked_refs = seed_session_picked_refs(&inventory);
     // The first physics scene is loaded before the save-backed inventory is copied
@@ -2650,6 +2652,11 @@ fn real_main() {
         Ok(actors) => actors,
         Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
     };
+    actor_set.set_sandbox_idle_timing(
+        gmst_f32("fSandboxDurationBase").unwrap_or(10.0),
+        gmst_f32("fSandboxDurationMultIdleMarker").unwrap_or(1.5),
+        gmst_f32("fSandboxDurationRangeMult").unwrap_or(0.25),
+    );
     let mut navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
     let mut dialogue_cache = DialogueCache::new();
     let mut pending_dialogue_events: [Option<game::host::MessageEvent>; MAX_PENDING_DIALOGUE_EVENTS] = [None; MAX_PENDING_DIALOGUE_EVENTS];
@@ -2707,6 +2714,7 @@ fn real_main() {
         }
     };
     let mut inventory_menu_reported = false;
+    let mut pipboy_check_reported = false;
     // ContainerMenu uses its own XML and VUI1 texture bundle.
     let mut container_menu_view = if hud.is_some() {
         match hud_menu::ContainerMenuView::load(DATA_DIR) {
@@ -2851,6 +2859,7 @@ fn real_main() {
                 ui_mode = if opening_inventory { UiMode::Inventory } else { UiMode::None };
                 menu_cursor = 0;
                 if opening_inventory {
+                    pipboy_check_reported = false;
                     open_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                     if let Some(menu) = inventory_menu_view.as_mut() {
                         menu.set_inventory(&inventory, item_catalog.as_ref());
@@ -2906,6 +2915,7 @@ fn real_main() {
                 match result {
                     Ok(size) => {
                         log_line(&format!("quicksave: wrote {size} bytes in {} ms to {}", save_started.elapsed().as_millis(), quicksave_path.display()));
+                        log_line(&format!("check quicksave-written bytes={size}"));
                         save_notice_text = "Saved";
                     }
                     Err(error) => {
@@ -3019,6 +3029,11 @@ fn real_main() {
                 Ok(actors) => actors,
                 Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
             };
+            actor_set.set_sandbox_idle_timing(
+                gmst_f32("fSandboxDurationBase").unwrap_or(10.0),
+                gmst_f32("fSandboxDurationMultIdleMarker").unwrap_or(1.5),
+                gmst_f32("fSandboxDurationRangeMult").unwrap_or(0.25),
+            );
             navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
             set_clear_for(&cell.name);
             sync_stream(&mut gl, &mut stream, &cell.name);
@@ -3550,6 +3565,8 @@ fn real_main() {
                                 menu_cursor = 0;
                                 dialogue_speaker_ref = speaker_ref;
                                 ui_mode = UiMode::Dialogue;
+                                let lines = dlg_session.available_topic_count.min(6);
+                                log_line(&format!("check dialogue-open {} lines={lines}", cell_npcs[idx].edid));
                             }
                         }
                     }
@@ -3583,6 +3600,8 @@ fn real_main() {
                             active_container_idx = Some(idx);
                             menu_cursor = 0;
                             ui_mode = UiMode::Container;
+                            let items = cell_containers.containers[idx].items.iter().filter(|item| item.count > 0).count();
+                            log_line(&format!("check container-open {ref_form_id:08X} items={items}"));
                         } else {
                             log_line(&format!("container {ref_form_id:08X}: roll-state capacity exhausted"));
                         }
@@ -3593,6 +3612,11 @@ fn real_main() {
                 Some(LookTarget::Door(door)) => {
                     let dest = door.dest_cell.clone();
                     if Path::new(DATA_DIR).join(format!("{dest}.vpak")).exists() {
+                        if door.form_id != 0 {
+                            log_line(&format!("check door-pick {} {:08X} ok", cell.name, door.form_id));
+                        } else {
+                            log_line(&format!("check door-pick {} 00000000 fail missing-formid", cell.name));
+                        }
                         log_line(&format!(
                             "door activated: {} → {dest} at {:?} yaw {:.2}",
                             door.dest_name, door.dest_pos, door.dest_yaw,
@@ -4206,6 +4230,10 @@ fn real_main() {
             UiMode::Inventory => {
                 if let (Some(menu), Some(renderer)) = (inventory_menu_view.as_mut(), hud.as_mut()) {
                     let stats = menu.draw(renderer);
+                    if !pipboy_check_reported {
+                        log_line(&format!("check pipboy-open tabs={} missing_textures={}", ::ui::inventory_driver::InventoryTab::ALL.len(), stats.textures_missing));
+                        pipboy_check_reported = true;
+                    }
                     if stats.textures_missing != 0 && !inventory_menu_reported {
                         log_line(&format!("inventory menu: {} image tiles have no loaded texture; icons remain blank", stats.textures_missing));
                         inventory_menu_reported = true;

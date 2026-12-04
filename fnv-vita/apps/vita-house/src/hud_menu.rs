@@ -1074,16 +1074,7 @@ impl ContainerMenuView {
         // community-documented list_item_template only when it is actually
         // present in this menu's expanded XML; never instantiate a missing
         // or similarly named template as a silent fallback.
-        let available_templates: Vec<String> = menu.template_names().map(str::to_owned).collect();
-        let item_template_name = available_templates
-            .iter()
-            .find(|name| name.eq_ignore_ascii_case(container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))
-            .cloned()
-            .ok_or_else(|| format!(
-                "ContainerMenu item-row template candidate '{}' is absent; available templates: {:?}. The native ITEM_TEMPLATE_NAME string is still unverified",
-                container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE,
-                available_templates,
-            ))?;
+        let item_template_name = container_driver::resolve_container_item_template(&menu, &environment)?; // c-257: C2 resolver
         let (build, mut warnings) =
             container_driver::create_container_menu(&mut menu, &item_template_name, &environment)?;
         warnings.extend(menu.warnings().iter().cloned());

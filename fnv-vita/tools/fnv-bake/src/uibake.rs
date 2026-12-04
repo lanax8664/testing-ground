@@ -729,10 +729,10 @@ fn collect_extra_tiles(
         }
     }
 }
-/// Collect literal DDS filenames below every `<filename>` trait. Unlike the
-/// layout walker above, this intentionally descends through non-tile wrappers
-/// such as `<template>` and through `<copy>`/operator nodes. Includes have
-/// already been expanded by `load_menu_xml_for_traits`.
+/// Collect literal DDS values from the expanded XML. A filename can be
+/// supplied by a `<copy>`/operator reading a literal custom trait, not only
+/// by text nested under `<filename>`. Atlas association remains scoped to
+/// filename subtrees. Includes have already been expanded by `load_menu_xml_for_traits`.
 fn collect_literal_texture_paths(
     node: &ui::menus::XmlNode,
     inside_image: bool,
@@ -751,9 +751,9 @@ fn collect_literal_texture_paths(
     } else {
         inherited_atlas.map(str::to_owned)
     };
-    if inside_filename {
-        if let Some(path) = texture_path(node.text.trim()) {
-            output.insert(path.clone());
+    if let Some(path) = texture_path(node.text.trim()) {
+        output.insert(path.clone());
+        if inside_filename {
             if let Some(atlas) = current_atlas.as_ref() {
                 atlas_paths.insert(path, atlas.clone());
             }
@@ -1302,9 +1302,10 @@ mod tests {
     fn literal_extra_traits_follow_includes_and_keep_dynamic_values_unresolved() {
         let mut files = BTreeMap::new();
         files.insert("menus\\main\\hud.xml".to_owned(), br#"<menu name="Root"><systemcolor</systemcolor><include src="shared.xml"/><text name="Local"><font>3</font><zoom>75</zoom><red>255</red><green>0</green><blue>0</blue></text><text name="DefaultFont"/><text name="Dynamic"><font><copy src="parent()" trait="font"/></font></text></menu>"#.to_vec());
-        files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text><template name="included"><image><filename><copy>Interface\\HUD\\included.dds</copy></filename></image></template></prefab>"#.to_vec());
+        files.insert("menus\\main\\shared.xml".to_owned(), br#"<prefab><text name="Included"><font><copy>4</copy></font><zoom><copy>80</copy></zoom></text><template name="included"><image><filename><copy>Interface\\HUD\\included.dds</copy></filename></image><filename_source><copy>Interface\\VATS\\vats_bar.dds</copy></filename_source><image><filename><copy src="parent()" trait="filename_source"/></filename></image></template></prefab>"#.to_vec());
         let (extras, texture_paths, atlas_paths, warnings) = collect_menu_extras("menus\\main\\hud.xml", |path| files.get(path).cloned());
         assert!(texture_paths.contains("textures\\interface\\hud\\included.dds"));
+        assert!(texture_paths.contains("textures\\interface\\vats\\vats_bar.dds"));
         assert!(atlas_paths.is_empty());
         assert_eq!(extras.get("Root/Local").and_then(|v| v.font), Some(3));
         assert_eq!(extras.get("Root/Local").and_then(|v| v.zoom), Some(75.0));

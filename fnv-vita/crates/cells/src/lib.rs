@@ -136,6 +136,7 @@ pub const GC_FRAMES: usize = 3;
 
 #[derive(Clone, Debug)]
 pub struct Door {
+    pub form_id: u32,
     pub pos: [f32; 3],
     pub radius: f32,
     pub dest_cell: String,
@@ -193,7 +194,8 @@ fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
+        let (field_text, display_text) = line.split_once('\t').unwrap_or((line, ""));
+        let parts: Vec<&str> = field_text.split_whitespace().collect();
         if parts.len() < 9 {
             log(&format!(
                 "doors: skip line {}: expected ≥9 fields",
@@ -210,12 +212,21 @@ fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
             .collect();
         match nums {
             Some(n) if n.iter().all(|v| v.is_finite()) && n[3] > 0.0 => {
-                let dest_name = if parts.len() > 9 {
-                    parts[9..].join(" ")
+                let parsed_form_id = parts.get(9).and_then(|s| u32::from_str_radix(s, 16).ok());
+                let (form_id, name_tail) = match parsed_form_id {
+                    Some(id) => (id, &parts[10..]),
+                    None => (0, &parts[9..]),
+                };
+                let display_text = display_text.trim();
+                let dest_name = if !display_text.is_empty() {
+                    display_text.to_owned()
+                } else if !name_tail.is_empty() {
+                    name_tail.join(" ")
                 } else {
                     parts[4].to_string()
                 };
                 out.push(Door {
+                    form_id,
                     pos: [n[0], n[1], n[2]],
                     radius: n[3],
                     dest_cell: parts[4].to_string(),

@@ -12,8 +12,8 @@ use game::conditions::World;
 use game::anm::AnimFile;
 use game::nav::NavMesh;
 use game::packages::{
-    current_package, GameTime, PackageActor, PackageDetails, PackageLocation, PackageRef,
-    PackageTable, PACKAGE_REEVALUATION_SECONDS,
+    current_package, sandbox_idle_marker_target, GameTime, IdleMarkerTable, PackageActor,
+    PackageDetails, PackageLocation, PackageRef, PackageTable, PACKAGE_REEVALUATION_SECONDS,
 };
 use crate::skinning::{self, Mat4, SkinBone};
 use core::fmt::Write;
@@ -555,6 +555,9 @@ pub struct ActorState {
     pause_timer: f32,
     sandbox_start_done: bool,
     path_to_sandbox_start: bool,
+    path_to_sandbox_marker: bool,
+    sandbox_marker_ref: Option<u32>,
+    sandbox_marker_yaw: f32,
     rng: u32,
     talk_bound: bool,
     logged_choice: bool,
@@ -562,6 +565,8 @@ pub struct ActorState {
     forced_dialogue_topic: Option<u32>,
     dialogue_request: Option<DialogueStartRequest>,
     dialogue_started: bool,
+    skin_check_reported: bool,
+    skin_frame_us: u64,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DialogueStartRequest {
@@ -892,7 +897,11 @@ pub struct ActorSet {
     loaded_cells: Vec<String>,
     pending: Vec<PendingActorCell>,
     animation_sidecars: Vec<AnimCellSidecar>,
+    idle_marker_sidecars: Vec<IdleMarkerCellSidecar>,
     package_eval_timer: f32,
+    sandbox_duration_base: f32,
+    sandbox_idle_marker_multiplier: f32,
+    sandbox_duration_range: f32,
 }
 struct PendingActorCell {
     cell_name: String,
@@ -908,7 +917,10 @@ struct AnimCellSidecar {
     cell_name: String,
     bytes: Vec<u8>,
 }
-
+struct IdleMarkerCellSidecar {
+    cell_name: String,
+    bytes: Vec<u8>,
+}
 fn load_animation_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
     let path = Path::new(data_dir).join(format!("{cell_name}.anm1"));
     let bytes = match fs::read(&path) {
@@ -925,7 +937,27 @@ fn load_animation_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
-
+fn load_idle_marker_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
+    let path = Path::new(data_dir).join(format!("{cell_name}.idm1"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            super::log_line(&format!("idle markers {} unavailable: {error}", path.display()));
+            return None;
+        }
+    };
+    match IdleMarkerTable::parse(&bytes) {
+        Ok(table) => {
+            super::log_line(&format!("idle markers: loaded {} IDM1 rows for {cell_name}", table.len()));
+            Some(bytes)
+        }
+        Err(error) => {
+            super::log_line(&format!("idle markers {} invalid: {error}", path.display()));
+            None
+        }
+    }
+}
 fn find_animation_row(
     file: Option<&AnimFile<'_>>,
     reference_form_id: u32,
@@ -1043,7 +1075,11 @@ impl ActorSet {
         Self {
             actors: Vec::new(), loaded_cells: Vec::with_capacity(6),
             pending: Vec::with_capacity(6), animation_sidecars: Vec::with_capacity(6),
+            idle_marker_sidecars: Vec::with_capacity(6),
             package_eval_timer: 0.0,
+            sandbox_duration_base: 10.0,
+            sandbox_idle_marker_multiplier: 1.5,
+            sandbox_duration_range: 0.25,
         }
     }
     fn for_cell(cell: &Cell, actors: Vec<ActorState>) -> Self {
@@ -1053,12 +1089,19 @@ impl ActorSet {
         set
     }
     pub fn load(gl: &mut dyn Gl, cell: &Cell, data_dir: &str) -> Result<Self, String> {
+        let idle_marker_bytes = load_idle_marker_sidecar(data_dir, &cell.name);
         let path = Path::new(data_dir).join(format!("{}.act1", cell.name));
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
-                return Ok(Self::for_cell(cell, Vec::new()));
+                let mut set = Self::for_cell(cell, Vec::new());
+                if let Some(bytes) = idle_marker_bytes {
+                    set.idle_marker_sidecars.push(IdleMarkerCellSidecar {
+                        cell_name: cell.name.clone(), bytes,
+                    });
+                }
+                return Ok(set);
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
@@ -1125,6 +1168,9 @@ impl ActorSet {
                 path_at: 0,
                 walk_speed: 77.0, // B4 default until race/AV speed lands
                 turn_rate_degrees: 90.0,
+                path_to_sandbox_marker: false,
+                sandbox_marker_ref: None,
+                sandbox_marker_yaw: 0.0,
                 active_package: 0,
                 package_type: 0xFF,
                 repath_timer: 0.0,
@@ -1138,12 +1184,19 @@ impl ActorSet {
                 forced_dialogue_topic: None,
                 dialogue_request: None,
                 dialogue_started: false,
+                skin_check_reported: false,
+                skin_frame_us: 0,
             });
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
         let mut set = Self::for_cell(cell, actors);
         if let Some(bytes) = animation_bytes {
             set.animation_sidecars.push(AnimCellSidecar { cell_name: cell.name.clone(), bytes });
+        }
+        if let Some(bytes) = idle_marker_bytes {
+            set.idle_marker_sidecars.push(IdleMarkerCellSidecar {
+                cell_name: cell.name.clone(), bytes,
+            });
         }
         Ok(set)
     }
@@ -1163,6 +1216,7 @@ impl ActorSet {
         self.loaded_cells = Vec::new();
         self.pending = Vec::new();
         self.animation_sidecars = Vec::new();
+        self.idle_marker_sidecars = Vec::new();
     }
     fn queue_actor_bytes(
         &mut self,
@@ -1209,6 +1263,9 @@ impl ActorSet {
                 path_at: 0,
                 walk_speed: 77.0, // B4 default until race/AV speed lands
                 turn_rate_degrees: 90.0,
+                path_to_sandbox_marker: false,
+                sandbox_marker_ref: None,
+                sandbox_marker_yaw: 0.0,
                 active_package: 0,
                 package_type: 0xFF,
                 repath_timer: 0.0,
@@ -1222,6 +1279,8 @@ impl ActorSet {
                 forced_dialogue_topic: None,
                 dialogue_request: None,
                 dialogue_started: false,
+                skin_check_reported: false,
+                skin_frame_us: 0,
             });
         }
         let first_shape = if actor_count == 0 { 0 } else { file.actor(0).map_or(0, |row| row.first_shape) };
@@ -1260,6 +1319,11 @@ impl ActorSet {
                 keep_count += 1;
                 if self.loaded_cells.iter().any(|name| name == &cell.name) { continue; }
                 self.loaded_cells.push(cell.name.clone());
+                if let Some(bytes) = load_idle_marker_sidecar(data_dir, &cell.name) {
+                    self.idle_marker_sidecars.push(IdleMarkerCellSidecar {
+                        cell_name: cell.name.clone(), bytes,
+                    });
+                }
                 let actor_data = std::mem::take(&mut cell.actor_data);
                 if actor_data.is_empty() {
                     super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
@@ -1296,12 +1360,14 @@ impl ActorSet {
             for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name) {
                 let Some(animation_row) = actor.animation_row else { continue };
                 let Some(clip) = animation.actor(animation_row) else { continue };
+                let skin_started = Instant::now();
                 if skinning::pose_bones(
                     &actor.skeleton_bones, Some(&clip), time_seconds, &mut actor.pose_matrices,
                 ).is_err() {
                     for mesh in &mut actor.meshes {
                         if let Some(skin) = mesh.skin.as_mut() { skin.ready = false; }
                     }
+                    actor.skin_frame_us = skin_started.elapsed().as_micros() as u64;
                     continue;
                 }
                 for mesh in &mut actor.meshes {
@@ -1317,7 +1383,21 @@ impl ActorSet {
                         &mesh.bind_pose_vertices, &skin.influences, &skin.matrices, &mut skin.buffer,
                     );
                 }
+                actor.skin_frame_us = skin_started.elapsed().as_micros() as u64;
             }
+        }
+        for actor in &mut self.actors {
+            if actor.skin_check_reported { continue; }
+            let skinned = actor.meshes.iter().any(|mesh| {
+                mesh.skin.as_ref().map_or(false, |skin| skin.ready)
+            });
+            super::log_line(&format!(
+                "check npc-anim {} skinned={} us={}",
+                actor.base_edid,
+                if skinned { "yes" } else { "no" },
+                actor.skin_frame_us,
+            ));
+            actor.skin_check_reported = true;
         }
     }
     /// Upload actor meshes from the same per-frame budget as the streamed cell pack.
@@ -1421,6 +1501,7 @@ impl ActorSet {
         }
         self.pending.retain(|job| job.cell_name != cell_name);
         self.animation_sidecars.retain(|sidecar| sidecar.cell_name != cell_name);
+        self.idle_marker_sidecars.retain(|sidecar| sidecar.cell_name != cell_name);
         super::log_line(&format!("actors: unloaded {removed} ACT1 actors for {cell_name}"));
     }
     pub(super) fn request_conversation(
@@ -1508,6 +1589,22 @@ impl ActorSet {
             actor.turn_rate_degrees = turn;
         }
     }
+    /// Apply the FNV Sandbox idle-marker duration GMSTs. Missing actor-energy
+    /// state is treated as neutral; the duration range is still randomized.
+    pub fn set_sandbox_idle_timing(
+        &mut self,
+        duration_base: f32,
+        idle_marker_multiplier: f32,
+        duration_range: f32,
+    ) {
+        self.sandbox_duration_base = if duration_base.is_finite() { duration_base.max(0.0) } else { 10.0 };
+        self.sandbox_idle_marker_multiplier = if idle_marker_multiplier.is_finite() {
+            idle_marker_multiplier.max(0.0)
+        } else { 1.5 };
+        self.sandbox_duration_range = if duration_range.is_finite() {
+            duration_range.clamp(0.0, 1.0)
+        } else { 0.25 };
+    }
     pub fn update(
         &mut self,
         nav: Option<&NavMesh>,
@@ -1525,6 +1622,9 @@ impl ActorSet {
         if evaluate_packages {
             self.package_eval_timer = PACKAGE_REEVALUATION_SECONDS;
         }
+        let idle_duration_base = self.sandbox_duration_base;
+        let idle_marker_multiplier = self.sandbox_idle_marker_multiplier;
+        let idle_duration_range = self.sandbox_duration_range;
         for i in 0..self.actors.len() {
             let (base_form_id, ref_id) = (self.actors[i].base_form_id, self.actors[i].reference_form_id);
             let evaluate_actor = evaluate_packages
@@ -1555,6 +1655,9 @@ impl ActorSet {
                 actor.repath_timer = 0.0;
                 actor.sandbox_start_done = package_type != 12;
                 actor.path_to_sandbox_start = false;
+                actor.path_to_sandbox_marker = false;
+                actor.sandbox_marker_ref = None;
+                actor.sandbox_marker_yaw = 0.0;
                 actor.dialogue_started = false;
                 actor.dialogue_request = None;
                 actor.logged_choice = false;
@@ -1650,11 +1753,21 @@ impl ActorSet {
                     let _ = step_to(actor, target, dt, nav);
                     if actor.path_at >= actor.path_len {
                         let was_sandbox_start = actor.path_to_sandbox_start;
+                        let was_sandbox_marker = actor.path_to_sandbox_marker;
                         actor.path_to_sandbox_start = false;
+                        actor.path_to_sandbox_marker = false;
                         actor.path_len = 0;
                         actor.path_at = 0;
                         if sandbox && was_sandbox_start {
                             actor.sandbox_start_done = true;
+                        } else if sandbox && was_sandbox_marker {
+                            actor.rotation[2] = actor.sandbox_marker_yaw;
+                            actor.pause_timer = sandbox_marker_duration(
+                                &mut actor.rng,
+                                idle_duration_base,
+                                idle_marker_multiplier,
+                                idle_duration_range,
+                            );
                         } else if sandbox {
                             let pause = 0.8 + random_unit(&mut actor.rng) * 2.7;
                             actor.pause_timer = pause;
@@ -1682,6 +1795,51 @@ impl ActorSet {
                     self.actors[i].sandbox_start_done = true;
                 }
             }
+            if planned == 0 && details.package_type == 12 && self.actors[i].sandbox_start_done {
+                if let Some((center, radius)) = wander_origin(
+                    details.location1, details.location2, details.package_type,
+                    i, &self.actors, items, player_position,
+                ) {
+                    let marker = self.idle_marker_sidecars.iter()
+                        .find(|sidecar| sidecar.cell_name == self.actors[i].owner_cell)
+                        .and_then(|sidecar| {
+                            let table = IdleMarkerTable::parse(&sidecar.bytes).ok()?;
+                            sandbox_idle_marker_target(
+                                details,
+                                self.actors[i].position,
+                                center,
+                                radius,
+                                &table,
+                                self.actors[i].sandbox_marker_ref,
+                            )
+                        });
+                    if let Some(marker) = marker {
+                        let actor = &mut self.actors[i];
+                        let remaining = step_to(actor, marker.position, 0.0, nav);
+                        if remaining != 0 {
+                            actor.path_to_sandbox_marker = true;
+                            actor.sandbox_marker_ref = Some(marker.reference_form_id);
+                            actor.sandbox_marker_yaw = marker.yaw;
+                            planned = remaining;
+                            log_sandbox_marker_target(
+                                ref_id, &actor.base_edid, marker.reference_form_id,
+                                marker.position, marker.yaw, remaining,
+                            );
+                        } else if distance3(actor.position, marker.position) <= 1.0 {
+                            actor.sandbox_marker_ref = Some(marker.reference_form_id);
+                            actor.rotation[2] = marker.yaw;
+                            actor.pause_timer = sandbox_marker_duration(
+                                &mut actor.rng, idle_duration_base,
+                                idle_marker_multiplier, idle_duration_range,
+                            );
+                            log_sandbox_marker_target(
+                                ref_id, &actor.base_edid, marker.reference_form_id,
+                                marker.position, marker.yaw, 0,
+                            );
+                        }
+                    }
+                }
+            }
             if planned == 0 && sandbox && self.actors[i].sandbox_start_done
                 && package_wander_enabled(type_flags)
             {
@@ -1696,7 +1854,7 @@ impl ActorSet {
                         if planned > 0 { break; }
                     }
                 }
-            } else {
+            } else if planned == 0 {
                 let goal = package_goal(details, i, &self.actors, items, player_position);
                 if let Some(goal) = goal {
                     let actor = &mut self.actors[i];
@@ -1853,6 +2011,34 @@ fn random_unit(state: &mut u32) -> f32 {
     *state = if x == 0 { 0xA341_316C } else { x };
     (*state as f64 / u32::MAX as f64) as f32
 }
+fn sandbox_marker_duration(
+    rng: &mut u32,
+    duration_base: f32,
+    idle_marker_multiplier: f32,
+    duration_range: f32,
+) -> f32 {
+    let nominal = duration_base.max(0.0) * idle_marker_multiplier.max(0.0);
+    if !nominal.is_finite() { return 0.0; }
+    let range = if duration_range.is_finite() { duration_range.clamp(0.0, 1.0) } else { 0.0 };
+    let spread = nominal * range;
+    nominal - spread + random_unit(rng) * spread * 2.0
+}
+fn log_sandbox_marker_target(
+    ref_id: u32,
+    edid: &str,
+    marker_ref: u32,
+    position: [f32; 3],
+    yaw: f32,
+    path_len: usize,
+) {
+    let mut line = StackLog::new();
+    let _ = write!(
+        &mut line,
+        "npc {ref_id:08X} {edid}: sandbox marker {marker_ref:08X} target=({:.1},{:.1},{:.1}) yaw={:.3} path={path_len}",
+        position[0], position[1], position[2], yaw,
+    );
+    super::log_line(line.as_str());
+}
 /// Plan across NAV1 triangles and advance this actor without allocating.
 pub fn step_to(actor: &mut ActorState, target: [f32; 3], dt: f32, navmesh: &NavMesh) -> usize {
     let walk_speed = actor.walk_speed;
@@ -1934,12 +2120,18 @@ mod tests {
             path_at: 0,
             walk_speed: 77.0,
             turn_rate_degrees: 90.0,
+            path_to_sandbox_marker: false,
+            sandbox_marker_ref: None,
+            sandbox_marker_yaw: 0.0,
             active_package: 0,
             package_type: 0xFF,
             repath_timer: 0.0,
             pause_timer: 0.0,
             sandbox_start_done: false,
             path_to_sandbox_start: false,
+            path_to_sandbox_marker: false,
+            sandbox_marker_ref: None,
+            sandbox_marker_yaw: 0.0,
             rng: 1,
             talk_bound: false,
             logged_choice: false,
@@ -1947,9 +2139,10 @@ mod tests {
             forced_dialogue_topic: None,
             dialogue_request: None,
             dialogue_started: false,
+            skin_check_reported: false,
+            skin_frame_us: 0,
         }
     }
-
     fn hand_built_act1() -> Vec<u8> {
         let mut strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif".to_vec();
         let actor_strings_len = strings.len();
@@ -2076,6 +2269,7 @@ mod tests {
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, walk_speed: 77.0,
             turn_rate_degrees: 90.0, active_package: 0,
             package_type: 0xFF, repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1,
+            path_to_sandbox_marker: false, sandbox_marker_ref: None, sandbox_marker_yaw: 0.0,
             talk_bound: false, logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
         };
@@ -2104,7 +2298,56 @@ mod tests {
         assert!(!package_wander_enabled(0x0020));
         assert!(!package_wander_enabled(0x0021));
     }
-
+    fn hand_built_idm1_two_markers() -> Vec<u8> {
+        let mut out = b"IDM1".to_vec();
+        put_u16(&mut out, 1);
+        put_u16(&mut out, 12);
+        put_u32(&mut out, 2);
+        for (reference, base, position, yaw) in [
+            (0x0100_0010, 0x0000_1000, [10.0, 0.0, 0.0], 0.25),
+            (0x0100_0011, 0x0000_1001, [20.0, 0.0, 0.0], 1.0),
+        ] {
+            put_u32(&mut out, reference);
+            put_u32(&mut out, base);
+            for value in position { put_f32(&mut out, value); }
+            put_f32(&mut out, yaw);
+        }
+        out
+    }
+    #[test]
+    fn hand_built_idm1_selects_each_marker_without_repeating_the_last() {
+        let bytes = hand_built_idm1_two_markers();
+        let markers = IdleMarkerTable::parse(&bytes).unwrap();
+        assert_eq!(markers.len(), 2);
+        let details = PackageDetails {
+            form_id: 0x0100_2000,
+            package_type: 12,
+            general_flags: 0,
+            fallout_flags: 0,
+            type_flags: 0,
+            location1: PackageLocation { kind: 2, value: 0, radius: 100 },
+            location2: PackageLocation { kind: 3, value: 0, radius: 100 },
+            target1: game::packages::PackageTarget { kind: 0, value: 0, count_or_distance: 0, unknown: 0.0 },
+            target2: game::packages::PackageTarget { kind: 0, value: 0, count_or_distance: 0, unknown: 0.0 },
+        };
+        let first = sandbox_idle_marker_target(
+            details, [0.0; 3], [0.0; 3], 50.0, &markers, None,
+        ).unwrap();
+        assert_eq!(first.reference_form_id, 0x0100_0010);
+        assert_eq!(first.position, [10.0, 0.0, 0.0]);
+        assert_eq!(first.yaw, 0.25);
+        let second = sandbox_idle_marker_target(
+            details, [0.0; 3], [0.0; 3], 50.0, &markers, Some(first.reference_form_id),
+        ).unwrap();
+        assert_eq!(second.reference_form_id, 0x0100_0011);
+        assert_eq!(second.position, [20.0, 0.0, 0.0]);
+    }
+    #[test]
+    fn sandbox_marker_duration_uses_fnv_gmst_base_multiplier_and_range() {
+        let mut rng = 1;
+        let duration = sandbox_marker_duration(&mut rng, 10.0, 1.5, 0.25);
+        assert!((11.25..=18.75).contains(&duration));
+    }
     #[test]
     fn walk_step_uses_configured_speed_and_turn_rate() {
         let mut actor = ActorState {
@@ -2116,8 +2359,10 @@ mod tests {
             animation_row: None, pose_matrices: Vec::new(),
             path_len: 1, path_at: 0, walk_speed: 70.0, turn_rate_degrees: 90.0, active_package: 0, package_type: 0xFF,
             repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
+            path_to_sandbox_marker: false, sandbox_marker_ref: None, sandbox_marker_yaw: 0.0,
             logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
+            skin_check_reported: false, skin_frame_us: 0,
         };
         actor.path[0] = [70.0, 0.0, 0.0];
         move_actor(&mut actor, 0.1);
@@ -2138,6 +2383,8 @@ mod tests {
             walk_speed: 77.0, turn_rate_degrees: 90.0,
             active_package: 0, package_type: 0xFF, repath_timer: 0.0,
             pause_timer: 0.0, rng: 1, talk_bound: false,
+            sandbox_start_done: false, path_to_sandbox_start: false,
+            path_to_sandbox_marker: false, sandbox_marker_ref: None, sandbox_marker_yaw: 0.0,
             logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
         };

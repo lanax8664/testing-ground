@@ -8,9 +8,9 @@
 //! The vanilla biped standing locomotion clip is shared by male and female NPC
 //! skeletons: meshes\characters\_male\locomotion\mtidle.kf. This matches
 //! the existing actor-pose path in actors.rs. ANM1 bone rows are the first-seen
-//! union of the actor's ACT1 shape bone spans, preserving ACT1 shape/bone order.
-
-use crate::actor_instances::ActorInstance;
+//! union of ACT1 skin bones followed by their required ancestors, preserving
+//! ACT1 shape/bone order so animated parent-only nodes are kept.
+use crate::actor_instances::{ordered_skeleton_bones, ActorInstance};
 use crate::bake::ArchiveSet;
 use game::anm::QuantizedTransform;
 #[cfg(test)]
@@ -169,28 +169,29 @@ fn encode_unanimated_actors(actors: &[ActorInstance]) -> Result<Vec<u8>, String>
     }).collect();
     encode_records(&records)
 }
-
 fn act1_bones(actor: &ActorInstance, clip: &AnimClip) -> Result<Vec<BoneRecord>, String> {
-    let mut bones: Vec<BoneRecord> = Vec::new();
-    for shape in &actor.shapes {
-        let Some(skinning) = shape.skinning.as_ref() else { continue };
-        for bone in &skinning.bones {
-            if bones.iter().any(|known| {
-                known.skeleton_index == bone.skeleton_index && known.name == bone.name
-            }) {
-                continue;
-            }
-            let track_index = (0..clip.bone_count()).find(|&index| {
-                clip.bone_name(index) == Some(bone.name.as_str())
-            }).map(|index| u16::try_from(index)
-                .map_err(|_| "ANM1 KF track index exceeds u16".to_string()))
-                .transpose()?;
-            bones.push(BoneRecord {
-                skeleton_index: bone.skeleton_index,
-                name: bone.name.clone(),
-                track_index,
-            });
-        }
+    let track_names = (0..clip.bone_count())
+        .map(|index| clip.bone_name(index))
+        .collect::<Vec<_>>();
+    act1_bones_with_track_names(actor, &track_names)
+}
+fn act1_bones_with_track_names(
+    actor: &ActorInstance,
+    track_names: &[Option<&str>],
+) -> Result<Vec<BoneRecord>, String> {
+    let ordered = ordered_skeleton_bones(actor)?;
+    let mut bones = Vec::with_capacity(ordered.len());
+    for bone in ordered {
+        let track_index = track_names.iter().position(|name| {
+            *name == Some(bone.name.as_str())
+        }).map(|index| u16::try_from(index)
+            .map_err(|_| "ANM1 KF track index exceeds u16".to_string()))
+            .transpose()?;
+        bones.push(BoneRecord {
+            skeleton_index: bone.skeleton_index,
+            name: bone.name.clone(),
+            track_index,
+        });
     }
     if bones.len() > u16::MAX as usize {
         return Err("ANM1 actor bone count exceeds u16".to_string());
@@ -407,10 +408,111 @@ fn encode_records(records: &[ActorRecord]) -> Result<Vec<u8>, String> {
 fn push_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
 fn push_i16(out: &mut Vec<u8>, value: i16) { out.extend_from_slice(&value.to_le_bytes()); }
 fn push_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn actor_with_parent_chain() -> ActorInstance {
+        use crate::actor_instances::{
+            ActorBindVertex, ActorInfluence, ActorShape, ActorSkinBone, ActorSkinning,
+            ActorSkeletonBone, ActorVertex,
+        };
+        let identity4 = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let identity3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let skeleton_bones = vec![
+            ActorSkeletonBone {
+                skeleton_index: 3,
+                parent_skeleton_index: None,
+                name: "Bip01".to_string(),
+                local_translation: [100.0, 0.0, 0.0],
+                local_rotation: identity3,
+                local_scale: 1.0,
+            },
+            ActorSkeletonBone {
+                skeleton_index: 4,
+                parent_skeleton_index: Some(3),
+                name: "Bip01 NonAccum".to_string(),
+                local_translation: [0.0, 0.0, 1.0],
+                local_rotation: identity3,
+                local_scale: 1.0,
+            },
+            ActorSkeletonBone {
+                skeleton_index: 5,
+                parent_skeleton_index: Some(4),
+                name: "Bip01 Finger".to_string(),
+                local_translation: [0.0, 0.0, 3.0],
+                local_rotation: identity3,
+                local_scale: 1.0,
+            },
+        ];
+        let vertices = (0..3).map(|index| ActorVertex {
+            position: [index as f32, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            color: [255; 4],
+        }).collect();
+        ActorInstance {
+            reference_form_id: 0x0100_1234,
+            base_form_id: 0x0000_0456,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            base_edid: "TestNpc".to_string(),
+            name: "Test NPC".to_string(),
+            skeleton_path: "characters\\_male\\skeleton.nif".to_string(),
+            shapes: vec![ActorShape {
+                material_id: 0,
+                source_path: "characters\\body\\test.nif".to_string(),
+                vertices,
+                skinning: Some(ActorSkinning {
+                    root_parent_to_skin: identity4,
+                    bones: vec![ActorSkinBone {
+                        skeleton_index: 5,
+                        name: "Bip01 Finger".to_string(),
+                        inverse_bind: identity4,
+                    }],
+                    influences: vec![ActorInfluence::default(); 3],
+                    skeleton_bones,
+                    bind_vertices: vec![ActorBindVertex::default(); 3],
+                }),
+            }],
+        }
+    }
+
+    #[test]
+    fn anm1_contains_animated_parent_only_skeleton_nodes() {
+        let actor = actor_with_parent_chain();
+        let bones = act1_bones_with_track_names(
+            &actor,
+            &[Some("Bip01 NonAccum"), Some("Bip01 Finger")],
+        ).unwrap();
+        assert_eq!(bones.iter().map(|bone| bone.name.as_str()).collect::<Vec<_>>(),
+            vec!["Bip01 Finger", "Bip01 NonAccum", "Bip01"]);
+        assert_eq!(bones[0].track_index, Some(1));
+        assert_eq!(bones[1].track_index, Some(0));
+        assert_eq!(bones[2].track_index, None);
+
+        let bytes = encode_records(&[ActorRecord {
+            reference_form_id: actor.reference_form_id,
+            base_form_id: actor.base_form_id,
+            duration_ms: 1000,
+            cycle: 2,
+            frames: vec![FrameRecord {
+                time_ms: 0,
+                transforms: vec![sample(0); bones.len()],
+            }],
+            bones,
+        }]).unwrap();
+        let file = AnimFile::parse(&bytes).unwrap();
+        let clip = file.actor(0).unwrap();
+        assert_eq!(clip.bone_count(), 3);
+        assert_eq!(clip.bone(1).unwrap().name, "Bip01 NonAccum");
+        assert_eq!(clip.bone(1).unwrap().track_index, Some(0));
+    }
 
     fn bone(skeleton_index: u32, name: &str, track_index: Option<u16>) -> BoneRecord {
         BoneRecord { skeleton_index, name: name.to_string(), track_index }

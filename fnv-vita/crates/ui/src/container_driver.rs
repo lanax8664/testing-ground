@@ -9,11 +9,6 @@ pub const CONTAINER_LIST_PATH: &str =
     "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_Container_InventoryList";
 pub const CONTAINER_TITLE_PATH: &str =
     "ContainerMenu/NOGLOW_BRANCH/CM_ContainerRect/CM_ContainerTitle";
-/// Candidate used by the stock list-prefab documentation. The host only uses
-/// it when this exact template is present in the expanded ContainerMenu XML.
-/// The executable's ITEM_TEMPLATE_NAME pointer target is still unverified.
-pub const CONTAINER_ITEM_TEMPLATE_CANDIDATE: &str = "list_item_template";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerListSide {
     Player,
@@ -45,7 +40,40 @@ pub fn create_container_menu(
         .ok_or_else(|| format!("ContainerMenu title tile not found: {CONTAINER_TITLE_PATH}"))?;
     Ok((ContainerMenuBuild { player_rows, container_rows, container_title }, warnings))
 }
-
+/// Resolve the executable-owned ContainerMenu item template from the loaded
+/// XML. A candidate is accepted only when it creates named rows under both
+/// native list paths; a template that merely exists, or contains no row text,
+/// is not enough. Probe on a clone so unsuccessful candidates cannot mutate
+/// the menu that the caller will render.
+pub fn resolve_container_item_template(
+    menu: &MenuInstance,
+    environment: &dyn MenuEnvironment,
+) -> Result<String, String> {
+    let names = menu.template_names().map(str::to_owned).collect::<Vec<_>>();
+    let mut viable = Vec::new();
+    for name in &names {
+        let mut probe = menu.clone();
+        let Ok((build, _)) = create_container_menu(&mut probe, name, environment) else {
+            continue;
+        };
+        if build.player_rows.iter().all(|row| row.name.is_some())
+            && build.container_rows.iter().all(|row| row.name.is_some())
+        {
+            viable.push(name.clone());
+        }
+    }
+    match viable.as_slice() {
+        [name] => Ok(name.clone()),
+        [] => Err(format!(
+            "no XML template creates named rows in both ContainerMenu lists; available templates: {}",
+            if names.is_empty() { "<none>".to_owned() } else { names.join(", ") },
+        )),
+        _ => Err(format!(
+            "ambiguous ContainerMenu item templates (each binds both lists): {}",
+            viable.join(", "),
+        )),
+    }
+}
 pub fn set_container_title(menu: &mut MenuInstance, build: &ContainerMenuBuild, title: &str) {
     menu.set_trait_index(build.container_title, "string", MenuValue::Text(title.to_owned()));
 }
@@ -97,9 +125,11 @@ mod tests {
       <text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>
     </image>
   </template>
+  <template name="ListItemDecoration">
+    <image name="DecorationOnly" />
+  </template>
 </menu>
 "#;
-
     fn fixture() -> MenuInstance {
         MenuInstance::load(
             CONTAINER_MENU_FILE,
@@ -115,11 +145,19 @@ mod tests {
             &EmptyMenuEnvironment,
         ).unwrap()
     }
-
+    #[test]
+    fn resolves_the_only_template_that_binds_both_container_lists() {
+        let menu = fixture();
+        assert_eq!(
+            resolve_container_item_template(&menu, &EmptyMenuEnvironment).unwrap(),
+            "syntheticcontainerrow",
+        );
+    }
     #[test]
     fn creates_rows_under_both_container_menu_list_paths() {
         let mut menu = fixture();
-        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow", &EmptyMenuEnvironment).unwrap();
+        let template = resolve_container_item_template(&menu, &EmptyMenuEnvironment).unwrap();
+        let (build, warnings) = create_container_menu(&mut menu, &template, &EmptyMenuEnvironment).unwrap();
         assert_eq!(build.player_rows.row_roots.len(), MAX_VISIBLE_ROWS);
         assert_eq!(build.container_rows.row_roots.len(), MAX_VISIBLE_ROWS);
         assert!(build.player_rows.row_roots.iter().all(|index| !build.container_rows.row_roots.contains(index)));
@@ -129,7 +167,8 @@ mod tests {
     #[test]
     fn title_and_both_lists_update_after_container_counts_change() {
         let mut menu = fixture();
-        let (build, warnings) = create_container_menu(&mut menu, "SyntheticContainerRow", &EmptyMenuEnvironment).unwrap();
+        let template = resolve_container_item_template(&menu, &EmptyMenuEnvironment).unwrap();
+        let (build, warnings) = create_container_menu(&mut menu, &template, &EmptyMenuEnvironment).unwrap();
         assert!(warnings.is_empty(), "unexpected row binding warnings: {warnings:?}");
         set_container_title(&mut menu, &build, "Abandoned Shack Safe");
         let player = [ListRowData { name: "Service Rifle", count: 1 }];

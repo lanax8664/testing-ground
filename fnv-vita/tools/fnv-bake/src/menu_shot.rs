@@ -141,14 +141,13 @@ impl MenuEnvironment for DialogShotEnvironment<'_> {
     }
 }
 /// Render one named menu. `ui_dir` is either the baked `ui` directory or the
-/// parent output directory containing `ui/`; its parent must contain the
-/// sibling `gmst.gms1` required by the Vita menu environment.
+/// parent output directory containing `ui/`, or the game's Data directory.
+/// GMST lookup follows the Vita layout: `gmst.gms1` beside `ui/` or in Data.
 pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
     let ui_root = resolve_ui_root(ui_dir)?;
-    let data_root = ui_root.parent().unwrap_or(&ui_root);
-    let gmst_bytes = data_root.join("gmst.gms1");
-    let gmst_storage = fs::read(&gmst_bytes)
-        .map_err(|e| format!("read {}: {e}", gmst_bytes.display()))?;
+    let gmst_path = resolve_gmst_path(&ui_root)?;
+    let gmst_storage = fs::read(&gmst_path)
+        .map_err(|e| format!("read {}: {e}", gmst_path.display()))?;
     let gmst = GmstView::parse(&gmst_storage)?;
     let env = GmstMenuEnvironment { gmst };
     let fonts = load_fonts(&ui_root)?;
@@ -217,10 +216,8 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             })?;
         }
         "container" => {
-            let template = menu.template_names()
-                .find(|name| name.eq_ignore_ascii_case(container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))
-                .map(str::to_owned)
-                .ok_or_else(|| format!("container menu has no '{}' template; executable ITEM_TEMPLATE_NAME is not verified", container_driver::CONTAINER_ITEM_TEMPLATE_CANDIDATE))?;
+            let template = container_driver::resolve_container_item_template(&menu, &env)?;
+            println!("menu-shot: ContainerMenu item template '{template}'");
             let (build, warnings) = container_driver::create_container_menu(&mut menu, &template, &env)?;
             report_warnings("container", &warnings);
             container_driver::set_container_title(&mut menu, &build, "Footlocker");
@@ -269,7 +266,35 @@ fn resolve_ui_root(input: &Path) -> Result<PathBuf, String> {
     if input.join("ui").join("menus").is_dir() { return Ok(input.join("ui")); }
     Err(format!("{} contains neither menus/ nor ui/menus/", input.display()))
 }
+fn resolve_gmst_path(ui_root: &Path) -> Result<PathBuf, String> {
+    let direct = ui_root.join("gmst.gms1");
+    let sibling = ui_root.parent().map(|parent| parent.join("gmst.gms1"));
+    let root_is_ui = ui_root.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("ui"));
 
+    // TitleMenuView::load receives the Data root and reads Data/gmst.gms1.
+    // When the resolved menu root is Data/ui, use that same sibling first.
+    if root_is_ui {
+        if let Some(path) = sibling.as_ref().filter(|path| path.is_file()) {
+            return Ok(path.clone());
+        }
+    }
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if let Some(path) = sibling.filter(|path| path.is_file()) {
+        return Ok(path);
+    }
+    let sibling_label = ui_root.parent()
+        .map(|parent| parent.join("gmst.gms1").display().to_string())
+        .unwrap_or_else(|| "<no parent directory>".to_owned());
+    Err(format!(
+        "gmst.gms1 not found; checked {} and {}",
+        ui_root.join("gmst.gms1").display(),
+        sibling_label,
+    ))
+}
 fn read_menu_file(root: &Path, requested: &str) -> Option<(Vec<u8>, String)> {
     let normalized = requested.replace('\\', "/");
     let mut parts = Vec::new();
@@ -1027,5 +1052,50 @@ mod tests {
             .collect();
         assert_eq!(positions, vec![40.0, 220.0, 400.0, 540.0, 700.0]);
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+    #[test]
+    fn gmst_resolution_matches_vita_data_root_and_resolves_s_continue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "fnv-menu-shot-gmst-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        ));
+        let data = root.join("Data");
+        let ui_root = data.join("ui");
+        fs::create_dir_all(ui_root.join("menus")).unwrap();
+
+        let name = b"sContinue";
+        let value = b"Continue";
+        let mut gms1 = Vec::new();
+        gms1.extend_from_slice(b"GMS1");
+        gms1.extend_from_slice(&1u16.to_le_bytes());
+        gms1.extend_from_slice(&20u16.to_le_bytes());
+        gms1.extend_from_slice(&1u32.to_le_bytes());
+        gms1.extend_from_slice(&((name.len() + value.len()) as u32).to_le_bytes());
+        gms1.extend_from_slice(&0u32.to_le_bytes());
+        gms1.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        gms1.push(1);
+        gms1.extend_from_slice(&[0, 0, 0]);
+        gms1.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        gms1.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        gms1.extend_from_slice(name);
+        gms1.extend_from_slice(value);
+        fs::write(data.join("gmst.gms1"), &gms1).unwrap();
+        // A stale copy inside ui/ must not win over the Vita Data-root table.
+        fs::write(ui_root.join("gmst.gms1"), b"not the Data-root table").unwrap();
+
+        let from_ui = resolve_gmst_path(&ui_root).unwrap();
+        assert_eq!(from_ui, data.join("gmst.gms1"));
+        let from_data = resolve_gmst_path(&data).unwrap();
+        assert_eq!(from_data, data.join("gmst.gms1"));
+        let storage = fs::read(from_ui).unwrap();
+        let gmst = GmstView::parse(&storage).unwrap();
+        assert_eq!(gmst.get_string("sContinue"), Some("Continue"));
+        let env = GmstMenuEnvironment { gmst };
+        assert_eq!(env.resolve_game_string("-sContinue").as_deref(), Some("Continue"));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

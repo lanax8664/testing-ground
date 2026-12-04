@@ -134,10 +134,10 @@ step_menu_prepare() {
             exit 127
         fi
         mkdir -p ../logs/bake/menu-shots ../logs/bake/ui || exit 1
-        rm -f ../logs/bake/gmst.gms1 ../logs/bake/ui/font_[1-9].vfn
+        rm -f ../logs/bake/ui/font_[1-9].vfn # c-257: never delete gmst.gms1 (a fresh gmst-bake yields only ~650 of ~3.7k entries)
         rm -f ../logs/bake/ui/hud_main_menu.vui ../logs/bake/ui/inventory_menu.vui ../logs/bake/ui/dialog_menu.vui ../logs/bake/ui/container_menu.vui ../logs/bake/ui/start_menu.vui
 
-        "$BAKE_BIN" "${common[@]}" gmst-bake || exit $?
+        [[ -s ../logs/bake/gmst.gms1 ]] || "$BAKE_BIN" "${common[@]}" gmst-bake || exit $?
         if [[ ! -s ../logs/bake/gmst.gms1 ]]; then
             printf 'error: gmst-bake did not produce gmst.gms1\n' >&2
             exit 1

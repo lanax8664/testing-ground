@@ -81,7 +81,7 @@ impl DrawKind {
 /// is false when the tile or any ancestor has `visible == 0`; x/y add the own
 /// x/y of every ancestor whose `locus != 0`; colour channels default to 255
 /// and are clamped; `font` defaults to 1 clamped to 1..=9; `justify` defaults
-/// to 1; `filename` is set only for a text value; `text` formats a numeric
+/// to 1; `filename` is set only for a non-empty text value; `text` formats a numeric
 /// `string` the way `MenuValue::as_text` does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawItem {
@@ -203,7 +203,12 @@ fn fill_item<'v>(
         }};
     }
     set!(item.kind, kind, |a: &DrawKind, b: &DrawKind| a == b);
-    set!(item.visible, visible, |a: &bool, b: &bool| a == b);
+    let filename = match get(F_FILENAME) {
+        Some(MenuValue::Text(name)) if !name.trim().is_empty() => Some(name),
+        _ => None,
+    };
+    let drawable = visible && (kind != DrawKind::Image || filename.is_some());
+    set!(item.visible, drawable, |a: &bool, b: &bool| a == b);
     set!(item.x, position.0, |a: &f32, b: &f32| same_f32(*a, *b));
     set!(item.y, position.1, |a: &f32, b: &f32| same_f32(*a, *b));
     set!(item.alpha, number_of(get(F_ALPHA)).unwrap_or(255.0), |a: &f32, b: &f32| same_f32(*a, *b));
@@ -217,8 +222,8 @@ fn fill_item<'v>(
     set!(item.font, font, |a: &u8, b: &u8| a == b);
     let justify = number_of(get(F_JUSTIFY)).unwrap_or(1.0).trunc() as u8;
     set!(item.justify, justify, |a: &u8, b: &u8| a == b);
-    match get(F_FILENAME) {
-        Some(MenuValue::Text(name)) => {
+    match filename {
+        Some(name) => {
             if item.filename.as_deref() != Some(name.as_str()) {
                 match &mut item.filename {
                     Some(cached) => cached.clone_from(name),

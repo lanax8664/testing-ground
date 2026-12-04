@@ -104,10 +104,10 @@ struct LocalTrs {
     rotation: [f32; 4],
     scale: f32,
 }
-
 /// Compute each ACT1 bone's model-space pose matrix. A missing clip, missing
 /// ANM1 bone row, or `track_index == 0xFFFF` retains the ACT1 local bind TRS.
-/// No heap allocation occurs.
+/// An animated `<name> NonAccum` node also makes `<name>` an identity
+/// accumulation root, matching the actor baker. No heap allocation occurs.
 pub fn pose_bones(
     skeleton: &[ActorSkeletonBone],
     clip: Option<&AnimActor<'_>>,
@@ -158,7 +158,11 @@ pub fn pose_bones(
         while depth != 0 {
             depth -= 1;
             let index = chain[depth];
-            let local = local_bone_matrix(&skeleton[index], clip, time_ms)?;
+            let local = if is_active_accumulation_root(&skeleton[index], skeleton, clip)? {
+                Mat4::identity()
+            } else {
+                local_bone_matrix(&skeleton[index], clip, time_ms)?
+            };
             out[index] = match skeleton[index].parent_index {
                 Some(parent) => out[parent].mul(local),
                 None => local,
@@ -188,6 +192,34 @@ pub fn skin_matrices(
         *dst = pose[bone.pose_index].mul(bone.inverse_bind);
     }
     Ok(())
+}
+/// The actor baker removes a root's local transform whenever its matching
+/// `<root> NonAccum` KF track is present. ANM1 preserves that fact through the
+/// animated marker on the corresponding skeleton row.
+fn is_active_accumulation_root(
+    bone: &ActorSkeletonBone,
+    skeleton: &[ActorSkeletonBone],
+    clip: Option<&AnimActor<'_>>,
+) -> Result<bool, SkinningError> {
+    let Some(anim) = clip else { return Ok(false) };
+    if anim.frame_count() == 0 {
+        return Ok(false);
+    }
+    for candidate in skeleton {
+        if candidate.name.strip_suffix(" NonAccum") != Some(bone.name.as_str()) {
+            continue;
+        }
+        for anim_index in 0..anim.bone_count() {
+            let row = anim.bone(anim_index).ok_or(SkinningError::InvalidClip)?;
+            if row.skeleton_index == candidate.skeleton_index {
+                if row.track_index.is_some() {
+                    return Ok(true);
+                }
+                break;
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn local_bone_matrix(
@@ -460,5 +492,124 @@ fn normalize_vector(normal: [f32; 3]) -> [f32; 3] {
         ]
     } else {
         normal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game::anm::AnimFile;
+
+    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_i16(bytes: &mut [u8], at: usize, value: i16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn hand_built_clip(non_accum_track: Option<u16>) -> Vec<u8> {
+        let names = ["Bip01 Finger", "Bip01 NonAccum", "Bip01"];
+        let tracks = [None, non_accum_track, None];
+        let skeleton_indices = [5u32, 4, 3];
+        let mut strings = Vec::new();
+        let mut name_spans = [(0usize, 0usize); 3];
+        for (index, name) in names.iter().enumerate() {
+            name_spans[index] = (strings.len(), name.len());
+            strings.extend_from_slice(name.as_bytes());
+        }
+
+        let actors_at = 24usize;
+        let bones_at = actors_at + 24;
+        let frames_at = bones_at + 3 * 12;
+        let strings_at = frames_at + 4 + 3 * 16;
+        let mut bytes = vec![0u8; strings_at + strings.len()];
+        bytes[0..4].copy_from_slice(b"ANM1");
+        put_u16(&mut bytes, 4, 1);
+        put_u16(&mut bytes, 6, 24);
+        put_u32(&mut bytes, 8, 1);
+        put_u32(&mut bytes, 12, actors_at as u32);
+        put_u32(&mut bytes, 16, strings_at as u32);
+        put_u32(&mut bytes, 20, strings.len() as u32);
+
+        put_u32(&mut bytes, actors_at, 0x0100_0001);
+        put_u32(&mut bytes, actors_at + 4, 0x0000_0002);
+        put_u16(&mut bytes, actors_at + 8, 1000);
+        put_u16(&mut bytes, actors_at + 10, 1);
+        put_u16(&mut bytes, actors_at + 12, 3);
+        bytes[actors_at + 14] = 2;
+        put_u32(&mut bytes, actors_at + 16, bones_at as u32);
+        put_u32(&mut bytes, actors_at + 20, frames_at as u32);
+
+        for index in 0..3 {
+            let row = bones_at + index * 12;
+            put_u32(&mut bytes, row, skeleton_indices[index]);
+            put_u32(&mut bytes, row + 4, name_spans[index].0 as u32);
+            put_u16(&mut bytes, row + 8, name_spans[index].1 as u16);
+            put_u16(&mut bytes, row + 10, tracks[index].unwrap_or(u16::MAX));
+        }
+        put_u16(&mut bytes, frames_at, 0);
+        put_u16(&mut bytes, frames_at + 2, 0);
+        let translations = [[0i16, 0, 0], [0, 0, 200], [0, 0, 0]];
+        for index in 0..3 {
+            let row = frames_at + 4 + index * 16;
+            for axis in 0..3 {
+                put_i16(&mut bytes, row + axis * 2, translations[index][axis]);
+            }
+            for (component, value) in [32767i16, 0, 0, 0].iter().enumerate() {
+                put_i16(&mut bytes, row + 6 + component * 2, *value);
+            }
+            put_i16(&mut bytes, row + 14, 4096);
+        }
+        bytes[strings_at..].copy_from_slice(&strings);
+        bytes
+    }
+    fn test_bone(
+        skeleton_index: u32,
+        parent_index: Option<usize>,
+        name: &str,
+        translation: [f32; 3],
+    ) -> ActorSkeletonBone {
+        ActorSkeletonBone {
+            skeleton_index,
+            parent_index,
+            name: name.to_string(),
+            translation,
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+        }
+    }
+    fn test_skeleton() -> Vec<ActorSkeletonBone> {
+        vec![
+            test_bone(5, Some(1), "Bip01 Finger", [0.0, 0.0, 3.0]),
+            test_bone(4, Some(2), "Bip01 NonAccum", [0.0, 0.0, 1.0]),
+            test_bone(3, None, "Bip01", [100.0, 0.0, 0.0]),
+        ]
+    }
+
+    #[test]
+    fn animated_non_accum_track_suppresses_accumulation_root_bind_transform() {
+        let bytes = hand_built_clip(Some(0));
+        let animation = AnimFile::parse(&bytes).unwrap();
+        let clip = animation.actor(0).unwrap();
+        let skeleton = test_skeleton();
+        let mut pose = [Mat4::identity(); 3];
+        pose_bones(&skeleton, Some(&clip), 0.0, &mut pose).unwrap();
+        assert_eq!(pose[2].transform_point([0.0; 3]), [0.0, 0.0, 0.0]);
+        assert_eq!(pose[1].transform_point([0.0; 3]), [0.0, 0.0, 2.0]);
+        assert_eq!(pose[0].transform_point([0.0; 3]), [0.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn static_non_accum_row_keeps_accumulation_root_bind_transform() {
+        let bytes = hand_built_clip(None);
+        let animation = AnimFile::parse(&bytes).unwrap();
+        let clip = animation.actor(0).unwrap();
+        let skeleton = test_skeleton();
+        let mut pose = [Mat4::identity(); 3];
+        pose_bones(&skeleton, Some(&clip), 0.0, &mut pose).unwrap();
+        assert_eq!(pose[2].transform_point([0.0; 3]), [100.0, 0.0, 0.0]);
+        assert_eq!(pose[1].transform_point([0.0; 3]), [100.0, 0.0, 1.0]);
     }
 }

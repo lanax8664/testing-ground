@@ -172,6 +172,7 @@ pub const OP_UNLOCK: u16 = 0x1073;
 pub const OP_SET_OPEN_STATE: u16 = 0x10dd;
 pub const OP_SET_UNCONSCIOUS: u16 = 0x10f1;
 pub const OP_GET_UNCONSCIOUS: u16 = 0x10f2;
+pub const OP_GET_PLAYER_CONTROLS_DISABLED: u16 = 0x1062;
 pub const OP_SET_RESTRAINED: u16 = 0x10f3;
 pub const OP_ENABLE_FAST_TRAVEL: u16 = 0x1111;
 pub const OP_PLAY_BINK: u16 = 0x1114;
@@ -2479,6 +2480,15 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let params = self.params_for_expression(call)?;
         let target = call.target.and_then(|r| r.form_id);
         match call.opcode {
+            OP_GET_PLAYER_CONTROLS_DISABLED => {
+                let mut selected = 0u8;
+                for index in 0..7 {
+                    if optional_i32(&params, index, 1)? != 0 {
+                        selected |= 1u8 << index;
+                    }
+                }
+                Ok(if self.player_controls_disabled & selected != 0 { 1.0 } else { 0.0 })
+            }
             OP_GET_BUTTON_PRESSED => Ok(f64::from(self.take_message_button())),
             OP_IS_DLC_INSTALLED => {
                 let _requested_dlc = param_string(&params, 0)?;
@@ -3310,8 +3320,8 @@ impl ScriptHost for GameState<'_, '_> {
             }
             OP_ENABLE_FAST_TRAVEL => {
                 let can_travel = param_i32(&params, 0)? != 0;
-                let requested_wait = param_i32(&params, 1)? != 0;
-                let keep_on_cell_change = param_i32(&params, 2)? != 0;
+                let requested_wait = optional_i32(&params, 1, 0)? != 0;
+                let keep_on_cell_change = optional_i32(&params, 2, 0)? != 0;
                 // The executable forces canWait on whenever fast travel is on.
                 let can_wait = can_travel || requested_wait;
                 // Once keepOnCellChange is set, later calls (including a clear)
@@ -3592,7 +3602,7 @@ OP_COMPLETE_QUEST => {
                 // parse the float for correct CT1 arity/type, but condition
                 // cannot yet be retained per item instance.
                 let _health_percent = param_f32(&params, 2)?;
-                let silent = param_i32(&params, 3)? == 1;
+                let silent = optional_i32(&params, 3, 0)? == 1;
                 self.add_item(target, item, count, silent)
             }
             OP_REMOVE_ITEM => {
@@ -4319,11 +4329,12 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 62 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 63 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
+            (OP_GET_PLAYER_CONTROLS_DISABLED as u32, "GetPlayerControlsDisabled", false, true, &[(0x01, 1); 7]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x0e, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x0e, 0)]),
             (OP_SHOW_MAP as u32, "ShowMap", false, false, &[(0x18, 0), (0x01, 1)]),
@@ -4677,6 +4688,29 @@ mod tests {
             let state = game.world.effects.get(EFFECT_CAST_IMMEDIATE_ON_SELF, actor_id).unwrap();
             assert_eq!(state.value as u32, magic_item_id);
         });
+    }
+    #[test]
+    fn enable_fast_travel_defaults_missing_wait_and_persistence_flags() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let references: [ScriptReference; 0] = [];
+        let mut locals = ScriptLocals::new();
+
+        let mut disabled = Vec::new();
+        put_u16(&mut disabled, 1);
+        numeric(&mut disabled, 0);
+        run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &disabled, None, &references, &mut locals).unwrap();
+        let travel = game.world.effects.get(world_effect::FAST_TRAVEL, PLAYER_FORM_ID).unwrap();
+        assert_eq!((travel.value, travel.aux1, travel.aux2), (0, 0, 0));
+
+        let mut enabled = Vec::new();
+        put_u16(&mut enabled, 1);
+        numeric(&mut enabled, 1);
+        run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &enabled, None, &references, &mut locals).unwrap();
+        let travel = game.world.effects.get(world_effect::FAST_TRAVEL, PLAYER_FORM_ID).unwrap();
+        assert_eq!((travel.value, travel.aux1, travel.aux2), (1, 1, 0));
     }
     #[test]
     fn first_seven_commands_use_the_documented_parameters_and_world_ledger() {
@@ -5635,6 +5669,34 @@ mod tests {
         assert_eq!(eval_slice3(&mut game, OP_MENU_MODE, &any_menu, None, &[]).unwrap(), 0.0);
     }
     #[test]
+    fn get_player_controls_disabled_defaults_to_all_and_checks_selected_flags() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let locals = ScriptLocals::new();
+        game.player_controls_disabled = 1 << 2;
+
+        assert_eq!(run_expression(&mut game, OP_GET_PLAYER_CONTROLS_DISABLED, "GetPlayerControlsDisabled", None, &[], &locals).unwrap(), 1.0);
+
+        let mut selected = Vec::new();
+        put_u16(&mut selected, 7);
+        for flag in [0, 0, 1, 0, 0, 0, 0] {
+            numeric(&mut selected, flag);
+        }
+        assert_eq!(run_expression_payload(&mut game, OP_GET_PLAYER_CONTROLS_DISABLED, "GetPlayerControlsDisabled", &selected, None, &[], &locals).unwrap(), 1.0);
+
+        let mut unselected = Vec::new();
+        put_u16(&mut unselected, 7);
+        for flag in [1, 0, 0, 0, 0, 0, 0] {
+            numeric(&mut unselected, flag);
+        }
+        assert_eq!(run_expression_payload(&mut game, OP_GET_PLAYER_CONTROLS_DISABLED, "GetPlayerControlsDisabled", &unselected, None, &[], &locals).unwrap(), 0.0);
+
+        game.player_controls_disabled = 0;
+        assert_eq!(run_expression(&mut game, OP_GET_PLAYER_CONTROLS_DISABLED, "GetPlayerControlsDisabled", None, &[], &locals).unwrap(), 0.0);
+    }
+    #[test]
     fn get_actor_value_uses_neutral_value_for_baked_actor_without_runtime_state() {
         let ct1 = slice3_ct1();
         let table = CommandTable::parse(&ct1).unwrap();
@@ -6094,7 +6156,39 @@ mod tests {
         assert_eq!(slot.count, 2);
         assert!(game.pop_message().is_none());
     }
-
+    #[test]
+    fn add_item_health_percent_defaults_omitted_message_hidden_flag_to_zero() {
+        let ct1 = synthetic_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        let item_id = 0x0001_5163;
+        assert!(game.register_form(FormMetadata::new(item_id, 0x2a)));
+        assert!(game.register_reference(PLAYER_FORM_ID, PLAYER_FORM_ID, 1, Vec3::default()));
+        let references = [ScriptReference::from_scro(item_id)];
+        let mut locals = ScriptLocals::new();
+        let mut payload = Vec::new();
+        put_u16(&mut payload, 3);
+        ref_param(&mut payload, 1);
+        numeric(&mut payload, 1);
+        float_operand(&mut payload, 0.85);
+        run_statement(
+            &mut game,
+            OP_ADD_ITEM_HEALTH_PERCENT,
+            "AddItemHealthPercent",
+            &payload,
+            Some(ScriptReference::from_scro(PLAYER_FORM_ID)),
+            &references,
+            &mut locals,
+        ).unwrap();
+        let inventory = game.player_inventory().unwrap();
+        let slot = inventory.slots[..inventory.slot_count]
+            .iter()
+            .find(|slot| slot.item_id == item_id)
+            .expect("added item stack");
+        assert_eq!(slot.count, 1);
+        assert_eq!(game.pop_message().unwrap().kind, MessageKind::ItemAdded);
+    }
     #[test]
     fn set_cell_ownership_records_cell_and_defaults_owner_to_player_base() {
         with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {

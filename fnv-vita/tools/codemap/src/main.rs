@@ -10,7 +10,7 @@ const ROLE_TEST: i32 = 32; // SCIP SymbolRole::Test
 const MAX_CALL_DEPTH: usize = 8;
 const MAX_OUTPUT_LINES: usize = 400;
 const MAX_LINK_LINES_PER_FUNCTION: usize = 40;
-
+const MAX_TEST_CALLERS: usize = 3;
 fn main() {
     if let Err(error) = run() {
         eprintln!("codemap: {error}");
@@ -38,6 +38,13 @@ fn run() -> Result<(), String> {
             }
             render_focus(&index, &files)?
         }
+        "where" => {
+            let name = args.next().ok_or_else(usage)?;
+            if args.next().is_some() {
+                return Err(usage());
+            }
+            render_where(&index, &name)
+        }
         other => return Err(format!("unknown command `{other}`\n{}", usage())),
     };
     print!("{output}");
@@ -45,7 +52,7 @@ fn run() -> Result<(), String> {
 }
 
 fn usage() -> String {
-    "usage:\n  codemap repo <index.scip>\n  codemap focus <index.scip> <file>...".to_owned()
+    "usage:\n  codemap repo <index.scip>\n  codemap focus <index.scip> <file>...\n  codemap where <index.scip> <name>".to_owned()
 }
 
 fn read_index(path: &str) -> Result<Index, String> {
@@ -243,6 +250,46 @@ fn render_repo(index: &Index) -> String {
     }
     output
 }
+fn render_where(index: &Index, requested_name: &str) -> String {
+    let mut definitions: Vec<(String, u32, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    for document in &index.documents {
+        let by_symbol: HashMap<&str, &SymbolInformation> = document
+            .symbols
+            .iter()
+            .map(|info| (info.symbol.as_str(), info))
+            .collect();
+        for occurrence in &document.occurrences {
+            if occurrence.symbol_roles & ROLE_DEFINITION == 0 {
+                continue;
+            }
+            let Some(info) = by_symbol.get(occurrence.symbol.as_str()).copied() else {
+                continue;
+            };
+            if symbol_name(info) != requested_name {
+                continue;
+            }
+            let Some(definition_range) = occurrence_span(occurrence) else {
+                continue;
+            };
+            let line = line_of(definition_range);
+            let key = (document.relative_path.clone(), line, info.symbol.clone());
+            if seen.insert(key.clone()) {
+                definitions.push(key);
+            }
+        }
+    }
+    definitions.sort();
+    let mut output = format!("# Codemap — where `{requested_name}`\n\n");
+    if definitions.is_empty() {
+        output.push_str("- (no matching definitions)\n");
+    } else {
+        for (path, line, symbol) in definitions {
+            output.push_str(&format!("- `{path}:{line}` — `{symbol}`\n"));
+        }
+    }
+    output
+}
 
 #[derive(Clone, Debug)]
 struct FunctionDef {
@@ -252,6 +299,8 @@ struct FunctionDef {
     line: u32,
     signature: String,
     body: Span,
+    definition_start: Position,
+    has_enclosing_range: bool,
     is_test: bool,
     is_main: bool,
     is_fnv_bake_dispatch: bool,
@@ -301,7 +350,8 @@ fn build_graph(index: &Index) -> Graph {
             if !seen_definitions.insert((occurrence.symbol.clone(), document.relative_path.clone(), definition_range.start)) {
                 continue;
             }
-            let body = enclosing_span(occurrence).unwrap_or(definition_range);
+            let enclosing = enclosing_span(occurrence);
+            let body = enclosing.unwrap_or(definition_range);
             let name = symbol_name(info);
             let is_main = name == "main";
             let is_fnv_bake_dispatch = is_main
@@ -315,6 +365,8 @@ fn build_graph(index: &Index) -> Graph {
                 line: line_of(definition_range),
                 signature: signature_text(info).unwrap_or_else(|| "(signature not included in SCIP)".to_owned()),
                 body,
+                definition_start: definition_range.start,
+                has_enclosing_range: enclosing.is_some(),
                 is_test,
                 is_main,
                 is_fnv_bake_dispatch,
@@ -327,7 +379,49 @@ fn build_graph(index: &Index) -> Graph {
     for (id, function) in functions.iter().enumerate() {
         functions_by_path.entry(function.path.clone()).or_default().push(id);
     }
-
+    // rust-analyzer may omit an enclosing range on a definition occurrence.
+    // In that case, use this definition through the next definition in its file.
+    let document_ends: HashMap<String, Position> = index.documents.iter().map(|document| {
+        let text_end = document.text.split('\n').count() as i32;
+        let occurrence_end = document.occurrences.iter()
+            .filter_map(occurrence_span)
+            .map(|span| span.end.line.saturating_add(1))
+            .max()
+            .unwrap_or(1);
+        (
+            document.relative_path.clone(),
+            Position {
+                line: text_end.max(occurrence_end),
+                character: 0,
+            },
+        )
+    }).collect();
+    for (path, ids) in functions_by_path.iter_mut() {
+        ids.sort_by_key(|id| functions[*id].definition_start);
+        let file_end = document_ends.get(path).copied().unwrap_or_else(|| {
+            let line = ids.last()
+                .map(|id| functions[*id].definition_start.line + 1)
+                .unwrap_or(0);
+            Position { line, character: 0 }
+        });
+        for index in 0..ids.len() {
+            let id = ids[index];
+            if functions[id].has_enclosing_range {
+                continue;
+            }
+            let start = Position {
+                line: functions[id].definition_start.line,
+                character: 0,
+            };
+            let end = ids
+                .get(index + 1)
+                .map(|next| functions[*next].definition_start)
+                .unwrap_or(file_end);
+            if end > start {
+                functions[id].body = Span { start, end };
+            }
+        }
+    }
     let mut callers = vec![Vec::new(); functions.len()];
     let mut callees = vec![Vec::new(); functions.len()];
     let mut seen_links = HashSet::new();
@@ -468,19 +562,45 @@ fn render_focus(index: &Index, requested_files: &[String]) -> Result<String, Str
             block.push("- (none indexed)".to_owned());
         } else {
             let mut caller_links = graph.callers[id].clone();
-            caller_links.sort_by_key(|link| (chain_depth(&graph, link.other), function_sort_key(&graph.functions[link.other]), link.call_line));
-            for link in caller_links.iter().take(MAX_LINK_LINES_PER_FUNCTION) {
+            caller_links.sort_by_key(|link| (
+                graph.functions[link.other].is_test,
+                chain_depth(&graph, link.other),
+                function_sort_key(&graph.functions[link.other]),
+                link.call_line,
+            ));
+            let non_test_count = caller_links.iter()
+                .filter(|link| !graph.functions[link.other].is_test)
+                .count();
+            let mut seen_test_callers = HashSet::new();
+            let test_links: Vec<Link> = caller_links.iter().copied()
+                .filter(|link| graph.functions[link.other].is_test)
+                .filter(|link| seen_test_callers.insert(link.other))
+                .collect();
+            let test_count = test_links.len();
+            for link in caller_links.iter()
+                .filter(|link| !graph.functions[link.other].is_test)
+                .take(MAX_LINK_LINES_PER_FUNCTION)
+            {
                 let caller = &graph.functions[link.other];
                 block.push(format!(
                     "- `{}` — `{}:{}` (call at line {})",
                     caller.name, caller.path, caller.line, link.call_line
                 ));
             }
-            if caller_links.len() > MAX_LINK_LINES_PER_FUNCTION {
-                block.push(format!("- [{} additional callers omitted]", caller_links.len() - MAX_LINK_LINES_PER_FUNCTION));
+            if non_test_count > MAX_LINK_LINES_PER_FUNCTION {
+                block.push(format!("- [{} additional callers omitted]", non_test_count - MAX_LINK_LINES_PER_FUNCTION));
+            }
+            for link in test_links.iter().take(MAX_TEST_CALLERS) {
+                let caller = &graph.functions[link.other];
+                block.push(format!(
+                    "- `{}` — `{}:{}` (call at line {})",
+                    caller.name, caller.path, caller.line, link.call_line
+                ));
+            }
+            if test_count > MAX_TEST_CALLERS {
+                block.push(format!("- ({} more tests)", test_count - MAX_TEST_CALLERS));
             }
         }
-
         block.push(String::new());
         block.push("**Callees**".to_owned());
         if graph.callees[id].is_empty() {
@@ -650,5 +770,104 @@ mod tests {
         assert!(report.contains("src/lib.rs:5"));
         assert!(report.contains("Visible API item."));
         assert!(!report.contains("`hidden`"));
+    }
+
+    #[test]
+    fn missing_enclosing_ranges_cover_definitions_until_the_next_definition() {
+        let mut document = Document::new();
+        document.relative_path = "src/fallback.rs".to_owned();
+        document.text = "fn first() {\n    second();\n}\nfn second() {\n    leaf();\n}\nfn leaf() {}\n".to_owned();
+        for (symbol, name) in [
+            ("rust-analyzer test 0 first().", "first"),
+            ("rust-analyzer test 0 second().", "second"),
+            ("rust-analyzer test 0 leaf().", "leaf"),
+        ] {
+            document.symbols.push(make_info(symbol, name));
+        }
+        add_definition(&mut document, "rust-analyzer test 0 first().", 0, 0, 12);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_reference(&mut document, "rust-analyzer test 0 second().", 1, 4, 10);
+        add_definition(&mut document, "rust-analyzer test 0 second().", 3, 3, 13);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_reference(&mut document, "rust-analyzer test 0 leaf().", 4, 4, 8);
+        add_definition(&mut document, "rust-analyzer test 0 leaf().", 6, 6, 11);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+
+        let mut index = Index::new();
+        index.documents.push(document);
+        let graph = build_graph(&index);
+        let first = graph.functions.iter().position(|function| function.name == "first").unwrap();
+        let second = graph.functions.iter().position(|function| function.name == "second").unwrap();
+        assert!(graph.callees[first].iter().any(|link| link.other == second));
+        assert!(graph.callees[second].iter().any(|link| graph.functions[link.other].name == "leaf"));
+    }
+
+    #[test]
+    fn callers_prioritize_production_and_limit_test_callers_to_three() {
+        let mut document = Document::new();
+        document.relative_path = "src/calls.rs".to_owned();
+        let target_symbol = "rust-analyzer test 0 target().";
+        let callers = [
+            ("production", false, 0),
+            ("test_one", true, 4),
+            ("test_two", true, 8),
+            ("test_three", true, 12),
+            ("test_four", true, 16),
+            ("test_five", true, 20),
+        ];
+        for (name, is_test, line) in callers {
+            let symbol = format!("rust-analyzer test 0 {name}().");
+            document.symbols.push(make_info(&symbol, name));
+            add_definition(&mut document, &symbol, line, line + 3, 0);
+            let definition = document.occurrences.last_mut().unwrap();
+            definition.enclosing_range = vec![line, 0, line + 3, 0];
+            if is_test {
+                definition.symbol_roles |= ROLE_TEST;
+            }
+            add_reference(&mut document, target_symbol, line + 1, 4, 10);
+            if is_test {
+                add_reference(&mut document, target_symbol, line + 2, 4, 10);
+            }
+        }
+        document.symbols.push(make_info(target_symbol, "target"));
+        add_definition(&mut document, target_symbol, 26, 28, 0);
+        let mut index = Index::new();
+        index.documents.push(document);
+
+        let report = render_focus(&index, &["src/calls.rs".to_owned()]).unwrap();
+        let start = report.find("### `target`").unwrap();
+        let tail = &report[start..];
+        let end = tail.find("\n### `").unwrap_or(tail.len());
+        let target_block = &tail[..end];
+        let production_at = target_block.find("- `production`").unwrap();
+        let test_one_at = target_block.find("- `test_one`").unwrap();
+        let test_two_at = target_block.find("- `test_two`").unwrap();
+        let test_three_at = target_block.find("- `test_three`").unwrap();
+        assert!(production_at < test_one_at);
+        assert!(test_one_at < test_two_at && test_two_at < test_three_at);
+        assert!(!target_block.contains("- `test_four`"));
+        assert!(target_block.contains("- (2 more tests)"));
+    }
+
+    #[test]
+    fn where_lists_all_exact_name_definitions_across_documents() {
+        let mut first = Document::new();
+        first.relative_path = "src/one.rs".to_owned();
+        first.symbols.push(make_info("rust-analyzer test 0 one::tick().", "tick"));
+        add_definition(&mut first, "rust-analyzer test 0 one::tick().", 1, 1, 12);
+        let mut second = Document::new();
+        second.relative_path = "src/two.rs".to_owned();
+        second.symbols.push(make_info("rust-analyzer test 0 two::tick().", "tick"));
+        second.symbols.push(make_info("rust-analyzer test 0 tick_extra().", "tick_extra"));
+        add_definition(&mut second, "rust-analyzer test 0 two::tick().", 4, 4, 12);
+        add_definition(&mut second, "rust-analyzer test 0 tick_extra().", 8, 8, 18);
+        let mut index = Index::new();
+        index.documents.push(second);
+        index.documents.push(first);
+
+        let report = render_where(&index, "tick");
+        assert!(report.contains("`src/one.rs:2`"));
+        assert!(report.contains("`src/two.rs:5`"));
+        assert!(!report.contains("tick_extra"));
     }
 }

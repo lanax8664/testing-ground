@@ -12,10 +12,9 @@ fn f32_at(b: &[u8], n: usize) -> f32 { f32::from_bits(u32_at(b, n)) }
 pub fn doors_text(plugin: &esm::Plugin, cell_id: FormId) -> String {
     doors_text_where(plugin, &|e, _pos| e.cell == Some(cell_id))
 }
-
 /// Same, for every door REFR the filter keeps (exterior: all refs of the worldspace inside the baked block).
 pub fn doors_text_where(plugin: &esm::Plugin, keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool) -> String {
-    let mut out = String::from("# pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad\tdest_display_name\n");
+    let mut out = String::from("# pos_x pos_y pos_z radius dest_cell dest_x dest_y dest_z dest_yaw_rad ref_form_id\tdest_display_name\n");
     for entry in plugin.records() {
         if entry.header.kind != esm::sig::REFR || entry.header.flags & 0x20 != 0 {
             continue;
@@ -79,7 +78,7 @@ pub fn doors_text_where(plugin: &esm::Plugin, keep: &dyn Fn(&esm::RecordEntry, [
         let display_name = dest_cell_full.or(dest_world_full).unwrap_or_else(|| dest_cell.clone())
             .replace('\t', " ").replace('\r', " ").replace('\n', " ");
         out.push_str(&format!(
-            "{:.3} {:.3} {:.3} {DOOR_RADIUS} {dest_cell} {:.3} {:.3} {:.3} {:.6}\t{display_name}\n",
+            "{:.3} {:.3} {:.3} {DOOR_RADIUS} {dest_cell} {:.3} {:.3} {:.3} {:.6} {fid:08X}\t{display_name}\n",
             src_pos[0], src_pos[1], src_pos[2], dest_pos[0], dest_pos[1], dest_pos[2], dest_yaw
         ));
     }

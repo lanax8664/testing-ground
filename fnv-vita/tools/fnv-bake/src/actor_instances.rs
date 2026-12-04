@@ -364,6 +364,55 @@ fn encode_skin_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
     u32_len(out.len(), "skin extension size")?;
     Ok(out)
 }
+
+/// Return skin bones followed by every ancestor required to pose them.
+/// ANM1 and ACT1 use this same order so animated parent-only nodes are retained.
+pub(crate) fn ordered_skeleton_bones(
+    actor: &ActorInstance,
+) -> Result<Vec<&ActorSkeletonBone>, String> {
+    let hierarchy = actor.shapes.iter().find_map(|shape| {
+        shape.skinning.as_ref().map(|skin| skin.skeleton_bones.as_slice())
+    }).unwrap_or(&[]);
+    let mut ordered: Vec<&ActorSkeletonBone> = Vec::new();
+    for shape in &actor.shapes {
+        if let Some(skin) = shape.skinning.as_ref() {
+            if skin.influences.len() != shape.vertices.len()
+                || skin.bind_vertices.len() != shape.vertices.len()
+            {
+                return Err("ACT1 v4 skinned vertex payload length mismatch".to_string());
+            }
+            for skin_bone in &skin.bones {
+                if ordered.iter().any(|known| {
+                    known.skeleton_index == skin_bone.skeleton_index
+                        && known.name == skin_bone.name
+                }) {
+                    continue;
+                }
+                let node = hierarchy.iter().find(|node| {
+                    node.skeleton_index == skin_bone.skeleton_index
+                        && node.name == skin_bone.name
+                }).ok_or_else(|| format!(
+                    "ACT1 v4 skeleton node {} ({}) is missing",
+                    skin_bone.skeleton_index, skin_bone.name
+                ))?;
+                ordered.push(node);
+            }
+        }
+    }
+    let mut cursor = 0usize;
+    while cursor < ordered.len() {
+        if let Some(parent) = ordered[cursor].parent_skeleton_index {
+            if !ordered.iter().any(|known| known.skeleton_index == parent) {
+                let node = hierarchy.iter().find(|node| node.skeleton_index == parent)
+                    .ok_or_else(|| format!("ACT1 v4 parent node {parent} is missing"))?;
+                ordered.push(node);
+            }
+        }
+        cursor += 1;
+    }
+    Ok(ordered)
+}
+
 fn encode_skeleton_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
     let vertex_count = actors.iter().flat_map(|actor| &actor.shapes)
         .try_fold(0usize, |total, shape| total.checked_add(shape.vertices.len()))
@@ -373,51 +422,9 @@ fn encode_skeleton_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String
     let mut bind_rows = Vec::with_capacity(vertex_count * BIND_VERTEX_SIZE);
     let mut names = Vec::new();
     let mut total_bones = 0usize;
-
     for actor in actors {
-        let hierarchy = actor.shapes.iter().find_map(|shape| {
-            shape.skinning.as_ref().map(|skin| skin.skeleton_bones.as_slice())
-        }).unwrap_or(&[]);
-        let mut ordered: Vec<&ActorSkeletonBone> = Vec::new();
-        for shape in &actor.shapes {
-            if let Some(skin) = shape.skinning.as_ref() {
-                if skin.influences.len() != shape.vertices.len()
-                    || skin.bind_vertices.len() != shape.vertices.len() {
-                    return Err("ACT1 v4 skinned vertex payload length mismatch".to_string());
-                }
-                for skin_bone in &skin.bones {
-                    if ordered.iter().any(|known| {
-                        known.skeleton_index == skin_bone.skeleton_index
-                            && known.name == skin_bone.name
-                    }) {
-                        continue;
-                    }
-                    let node = hierarchy.iter().find(|node| {
-                        node.skeleton_index == skin_bone.skeleton_index
-                            && node.name == skin_bone.name
-                    }).ok_or_else(|| format!(
-                        "ACT1 v4 skeleton node {} ({}) is missing",
-                        skin_bone.skeleton_index, skin_bone.name
-                    ))?;
-                    ordered.push(node);
-                }
-            }
-        }
+        let ordered = ordered_skeleton_bones(actor)?;
         let animation_bone_count = ordered.len();
-
-        // Append parent-only nodes after the ANM1-compatible prefix.
-        let mut cursor = 0usize;
-        while cursor < ordered.len() {
-            if let Some(parent) = ordered[cursor].parent_skeleton_index {
-                if !ordered.iter().any(|known| known.skeleton_index == parent) {
-                    let node = hierarchy.iter().find(|node| node.skeleton_index == parent)
-                        .ok_or_else(|| format!("ACT1 v4 parent node {parent} is missing"))?;
-                    ordered.push(node);
-                }
-            }
-            cursor += 1;
-        }
-
         push_u32(&mut actor_rows, u32_len(total_bones, "skeleton first bone")?);
         push_u32(&mut actor_rows, u32_len(ordered.len(), "skeleton actor bone count")?);
         push_u32(&mut actor_rows, u32_len(animation_bone_count, "ANM1 bone count")?);
@@ -967,5 +974,79 @@ mod tests {
         let file = ActorFile::parse(&bytes).unwrap();
         assert_eq!(file.counts(), (1, 1, 3));
         assert_eq!(file.shape_source_path(0), Some("characters\\head\\mouthhuman.nif"));
+    }
+    #[test]
+    fn skn4_animation_prefix_includes_required_ancestor_nodes() {
+        let identity4 = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let identity3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let actor = ActorInstance {
+            reference_form_id: 0x0100_1234,
+            base_form_id: 0x0000_0456,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            base_edid: "TestNpc".to_string(),
+            name: "Test NPC".to_string(),
+            skeleton_path: "characters\\_male\\skeleton.nif".to_string(),
+            shapes: vec![ActorShape {
+                material_id: 0,
+                source_path: "characters\\body\\test.nif".to_string(),
+                vertices: (0..3).map(|index| ActorVertex {
+                    position: [index as f32, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [0.0, 0.0],
+                    color: [255; 4],
+                }).collect(),
+                skinning: Some(ActorSkinning {
+                    root_parent_to_skin: identity4,
+                    bones: vec![ActorSkinBone {
+                        skeleton_index: 5,
+                        name: "Bip01 Finger".to_string(),
+                        inverse_bind: identity4,
+                    }],
+                    influences: vec![ActorInfluence::default(); 3],
+                    skeleton_bones: vec![
+                        ActorSkeletonBone {
+                            skeleton_index: 3,
+                            parent_skeleton_index: None,
+                            name: "Bip01".to_string(),
+                            local_translation: [100.0, 0.0, 0.0],
+                            local_rotation: identity3,
+                            local_scale: 1.0,
+                        },
+                        ActorSkeletonBone {
+                            skeleton_index: 4,
+                            parent_skeleton_index: Some(3),
+                            name: "Bip01 NonAccum".to_string(),
+                            local_translation: [0.0, 0.0, 1.0],
+                            local_rotation: identity3,
+                            local_scale: 1.0,
+                        },
+                        ActorSkeletonBone {
+                            skeleton_index: 5,
+                            parent_skeleton_index: Some(4),
+                            name: "Bip01 Finger".to_string(),
+                            local_translation: [0.0, 0.0, 3.0],
+                            local_rotation: identity3,
+                            local_scale: 1.0,
+                        },
+                    ],
+                    bind_vertices: vec![ActorBindVertex::default(); 3],
+                }),
+            }],
+        };
+        let bytes = encode(&[actor]).unwrap();
+        let file = ActorFile::parse(&bytes).unwrap();
+        assert_eq!(file.skeleton_actor(0), Some((0, 3, 3)));
+        let finger = file.skeleton_bone(0).unwrap();
+        let non_accum = file.skeleton_bone(1).unwrap();
+        let root = file.skeleton_bone(2).unwrap();
+        assert_eq!((finger.0, finger.1, finger.2), (5, Some(1), "Bip01 Finger"));
+        assert_eq!((non_accum.0, non_accum.1, non_accum.2), (4, Some(2), "Bip01 NonAccum"));
+        assert_eq!((root.0, root.1, root.2), (3, None, "Bip01"));
     }
 }
