@@ -1734,8 +1734,16 @@ fn parse_container_sidecar(path: &Path) -> game::containers::ContainerTable {
         Err(error) => { log_line(&format!("containers sidecar {}: {error}", path.display())); game::containers::ContainerTable::default() }
     }
 }
+fn remove_active_corpse_container(
+    table: &mut game::containers::ContainerTable,
+    active_corpse_ref: &mut Option<u32>,
+) {
+    let Some(reference_id) = active_corpse_ref.take() else { return; };
+    if let Some(index) = table.containers.iter().position(|row| row.ref_form_id == reference_id) {
+        table.containers.remove(index);
+    }
+}
 const LOOK_OCCLUSION_CANDIDATES: usize = 4;
-
 fn push_look_candidate<'a>(
     candidates: &mut [Option<(f32, LookTarget<'a>)>; LOOK_OCCLUSION_CANDIDATES],
     dist: f32,
@@ -2670,6 +2678,7 @@ fn real_main() {
     let mut pending_dialogue_count = 0usize;
     let mut active_dialogue_idx: Option<usize> = None;
     let mut active_container_idx: Option<usize> = None;
+    let mut active_corpse_ref: Option<u32> = None;
     let mut dialogue_speaker_ref: Option<u32> = None;
     let mut dlg_session = DialogueSession::new();
     let mut pending_info_end: Option<u32> = None;
@@ -3177,6 +3186,7 @@ fn real_main() {
         {
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
             let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+            actor_set.sync_combat_state(quest_game.as_ref().map(|state| &state.world.effects));
             // SpeedMult is AV code 21. Empty host references have no installed
             // base AVs yet, so zero means "use the documented 100% default".
             let mut speed_mult_for = |reference_id: u32| {
@@ -3466,9 +3476,11 @@ fn real_main() {
         } else if ui_mode == UiMode::Container {
             if active_container_idx.is_none() {
                 ui_mode = UiMode::None;
+                remove_active_corpse_container(&mut cell_containers, &mut active_corpse_ref);
             } else if pressed(SCE_CTRL_CIRCLE) {
                 ui_mode = UiMode::None;
                 active_container_idx = None;
+                remove_active_corpse_container(&mut cell_containers, &mut active_corpse_ref);
             } else if let Some(menu) = container_menu_view.as_mut() {
                 menu.navigate(
                     pressed(SCE_CTRL_UP),
@@ -3482,12 +3494,34 @@ fn real_main() {
                     if let (Some(container_index), Some(item_index)) =
                         (active_container_idx, menu.selected_container_item())
                     {
-                        let taken = game::containers::take_one(
-                            &mut save_extra.container_takes,
-                            &mut cell_containers.containers[container_index],
-                            item_index,
-                            &mut inventory,
-                        );
+                        let reference_id = cell_containers.containers[container_index].ref_form_id;
+                        let is_corpse = active_corpse_ref == Some(reference_id);
+                        let corpse_is_still_dead = !is_corpse || quest_game.as_ref()
+                            .and_then(|state| state.dead_reference(reference_id)).is_some();
+                        let taken = if !corpse_is_still_dead {
+                            false
+                        } else if is_corpse {
+                            game::containers::take_one_untracked(
+                                &mut cell_containers.containers[container_index], item_index, &mut inventory,
+                            )
+                        } else {
+                            game::containers::take_one(
+                                &mut save_extra.container_takes,
+                                &mut cell_containers.containers[container_index],
+                                item_index,
+                                &mut inventory,
+                            )
+                        };
+                        if taken && is_corpse {
+                            let write_back = quest_game.as_mut()
+                                .and_then(|state| state.dead_reference_mut(reference_id))
+                                .map(|reference| cell_containers.containers[container_index].write_back_actor_inventory(reference));
+                            match write_back {
+                                Some(Ok(())) => {}
+                                Some(Err(error)) => log_line(&format!("corpse {reference_id:08X}: inventory write-back failed: {error}")),
+                                None => log_line(&format!("corpse {reference_id:08X}: dead reference disappeared before write-back")),
+                            }
+                        }
                         if taken {
                             menu.refresh(
                                 &inventory,
@@ -3498,11 +3532,33 @@ fn real_main() {
                     }
                 } else if pressed(SCE_CTRL_TRIANGLE) {
                     if let Some(container_index) = active_container_idx {
-                        let moved = game::containers::take_all(
-                            &mut save_extra.container_takes,
-                            &mut cell_containers.containers[container_index],
-                            &mut inventory,
-                        );
+                        let reference_id = cell_containers.containers[container_index].ref_form_id;
+                        let is_corpse = active_corpse_ref == Some(reference_id);
+                        let corpse_is_still_dead = !is_corpse || quest_game.as_ref()
+                            .and_then(|state| state.dead_reference(reference_id)).is_some();
+                        let moved = if !corpse_is_still_dead {
+                            0
+                        } else if is_corpse {
+                            game::containers::take_all_untracked(
+                                &mut cell_containers.containers[container_index], &mut inventory,
+                            )
+                        } else {
+                            game::containers::take_all(
+                                &mut save_extra.container_takes,
+                                &mut cell_containers.containers[container_index],
+                                &mut inventory,
+                            )
+                        };
+                        if moved != 0 && is_corpse {
+                            let write_back = quest_game.as_mut()
+                                .and_then(|state| state.dead_reference_mut(reference_id))
+                                .map(|reference| cell_containers.containers[container_index].write_back_actor_inventory(reference));
+                            match write_back {
+                                Some(Ok(())) => {}
+                                Some(Err(error)) => log_line(&format!("corpse {reference_id:08X}: inventory write-back failed: {error}")),
+                                None => log_line(&format!("corpse {reference_id:08X}: dead reference disappeared before write-back")),
+                            }
+                        }
                         if moved != 0 {
                             menu.refresh(
                                 &inventory,
@@ -3540,45 +3596,81 @@ fn real_main() {
                     }
                 }
                 Some(LookTarget::Npc(idx)) => {
+                    let actor = cell_npcs[idx].actor_index
+                        .and_then(|actor_index| actor_set.actors.get(actor_index));
+                    let speaker_ref = actor.map(|actor| actor.reference_form_id);
+                    let actor_position = actor.map(|actor| actor.position);
+                    let corpse = speaker_ref.zip(actor_position).and_then(|(reference_id, position)| {
+                        quest_game.as_mut()
+                            .and_then(|state| state.dead_reference_mut(reference_id))
+                            .map(|reference| {
+                                reference.position = game::host::Vec3::new(position[0], position[1], position[2]);
+                                (
+                                    reference_id,
+                                    game::containers::ContainerRecord::from_actor_inventory(
+                                        reference, &cell_npcs[idx].name, position, item_catalog.as_ref(),
+                                    ),
+                                )
+                            })
+                    });
                     active_dialogue_idx = None;
-                    if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].edid) {
-                        if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
-                            let speaker_ref = cell_npcs[idx].actor_index
-                                .and_then(|actor_index| actor_set.actors.get(actor_index))
-                                .map(|actor| actor.reference_form_id);
-                            let npc_form_id = dlg_table.npc_form_id;
-                            cell_npcs[idx].form_id = npc_form_id;
-                            let (started, info_said) = {
-                                let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
-                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
-                                let mut hooks = VitaHooks::default();
-                                let started = dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id);
-                                (started, hooks.info_said)
-                            };
-                            if started {
-                                if let Some(info_id) = info_said {
-                                    pending_info_end = Some(info_id);
-                                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
-                                            log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
-                                        }
-                                        if dlg_session.ended || !dlg_session.active {
-                                            pending_info_end = None;
-                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
-                                                log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                    match corpse {
+                        Some((reference_id, Ok(corpse))) => {
+                            if let Some(menu) = container_menu_view.as_mut() {
+                                let container_index = cell_containers.containers.len();
+                                let item_rows = corpse.items.iter().filter(|item| item.count > 0).count();
+                                cell_containers.containers.push(corpse);
+                                menu.refresh(&inventory, &cell_containers.containers[container_index], item_catalog.as_ref());
+                                active_container_idx = Some(container_index);
+                                active_corpse_ref = Some(reference_id);
+                                menu_cursor = 0;
+                                ui_mode = UiMode::Container;
+                                log_line(&format!("check corpse-open {reference_id:08X} items={item_rows}"));
+                            } else {
+                                log_line(&format!("corpse {reference_id:08X}: ContainerMenu unavailable"));
+                            }
+                        }
+                        Some((reference_id, Err(error))) => {
+                            log_line(&format!("corpse {reference_id:08X}: cannot build loot view: {error}"));
+                        }
+                        None => {
+                            if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].edid) {
+                                if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                                    let npc_form_id = dlg_table.npc_form_id;
+                                    cell_npcs[idx].form_id = npc_form_id;
+                                    let (started, info_said) = {
+                                        let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                                        let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+                                        let mut hooks = VitaHooks::default();
+                                        let started = dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id);
+                                        (started, hooks.info_said)
+                                    };
+                                    if started {
+                                        if let Some(info_id) = info_said {
+                                            pending_info_end = Some(info_id);
+                                            if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                                    log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
+                                                }
+                                                if dlg_session.ended || !dlg_session.active {
+                                                    pending_info_end = None;
+                                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                                        log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                                    }
+                                                }
+                                                if let Some(source_inventory) = state.player_inventory() {
+                                                    copy_inventory(&mut inventory, source_inventory);
+                                                }
                                             }
                                         }
-                                        if let Some(source_inventory) = state.player_inventory() {
-                                            copy_inventory(&mut inventory, source_inventory);
-                                        }
+                                        active_dialogue_idx = Some(dlg_idx);
+                                        menu_cursor = 0;
+                                        dialogue_speaker_ref = speaker_ref;
+                                        ui_mode = UiMode::Dialogue;
+                                        let lines = dlg_session.available_topic_count.min(6);
+                                        log_line(&format!("check dialogue-open {} lines={lines}", cell_npcs[idx].edid));
                                     }
                                 }
-                                active_dialogue_idx = Some(dlg_idx);
-                                menu_cursor = 0;
-                                dialogue_speaker_ref = speaker_ref;
-                                ui_mode = UiMode::Dialogue;
-                                let lines = dlg_session.available_topic_count.min(6);
-                                log_line(&format!("check dialogue-open {} lines={lines}", cell_npcs[idx].edid));
                             }
                         }
                     }
@@ -4079,9 +4171,17 @@ fn real_main() {
                 Some(LookTarget::Item(index)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeTake"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_items[index].name)),
-                Some(LookTarget::Npc(index)) => gmst_view.as_ref()
-                    .and_then(|view| view.get_string("sTargetTypeTalk"))
-                    .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_npcs[index].name)),
+                Some(LookTarget::Npc(index)) => {
+                    let dead = cell_npcs[index].actor_index
+                        .and_then(|actor_index| actor_set.actors.get(actor_index))
+                        .map(|actor| actor.reference_form_id)
+                        .and_then(|reference_id| quest_game.as_ref().and_then(|state| state.dead_reference(reference_id)))
+                        .is_some();
+                    let target_type = if dead { "sTargetTypeOpen" } else { "sTargetTypeTalk" };
+                    gmst_view.as_ref()
+                        .and_then(|view| view.get_string(target_type))
+                        .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_npcs[index].name))
+                }
                 Some(LookTarget::Container(index)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeOpen"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_containers.containers[index].name)),

@@ -1,5 +1,6 @@
 use crate::inventory::Inventory;
-
+use crate::host::{GameReferenceState, Vec3};
+use crate::items::ItemTable;
 pub const CONTAINER_ITEM_UNRESOLVED: u8 = 0x01;
 pub const MAX_CONTAINER_TAKES: usize = 4096;
 pub const MAX_CONTAINER_ROLLS: usize = 4096;
@@ -12,7 +13,6 @@ const MAX_LEVELED_LISTS: usize = 65_535;
 const MAX_LEVELED_ENTRIES: usize = 65_535;
 const MAX_STRING_BYTES: usize = 16_384;
 const MAX_LEVELED_DEPTH: usize = 32;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerItem {
     pub item_id: u32,
@@ -35,6 +35,103 @@ pub struct ContainerRecord {
     pub items: Vec<ContainerItem>,
     /// Runtime-only world-ledger state. It is not written to the sidecar.
     pub disabled: bool,
+}
+impl ContainerRecord {
+    /// Build a transient ContainerMenu view over a dead placed actor's live inventory.
+    /// `position` is the current ACT1 actor transform rather than its baked spawn position.
+    /// Item rows remain resolved even when the optional master-item table has no entry:
+    /// the actor inventory already owns the FormID, count, weight, and value.
+    pub fn from_actor_inventory(
+        reference: &GameReferenceState,
+        name: &str,
+        position: [f32; 3],
+        item_table: Option<&ItemTable<'_>>,
+    ) -> Result<Self, String> {
+        if !reference.dead {
+            return Err("corpse container requires a dead reference".to_owned());
+        }
+        if reference.form_id == 0 || reference.base_form_id == 0 {
+            return Err("corpse reference has a zero FormID".to_owned());
+        }
+        let pos = position;
+        if !pos.iter().all(|value| value.is_finite()) {
+            return Err("corpse position is not finite".to_owned());
+        }
+        let inventory = &reference.inventory;
+        if inventory.slot_count > inventory.slots.len()
+            || inventory.picked_count > inventory.picked_refs.len()
+        {
+            return Err("corpse inventory count exceeds its fixed capacity".to_owned());
+        }
+        let mut items = Vec::with_capacity(inventory.slot_count);
+        for slot in &inventory.slots[..inventory.slot_count] {
+            if slot.item_id == 0 || slot.count <= 0 || !slot.unit_weight.is_finite() {
+                return Err("corpse inventory contains an invalid item stack".to_owned());
+            }
+            let metadata = item_table.and_then(|table| table.get(slot.item_id));
+            items.push(ContainerItem {
+                item_id: slot.item_id,
+                count: slot.count,
+                unit_weight: slot.unit_weight,
+                unit_value: slot.unit_value,
+                kind_code: metadata.map_or(0, |item| item.kind as u8),
+                flags: 0,
+                name: metadata.map_or_else(String::new, |item| item.name.to_owned()),
+            });
+        }
+        Ok(Self {
+            ref_form_id: reference.form_id,
+            base_form_id: reference.base_form_id,
+            pos,
+            lock_level: 0,
+            respawns: false,
+            name: name.to_owned(),
+            items,
+            disabled: false,
+        })
+    }
+
+    /// Replace the dead actor's inventory with the remaining corpse rows.
+    /// Construct a temporary Inventory first so invalid rows or slot exhaustion
+    /// cannot partially erase the actor's current inventory. The picked-reference
+    /// ledger belongs to the reference inventory and is retained unchanged.
+    pub fn write_back_actor_inventory(
+        &self,
+        reference: &mut GameReferenceState,
+    ) -> Result<(), String> {
+        if !reference.dead || reference.form_id != self.ref_form_id
+            || reference.base_form_id != self.base_form_id
+        {
+            return Err("corpse write-back reference is not the matching dead actor".to_owned());
+        }
+        if !self.pos.iter().all(|value| value.is_finite()) {
+            return Err("corpse position is not finite".to_owned());
+        }
+        let picked_count = reference.inventory.picked_count;
+        if picked_count > reference.inventory.picked_refs.len() {
+            return Err("corpse picked-reference count exceeds its fixed capacity".to_owned());
+        }
+        let mut rebuilt = Inventory::new();
+        rebuilt.picked_refs[..picked_count]
+            .copy_from_slice(&reference.inventory.picked_refs[..picked_count]);
+        rebuilt.picked_count = picked_count;
+        for item in &self.items {
+            if item.item_id == 0 || item.count < 0 || !item.unit_weight.is_finite() {
+                return Err("corpse container contains an invalid item row".to_owned());
+            }
+            if item.count == 0 {
+                continue;
+            }
+            if rebuilt.count_of(item.item_id).checked_add(item.count).is_none()
+                || !rebuilt.add_item(item.item_id, item.count, item.unit_weight, item.unit_value)
+            {
+                return Err("remaining corpse inventory exceeds actor inventory capacity".to_owned());
+            }
+        }
+        reference.inventory = rebuilt;
+        reference.position = Vec3::new(self.pos[0], self.pos[1], self.pos[2]);
+        Ok(())
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerLeveledEntry {
@@ -564,6 +661,44 @@ pub fn take_all(
     }
     moved
 }
+/// Take one unit from a transient actor-backed container. Unlike static CNT1
+/// containers, the caller persists the new count by writing it back to the
+/// actor's GameReferenceState inventory; no ContainerTakeState row is needed.
+pub fn take_one_untracked(
+    container: &mut ContainerRecord,
+    item_index: usize,
+    inventory: &mut Inventory,
+) -> bool {
+    let Some(item) = container.items.get_mut(item_index) else { return false; };
+    if item.flags & CONTAINER_ITEM_UNRESOLVED != 0 || item.item_id == 0
+        || item.count <= 0 || !item.unit_weight.is_finite()
+    {
+        return false;
+    }
+    if !inventory.add_item(item.item_id, 1, item.unit_weight, item.unit_value) {
+        return false;
+    }
+    item.count -= 1;
+    true
+}
+/// Take every resolvable stack that fits. The actor reference inventory is the
+/// durable source of truth after `ContainerRecord::write_back_actor_inventory`.
+pub fn take_all_untracked(container: &mut ContainerRecord, inventory: &mut Inventory) -> usize {
+    let mut moved = 0usize;
+    for item in &mut container.items {
+        let count = item.count;
+        if item.flags & CONTAINER_ITEM_UNRESOLVED != 0 || item.item_id == 0
+            || count <= 0 || !item.unit_weight.is_finite()
+        {
+            continue;
+        }
+        if inventory.add_item(item.item_id, count, item.unit_weight, item.unit_value) {
+            item.count = 0;
+            moved = moved.saturating_add(count as usize);
+        }
+    }
+    moved
+}
 fn put_u16(out: &mut Vec<u8>, value: u16) { out.extend_from_slice(&value.to_le_bytes()); }
 fn put_u32(out: &mut Vec<u8>, value: u32) { out.extend_from_slice(&value.to_le_bytes()); }
 fn put_i32(out: &mut Vec<u8>, value: i32) { out.extend_from_slice(&value.to_le_bytes()); }
@@ -837,6 +972,104 @@ mod tests {
         baked.apply_saved_takes(&state);
         assert_eq!(baked.containers[0].items[0].count, 0);
         assert_eq!(baked.containers[0].items[1].count, 0);
+    }
+    fn dead_actor_fixture() -> GameReferenceState {
+        let mut reference = GameReferenceState::empty();
+        reference.form_id = 0x1001;
+        reference.base_form_id = 0x2001;
+        reference.dead = true;
+        reference.position = crate::host::Vec3::new(1.0, 2.0, 3.0);
+        assert!(reference.inventory.add_item(0x3001, 4, 0.5, 10));
+        assert!(reference.inventory.add_item(0x3002, 2, 1.5, 25));
+        assert!(reference.inventory.mark_ref_picked_up(0x9001));
+        reference
+    }
+    fn item_table_fixture() -> Vec<u8> {
+        let name = b"Stimpak";
+        let mut row = [0u8; crate::items::ITEMS_ENTRY_BYTES];
+        row[0..4].copy_from_slice(&0x3001u32.to_le_bytes());
+        row[4] = crate::items::ItemType::Alch as u8;
+        row[8..12].copy_from_slice(&99i32.to_le_bytes());
+        row[12..16].copy_from_slice(&0.25f32.to_le_bytes());
+        row[16..20].copy_from_slice(&0u32.to_le_bytes());
+        row[20..24].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        row[24..28].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        row[28..32].copy_from_slice(&0u32.to_le_bytes());
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(crate::items::ITEMS_MAGIC);
+        bytes.extend_from_slice(&crate::items::ITEMS_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&row);
+        bytes.extend_from_slice(name);
+        bytes
+    }
+    #[test]
+    fn corpse_adapter_uses_optional_it1_name_and_kind_but_keeps_live_slot_values() {
+        let mut reference = dead_actor_fixture();
+        let bytes = item_table_fixture();
+        let item_table = ItemTable::parse(&bytes).unwrap();
+        let corpse = ContainerRecord::from_actor_inventory(
+            &reference, "Powder Ganger", [4.0, 5.0, 6.0], Some(&item_table),
+        ).unwrap();
+        assert_eq!(corpse.items[0].name, "Stimpak");
+        assert_eq!(corpse.items[0].kind_code, crate::items::ItemType::Alch as u8);
+        assert_eq!(corpse.items[0].unit_weight, 0.5);
+        assert_eq!(corpse.items[0].unit_value, 10);
+        assert_eq!(corpse.pos, [4.0, 5.0, 6.0]);
+        corpse.write_back_actor_inventory(&mut reference).unwrap();
+        assert_eq!(reference.position, Vec3::new(4.0, 5.0, 6.0));
+    }
+    #[test]
+    fn corpse_menu_looting_writes_remaining_rows_back_and_keeps_pick_ledger() {
+        let mut reference = dead_actor_fixture();
+        let mut corpse = ContainerRecord::from_actor_inventory(&reference, "Powder Ganger", [1.0, 2.0, 3.0], None).unwrap();
+        assert_eq!(corpse.ref_form_id, 0x1001);
+        assert_eq!(corpse.base_form_id, 0x2001);
+        assert_eq!(corpse.pos, [1.0, 2.0, 3.0]);
+        assert_eq!(corpse.name, "Powder Ganger");
+        assert_eq!(corpse.items.len(), 2);
+        assert_eq!((corpse.items[0].item_id, corpse.items[0].count), (0x3001, 4));
+        assert_eq!((corpse.items[1].item_id, corpse.items[1].count), (0x3002, 2));
+
+        let mut player_inventory = Inventory::new();
+        assert!(take_one_untracked(&mut corpse, 0, &mut player_inventory));
+        assert_eq!(corpse.items[0].count, 3);
+        assert_eq!(take_all_untracked(&mut corpse, &mut player_inventory), 5);
+        assert_eq!(player_inventory.count_of(0x3001), 4);
+        assert_eq!(player_inventory.count_of(0x3002), 2);
+
+        corpse.write_back_actor_inventory(&mut reference).unwrap();
+        assert_eq!(reference.inventory.count_of(0x3001), 0);
+        assert_eq!(reference.inventory.count_of(0x3002), 0);
+        assert!(reference.inventory.is_ref_picked_up(0x9001));
+        assert_eq!(reference.position, Vec3::new(1.0, 2.0, 3.0));
+    }
+    #[test]
+    fn corpse_adapter_rejects_living_or_mismatched_references_and_is_atomic_on_bad_rows() {
+        let mut reference = dead_actor_fixture();
+        reference.dead = false;
+        assert!(ContainerRecord::from_actor_inventory(&reference, "Living NPC", [1.0, 2.0, 3.0], None).is_err());
+        reference.dead = true;
+        let mut corpse = ContainerRecord::from_actor_inventory(&reference, "NPC", [1.0, 2.0, 3.0], None).unwrap();
+        let mut other = GameReferenceState::empty();
+        other.form_id = 0x1002;
+        other.base_form_id = 0x2001;
+        other.dead = true;
+        assert!(corpse.write_back_actor_inventory(&mut other).is_err());
+
+        corpse.items.push(ContainerItem {
+            item_id: 0,
+            count: 1,
+            unit_weight: 0.0,
+            unit_value: 0,
+            kind_code: 0,
+            flags: 0,
+            name: String::new(),
+        });
+        assert!(corpse.write_back_actor_inventory(&mut reference).is_err());
+        assert_eq!(reference.inventory.count_of(0x3001), 4);
+        assert_eq!(reference.inventory.count_of(0x3002), 2);
     }
     #[test]
     fn locked_container_is_not_openable() {

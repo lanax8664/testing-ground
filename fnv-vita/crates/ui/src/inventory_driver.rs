@@ -63,6 +63,8 @@ const ITEM_STATS_CARD_NAMES: [&str; ITEM_STATS_CARD_COUNT] = [
 const ITEM_STATS_WEIGHT: usize = 2;
 const ITEM_STATS_VALUE: usize = 3;
 const ITEM_STATS_DAMAGE_RESISTANCE: usize = 0;
+const ITEM_STATS_CONDITION: usize = 4;
+const ITEM_STATS_EFFECTS: usize = 6;
 const ITEM_STATS_DPS: usize = 1;
 const ITEM_STATS_DAM: usize = 11;
 const ITEM_STATS_DAMAGE_THRESHOLD: usize = 12;
@@ -70,6 +72,7 @@ const ITEM_STATS_DAMAGE_THRESHOLD: usize = 12;
 struct ItemStatsBindings {
     roots: [Option<usize>; ITEM_STATS_CARD_COUNT],
     display_height: Option<f64>,
+    condition_meter: Option<usize>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryTab {
@@ -231,7 +234,18 @@ pub fn layout_tabline(
     }
     Ok(())
 }
-
+/// Optional item-specific values used by the inventory detail panel.
+/// Weapon fields mirror `game::items::WeaponInfo` from `items.it1` v3.
+/// Condition is a normalized meter value in the inclusive range 0.0..=1.0.
+/// Apparel resistance and aid effects are optional until their data is baked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InventoryItemStats {
+    pub base_damage: Option<i16>,
+    pub attack_shots_per_sec: Option<f32>,
+    pub damage_resistance: Option<f32>,
+    pub condition: Option<f32>,
+    pub effects: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct InventoryEntry {
     pub name: String,
@@ -240,8 +254,8 @@ pub struct InventoryEntry {
     pub value: i32,
     pub icon_path: String,
     pub category: InventoryTab,
+    pub stats: InventoryItemStats,
 }
-
 #[derive(Debug, Clone, Copy)]
 pub struct RowBinding {
     pub root: usize,
@@ -510,6 +524,14 @@ pub fn create_inventory_menu(
             item_stats_roots[card_slot] = Some(index);
         }
     }
+    let condition_meter = item_stats_roots[ITEM_STATS_CONDITION].and_then(|root| {
+        let descendants = descendant_indices(&evaluated, root);
+        find_descendant(&evaluated, &descendants, |tile| {
+            tile.name.as_deref().map_or(false, |name| {
+                name.eq_ignore_ascii_case("ConditionMeter")
+            })
+        })
+    });
     let item_stats_display_height = item_stats_roots
         .iter()
         .flatten()
@@ -551,7 +573,11 @@ pub fn create_inventory_menu(
             tab_labels,
             weight_value,
             item_value,
-            item_stats: ItemStatsBindings { roots: item_stats_roots, display_height: item_stats_display_height },
+            item_stats: ItemStatsBindings {
+                roots: item_stats_roots,
+                display_height: item_stats_display_height,
+                condition_meter,
+            },
             buttons,
             player_header,
         },
@@ -896,22 +922,25 @@ pub fn update_item_stats_menu(
     // Value are common; the other roots are selected by the five vanilla tabs.
     // The per-item stat values not present in InventoryEntry remain blank.
     let visible_for_tab = |slot: usize| {
-        if selected_entry.is_none() {
-            return false;
-        }
+        let Some(entry) = selected_entry else { return false };
         match tab {
-            // `finish_idle` fills DAM/DPS/WG only on Weapons, DR/DT only on
-            // Apparel, and Value in the common tail. Other cards need the
-            // unported PopulateItemStats routine.
-            InventoryTab::Weapons => matches!(slot,
-                ITEM_STATS_DPS | ITEM_STATS_WEIGHT | ITEM_STATS_VALUE | ITEM_STATS_DAM
-            ),
-            InventoryTab::Apparel => matches!(slot,
-                ITEM_STATS_DAMAGE_RESISTANCE | ITEM_STATS_VALUE | ITEM_STATS_DAMAGE_THRESHOLD
-            ),
-            InventoryTab::Aid | InventoryTab::Misc | InventoryTab::Ammo => {
-                slot == ITEM_STATS_VALUE
-            }
+            InventoryTab::Weapons => match slot {
+                ITEM_STATS_DAM => entry.stats.base_damage.is_some(),
+                ITEM_STATS_DPS => entry.stats.base_damage.is_some()
+                    && entry.stats.attack_shots_per_sec.map_or(false, |rate| rate.is_finite()),
+                ITEM_STATS_WEIGHT | ITEM_STATS_VALUE => true,
+                ITEM_STATS_CONDITION => entry.stats.condition.map_or(false, |value| value.is_finite()),
+                _ => false,
+            },
+            InventoryTab::Apparel => match slot {
+                ITEM_STATS_DAMAGE_RESISTANCE => entry.stats.damage_resistance
+                    .map_or(false, |value| value.is_finite()),
+                ITEM_STATS_WEIGHT | ITEM_STATS_VALUE => true,
+                _ => false,
+            },
+            InventoryTab::Aid => slot == ITEM_STATS_EFFECTS
+                && entry.stats.effects.as_ref().map_or(false, |value| !value.trim().is_empty()),
+            InventoryTab::Misc | InventoryTab::Ammo => slot == ITEM_STATS_VALUE,
         }
     };
     // PopulateItemStatsDisplay writes trait 0xFA2 (tile Y) on cells 6..9.
@@ -942,18 +971,44 @@ pub fn update_item_stats_menu(
             continue;
         }
         let header_title = match card_slot {
-            ITEM_STATS_DAM => build.header_labels[0].as_deref(),
-            ITEM_STATS_DPS => build.header_labels[1].as_deref(),
+            ITEM_STATS_DAM => build.header_labels[0].as_deref().or(Some("DAM")),
+            ITEM_STATS_DPS => build.header_labels[1].as_deref().or(Some("DPS")),
             ITEM_STATS_WEIGHT => build.header_labels[2].as_deref().or(weight_title),
-            ITEM_STATS_DAMAGE_RESISTANCE => build.header_labels[3].as_deref(),
+            ITEM_STATS_DAMAGE_RESISTANCE => build.header_labels[3].as_deref().or(Some("DR")),
             ITEM_STATS_DAMAGE_THRESHOLD => build.header_labels[4].as_deref(),
             ITEM_STATS_VALUE => value_title,
+            ITEM_STATS_CONDITION => Some("CND"),
+            ITEM_STATS_EFFECTS => Some("EFFECTS"),
             _ => None,
         };
         if let Some(title) = header_title {
             menu.set_trait_index(root, "_Title", MenuValue::Text(title.to_owned()));
         }
+        // The native PopulateItemStatsDisplay body is not translated in nv-rs.
+        // Keep DAM integral, round DPS to tenths, and DR to whole points; exact
+        // vanilla item-panel rounding remains unverified.
         let card = match card_slot {
+            ITEM_STATS_DAM => selected_entry.and_then(|entry| {
+                entry.stats.base_damage.map(|damage| {
+                    (build.header_labels[0].as_deref().unwrap_or("DAM"), damage.to_string())
+                })
+            }),
+            ITEM_STATS_DPS => selected_entry.and_then(|entry| {
+                let damage = entry.stats.base_damage?;
+                let rate = entry.stats.attack_shots_per_sec.filter(|rate| rate.is_finite())?;
+                Some((
+                    build.header_labels[1].as_deref().unwrap_or("DPS"),
+                    format!("{:.1}", f32::from(damage) * rate),
+                ))
+            }),
+            ITEM_STATS_DAMAGE_RESISTANCE => selected_entry.and_then(|entry| {
+                entry.stats.damage_resistance
+                    .filter(|resistance| resistance.is_finite())
+                    .map(|resistance| (
+                        build.header_labels[3].as_deref().unwrap_or("DR"),
+                        format!("{:.0}", resistance),
+                    ))
+            }),
             ITEM_STATS_WEIGHT => selected_entry.and_then(|entry| {
                 Some((
                     build.header_labels[2].as_deref().or(weight_title).unwrap_or(""),
@@ -963,6 +1018,9 @@ pub fn update_item_stats_menu(
             ITEM_STATS_VALUE => selected_entry.and_then(|entry| {
                 Some((value_title.unwrap_or(""), entry.value.to_string()))
             }),
+            ITEM_STATS_EFFECTS => selected_entry.and_then(|entry| {
+                entry.stats.effects.as_ref().map(|effects| ("EFFECTS", effects.clone()))
+            }),
             _ => None,
         };
         if let Some((title, value)) = card {
@@ -971,6 +1029,14 @@ pub fn update_item_stats_menu(
         } else {
             menu.set_trait_index(root, "_Value", MenuValue::Text(String::new()));
         }
+    }
+    if let Some(meter) = build.item_stats.condition_meter {
+        let condition = selected_entry
+            .and_then(|entry| entry.stats.condition)
+            .filter(|condition| condition.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        menu.set_trait_index(meter, "_value", MenuValue::Number(f64::from(condition)));
     }
 }
 
@@ -1233,6 +1299,7 @@ mod tests {
             value,
             icon_path: format!("textures\\interface\\icons\\{}.dds", name.replace(' ', "_")),
             category,
+            stats: InventoryItemStats::default(),
         }
     }
     fn vanilla_row_fixture_menu() -> MenuInstance {
@@ -1511,18 +1578,26 @@ mod tests {
     }
 
     #[test]
-    fn item_stats_fill_gmst_weight_value_and_hide_unbaked_type_cards() {
+    fn item_stats_fill_weapon_apparel_and_aid_cards_from_entry() {
         let mut menu = fixture_menu();
         let (build, warnings) = create_inventory_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
         assert!(
             !warnings.iter().any(|warning| warning.contains("item stat card tile not found")),
             "stats card bindings: {warnings:?}"
         );
-        let items = vec![
+        let mut items = vec![
             entry("10mm Pistol", InventoryTab::Weapons, 120),
             entry("Stimpak", InventoryTab::Aid, 75),
             entry("Armored Vault Suit", InventoryTab::Apparel, 80),
         ];
+        items[0].stats = InventoryItemStats {
+            base_damage: Some(23),
+            attack_shots_per_sec: Some(1.234),
+            condition: Some(0.75),
+            ..InventoryItemStats::default()
+        };
+        items[1].stats.effects = Some("Restore 30 HP".to_owned());
+        items[2].stats.damage_resistance = Some(15.4);
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons), 0);
         update_item_stats_menu(
             &mut menu,
@@ -1556,6 +1631,14 @@ mod tests {
         assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("2.50"));
         assert_eq!(evaluated[value].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("Value"));
         assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("120"));
+        let dam = build.item_stats.roots[ITEM_STATS_DAM].unwrap();
+        let dps = build.item_stats.roots[ITEM_STATS_DPS].unwrap();
+        let condition = build.item_stats.roots[ITEM_STATS_CONDITION].unwrap();
+        assert_eq!(evaluated[dam].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("23"));
+        assert_eq!(evaluated[dps].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("28.4"));
+        let condition_meter = build.item_stats.condition_meter.unwrap();
+        assert_eq!(evaluated[condition].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("CND"));
+        assert_eq!(evaluated[condition_meter].traits.get("_value").and_then(MenuValue::as_number), Some(0.75));
         for (slot, root) in build.item_stats.roots.iter().copied().enumerate() {
             if inventory_stat_visible(InventoryTab::Weapons, slot, true) {
                 continue;
@@ -1577,8 +1660,10 @@ mod tests {
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
         assert_eq!(evaluated[weight].traits.get("_value").map(MenuValue::as_text).as_deref(), Some(""));
         assert_eq!(evaluated[weight].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
-        assert_eq!(evaluated[value].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("75"));
-        assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[value].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[effects].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[effects].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("EFFECTS"));
+        assert_eq!(evaluated[effects].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("Restore 30 HP"));
         assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
         assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
         assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(100.0));
@@ -1586,10 +1671,16 @@ mod tests {
         assert_eq!(update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Apparel), 0);
         update_item_stats_menu(&mut menu, &items, &build, 0, InventoryTab::Apparel, Some("Weight"), Some("Value"));
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        let resistance = build.item_stats.roots[ITEM_STATS_DAMAGE_RESISTANCE].unwrap();
         assert_eq!(evaluated[effects].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_one].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_two].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
         assert_eq!(evaluated[mod_three].y.as_ref().and_then(MenuValue::as_number), Some(200.0));
+        assert_eq!(evaluated[resistance].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[resistance].traits.get("_title").map(MenuValue::as_text).as_deref(), Some("DR"));
+        assert_eq!(evaluated[resistance].traits.get("_value").map(MenuValue::as_text).as_deref(), Some("15"));
+        assert_eq!(evaluated[weight].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[value].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
     }
     #[test]
     fn player_header_roots_are_visible_with_native_values_on_every_tab() {
@@ -1652,22 +1743,25 @@ mod tests {
         let mut menu = fixture_menu();
         let (build, warnings) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
         assert!(warnings.iter().all(|warning| !warning.contains("item stat card tile not found")));
-        let items = vec![
+        let mut items = vec![
             entry("10mm Pistol", InventoryTab::Weapons, 50),
             entry("Combat Armor", InventoryTab::Apparel, 80),
             entry("Stimpak", InventoryTab::Aid, 75),
             entry("Scrap Metal", InventoryTab::Misc, 4),
             entry("9mm Round", InventoryTab::Ammo, 1),
         ];
+        items[0].stats = InventoryItemStats { base_damage: Some(12), attack_shots_per_sec: Some(2.0), condition: Some(0.6), ..InventoryItemStats::default() };
+        items[1].stats.damage_resistance = Some(20.0);
+        items[2].stats.effects = Some("Restore 30 HP".to_owned());
         let expected: [&[usize]; 5] = [
             &[
                 ITEM_STATS_DPS, ITEM_STATS_WEIGHT, ITEM_STATS_VALUE, ITEM_STATS_DAM,
+                ITEM_STATS_CONDITION,
             ],
             &[
-                ITEM_STATS_DAMAGE_RESISTANCE, ITEM_STATS_VALUE,
-                ITEM_STATS_DAMAGE_THRESHOLD,
+                ITEM_STATS_DAMAGE_RESISTANCE, ITEM_STATS_WEIGHT, ITEM_STATS_VALUE,
             ],
-            &[ITEM_STATS_VALUE],
+            &[ITEM_STATS_EFFECTS],
             &[ITEM_STATS_VALUE],
             &[ITEM_STATS_VALUE],
         ];
@@ -1687,6 +1781,8 @@ mod tests {
                             ITEM_STATS_DAMAGE_RESISTANCE => "DR",
                             ITEM_STATS_DAMAGE_THRESHOLD => "DT",
                             ITEM_STATS_VALUE => "VAL",
+                            ITEM_STATS_CONDITION => "CND",
+                            ITEM_STATS_EFFECTS => "EFFECTS",
                             _ => unreachable!("only native header roots are visible"),
                         };
                         assert_eq!(
@@ -1756,13 +1852,13 @@ mod tests {
         match tab {
             InventoryTab::Weapons => matches!(slot,
                 ITEM_STATS_DPS | ITEM_STATS_WEIGHT | ITEM_STATS_VALUE | ITEM_STATS_DAM
+                    | ITEM_STATS_CONDITION
             ),
             InventoryTab::Apparel => matches!(slot,
-                ITEM_STATS_DAMAGE_RESISTANCE | ITEM_STATS_VALUE | ITEM_STATS_DAMAGE_THRESHOLD
+                ITEM_STATS_DAMAGE_RESISTANCE | ITEM_STATS_WEIGHT | ITEM_STATS_VALUE
             ),
-            InventoryTab::Aid | InventoryTab::Misc | InventoryTab::Ammo => {
-                slot == ITEM_STATS_VALUE
-            }
+            InventoryTab::Aid => slot == ITEM_STATS_EFFECTS,
+            InventoryTab::Misc | InventoryTab::Ammo => slot == ITEM_STATS_VALUE,
         }
     }
 

@@ -84,6 +84,18 @@ pub fn create_dialog_menu(
         .tile_index(DIALOG_TOPIC_LIST_PATH)
         .ok_or_else(|| format!("DialogMenu topic-list tile not found: {DIALOG_TOPIC_LIST_PATH}"))?;
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let mut topic_roots = Vec::new();
+    let mut rows = Vec::new();
+    for topic_index in 0..MAX_VISIBLE_TOPIC_ROWS {
+        let path = format!("{DIALOG_TOPIC_LIST_PATH}/topic_{topic_index}");
+        let Some(row_root) = menu.tile_index(&path) else {
+            break;
+        };
+        let row = topic_row_binding(&evaluated, row_root, topic_index)?;
+        let _ = menu.set_trait_index(row_root, "visible", MenuValue::Number(0.0));
+        topic_roots.push(row_root);
+        rows.push(row);
+    }
     // The native list box finds these children by name beneath pTiles[3].
     // Resolve them from the evaluated tree instead of baking renderer coordinates.
     let highlight_box = named_descendant(&evaluated, topic_list, "lb_highlight_box");
@@ -128,9 +140,9 @@ pub fn create_dialog_menu(
     if menu.tile_index(&format!("{DIALOG_BRANCH_PATH}/DM_BottomBracket")).is_none() {
         warnings.push("DialogMenu DM_BottomBracket tile was not found".to_owned());
     }
-    let build = DialogMenuBuild {
-        topic_roots: Vec::new(),
-        rows: Vec::new(),
+    let mut build = DialogMenuBuild {
+        topic_roots,
+        rows,
         root,
         speaker_name,
         speaker_text,
@@ -142,6 +154,9 @@ pub fn create_dialog_menu(
         row_height: 22.0,
         visible_rows: FALLBACK_VISIBLE_TOPIC_ROWS,
     };
+    if let Some(first_root) = build.rows.first().map(|row| row.root) {
+        capture_topic_row_geometry(&mut build, &evaluated, first_root);
+    }
     apply_engine_create_placements(menu, &build);
     Ok((build, warnings))
 }
@@ -236,18 +251,8 @@ pub fn update_dialog_menu(
     // (each converted with _ftol2, i.e. truncation) in the list container's
     // standard height trait. This is the ListBox viewport, not _height.
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-    if let Some(first) = build.rows.first() {
-        build.row_y = evaluated
-            .get(first.root)
-            .and_then(|tile| tile.y.as_ref())
-            .and_then(MenuValue::as_number)
-            .unwrap_or(build.row_y);
-        build.row_height = evaluated
-            .get(first.root)
-            .and_then(|tile| tile.height.as_ref())
-            .and_then(MenuValue::as_number)
-            .filter(|height| height.is_finite() && *height > 1.0)
-            .unwrap_or(build.row_height);
+    if let Some(first_root) = build.rows.first().map(|row| row.root) {
+        capture_topic_row_geometry(build, &evaluated, first_root);
     }
     let visible_height = build
         .rows
@@ -277,13 +282,18 @@ pub fn update_dialog_menu(
         let in_window = has_topic
             && index >= scroll_start
             && index < scroll_start.saturating_add(visible_rows);
-        let y = build.row_y + (index as f64 - scroll_start as f64) * build.row_height;
+        let row_offset = (index as f64 - scroll_start as f64) * build.row_height;
         let _ = menu.set_trait_index(
             row.root,
             "visible",
             MenuValue::Number(if in_window && !view.showing_text { 1.0 } else { 0.0 }),
         );
-        let _ = menu.set_trait_index(row.root, "y", MenuValue::Number(y));
+        let _ = menu.set_trait_index(row.root, "_y", MenuValue::Number(row_offset));
+        let _ = menu.set_trait_index(
+            row.root,
+            "height",
+            MenuValue::Number(build.row_height),
+        );
     }
     // Create sets the scrollbar's y; LoadTopicsList gives it the menu's
     // _ScrollbarHeight as its standard height. Do not assign this to the list.
@@ -355,20 +365,12 @@ pub fn topic_scroll_start(selected: usize, topic_count: usize, visible_rows: usi
     let max_start = topic_count.saturating_sub(visible_rows);
     selected.saturating_sub(visible_rows - 1).min(max_start)
 }
-
-fn add_topic_row(
-    menu: &mut MenuInstance,
-    build: &mut DialogMenuBuild,
+fn topic_row_binding(
+    evaluated: &[EvaluatedTile],
+    root: usize,
     topic_index: usize,
-) -> Result<(), String> {
-    let tile_name = format!("topic_{topic_index}");
-    let root = menu.add_template_instance(
-        DIALOG_TOPIC_LIST_PATH,
-        DIALOG_TOPIC_TEMPLATE,
-        Some(&tile_name),
-    )?;
-    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-    let descendants = descendant_indices(&evaluated, root);
+) -> Result<TopicRowBinding, String> {
+    let descendants = descendant_indices(evaluated, root);
     let text = descendants
         .iter()
         .copied()
@@ -388,28 +390,58 @@ fn add_topic_row(
             })
         })
         .ok_or_else(|| format!("{DIALOG_TOPIC_TEMPLATE} row {topic_index} has no ListItemText child"))?;
-
-    if topic_index == 0 {
-        build.row_y = evaluated
-            .get(root)
-            .and_then(|tile| tile.y.as_ref())
-            .and_then(MenuValue::as_number)
-            .unwrap_or(0.0);
-        build.row_height = evaluated
-            .get(root)
-            .and_then(|tile| tile.height.as_ref())
-            .and_then(MenuValue::as_number)
-            .filter(|height| height.is_finite() && *height > 1.0)
-            .unwrap_or(22.0);
-        if build.viewport_height > 0.0 && build.viewport_height.is_finite() {
-            let rows = (build.viewport_height / build.row_height).floor() as usize;
-            build.visible_rows = rows.clamp(1, MAX_VISIBLE_TOPIC_ROWS);
-        }
+    Ok(TopicRowBinding { root, text })
+}
+fn capture_topic_row_geometry(
+    build: &mut DialogMenuBuild,
+    evaluated: &[EvaluatedTile],
+    root: usize,
+) {
+    let Some(tile) = evaluated.get(root) else { return; };
+    let current_row_offset = tile
+        .traits
+        .get("_y")
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0);
+    if let Some(y) = tile
+        .y
+        .as_ref()
+        .and_then(MenuValue::as_number)
+        .filter(|y| y.is_finite())
+    {
+        build.row_y = y - current_row_offset;
     }
+    build.row_height = tile
+        .height
+        .as_ref()
+        .and_then(MenuValue::as_number)
+        .filter(|height| height.is_finite() && *height > 1.0)
+        .unwrap_or(build.row_height);
+    if build.viewport_height > 0.0 && build.viewport_height.is_finite() {
+        let rows = (build.viewport_height / build.row_height).floor() as usize;
+        build.visible_rows = rows.clamp(1, MAX_VISIBLE_TOPIC_ROWS);
+    }
+}
 
+fn add_topic_row(
+    menu: &mut MenuInstance,
+    build: &mut DialogMenuBuild,
+    topic_index: usize,
+) -> Result<(), String> {
+    let tile_name = format!("topic_{topic_index}");
+    let root = menu.add_template_instance(
+        DIALOG_TOPIC_LIST_PATH,
+        DIALOG_TOPIC_TEMPLATE,
+        Some(&tile_name),
+    )?;
+    let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+    let row = topic_row_binding(&evaluated, root, topic_index)?;
+    if build.rows.is_empty() {
+        capture_topic_row_geometry(build, &evaluated, root);
+    }
     let _ = menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
     build.topic_roots.push(root);
-    build.rows.push(TopicRowBinding { root, text });
+    build.rows.push(row);
     Ok(())
 }
 
@@ -489,7 +521,7 @@ mod tests {
     <image name="DM_BottomBracket"><filename>textures\menus\test_dialog_bottom.dds</filename><visible><copy src="DialogMenu" trait="_ShowingText"/></visible><width>500</width><height>8</height></image>
   </rect>
   <template name="DM_TopicTemplate">
-    <hotrect name="DM_Topic"><x>0</x><y>0</y><height>22</height>
+    <hotrect name="DM_Topic"><x>0</x><y><copy src="me()" trait="_y"/></y><height>22</height>
       <text name="ListItemText"><string></string></text>
     </hotrect>
   </template>

@@ -780,6 +780,7 @@ impl InventoryMenuView {
                 continue;
             }
             let info = catalog.and_then(|table| table.get(slot.item_id));
+            let stats = info.map(item_stats_from_catalog_item).unwrap_or_default();
             let (name, weight, value, icon_path, category) = match info {
                 Some(item) => (
                     item.name.to_owned(),
@@ -803,6 +804,7 @@ impl InventoryMenuView {
                 value,
                 icon_path,
                 category,
+                stats,
             }, slot.item_id));
         }
         rows.sort_by(|(left, _), (right, _)| {
@@ -1859,7 +1861,16 @@ fn item_type_tab(kind: ItemType) -> InventoryTab {
         | ItemType::Note => InventoryTab::Misc,
     }
 }
-
+fn item_stats_from_catalog_item(item: game::items::ItemInfo<'_>) -> inventory_driver::InventoryItemStats {
+    if item.kind != ItemType::Weap {
+        return inventory_driver::InventoryItemStats::default();
+    }
+    inventory_driver::InventoryItemStats {
+        base_damage: Some(item.weapon.base_damage),
+        attack_shots_per_sec: Some(item.weapon.attack_shots_per_sec),
+        ..inventory_driver::InventoryItemStats::default()
+    }
+}
 fn inventory_tab_rank(tab: InventoryTab) -> u8 {
     match tab {
         InventoryTab::Weapons => 0,
@@ -2292,14 +2303,17 @@ mod selected_weapon_identity_tests {
             InventoryEntry {
                 name: "Laser Rifle".to_owned(), count: 1, weight: 8.0, value: 120,
                 icon_path: String::new(), category: InventoryTab::Weapons,
+                stats: inventory_driver::InventoryItemStats::default(),
             },
             InventoryEntry {
                 name: "Bottle Cap".to_owned(), count: 20, weight: 0.01, value: 1,
                 icon_path: String::new(), category: InventoryTab::Misc,
+                stats: inventory_driver::InventoryItemStats::default(),
             },
             InventoryEntry {
                 name: "9mm Pistol".to_owned(), count: 1, weight: 3.0, value: 50,
                 icon_path: String::new(), category: InventoryTab::Weapons,
+                stats: inventory_driver::InventoryItemStats::default(),
             },
         ];
         let form_ids = [0x0100_0001, 0x0100_0002, 0x0100_0003];
@@ -2307,5 +2321,58 @@ mod selected_weapon_identity_tests {
         assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Weapons, 1), Some(0x0100_0003));
         assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Misc, 0), Some(0x0100_0002));
         assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Weapons, 2), None);
+    }
+}
+
+#[cfg(test)]
+mod inventory_item_stats_tests {
+    use super::*;
+
+    fn synthetic_items_v3(kind: u8) -> Vec<u8> {
+        let name = b"Test Weapon";
+        let icon = b"textures\\icons\\test.dds";
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"IT1\0");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&((name.len() + icon.len()) as u32).to_le_bytes());
+        let mut entry = [0u8; game::items::ITEMS_ENTRY_BYTES];
+        entry[0..4].copy_from_slice(&0x0100_0001u32.to_le_bytes());
+        entry[4] = kind;
+        entry[8..12].copy_from_slice(&50i32.to_le_bytes());
+        entry[12..16].copy_from_slice(&3.5f32.to_le_bytes());
+        entry[16..20].copy_from_slice(&0u32.to_le_bytes());
+        entry[20..24].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        entry[24..28].copy_from_slice(&(name.len() as u32).to_le_bytes());
+        entry[28..32].copy_from_slice(&(icon.len() as u32).to_le_bytes());
+        entry[32..34].copy_from_slice(&17i16.to_le_bytes());
+        entry[44..48].copy_from_slice(&0.0f32.to_le_bytes());
+        entry[48..52].copy_from_slice(&1000.0f32.to_le_bytes());
+        entry[52..56].copy_from_slice(&1.5f32.to_le_bytes());
+        entry[56..60].copy_from_slice(&1.75f32.to_le_bytes());
+        bytes.extend_from_slice(&entry);
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(icon);
+        bytes
+    }
+
+    #[test]
+    fn item_table_v3_weapon_stats_reach_inventory_entry_without_fabricated_armor_data() {
+        let weapon_bytes = synthetic_items_v3(ItemType::Weap as u8);
+        let weapon_table = ItemTable::parse(&weapon_bytes).unwrap();
+        let weapon = weapon_table.get(0x0100_0001).unwrap();
+        let stats = item_stats_from_catalog_item(weapon);
+        assert_eq!(stats.base_damage, Some(17));
+        assert_eq!(stats.attack_shots_per_sec, Some(1.75));
+        assert_eq!(stats.damage_resistance, None);
+        assert_eq!(stats.condition, None);
+        assert_eq!(stats.effects, None);
+
+        let armor_bytes = synthetic_items_v3(ItemType::Armo as u8);
+        let armor_table = ItemTable::parse(&armor_bytes).unwrap();
+        let armor = armor_table.get(0x0100_0001).unwrap();
+        let armor_stats = item_stats_from_catalog_item(armor);
+        assert_eq!(armor_stats.base_damage, None);
+        assert_eq!(armor_stats.attack_shots_per_sec, None);
     }
 }

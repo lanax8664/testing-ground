@@ -868,18 +868,16 @@ where
     }
     (extras, texture_paths, atlas_paths, warnings)
 }
-/// Collect the filenames the evaluator actually exposes to visible image tiles.
-/// This complements the XML literal scan: a filename assembled from multiple
-/// `<copy>` operands may not exist as one literal DDS string in any XML node.
-fn collect_evaluated_visible_image_paths(
+/// Collect evaluated filenames from every image tile, including tiles hidden
+/// by their own or an ancestor's visibility. A hidden tile can become visible
+/// later, and a `<copy>` formula may not exist as one literal DDS XML value.
+fn collect_evaluated_image_paths(
     evaluation: &MenuEvaluation,
 ) -> (BTreeSet<String>, Vec<(String, String)>) {
-    let mut draw_items = Vec::with_capacity(evaluation.tiles.len());
-    ui::menu_retained::build_draw_items(&evaluation.tiles, &mut draw_items);
     let mut texture_paths = BTreeSet::new();
     let mut filenames = Vec::new();
-    for (tile, draw_item) in evaluation.tiles.iter().zip(draw_items.iter()) {
-        if draw_item.kind != ui::menu_retained::DrawKind::Image || !draw_item.visible {
+    for tile in &evaluation.tiles {
+        if !tile.kind.eq_ignore_ascii_case("image") {
             continue;
         }
         let Some(filename) = tile.filename.as_ref().map(MenuValue::as_text) else { continue; };
@@ -1125,15 +1123,15 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
             let samples = vec![
                 ui::inventory_driver::InventoryEntry {
                     name: "10mm Pistol".to_owned(), count: 1, weight: 2.5, value: 50,
-                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons, stats: Default::default(),
                 },
                 ui::inventory_driver::InventoryEntry {
                     name: "Service Rifle".to_owned(), count: 1, weight: 6.0, value: 120,
-                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons, stats: Default::default(),
                 },
                 ui::inventory_driver::InventoryEntry {
                     name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 40,
-                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons,
+                    icon_path: String::new(), category: ui::inventory_driver::InventoryTab::Weapons, stats: Default::default(),
                 },
             ];
             ui::inventory_driver::update_inventory_menu(
@@ -1149,7 +1147,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     }
     let _ = menu_instance.evaluate(&menu_eval::EmptyMenuEnvironment);
     let evaluation = menu_instance.into_evaluation();
-    let (evaluated_texture_paths, evaluated_image_filenames) = collect_evaluated_visible_image_paths(&evaluation);
+    let (evaluated_texture_paths, evaluated_image_filenames) = collect_evaluated_image_paths(&evaluation);
     let mut item_icon_file: Option<(Vec<u8>, usize, usize, String)> = None;
     if is_inventory_menu {
         match load_items_icon_paths(data_dir, out_dir) {
@@ -1231,7 +1229,7 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
         for path in &literal_texture_paths {
             eprintln!("FNV_HUD_LITERAL_TEXTURE {path}");
         }
-        eprintln!("FNV_HUD: {} visible image <filename> value(s) after evaluation; {} unique DDS key(s)", evaluated_image_filenames.len(), evaluated_texture_paths.len());
+        eprintln!("FNV_HUD: {} image <filename> value(s) after evaluation; {} unique DDS key(s)", evaluated_image_filenames.len(), evaluated_texture_paths.len());
         for (tile_path, filename) in &evaluated_image_filenames {
             let key = texture_path(filename).unwrap_or_else(|| "<not-a-dds>".to_owned());
             eprintln!("FNV_HUD_EVALUATED_FILENAME tile={tile_path} value={filename:?} key={key}");
@@ -1451,19 +1449,15 @@ mod tests {
         assert!(!texture_paths.contains("textures\\interface\\vats\\fake.dds"));
     }
     #[test]
-    fn evaluated_visible_image_filenames_are_added_when_copy_operands_build_the_path() {
+    fn evaluated_image_filenames_include_hidden_tiles_and_copy_operands_build_the_path() {
         let mut files = BTreeMap::new();
         files.insert("menus\\test.xml".to_owned(), br#"<menu name="Root">
-            <image name="VATSBar"><filename>
-                <copy src="globals" trait="_vats_prefix"/>
-                <copy src="globals" trait="_vats_name"/>
-            </filename></image>
-            <image name="VATSBarDuplicate"><filename>
-                <copy src="globals" trait="_vats_prefix"/>
-                <copy src="globals" trait="_vats_name"/>
-            </filename></image>
             <rect name="HiddenParent"><visible>0</visible>
                 <image name="HiddenVATSBar"><filename>
+                    <copy src="globals" trait="_vats_prefix"/>
+                    <copy src="globals" trait="_vats_name"/>
+                </filename></image>
+                <image name="HiddenVATSBarDuplicate"><filename>
                     <copy src="globals" trait="_vats_prefix"/>
                     <copy src="globals" trait="_vats_name"/>
                 </filename></image>
@@ -1492,27 +1486,37 @@ mod tests {
         ).unwrap();
         let _ = menu.evaluate(&menu_eval::EmptyMenuEnvironment);
         let evaluation = menu.into_evaluation();
-        let (evaluated_paths, filenames) = collect_evaluated_visible_image_paths(&evaluation);
-        assert_eq!(filenames.len(), 2, "hidden parent must suppress its image child: {filenames:?}");
+        let hidden_image_index = evaluation.tiles.iter()
+            .position(|tile| tile.kind.eq_ignore_ascii_case("image"))
+            .expect("synthetic VATS image tile");
+        let mut draw_items = Vec::new();
+        ui::menu_retained::build_draw_items(&evaluation.tiles, &mut draw_items);
+        assert!(!draw_items[hidden_image_index].visible, "fixture image must be hidden by its parent");
+
+        let (evaluated_paths, filenames) = collect_evaluated_image_paths(&evaluation);
+        assert_eq!(filenames.len(), 2, "both hidden images must still be collected: {filenames:?}");
         assert!(filenames.iter().all(|(_, value)| value.as_str() == r"Interface\\VATS\\vats_bar.dds"));
         assert_eq!(evaluated_paths.len(), 1, "duplicate filenames must share one canonical key");
         assert!(evaluated_paths.contains(vats_key));
-
         let mut queued_paths = literal_paths;
         queued_paths.extend(evaluated_paths.iter().cloned());
         assert!(queued_paths.contains(vats_key));
-
-        // Exercise the same extra-texture encoder path used for uninstantiated
-        // templates, proving the evaluated key reaches the VUI texture table.
+        // Exercise the same archive-backed extra-texture path used by the baker,
+        // proving the hidden tile's evaluated key reaches the VUI texture table.
         let dds = test_dds_rgba_4x4();
+        let mut archive_reads = Vec::new();
         let (vui, _, _, failures, encode_warnings) = encode_vui_with_extra_textures(
             &MenuEvaluation::default(),
             &extras,
             &evaluated_paths,
-            |path| if path == vats_key { Some(dds.clone()) } else { None },
+            |path| {
+                archive_reads.push(path.to_owned());
+                if path == vats_key { Some(dds.clone()) } else { None }
+            },
         ).unwrap();
         assert_eq!(failures, 0, "{encode_warnings:?}");
         assert!(encode_warnings.is_empty(), "{encode_warnings:?}");
+        assert_eq!(archive_reads, vec![vats_key.to_owned()]);
         assert_eq!(read_u32(&vui, 20), Some(1));
         assert!(vui.windows(vats_key.len()).any(|window| window == vats_key.as_bytes()));
     }

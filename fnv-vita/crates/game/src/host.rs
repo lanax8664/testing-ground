@@ -25,7 +25,7 @@ use std::time::Instant;
 use crate::inventory::Inventory;
 use crate::clock::Clock; // c-206
 use crate::actor_values::{ActorValueLayers, AV_HEALTH, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
-use crate::factions::FactionTable;
+use crate::factions::{FactionTable, RELATION_ALLY, RELATION_FRIEND};
 use crate::reputation::ReputationTable;
 pub const OP_GET_BUTTON_PRESSED: u16 = 0x101F;
 pub const OP_GET_LEVEL: u16 = 0x1050;
@@ -203,6 +203,9 @@ pub const OP_ADD_REPUTATION: u16 = 0x1239;
 pub const OP_GET_REPUTATION_THRESHOLD: u16 = 0x123f;
 pub const OP_GET_TALKED_TO_PC: u16 = 0x1032;
 pub const OP_IS_IN_COMBAT: u16 = 0x1121;
+pub const OP_GET_COMBAT_TARGET: u16 = 0x10e8;
+pub const COMBAT_REASON_SCRIPT: i32 = 0;
+pub const COMBAT_REASON_PLAYER_ASSAULT: i32 = 1;
 pub const OP_ADD_SPECIAL_POINTS: u16 = 0x1219;
 pub const OP_IS_IMAGE_SPACE_ACTIVE: u16 = 0x1232;
 pub const OP_IS_HARDCORE: u16 = 0x124a;
@@ -1240,19 +1243,114 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         }
         Ok(next)
     }
+    /// Record the combat state created when this actor is assaulted by the player.
+    /// Returns true only for a new/changed assault target, so the app logs once.
+    pub fn record_player_assault(&mut self, actor_ref_id: u32) -> Result<bool, VmError> {
+        let player_ref_id = self.player_reference_id;
+        if actor_ref_id == 0 || player_ref_id == 0 || actor_ref_id == player_ref_id {
+            return Err(VmError::HostRejected);
+        }
+        if self.world.effects.get(OP_IS_IN_COMBAT, actor_ref_id).is_some_and(|state| {
+            state.value != 0
+                && state.aux1 as u32 == player_ref_id
+                && state.aux2 == COMBAT_REASON_PLAYER_ASSAULT
+        }) {
+            return Ok(false);
+        }
+        if !self.world.effects.set(
+            OP_IS_IN_COMBAT,
+            actor_ref_id,
+            1,
+            player_ref_id as i32,
+            COMBAT_REASON_PLAYER_ASSAULT,
+        ) {
+            return Err(VmError::HostRejected);
+        }
+        Ok(true)
+    }
+    /// Start a script-requested combat override unless the authored faction
+    /// relation says the two actors are allies or friends.
+    pub fn start_combat(&mut self, actor_ref_id: u32, target_ref_id: u32) -> Result<bool, VmError> {
+        if actor_ref_id == 0 || target_ref_id == 0 || actor_ref_id == target_ref_id {
+            return Err(VmError::HostRejected);
+        }
+        let actor_base = self.actor_base_form_id(actor_ref_id);
+        let target_base = self.actor_base_form_id(target_ref_id);
+        let relation = self.factions.get_actor_faction_relation(
+            actor_ref_id, actor_base, target_ref_id, target_base,
+        );
+        if relation == RELATION_ALLY || relation == RELATION_FRIEND {
+            return Ok(false);
+        }
+        if self.world.effects.get(OP_IS_IN_COMBAT, actor_ref_id).is_some_and(|state| {
+            state.value != 0 && state.aux1 as u32 == target_ref_id
+        }) {
+            return Ok(false);
+        }
+        if !self.world.effects.set(
+            OP_IS_IN_COMBAT, actor_ref_id, 1, target_ref_id as i32, COMBAT_REASON_SCRIPT,
+        ) {
+            return Err(VmError::HostRejected);
+        }
+        Ok(true)
+    }
     pub fn reference(&self, form_id: u32) -> Option<&GameReferenceState> {
         self.references[..self.reference_count]
             .binary_search_by_key(&form_id, |r| r.form_id)
             .ok()
             .map(|index| &self.references[index])
     }
-
     pub fn reference_mut(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
         let index = self.references[..self.reference_count]
             .binary_search_by_key(&form_id, |r| r.form_id).ok()?;
         Some(&mut self.references[index])
     }
-
+    /// A dead placed reference keeps its inventory in this local state. Part 2
+    /// uses these accessors to create and write back the corpse container.
+    pub fn dead_reference(&self, form_id: u32) -> Option<&GameReferenceState> {
+        self.reference(form_id).filter(|reference| reference.dead)
+    }
+    pub fn dead_reference_mut(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
+        self.reference_mut(form_id).filter(|reference| reference.dead)
+    }
+    /// Convert depleted actor health into one real death transition. The
+    /// reference bit, persistent placed-reference overlay, and actor-base
+    /// GetDeadCount ledger are updated together; repeated checks are harmless.
+    pub fn mark_reference_dead_if_health_depleted(
+        &mut self,
+        form_id: u32,
+    ) -> Result<bool, VmError> {
+        let (was_dead, health) = {
+            let reference = self.reference(form_id).ok_or(VmError::HostRejected)?;
+            (
+                reference.dead,
+                reference.actor_value_layers.current_value(AV_HEALTH)
+                    .ok_or(VmError::HostRejected)?,
+            )
+        };
+        if was_dead || !health.is_finite() || health > 0.0 {
+            return Ok(false);
+        }
+        if self.world.refs.is_dead(form_id) == Some(true) {
+            self.reference_mut(form_id).ok_or(VmError::HostRejected)?.dead = true;
+            return Ok(false);
+        }
+        let base_form_id = self.actor_base_form_id(form_id);
+        let world_backed = self.world.refs.get(form_id).is_some();
+        if world_backed && !self.world.refs.set_dead(form_id, true) {
+            return Err(VmError::HostRejected);
+        }
+        if let Err(error) = self.record_actor_base_death(base_form_id) {
+            if world_backed {
+                let _ = self.world.refs.set_dead(form_id, false);
+            }
+            return Err(error);
+        }
+        let reference = self.reference_mut(form_id).ok_or(VmError::HostRejected)?;
+        reference.dead = true;
+        reference.actor_values[AV_HEALTH] = health;
+        Ok(true)
+    }
     /// Compact fallback for placed references outside this quest's local
     /// GameReferenceState array, including references in unloaded cells.
     pub fn world_reference(&self, form_id: u32) -> Option<WorldRefView<'_>> {
@@ -2407,7 +2505,13 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         Ok(())
     }
     fn set_dead(&mut self, target: u32, dead: bool) -> Result<(), VmError> {
-        if let Some(reference) = self.reference_mut(target) { reference.dead = dead; return Ok(()); }
+        if self.reference(target).is_some() {
+            if self.world.refs.get(target).is_some() && !self.world.refs.set_dead(target, dead) {
+                return Err(VmError::HostRejected);
+            }
+            self.reference_mut(target).ok_or(VmError::HostRejected)?.dead = dead;
+            return Ok(());
+        }
         if self.world.refs.get(target).is_some() { // c-118
             return if self.world.refs.set_dead(target, dead) { Ok(()) } else { Err(VmError::HostRejected) };
         }
@@ -2861,6 +2965,14 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                     .map_or(0, |state| state.value) != 0;
                 Ok(if in_combat { 1.0 } else { 0.0 })
             }
+            OP_GET_COMBAT_TARGET => {
+                let actor_id = target.ok_or(VmError::MissingCommandReference)?;
+                let target_id = self.world.effects.get(OP_IS_IN_COMBAT, actor_id)
+                    .filter(|state| state.value != 0)
+                    .map_or(0, |state| state.aux1 as u32);
+                // Match CExpression's FormID-as-numeric convention: FormID in low 32 bits.
+                Ok(f64::from_bits(u64::from(target_id)))
+            }
             OP_GET_TALKED_TO_PC => {
                 let actor_id = target.ok_or(VmError::MissingCommandReference)?;
                 let talked_to_player = self.world.effects
@@ -3046,7 +3158,11 @@ impl ScriptHost for GameState<'_, '_> {
                 return Ok(());
             }
             OP_START_COMBAT => {
-                self.log_once(call.opcode, HostLogKind::CombatCommandStub);
+                let actor_ref_id = call.target.and_then(|reference| reference.form_id)
+                    .ok_or(VmError::MissingCommandReference)?;
+                let params = self.params_for_statement(call)?;
+                let target_ref_id = param_form(&params, 0)?;
+                let _ = self.start_combat(actor_ref_id, target_ref_id)?;
                 return Ok(());
             }
             OP_SET_ENEMY | OP_SET_ALLY => {
@@ -4442,11 +4558,12 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 73 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 74 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
             (OP_GET_DETECTED as u32, "GetDetected", true, true, &[(0x06, 0)]),
+            (OP_GET_DEAD as u32, "GetDead", true, true, &[]),
             (OP_GET_PLAYER_CONTROLS_DISABLED as u32, "GetPlayerControlsDisabled", false, true, &[(0x01, 1); 7]),
             (OP_SET_STAGE as u32, "SetStage", false, false, &[(0x0e, 0), (0x01, 0)]),
             (OP_GET_STAGE as u32, "GetStage", false, true, &[(0x0e, 0)]),
@@ -4783,6 +4900,29 @@ mod tests {
             assert_eq!(run_expression(game, OP_GET_UNCONSCIOUS, "GetUnconscious", Some(references[0]), &references, locals).unwrap(), 0.0);
             assert!(game.world.effects.set(EFFECT_UNCONSCIOUS, actor_id, 1, 0, 0));
             assert_eq!(run_expression(game, OP_GET_UNCONSCIOUS, "GetUnconscious", Some(references[0]), &references, locals).unwrap(), 1.0);
+        });
+    }
+    #[test]
+    fn depleted_health_marks_reference_dead_once_and_get_dead_returns_one() {
+        with_actor_fixture(|game, references, locals, actor_id, magic_item_id| {
+            let mut base_values = [0.0f32; ACTOR_VALUE_COUNT];
+            base_values[AV_HEALTH] = 10.0;
+            assert!(game.install_actor_base_values(actor_id, actor_id, &base_values));
+            assert!(!game.mark_reference_dead_if_health_depleted(actor_id).unwrap());
+            {
+                let reference = game.reference_mut(actor_id).unwrap();
+                assert!(reference.actor_value_layers.damage_actor_value(AV_HEALTH, 10.0));
+                let health = reference.actor_value_layers.current_value(AV_HEALTH).unwrap();
+                reference.actor_values[AV_HEALTH] = health;
+            }
+            assert!(game.mark_reference_dead_if_health_depleted(actor_id).unwrap());
+            assert!(!game.mark_reference_dead_if_health_depleted(actor_id).unwrap());
+            assert_eq!(game.actor_base_dead_count(actor_id), 1);
+            assert_eq!(run_expression(game, OP_GET_DEAD, "GetDead", Some(references[0]), &references, locals).unwrap(), 1.0);
+            assert!(game.dead_reference(actor_id).is_some());
+            let corpse = game.dead_reference_mut(actor_id).unwrap();
+            assert!(corpse.inventory.add_item(magic_item_id, 1, 0.5, 2));
+            assert_eq!(game.dead_reference(actor_id).unwrap().inventory.count_of(magic_item_id), 1);
         });
     }
     #[test]
@@ -5504,7 +5644,7 @@ mod tests {
     }
     fn slice3_ct1() -> Vec<u8> {
         // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 25] = [
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 26] = [
             (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
             (OP_GET_ACTOR_VALUE as u32, "GetActorValue", true, true, &[(0x05, 0)]),
             (OP_GET_POS as u32, "GetPos", true, true, &[(0x08, 0)]),
@@ -5517,6 +5657,7 @@ mod tests {
             (OP_GET_TALKED_TO_PC as u32, "GetTalkedToPC", true, true, &[]),
             (OP_GET_DEAD_COUNT as u32, "GetDeadCount", false, true, &[(0x19, 0)]),
             (OP_IS_IN_COMBAT as u32, "IsInCombat", true, true, &[]),
+            (OP_GET_COMBAT_TARGET as u32, "GetCombatTarget", true, true, &[]),
             (OP_GET_HEALTH_PERCENTAGE as u32, "GetHealthPercentage", true, true, &[]),
             (OP_ADD_SPECIAL_POINTS as u32, "AddSPECIALPoints", false, false, &[(0x01, 0)]),
             (OP_IS_IMAGE_SPACE_ACTIVE as u32, "IsImageSpaceActive", false, false, &[(0x3d, 0)]),
@@ -6115,19 +6256,33 @@ mod tests {
         let region_refs = [ScriptReference::from_scro(region_id)];
         let empty: &[u8] = &[];
         let form_payload = one_ref_payload();
-
         assert_eq!(eval_slice3(&mut game, OP_IS_IN_COMBAT, empty, Some(actor), &[]).unwrap(), 0.0);
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_COMBAT_TARGET, empty, Some(actor), &[]).unwrap().to_bits(),
+            0,
+        );
         assert_eq!(eval_slice3(&mut game, OP_GET_TALKED_TO_PC, empty, Some(actor), &[]).unwrap(), 0.0);
         assert_eq!(eval_slice3(&mut game, OP_IS_HARDCORE, empty, Some(player), &[]).unwrap(), 0.0);
         assert_eq!(eval_slice3(&mut game, OP_IS_IMAGE_SPACE_ACTIVE, &form_payload, None, &image_refs).unwrap(), 0.0);
         assert_eq!(eval_slice3(&mut game, OP_GET_CASINO_WINNINGS_LEVEL, &form_payload, None, &casino_refs).unwrap(), 0.0);
-
-        assert!(game.world.effects.set(OP_IS_IN_COMBAT, actor_id, 1, 0, 0));
+        assert!(game.record_player_assault(actor_id).unwrap());
+        assert!(!game.record_player_assault(actor_id).unwrap());
         assert!(game.world.effects.set(OP_GET_TALKED_TO_PC, actor_id, 1, 0, 0));
         assert!(game.world.effects.set(OP_IS_HARDCORE, PLAYER_FORM_ID, 1, 0, 0));
         assert!(game.world.effects.set(OP_IS_IMAGE_SPACE_ACTIVE, image_space_modifier_id, 1, 0, 0));
         assert!(game.world.effects.set(OP_GET_CASINO_WINNINGS_LEVEL, casino_id, 4, 0, 0));
         assert_eq!(eval_slice3(&mut game, OP_IS_IN_COMBAT, empty, Some(actor), &[]).unwrap(), 1.0);
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_COMBAT_TARGET, empty, Some(actor), &[]).unwrap().to_bits(),
+            u64::from(PLAYER_FORM_ID),
+        );
+        let scripted_target = 0x0100_5000;
+        assert!(game.start_combat(actor_id, scripted_target).unwrap());
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_COMBAT_TARGET, empty, Some(actor), &[]).unwrap().to_bits(),
+            u64::from(scripted_target),
+        );
+        assert!(!game.start_combat(actor_id, scripted_target).unwrap());
         assert_eq!(eval_slice3(&mut game, OP_GET_TALKED_TO_PC, empty, Some(actor), &[]).unwrap(), 1.0);
         assert_eq!(eval_slice3(&mut game, OP_IS_HARDCORE, empty, Some(player), &[]).unwrap(), 1.0);
         assert_eq!(eval_slice3(&mut game, OP_IS_IMAGE_SPACE_ACTIVE, &form_payload, None, &image_refs).unwrap(), 1.0);

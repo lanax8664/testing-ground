@@ -50,7 +50,13 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 5. World: walk the Goodsprings exteriors seamlessly → whole Mojave streaming; saloon GPU cost (fill/overdraw) before that.
 6. Remaining scripts/quests to 100 % (X_quest_cmds and onwards), leveled lists, barter, repair, levelling/perks, radio.
 7. Performance pass to the 166/83 target (22–30 fps out, 25–60 in), load times (V6 file read first).
-**TODO next Vita contact:** pull `ux0:data/fnvhouse/gmst.gms1` back to `logs/bake/` (the local one shrank to 649 entries, c-257).
+**Perf target (owner 2026-12-04):** ~35 fps is enough for testing now; 60+ fps in empty areas and ≥ 35 in the busiest NPC areas is the later goal. Clocks stay 166/83 — only one specific clock (e.g. bus) may rise if measured to be a disproportionate bottleneck; never all clocks to max. Record every bottleneck in the Bottleneck log below.
+**Bottleneck log (measured; work through later):**
+- NPC CPU skinning 37–116 ms per NPC/frame (v92) → capped 2 ms + fallback (v93); real fix GPU skinning (F1).
+- Doc house v93: 314 draws / submit_ms 14–16 (CPU vitaGL submission); 164 dynamic clutter objects drawn individually → batch resting ones (H1). Vsync halves to 30 when a frame exceeds 16.7 ms.
+- Cell load: file_read 1.2–1.75 s per cell (v89), physics build 0.1–0.35 s → one-read loader landed (V6); re-measure.
+- Saloon: blended pixels 2–8× Doc house (frame-cost); TBDR → blend/discard cost; per-object light limit (Z4).
+- Pip-Boy open latency: per-open VUI texture loading (G2).
 
 ## 7. How to work with the helpers (what proved itself)
 - **Every request and follow-up is written for a brand-new chat** (owner 2026-12-01: chats get reset; old chats get lost). Full task + decisions + links; never "your earlier answer".

@@ -29,6 +29,11 @@ const VUI_TEXTURE_ROW: usize = 24;
 const VFN_HEADER: usize = 28;
 const VFN_GLYPH_ROW: usize = 40;
 const VFN_GLYPHS: usize = 256;
+const DIALOG_SHOT_TOPICS: [&str; 3] = [
+    "What makes the surplus ammo inferior?",
+    "Do you know anything about the people who attacked…",
+    "Goodbye.",
+];
 
 #[derive(Clone)]
 struct Pixels {
@@ -94,15 +99,30 @@ struct DialogShotEnvironment<'a> {
     showing_text: Option<MenuValue>,
     dialog_visible: Option<MenuValue>,
     show_subtitles: Option<MenuValue>,
+    template_instances: Vec<TemplateInstance>,
 }
 impl<'a> DialogShotEnvironment<'a> {
-    fn new(base: &'a dyn MenuEnvironment, menu: &MenuInstance) -> Self {
+    fn for_topics(base: &'a dyn MenuEnvironment, topics: &[&str]) -> Self {
+        let mut template_instances = base.template_instances(dialog_driver::DIALOG_MENU_FILE);
+        template_instances.extend(topics.iter().enumerate().map(|(index, _)| TemplateInstance {
+            parent_path: dialog_driver::DIALOG_TOPIC_LIST_PATH.to_owned(),
+            template_name: dialog_driver::DIALOG_TOPIC_TEMPLATE.to_owned(),
+            tile_name: Some(format!("topic_{index}")),
+        }));
         Self {
             base,
-            showing_text: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowingText"),
-            dialog_visible: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_DialogVisible"),
-            show_subtitles: menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowSubtitles"),
+            showing_text: None,
+            dialog_visible: None,
+            show_subtitles: None,
+            template_instances,
         }
+    }
+    fn new(base: &'a dyn MenuEnvironment, menu: &MenuInstance, topics: &[&str]) -> Self {
+        let mut environment = Self::for_topics(base, topics);
+        environment.showing_text = menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowingText");
+        environment.dialog_visible = menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_DialogVisible");
+        environment.show_subtitles = menu.trait_value(dialog_driver::DIALOG_ROOT_PATH, "_ShowSubtitles");
+        environment
     }
 }
 impl MenuEnvironment for DialogShotEnvironment<'_> {
@@ -137,7 +157,11 @@ impl MenuEnvironment for DialogShotEnvironment<'_> {
         self.base.random_integer(upper_exclusive)
     }
     fn template_instances(&self, menu_path: &str) -> Vec<TemplateInstance> {
-        self.base.template_instances(menu_path)
+        if menu_path.eq_ignore_ascii_case(dialog_driver::DIALOG_MENU_FILE) {
+            self.template_instances.clone()
+        } else {
+            self.base.template_instances(menu_path)
+        }
     }
 }
 /// Render one named menu. `ui_dir` is either the baked `ui` directory or the
@@ -195,24 +219,23 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             }
             report_warnings("inventory", &warnings);
             let entries = vec![
-                InventoryEntry { name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 45, icon_path: String::new(), category: InventoryTab::Weapons },
-                InventoryEntry { name: "Service Rifle".to_owned(), count: 1, weight: 6.0, value: 120, icon_path: String::new(), category: InventoryTab::Weapons },
-                InventoryEntry { name: "Cowboy Repeater".to_owned(), count: 1, weight: 4.0, value: 85, icon_path: String::new(), category: InventoryTab::Weapons },
-                InventoryEntry { name: "Stimpak".to_owned(), count: 3, weight: 0.1, value: 75, icon_path: String::new(), category: InventoryTab::Aid },
-                InventoryEntry { name: "Sunset Sarsaparilla".to_owned(), count: 2, weight: 1.0, value: 10, icon_path: String::new(), category: InventoryTab::Aid },
+                InventoryEntry { name: "9mm Pistol".to_owned(), count: 1, weight: 2.0, value: 45, icon_path: String::new(), category: InventoryTab::Weapons, stats: Default::default() },
+                InventoryEntry { name: "Service Rifle".to_owned(), count: 1, weight: 6.0, value: 120, icon_path: String::new(), category: InventoryTab::Weapons, stats: Default::default() },
+                InventoryEntry { name: "Cowboy Repeater".to_owned(), count: 1, weight: 4.0, value: 85, icon_path: String::new(), category: InventoryTab::Weapons, stats: Default::default() },
+                InventoryEntry { name: "Stimpak".to_owned(), count: 3, weight: 0.1, value: 75, icon_path: String::new(), category: InventoryTab::Aid, stats: Default::default() },
+                InventoryEntry { name: "Sunset Sarsaparilla".to_owned(), count: 2, weight: 1.0, value: 10, icon_path: String::new(), category: InventoryTab::Aid, stats: Default::default() },
             ];
             inventory_driver::update_inventory_menu(&mut menu, &entries, &build, 0, InventoryTab::Weapons);
         }
         "dialog" => {
             let (mut build, warnings) = dialog_driver::create_dialog_menu(&mut menu)?;
             report_warnings("dialog", &warnings);
-            let topics = ["Tell me about this place."];
             dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
                 speaker_name: "Sunny Smiles",
-                speaker_text: Some("Welcome to Goodsprings."),
-                topics: &topics,
-                selected: 0,
-                showing_text: true,
+                speaker_text: None,
+                topics: &DIALOG_SHOT_TOPICS,
+                selected: 1,
+                showing_text: false,
             })?;
         }
         "container" => {
@@ -234,7 +257,7 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         _ => unreachable!(),
     }
     let retained = if kind == "dialog" {
-        let dialog_env = DialogShotEnvironment::new(&env, &menu);
+        let dialog_env = DialogShotEnvironment::new(&env, &menu, &DIALOG_SHOT_TOPICS);
         RetainedMenu::new(menu, &dialog_env)
     } else {
         RetainedMenu::new(menu, &env)
@@ -1041,19 +1064,42 @@ mod tests {
       <width>500</width><height>8</height>
     </image>
   </rect>
+  <template name="DM_TopicTemplate">
+    <hotrect name="DM_Topic">
+      <y><copy src="me()" trait="_y"/><add>4</add></y>
+      <height>22</height>
+      <text name="ListItemText"><string></string></text>
+    </hotrect>
+  </template>
 </menu>
 "#;
         let base = ui::menu_eval::EmptyMenuEnvironment;
+        let load_env = DialogShotEnvironment::for_topics(&base, &DIALOG_SHOT_TOPICS);
         let mut menu = MenuInstance::load(
             dialog_driver::DIALOG_MENU_FILE,
             f64::from(VIRTUAL_W),
             f64::from(VIRTUAL_H),
             |path| path.eq_ignore_ascii_case(dialog_driver::DIALOG_MENU_FILE)
                 .then(|| (XML.as_bytes().to_vec(), "hand-built dialog shot fixture".to_owned())),
-            &base,
+            &load_env,
         ).expect("fixture XML parses");
         let (mut build, warnings) = dialog_driver::create_dialog_menu(&mut menu).unwrap();
         assert!(warnings.is_empty(), "dialog bindings should resolve: {warnings:?}");
+        dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: None,
+            topics: &DIALOG_SHOT_TOPICS,
+            selected: 1,
+            showing_text: false,
+        }).unwrap();
+        let topic_env = DialogShotEnvironment::new(&base, &menu, &DIALOG_SHOT_TOPICS);
+        let topic_tiles = menu.evaluate(&topic_env).to_vec();
+        let topic_y = build.topic_roots.iter()
+            .map(|root| topic_tiles[*root].y.as_ref().and_then(MenuValue::as_number).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(topic_y, vec![4.0, 26.0, 48.0]);
+        assert_eq!(menu.trait_value(dialog_driver::DIALOG_TOPIC_LIST_PATH, "_highlight_y")
+            .and_then(|value| value.as_number()), Some(26.0));
         dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
             speaker_name: "Sunny Smiles",
             speaker_text: Some("Welcome to Goodsprings."),
@@ -1061,8 +1107,7 @@ mod tests {
             selected: 0,
             showing_text: true,
         }).unwrap();
-
-        let dialog_env = DialogShotEnvironment::new(&base, &menu);
+        let dialog_env = DialogShotEnvironment::new(&base, &menu, &[]);
         let evaluated = menu.evaluate(&dialog_env).to_vec();
         let image_paths = [
             "DialogMenu/NOGLOW_BRANCH/DM_TextBackground",

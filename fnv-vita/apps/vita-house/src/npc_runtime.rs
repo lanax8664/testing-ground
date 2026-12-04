@@ -9,8 +9,10 @@
 
 use cells::{Cell, Gl, GpuChunk};
 use game::conditions::World;
+use game::host::{COMBAT_REASON_PLAYER_ASSAULT, OP_IS_IN_COMBAT};
 use game::anm::AnimFile;
 use game::nav::NavMesh;
+use game::world::WorldCommandLedger;
 use game::packages::{
     current_package, sandbox_idle_marker_target, GameTime, IdleMarkerTable, PackageActor,
     PackageDetails, PackageLocation, PackageRef, PackageTable, PACKAGE_REEVALUATION_SECONDS,
@@ -553,6 +555,7 @@ pub struct ActorState {
     pub meshes: Vec<ActorMesh>,
     pub skeleton_bones: Vec<ActorSkeletonBone>,
     pub animation_bone_count: usize,
+    pub dead: bool,
     animation_row: Option<usize>,
     pose_matrices: Vec<Mat4>,
     path: [[f32; 3]; MAX_PATH],
@@ -903,8 +906,16 @@ fn log_dialogue_trigger(ref_id: u32, edid: &str, package_id: u32, topic_id: u32,
         "npc {ref_id:08X} {edid}: dialogue package={package_id:08X} topic={topic_id:08X} path={path_len} waypoints");
     super::log_line(line.as_str());
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActorCombatState {
+    reference_form_id: u32,
+    target_ref_id: u32,
+    player_assault: bool,
+}
+const MAX_ACTOR_COMBAT_STATES: usize = 128;
 pub struct ActorSet {
     pub(super) actors: Vec<ActorState>,
+    combat_states: Vec<ActorCombatState>,
     loaded_cells: Vec<String>,
     pending: Vec<PendingActorCell>,
     animation_sidecars: Vec<AnimCellSidecar>,
@@ -1204,7 +1215,8 @@ fn skin_mesh_cpu(
 impl ActorSet {
     pub fn empty() -> Self {
         Self {
-            actors: Vec::new(), loaded_cells: Vec::with_capacity(6),
+            actors: Vec::new(), combat_states: Vec::with_capacity(MAX_ACTOR_COMBAT_STATES),
+            loaded_cells: Vec::with_capacity(6),
             pending: Vec::with_capacity(6), animation_sidecars: Vec::with_capacity(6),
             idle_marker_sidecars: Vec::with_capacity(6),
             package_eval_timer: 0.0,
@@ -1215,6 +1227,37 @@ impl ActorSet {
             last_package_us: 0,
             skin_budget_fallback: false,
         }
+    }
+    /// Stop the actor's AI and locomotion without removing its renderable body.
+    /// Animation state and the last pose matrices are deliberately retained.
+    pub fn mark_dead(&mut self, reference_form_id: u32) -> bool {
+        let Some(actor) = self.actors.iter_mut()
+            .find(|actor| actor.reference_form_id == reference_form_id) else {
+            return false;
+        };
+        if actor.dead { return false; }
+        actor.dead = true;
+        actor.active_package = 0;
+        actor.package_type = 0xFF;
+        actor.walk_speed = 0.0;
+        actor.path_len = 0;
+        actor.path_at = 0;
+        actor.repath_timer = 0.0;
+        actor.pause_timer = 0.0;
+        actor.sandbox_start_done = false;
+        actor.path_to_sandbox_start = false;
+        actor.path_to_sandbox_marker = false;
+        actor.sandbox_marker_ref = None;
+        actor.talk_bound = false;
+        actor.forced_dialogue_topic = None;
+        actor.dialogue_request = None;
+        actor.dialogue_started = false;
+        true
+    }
+    pub fn is_dead(&self, reference_form_id: u32) -> Option<bool> {
+        self.actors.iter()
+            .find(|actor| actor.reference_form_id == reference_form_id)
+            .map(|actor| actor.dead)
     }
     fn for_cell(cell: &Cell, actors: Vec<ActorState>) -> Self {
         let mut set = Self::empty();
@@ -1295,6 +1338,7 @@ impl ActorSet {
                 meshes,
                 skeleton_bones,
                 animation_bone_count,
+                dead: false,
                 animation_row,
                 pose_matrices,
                 path: [[0.0; 3]; MAX_PATH],
@@ -1347,6 +1391,7 @@ impl ActorSet {
         // Release the backing allocations too: this ActorSet remains alive
         // while the destination cell and its actors are loaded.
         self.actors = Vec::new();
+        self.combat_states = Vec::new();
         self.loaded_cells = Vec::new();
         self.pending = Vec::new();
         self.animation_sidecars = Vec::new();
@@ -1390,6 +1435,7 @@ impl ActorSet {
                 meshes: Vec::with_capacity(mesh_capacity),
                 skeleton_bones,
                 animation_bone_count,
+                dead: false,
                 animation_row,
                 pose_matrices,
                 path: [[0.0; 3]; MAX_PATH],
@@ -1503,7 +1549,7 @@ impl ActorSet {
         let mut budget_exceeded = false;
         for sidecar in &self.animation_sidecars {
             let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
-            for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name) {
+            for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name && !actor.dead) {
                 let Some(animation_row) = actor.animation_row else { continue };
                 let Some(clip) = animation.actor(animation_row) else { continue };
                 if skin_work_us >= NPC_SKIN_BUDGET_US {
@@ -1699,6 +1745,8 @@ impl ActorSet {
         let mut i = 0usize;
         while i < self.actors.len() {
             if self.actors[i].owner_cell == cell_name {
+                let reference_form_id = self.actors[i].reference_form_id;
+                self.combat_states.retain(|state| state.reference_form_id != reference_form_id);
                 let actor = self.actors.remove(i);
                 for mesh in actor.meshes {
                     gl.delete_buffer(mesh.gpu.vbo);
@@ -1726,7 +1774,7 @@ impl ActorSet {
         };
         // Do not replace a script request while this actor is already walking
         // to start one, or while its completed request awaits app consumption.
-        if actor.forced_dialogue_topic.is_some() || actor.dialogue_request.is_some() { return false; }
+        if actor.dead || actor.forced_dialogue_topic.is_some() || actor.dialogue_request.is_some() { return false; }
         actor.forced_dialogue_topic = Some(topic_form_id);
         actor.dialogue_request = None;
         actor.dialogue_started = false;
@@ -1740,7 +1788,7 @@ impl ActorSet {
     }
     pub(super) fn dialogue_actor_edid(&self, speaker_ref: u32) -> Option<&str> {
         self.actors.iter()
-            .find(|actor| actor.reference_form_id == speaker_ref)
+            .find(|actor| actor.reference_form_id == speaker_ref && !actor.dead)
             .map(|actor| actor.base_edid.as_str())
     }
     pub(super) fn bind_talk_targets(&mut self, targets: &mut [super::NpcTarget]) {
@@ -1793,6 +1841,10 @@ impl ActorSet {
         let base = if walk_base_speed.is_finite() { walk_base_speed.max(0.0) } else { 77.0 };
         let turn = if turn_rate_degrees.is_finite() { turn_rate_degrees.max(0.0) } else { 90.0 };
         for actor in &mut self.actors {
+            if actor.dead {
+                actor.walk_speed = 0.0;
+                continue;
+            }
             let multiplier = speed_mult_for(actor.reference_form_id);
             let multiplier = if multiplier.is_finite() { multiplier.max(0.0) } else { 100.0 };
             actor.walk_speed = base * multiplier * 0.01;
@@ -1814,6 +1866,94 @@ impl ActorSet {
         self.sandbox_duration_range = if duration_range.is_finite() {
             duration_range.clamp(0.0, 1.0)
         } else { 0.25 };
+    }
+    fn interrupt_actor_for_combat(actor: &mut ActorState) {
+        actor.path_len = 0;
+        actor.path_at = 0;
+        actor.active_package = 0;
+        actor.package_type = 0xFF;
+        actor.repath_timer = 0.0;
+        actor.pause_timer = 0.0;
+        actor.sandbox_start_done = false;
+        actor.path_to_sandbox_start = false;
+        actor.path_to_sandbox_marker = false;
+        actor.sandbox_marker_ref = None;
+        actor.forced_dialogue_topic = None;
+        actor.dialogue_request = None;
+        actor.dialogue_started = false;
+        actor.logged_choice = false;
+        actor.logged_default = false;
+    }
+    /// Pull script-host combat effects into the loaded NPC set. The Combat
+    /// override halts package movement/selection here; no attack AI is run yet.
+    pub fn sync_combat_state(&mut self, effects: Option<&WorldCommandLedger>) {
+        let Some(effects) = effects else { return; };
+        for actor_index in 0..self.actors.len() {
+            let reference_form_id = self.actors[actor_index].reference_form_id;
+            let current = effects.get(OP_IS_IN_COMBAT, reference_form_id)
+                .filter(|state| state.value != 0);
+            let existing = self.combat_states.iter()
+                .position(|state| state.reference_form_id == reference_form_id);
+            match current {
+                Some(effect) => {
+                    let desired = ActorCombatState {
+                        reference_form_id,
+                        target_ref_id: effect.aux1 as u32,
+                        player_assault: effect.aux2 == COMBAT_REASON_PLAYER_ASSAULT
+                            && effect.aux1 as u32 == PLAYER_REF_ID,
+                    };
+                    let changed = if let Some(index) = existing {
+                        let changed = self.combat_states[index] != desired;
+                        self.combat_states[index] = desired;
+                        changed
+                    } else if self.combat_states.len() < MAX_ACTOR_COMBAT_STATES {
+                        self.combat_states.push(desired);
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        Self::interrupt_actor_for_combat(&mut self.actors[actor_index]);
+                        self.package_eval_timer = 0.0;
+                        if desired.player_assault {
+                            let actor = &self.actors[actor_index];
+                            let mut line = StackLog::new();
+                            if !actor.display_name.is_empty() {
+                                let _ = write!(&mut line,
+                                    "combat: {} hostile to player (assault)", actor.display_name);
+                            } else if !actor.base_edid.is_empty() {
+                                let _ = write!(&mut line,
+                                    "combat: {} hostile to player (assault)", actor.base_edid);
+                            } else {
+                                let _ = write!(&mut line,
+                                    "combat: {:08X} hostile to player (assault)", reference_form_id);
+                            }
+                            super::log_line(line.as_str());
+                        }
+                    }
+                }
+                None => {
+                    if let Some(index) = existing {
+                        self.combat_states.swap_remove(index);
+                        Self::interrupt_actor_for_combat(&mut self.actors[actor_index]);
+                        self.package_eval_timer = 0.0;
+                    }
+                }
+            }
+        }
+    }
+    pub fn is_in_combat(&self, reference_form_id: u32) -> bool {
+        self.combat_states.iter().any(|state| state.reference_form_id == reference_form_id)
+    }
+    pub fn is_hostile_to_player(&self, reference_form_id: u32) -> bool {
+        self.combat_states.iter().any(|state| {
+            state.reference_form_id == reference_form_id && state.target_ref_id == PLAYER_REF_ID
+        })
+    }
+    pub fn combat_target(&self, reference_form_id: u32) -> Option<u32> {
+        self.combat_states.iter()
+            .find(|state| state.reference_form_id == reference_form_id)
+            .and_then(|state| (state.target_ref_id != 0).then_some(state.target_ref_id))
     }
     pub fn update(
         &mut self,
@@ -1842,6 +1982,7 @@ impl ActorSet {
         let idle_marker_multiplier = self.sandbox_idle_marker_multiplier;
         let idle_duration_range = self.sandbox_duration_range;
         for i in 0..self.actors.len() {
+            if self.actors[i].dead { continue; }
             let (base_form_id, ref_id) = (self.actors[i].base_form_id, self.actors[i].reference_form_id);
             let evaluate_actor = evaluate_packages
                 || (!self.actors[i].logged_choice && !self.actors[i].logged_default);
@@ -2262,6 +2403,7 @@ fn log_sandbox_marker_target(
 }
 /// Plan across NAV1 triangles and advance this actor without allocating.
 pub fn step_to(actor: &mut ActorState, target: [f32; 3], dt: f32, navmesh: &NavMesh) -> usize {
+    if actor.dead { return 0; }
     let walk_speed = actor.walk_speed;
     let turn_rate = actor.turn_rate_degrees;
     crate::nav::step_to(
@@ -2290,6 +2432,7 @@ fn step_to_timed(
     result
 }
 fn move_actor(actor: &mut ActorState, dt: f32) {
+    if actor.dead { return; }
     crate::nav::advance_path(
         &mut actor.position,
         &mut actor.rotation,
@@ -2346,6 +2489,7 @@ mod tests {
             meshes: Vec::new(),
             skeleton_bones: Vec::new(),
             animation_bone_count: 0,
+            dead: false,
             animation_row: None,
             pose_matrices: Vec::new(),
             path: [[0.0; 3]; MAX_PATH],
@@ -2353,9 +2497,6 @@ mod tests {
             path_at: 0,
             walk_speed: 77.0,
             turn_rate_degrees: 90.0,
-            path_to_sandbox_marker: false,
-            sandbox_marker_ref: None,
-            sandbox_marker_yaw: 0.0,
             active_package: 0,
             package_type: 0xFF,
             repath_timer: 0.0,
@@ -2375,6 +2516,77 @@ mod tests {
             skin_check_reported: false,
             skin_frame_us: 0,
         }
+    }
+    struct DeadTestWorld;
+    impl World for DeadTestWorld {
+        fn quest_stage(&self, _quest_id: u32) -> u8 { 0 }
+        fn quest_var(&self, _quest_id: u32, _var_index: u32) -> f32 { 0.0 }
+        fn actor_value(&self, _who: u32, _av_code: u32) -> f32 { 0.0 }
+        fn item_count(&self, _who: u32, _item_id: u32) -> i32 { 0 }
+        fn is_sex(&self, _who: u32) -> u8 { 0 }
+        fn in_cell(&self, _who: u32, _cell_id: u32) -> bool { false }
+        fn is_dead(&self, _who: u32) -> bool { false }
+        fn is_in_faction(&self, _who: u32, _faction_id: u32) -> bool { false }
+        fn random_percent(&self) -> f32 { 0.0 }
+    }
+    fn empty_pkg1() -> Vec<u8> {
+        let mut out = b"PKG1".to_vec();
+        put_u16(&mut out, 1);
+        put_u16(&mut out, 44);
+        for _ in 0..4 { put_u32(&mut out, 0); }
+        for _ in 0..5 { put_u32(&mut out, 44); }
+        out
+    }
+    #[test]
+    fn death_stops_actor_ai_and_walking_but_keeps_body_and_pose() {
+        let mut actor = location_test_actor();
+        actor.active_package = 0x0100_9000;
+        actor.package_type = 5;
+        actor.path_len = 1;
+        actor.path_at = 0;
+        actor.path[0] = [100.0, 200.0, 300.0];
+        actor.walk_speed = 77.0;
+        actor.animation_row = Some(0);
+        actor.pose_matrices.push(Mat4::identity());
+        let position = actor.position;
+        let rotation = actor.rotation;
+        let pose = actor.pose_matrices.clone();
+        let mut actors = ActorSet::empty();
+        actors.actors.push(actor);
+        assert!(actors.mark_dead(1));
+        assert_eq!(actors.is_dead(1), Some(true));
+        let mut speed_queries = 0;
+        actors.set_walking_tuning(77.0, 90.0, &mut |_| {
+            speed_queries += 1;
+            100.0
+        });
+        assert_eq!(speed_queries, 0);
+        let package_bytes = empty_pkg1();
+        let packages = PackageTable::parse(&package_bytes).unwrap();
+        let mut package_callbacks = 0;
+        actors.update(
+            None,
+            Some(&packages),
+            &DeadTestWorld,
+            &[],
+            [0.0; 3],
+            0.016,
+            GameTime { month: None, day_of_month: None, day_of_week: 0, hour: 12.0 },
+            &mut |_, _, _| package_callbacks += 1,
+        );
+        assert_eq!(package_callbacks, 0);
+        assert_eq!(actors.actors.len(), 1);
+        let corpse = &actors.actors[0];
+        assert!(corpse.dead);
+        assert_eq!(corpse.active_package, 0);
+        assert_eq!(corpse.path_len, 0);
+        assert_eq!(corpse.path_at, 0);
+        assert_eq!(corpse.walk_speed, 0.0);
+        assert_eq!(corpse.position, position);
+        assert_eq!(corpse.rotation, rotation);
+        assert_eq!(corpse.pose_matrices, pose);
+        assert_eq!(corpse.animation_row, Some(0));
+        assert!(!actors.mark_dead(1));
     }
     fn hand_built_act1() -> Vec<u8> {
         let mut strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif".to_vec();
@@ -2498,6 +2710,7 @@ mod tests {
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             initial_rotation: [0.0; 3],
             rotation: [0.0, 0.0, core::f32::consts::FRAC_PI_2], meshes: Vec::new(), skeleton_bones: Vec::new(), animation_bone_count: 0,
+            dead: false,
             animation_row: None, pose_matrices: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0, walk_speed: 77.0,
             turn_rate_degrees: 90.0, active_package: 0,
@@ -2589,6 +2802,7 @@ mod tests {
             skeleton_path: String::new(), position: [0.0; 3], initial_position: [0.0; 3],
             initial_rotation: [0.0; 3],
             rotation: [0.0; 3], meshes: Vec::new(), skeleton_bones: Vec::new(), animation_bone_count: 0, path: [[0.0; 3]; MAX_PATH],
+            dead: false,
             animation_row: None, pose_matrices: Vec::new(),
             path_len: 1, path_at: 0, walk_speed: 70.0, turn_rate_degrees: 90.0, active_package: 0, package_type: 0xFF,
             repath_timer: 0.0, pause_timer: 0.0, sandbox_start_done: false, path_to_sandbox_start: false, rng: 1, talk_bound: false,
@@ -2611,6 +2825,7 @@ mod tests {
             base_edid: "TestNpc".to_string(), display_name: String::new(),
             skeleton_path: String::new(), position: [500.0, 0.0, 0.0],
             initial_position: [500.0, 0.0, 0.0], initial_rotation: [0.0; 3], skeleton_bones: Vec::new(), animation_bone_count: 0,
+            dead: false,
             animation_row: None, pose_matrices: Vec::new(), rotation: [0.0; 3], meshes: Vec::new(),
             path: [[0.0; 3]; MAX_PATH], path_len: 0, path_at: 0,
             walk_speed: 77.0, turn_rate_degrees: 90.0,
