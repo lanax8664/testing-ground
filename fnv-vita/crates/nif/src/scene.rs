@@ -1040,10 +1040,6 @@ fn resolve_skin_bone_matrices(
     }
     Ok(bone_matrices)
 }
-#[allow(dead_code)] // c-260: unused since E1's per-part placement
-fn shape_world_transform(scene: &Scene, target: usize) -> Option<Transform> {
-    shape_world_transform_with_root_transform(scene, target, false)
-}
 fn shape_world_transform_with_root_transform(
     scene: &Scene,
     target: usize,

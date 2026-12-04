@@ -36,7 +36,9 @@ use crate::host::{
     register_script_commands, FormMetadata, GameState, GlobalValue,
     StageScriptRunner, Vec3, SoundSink, OP_SET_STAGE, MAX_FORMS, MAX_GLOBALS,
 };
-use crate::params::{CommandTable, ParamError};
+use crate::params::CommandTable;
+#[cfg(test)]
+use crate::params::ParamError;
 use crate::vm::{OP_SET, 
     CommandCall, CommandRegistry, ExpressionCommandCall, LocalDef, RunReport, ScriptHost,
     ScriptLocals, ScriptProgram, ScriptReference, ScriptVm, VmError,
@@ -2234,7 +2236,7 @@ fn error_variant_name(debug: &str) -> &str {
     let end = debug.find(|ch| ch == '(' || ch == '{').unwrap_or(debug.len());
     &debug[..end]
 }
-#[allow(dead_code)] // c-256: superseded by B5 reporting
+#[cfg(test)] // c-267: used only by the qpack tests
 fn param_error_label(table: CommandTable<'_>, opcode: u16, error: ParamError) -> String {
     let command = table.lookup(opcode);
     let command_name = command.map(|info| info.name).unwrap_or("<not-in-CT1>");
@@ -2262,7 +2264,7 @@ fn param_error_label(table: CommandTable<'_>, opcode: u16, error: ParamError) ->
         None => format!("{command_name} 0x{opcode:04X}: {}", key.variant),
     }
 }
-#[allow(dead_code)] // c-256: superseded by B5 reporting
+#[cfg(test)] // c-267: used only by the qpack tests
 fn host_rejection_label(opcode: u16, command_name: &str, reason: &str) -> String {
     format!("{command_name} 0x{opcode:04X}: {reason}")
 }
@@ -2655,12 +2657,10 @@ fn accumulate_unimplemented(counters: &FixedCounters, totals: &mut [u64; COMMAND
         if flags[index] & 2 != 0 { totals[index * 2 + 1] += 1; }
     }
 }
-#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_command_name(table: CommandTable<'_>, opcode: u16) -> String {
     if opcode == OP_SET { "SET".to_owned() }
     else { table.lookup(opcode).map(|entry| entry.name.to_owned()).unwrap_or_else(|| "<not-in-CT1>".to_owned()) }
 }
-#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_param_error_site(
     table: CommandTable<'_>,
     opcode: Option<u16>,
@@ -2690,7 +2690,6 @@ fn ranked_param_error_site(
     }).unwrap_or_else(|| "<unknown>".to_owned());
     format!("0x{opcode:04X} {name} | {} + {} ({error})", key.variant, parameter_type)
 }
-#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
 fn ranked_host_rejection_site(
     table: CommandTable<'_>,
     opcode: Option<u16>,
@@ -2703,11 +2702,6 @@ fn ranked_host_rejection_site(
     } else {
         format!("0x{opcode:04X} {} | no static host rejection reason retained", ranked_command_name(table, opcode))
     }
-}
-#[allow(dead_code)] // c-255: A5 duplicate of A3's reporting; remove after codemap check
-fn bump_ranked_site(counts: &mut BTreeMap<String, u64>, label: String) {
-    let count = counts.entry(label).or_insert(0);
-    *count = count.saturating_add(1);
 }
 fn run_quest_with_factions<'p, 'ct1>(
     pack: &Qpack<'p>,

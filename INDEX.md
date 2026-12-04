@@ -75,6 +75,20 @@
 - NIF reader (20.2.0.7 / bsver 34, layout verified by C-03) → fnv-vita/crates/nif/src/lib.rs :: pub fn parse_header
 - Inventory tool (`cell`, `scan-nifs`, `dds-hist`) → fnv-vita/tools/fnv-inventory/src/main.rs :: fn main
 - Vita house viewer app (round 7, vitaGL) → fnv-vita/apps/vita-house/src/main.rs :: fn main
+- Vita app modules (c-267 cleanup split main.rs): main loop → fnv-vita/apps/vita-house/src/main.rs :: fn real_main
+  - FFI (vitaGL/GXM/Ctrl) → fnv-vita/apps/vita-house/src/vita_ffi.rs :: fn glDrawElements
+  - Render math, render size, opaque sort → fnv-vita/apps/vita-house/src/render_math.rs :: fn mat4_perspective
+  - Log file, heap/mem logs, profiler, Pip-Boy stage timing → fnv-vita/apps/vita-house/src/logging.rs :: fn log_line
+  - Quicksave I/O, picked-item persistence → fnv-vita/apps/vita-house/src/save_io.rs :: fn write_quick_save
+  - Cell load/switch, loading screen + spinner, streaming, fog → fnv-vita/apps/vita-house/src/cell_loading.rs :: fn draw_loading_screen
+  - Camera, dialogue camera, dialogue cache/hooks → fnv-vita/apps/vita-house/src/camera_dialogue.rs :: struct DialogueCamera
+  - Sidecar parsing (items/npcs/containers), look target / picking glue → fnv-vita/apps/vita-house/src/world_targets.rs :: fn find_look_target
+  - LOD/fog culling helpers, screenshots, clocks → fnv-vita/apps/vita-house/src/render_lod.rs :: fn lod_pick
+  - NPC runtime (ACT1/ANM1, skinning budget, packages) → fnv-vita/apps/vita-house/src/npc_runtime.rs :: fn skin_frame
+  - Original menus (Pip-Boy, dialogue, container) → fnv-vita/apps/vita-house/src/hud_menu.rs :: struct InventoryMenuView
+  - Autopilot slice test (autopilot.txt) → fnv-vita/apps/vita-house/src/autopilot.rs :: struct Autopilot
+  - Scene snapshot + event ring (L+R+Select) → fnv-vita/apps/vita-house/src/debug_snapshot.rs :: fn write_snapshot
+  - GPU skinning palettes + shader (not wired yet) → fnv-vita/apps/vita-house/src/npc_gpu_skin.rs :: fn partition_palettes
 - Build/push/pull the Vita house app (U-04) → scripts/vita_house.sh :: do_push
 - Retired 2026-11-29 (not in git): Vita probe app, target-vita-test, phase-0 scripts (env/recon/probe/getdata/sdcheck), old VPKs → archive-of-development/retired-2026-11-29/README.md :: Retired
 
@@ -82,6 +96,12 @@
 - All checks → scripts/check.sh :: C-01
 - Extract code from a helper answer → scripts/llm_extract.sh :: llm_extract.sh
 - Shared-chat change tracker (C-11) → scripts/chat_seen.sh :: mark
+- Integration gate (build, tests, Vita build, questrun, menu renders, anim-check, frame-cost) → scripts/gate.sh :: step_vita
+- Helper requests: header + body + wiring map + repo index → scripts/llm/mkreq.sh :: PIN
+- Compiler index + CODEMAP.md (rust-analyzer SCIP) → scripts/llm/codemap_index.sh :: rust-analyzer
+- Apply a helper answer → scripts/llm/apply.sh :: hunkapply
+- Auto-fix the ELF segment gap → scripts/elf_gap_fix.sh :: ELF_GAP_PAD
+- Move items out of main.rs (cleanup tool) → scripts/move_items.pl :: use super
 
 ## Evidence (logs/, not in git; regenerate with the command shown)
 - Vita probe log (USER_RW 232 MB, CDRAM 112 MB, 3 cores) → logs/probe.log :: USER_RW
