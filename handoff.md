@@ -50,7 +50,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 5. World: walk the Goodsprings exteriors seamlessly → whole Mojave streaming; saloon GPU cost (fill/overdraw) before that.
 6. Remaining scripts/quests to 100 % (X_quest_cmds and onwards), leveled lists, barter, repair, levelling/perks, radio.
 7. Performance pass to the 166/83 target (22–30 fps out, 25–60 in), load times (V6 file read first).
-**Queued for round 73:** llm2llm/round73/bodies/X_quest_cmds.md, X_idle_bake.md.
+**TODO next Vita contact:** pull `ux0:data/fnvhouse/gmst.gms1` back to `logs/bake/` (the local one shrank to 649 entries, c-257).
 
 ## 7. How to work with the helpers (what proved itself)
 - **Every request and follow-up is written for a brand-new chat** (owner 2026-12-01: chats get reset; old chats get lost). Full task + decisions + links; never "your earlier answer".
