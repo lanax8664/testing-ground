@@ -470,3 +470,4 @@ Format: `[c-<nnn>] date — what changed — affected IDs — why`. Each entry a
   - Owner: target ≥35 fps worst case (busiest NPC areas), 60+ in near-empty areas like Goodsprings.
   - Doc house v93: fps 30.5 = vsync-halved (frame > 16.7 ms), submit_ms 14–16 for 314 draws; pack has 119 chunks, rest = 164 dynamic physics instances + NPC parts → round 83 H1 (batch resting clutter).
   - Owner: ~35 fps fine for testing now, 60+ later; keep a bottleneck log (handoff.md); clocks stay — a single clock may rise only if it is a proven disproportionate bottleneck.
+- **[c-263] 2026-12-04 — Round 81 integrated except F1 (reverted, redo G0 rebased). Gate ok, anim-check pass 3/3 NPCs. Round 82 = G0,G2–G8; queued 83: G1, H1, F3/F6 leftovers. Lesson: don't send two requests that rewrite the same function in one round.**
