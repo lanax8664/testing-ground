@@ -145,13 +145,22 @@ impl LoadScreenSettings {
 /// The five INI-selected images used by LoadingMenu's initial-load path.
 /// The fifth entry is `sMainMenuBackground`; entries 1–4 are
 /// the welcome slides shown before it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MainMenuBackgroundSettings {
     welcome_screens: [String; 4],
     main_menu_background: String,
     main_menu_movie_intro: String,
 }
-
+/// GECK documents `main_background` as the vanilla SMainMenuBackground default.
+impl Default for MainMenuBackgroundSettings {
+    fn default() -> Self {
+        Self {
+            welcome_screens: [String::new(), String::new(), String::new(), String::new()],
+            main_menu_background: "main_background".to_owned(),
+            main_menu_movie_intro: String::new(),
+        }
+    }
+}
 impl MainMenuBackgroundSettings {
     pub fn from_ini_text(text: &str) -> Self {
         let mut settings = Self::default();
@@ -765,7 +774,10 @@ mod tests {
         ]);
         settings.apply_ini_overrides("[General]\nSMainMenuMovieIntro=Intro.bik\n[Loading]\nsWelcomeScreen4=override4\n");
         assert_eq!(settings.initial_screen_path().as_deref(), Some("Interface\\Loading\\override4.dds"));
-        assert_eq!(MainMenuBackgroundSettings::default().main_menu_background_path(), None);
+        assert_eq!(
+            MainMenuBackgroundSettings::default().main_menu_background_path().as_deref(),
+            Some("Interface\\Main\\main_background.dds")
+        );
     }
     #[test]
     fn builds_location_candidates_before_generic_candidates_and_obeys_limits() {

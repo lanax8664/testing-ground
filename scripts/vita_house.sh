@@ -13,7 +13,12 @@ PAK=logs/bake/GSDocMitchellHouse.vpak
 do_build(){
   (cd fnv-vita && cargo build --release -q && ./target/release/fnv-bake bake >/dev/null && ./target/release/fnv-bake check "../$PAK" >/dev/null) \
     || { echo "bake/check failed"; return 1; }
-  (cd fnv-vita/apps/vita-house && cargo vita build vpk --release > /tmp/vita_build_$$.log 2>&1); st=$?; grep -E '^(warning|error)|Building vpk' /tmp/vita_build_$$.log | cut -c1-120; rm -f /tmp/vita_build_$$.log; [ $st -eq 0 ] || { echo "BUILD FAILED (cargo vita exit $st) — dist/fnvhouse.vpk NOT updated"; return 1; }
+  (cd fnv-vita/apps/vita-house && cargo vita build vpk --release > /tmp/vita_build_$$.log 2>&1); st=$?
+  if [ $st -ne 0 ] && grep -q "segment 1 overlaps" /tmp/vita_build_$$.log; then # c-264: grow ELF_GAP_PAD and rebuild once
+    bash scripts/elf_gap_fix.sh
+    (cd fnv-vita/apps/vita-house && cargo vita build vpk --release > /tmp/vita_build_$$.log 2>&1); st=$?
+  fi
+  grep -E '^(warning|error)|Building vpk|ELF_GAP' /tmp/vita_build_$$.log | cut -c1-120; rm -f /tmp/vita_build_$$.log; [ $st -eq 0 ] || { echo "BUILD FAILED (cargo vita exit $st) — dist/fnvhouse.vpk NOT updated"; return 1; }
   # c-220 guard: the exported newlib heap size must be a 4-aligned u32 >= 64 MiB (a misplaced attribute once exported a pad array → abort before main)
   local E=fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.elf A; A=$(arm-vita-eabi-nm "$E" | awk '/ _newlib_heap_size_user$/{print $1}')
   local HV; HV=$(arm-vita-eabi-objdump -s --start-address=0x$A --stop-address=$(printf 0x%x $((0x$A+4))) "$E" | tail -1 | awk '{print $2}')

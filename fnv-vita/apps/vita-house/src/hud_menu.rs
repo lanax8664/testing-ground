@@ -6,6 +6,7 @@
 //! texture indices and text strings are cached at that point so the ordinary
 //! frame draw pass does not allocate.
 use std::fs;
+use std::fmt::Write as FmtWrite;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 use game::actor_values::{
@@ -409,6 +410,27 @@ impl HudMenu {
     pub fn player_inputs(&self) -> HudInputs {
         hud_inputs_from_actor_values(&self.player_actor_values)
     }
+    pub(crate) fn write_debug_snapshot(&self, out: &mut String) {
+        let items = self.menu.items();
+        let mut visible = 0usize;
+        for (index, item) in items.iter().enumerate() {
+            if !item.visible { continue; }
+            visible += 1;
+            let tile_path = self.menu.menu().tile_path(index).unwrap_or("<unknown-tile>");
+            let texture = self.texture_filenames.get(index)
+                .and_then(|path| path.as_deref())
+                .or(item.filename.as_deref())
+                .unwrap_or("");
+            let text = item.text.as_deref().unwrap_or("");
+            let _ = writeln!(
+                out,
+                "retained_hud tile_path={:?} x={} y={} w={} h={} alpha={} texture={:?} string={:?}",
+                tile_path, item.x, item.y, item.width.unwrap_or(0.0), item.height.unwrap_or(0.0),
+                item.alpha, texture, text,
+            );
+        }
+        let _ = writeln!(out, "retained_hud_visible_items={visible}");
+    }
     pub fn queue_message_notification(&mut self, text: &str, icon_path: &str, display_time_seconds: u32) {
         self.message_notifications.push(HudNotification::message(
             text,
@@ -743,7 +765,7 @@ impl InventoryMenuView {
             warnings,
         ))
     }
-    /// Load the inventory menu's VUI1 rows once on entry.
+    /// Ensure the inventory menu's VUI1 rows are resident; later opens are cache hits.
     pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
         if !self.vui_loaded {
             self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
@@ -752,11 +774,8 @@ impl InventoryMenuView {
         self.dirty = true;
         Ok(())
     }
-    /// Release this menu's texture lease on exit.
-    pub fn close(&mut self, renderer: &mut Hud) {
-        renderer.release_dynamic_textures(&self.texture_lease);
-        self.texture_lease.clear();
-        self.vui_loaded = false;
+    /// Keep VUI1 textures resident; invalidate only the per-open draw cache.
+    pub fn close(&mut self, _renderer: &mut Hud) {
         self.texture_indices.clear();
         self.missing_texture_names.clear();
         self.textures_missing = 0;
@@ -1132,7 +1151,7 @@ impl ContainerMenuView {
             dirty: true,
         }, warnings))
     }
-    /// Load the container menu's VUI1 rows once on entry.
+    /// Ensure the container menu's VUI1 rows are resident; later opens are cache hits.
     pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
         if !self.vui_loaded {
             self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
@@ -1141,11 +1160,8 @@ impl ContainerMenuView {
         self.dirty = true;
         Ok(())
     }
-    /// Release this menu's texture lease on exit.
-    pub fn close(&mut self, renderer: &mut Hud) {
-        renderer.release_dynamic_textures(&self.texture_lease);
-        self.texture_lease.clear();
-        self.vui_loaded = false;
+    /// Keep VUI1 textures resident; invalidate only the per-open draw cache.
+    pub fn close(&mut self, _renderer: &mut Hud) {
         self.texture_indices.clear();
         self.dirty = true;
     }
@@ -1702,7 +1718,7 @@ impl DialogMenuView {
             warnings,
         ))
     }
-    /// Load the dialog menu's VUI1 rows once on entry.
+    /// Ensure the dialog menu's VUI1 rows are resident; later opens are cache hits.
     pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
         if !self.vui_loaded {
             self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
@@ -1711,11 +1727,8 @@ impl DialogMenuView {
         self.last_view = None;
         Ok(())
     }
-    /// Release this menu's texture lease on exit.
-    pub fn close(&mut self, renderer: &mut Hud) {
-        renderer.release_dynamic_textures(&self.texture_lease);
-        self.texture_lease.clear();
-        self.vui_loaded = false;
+    /// Keep VUI1 textures resident; invalidate only the per-open draw cache.
+    pub fn close(&mut self, _renderer: &mut Hud) {
         self.last_view = None;
         self.texture_indices.clear();
         self.text_values.clear();

@@ -15,6 +15,9 @@ sub flush {
 while (my $l = <>) {
   if (!$in && $l =~ /^#{1,4}\s.*`([^`]+\.(?:rs|toml))`/) { $p = $1; $p = "fnv-vita/$p" unless $p =~ m{^fnv-vita/}; }
   if ($l =~ /^```diff/) { flush(); $in = 1; @buf = ($l); next; }
+  # c-264: an unfenced unified diff ("--- a/…" outside any fence) becomes its own block
+  if (!$in && $l =~ m{^--- (a/|/dev/null)}) { $in = 2; @buf = ("```diff\n", $l); next; }
+  if ($in == 2 && $l !~ /^([ +\-@\\]|diff |index |new file|deleted file)/ && $l !~ /^\s*$/) { flush(); print $l; next; }
   if ($in) {
     if ($l =~ /^```\s*$/) { flush(); next; }
     next if @buf == 1 && $l =~ /^\s*$/;

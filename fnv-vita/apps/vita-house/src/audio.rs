@@ -18,8 +18,8 @@
 //! per layer and bounded 64 KiB blocks; the feeder only consumes ready blocks,
 //! mixes into a preallocated buffer, and calls sceAudioOutOutput. No file I/O in
 //! the feeder thread. Master volume defaults to 30 % (owner tests at night).
-
 use std::io::{Read, Seek, SeekFrom};
+use std::fmt::Write as FmtWrite;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "vita")]
@@ -367,15 +367,24 @@ struct Channel {
     pos3d: [f32; 3],
     min_dist: f32,
     max_dist: f32,
+    asset_path: [u8; 128],
+    asset_path_len: u8,
 }
-
 impl Channel {
     const fn idle() -> Self {
         Self {
             clip: None, music: None, pos: 0, step: 0, gain: 1.0, looping: false, active: false,
             priority: 0, age: 0, spatial: false, pos3d: [0.0; 3],
             min_dist: 0.0, max_dist: 1.0,
+            asset_path: [0; 128], asset_path_len: 0,
         }
+    }
+    fn set_asset_path(&mut self, path: &str) {
+        self.asset_path = [0; 128];
+        let mut len = path.len().min(self.asset_path.len());
+        while !path.is_char_boundary(len) { len -= 1; }
+        self.asset_path[..len].copy_from_slice(&path.as_bytes()[..len]);
+        self.asset_path_len = len as u8;
     }
 
     fn set_clip(&mut self, clip: Clip, gain: f32, looping: bool, age: u64) {
@@ -404,6 +413,7 @@ impl Channel {
         self.active = false;
         self.clip = None;
         self.music = None; // closes the receiver and releases a blocked reader
+        self.asset_path_len = 0;
     }
 }
 // ---------------------------------------------------------------------------
@@ -617,19 +627,76 @@ impl Audio {
 
     pub fn ok(&self) -> bool { self.ok }
 
+    pub(crate) fn write_debug_snapshot(&self, out: &mut String) {
+        let state = self.shared.lock().unwrap();
+        let mut active_count = 0usize;
+        for (index, channel) in state.channels.iter().enumerate() {
+            if !channel.active { continue; }
+            active_count += 1;
+            let path = std::str::from_utf8(&channel.asset_path[..channel.asset_path_len as usize]).unwrap_or("<invalid-path>");
+            let _ = writeln!(
+                out,
+                "sound channel={} path={:?} frame={} gain={} looping={} spatial={} pos={:?}",
+                index, path, channel.pos >> 32, channel.gain, channel.looping, channel.spatial, channel.pos3d,
+            );
+        }
+        let _ = writeln!(out, "playing_sounds={}", active_count);
+    }
+
     /// Play a voice line on the dedicated voice channel. Returns duration (s).
     pub fn play_voice(&self, path: &str) -> Option<f32> {
-        let clip = load_clip(path)?;
+        let Some(clip) = load_clip(path) else {
+            crate::debug_snapshot::record(
+                crate::debug_snapshot::Category::Audio,
+                crate::debug_snapshot::Code::SoundMissing,
+                crate::debug_snapshot::hash32(path),
+                0,
+            );
+            return None;
+        };
         let dur = clip.frames as f32 / clip.rate as f32;
         let mut st = self.shared.lock().unwrap();
         let age = st.next_age();
+        let replaced_voice = st.channels[0].asset_path_len != 0;
         st.channels[0].set_clip(clip, 1.0, false, age);
         st.channels[0].spatial = false;
+        st.channels[0].set_asset_path(path);
+        drop(st);
+        if replaced_voice {
+            crate::debug_snapshot::record(
+                crate::debug_snapshot::Category::Dialogue,
+                crate::debug_snapshot::Code::DialogueLineEnd,
+                0,
+                0,
+            );
+        }
+        crate::debug_snapshot::record(
+            crate::debug_snapshot::Category::Audio,
+            crate::debug_snapshot::Code::SoundStart,
+            crate::debug_snapshot::hash32(path),
+            0,
+        );
+        crate::debug_snapshot::record(
+            crate::debug_snapshot::Category::Dialogue,
+            crate::debug_snapshot::Code::DialogueLineStart,
+            crate::debug_snapshot::hash32(path),
+            (dur * 1000.0).max(0.0) as u32,
+        );
         Some(dur)
     }
-
     pub fn stop_voice(&self) {
-        self.shared.lock().unwrap().channels[0].stop();
+        let mut state = self.shared.lock().unwrap();
+        let was_active = state.channels[0].asset_path_len != 0;
+        state.channels[0].stop();
+        drop(state);
+        if was_active {
+            crate::debug_snapshot::record(
+                crate::debug_snapshot::Category::Dialogue,
+                crate::debug_snapshot::Code::DialogueLineEnd,
+                0,
+                0,
+            );
+        }
     }
     /// Play a one-shot SFX. `pos = None` → 2D (no attenuation/pan).
     /// Returns the SFX slot (0..NUM_SFX) so the caller can stop it later.
@@ -663,17 +730,33 @@ impl Audio {
         priority: u8,
         looping: bool,
     ) -> Option<usize> {
-        let clip = load_clip(path)?;
+        let Some(clip) = load_clip(path) else {
+            crate::debug_snapshot::record(
+                crate::debug_snapshot::Category::Audio,
+                crate::debug_snapshot::Code::SoundMissing,
+                crate::debug_snapshot::hash32(path),
+                1,
+            );
+            return None;
+        };
         let mut st = self.shared.lock().unwrap();
         let slot = st.alloc_sfx();
         let age = st.next_age();
         let ch = &mut st.channels[1 + slot];
         ch.set_clip(clip, 1.0, looping, age);
+        ch.set_asset_path(path);
         ch.priority = priority;
         match pos {
             Some(p) => { ch.spatial = true; ch.pos3d = p; ch.min_dist = min_dist; ch.max_dist = max_dist; }
             None => { ch.spatial = false; }
         }
+        drop(st);
+        crate::debug_snapshot::record(
+            crate::debug_snapshot::Category::Audio,
+            crate::debug_snapshot::Code::SoundStart,
+            crate::debug_snapshot::hash32(path),
+            (1 + slot) as u32,
+        );
         Some(slot)
     }
     pub fn stop_sfx(&self, slot: usize) {

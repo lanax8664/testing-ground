@@ -42,7 +42,7 @@ sync_all(){
   mkd voice; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")"; done
   mkd sfx; for f in logs/bake/sfx/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/sfx/$(basename "$f")"; done # c-213 (64C)
   if [ -n "${MUSIC:-}" ]; then mkd music; for f in logs/bake/music/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/music/$(basename "$f")"; done; fi # c-224 (64E): ~56 MB for Goodsprings, opt-in MUSIC=1
-  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic logs/bake/ui/loadscreens.bin logs/bake/ui/loadscreen_textures.bin; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
+  mkd ui; for f in logs/bake/ui/*.vfn logs/bake/ui/*.vui logs/bake/ui/item_icons.iic logs/bake/ui/loadscreens.bin logs/bake/ui/loadscreen_textures.bin logs/bake/ui/*.ini; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui/$(basename "$f")"; done
   mkd ui_sounds; for f in logs/bake/ui_sounds/*; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/ui_sounds/$(basename "$f")"; done # c-234 (64-F3)
   mkd music; [ -f logs/bake/music/title.pcm ] && sync_file logs/bake/music/title.pcm ux0:/data/fnvhouse/music/title.pcm # c-234 (68-B2 main menu)
   for d in $(cd logs/bake/ui && find menus -type d); do mkd "ui/$d"; done

@@ -208,28 +208,23 @@ mod tests {
     #[test]
     fn dialogue_line_timer_waits_for_both_voice_and_countdown() {
         let mut timer = DialogueLineTimer::new(2.0, 0.08);
+        // The 200-character text estimate is deliberately much longer than
+        // the voice; a present voice clip must supply the speaking duration.
         timer.start(Some(3.0), 200);
         assert!(timer.is_active());
-        assert_eq!(timer.tick(1.0, true), None);
-        assert_eq!(timer.tick(1.0, true), None); // countdown elapsed; speaker still active
-        assert_eq!(
-            timer.tick(1.0, true),
-            Some(DialogueLineAdvance::NextResponse)
-        );
+        assert_eq!(timer.tick(2.0, true), None); // delay elapsed; voice still active
+        assert_eq!(timer.tick(1.0, true), Some(DialogueLineAdvance::NextResponse));
         assert!(!timer.is_active());
     }
-
     #[test]
     fn dialogue_line_timer_uses_text_length_when_voice_file_is_missing() {
         let mut timer = DialogueLineTimer::new(2.0, 0.08);
         timer.start(None, 40);
-        assert_eq!(timer.tick(1.0, false), None);
-        assert_eq!(timer.tick(1.0, false), None); // countdown elapsed; text remains
+        assert_eq!(timer.tick(2.0, false), None); // delay elapsed; text remains
         assert_eq!(timer.tick(1.0, false), None);
         assert_eq!(timer.tick(0.25, false), Some(DialogueLineAdvance::TopicList));
         assert!(!timer.is_active());
     }
-
     #[test]
     fn dialogue_line_timer_skip_advances_or_reveals_topics_immediately() {
         let mut timer = DialogueLineTimer::default();

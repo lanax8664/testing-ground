@@ -25,6 +25,7 @@ mod music; // c-225: PC-only MP3 music baker.
 mod ui_sounds;
 mod loadscreens; // c-234 (68-B1)
 mod loadscreen_textures; // c-234 (68-B1 part 2)
+mod loading_settings;
 mod vis_harness;
 mod visibility;
 mod bake;
@@ -407,7 +408,7 @@ fn main() {
         "sfx" => (|| -> Result<(), String> { let args: Vec<String> = if arg1.is_empty() { Vec::new() } else { vec!["--cell".to_string(), arg1.clone()] }; sfx::run_subcommand("sfx", &args, &data, &out).map(|_| ()) })(),
         "music" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; music::run(&p, &data, &out, &arg1) })(),
         "ui-sounds" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?; ui_sounds::run(&p, &arch, &out, &arg1) })(), // c-234 (64-F3a)
-        "loadscreens" => (|| -> Result<(), String> { loadscreens::run(&data, &out)?; loadscreen_textures::run(&data, &out) })(), // c-234 (68-B1)
+        "loadscreens" => (|| -> Result<(), String> { loadscreens::run(&data, &out)?; loading_settings::run(&data, &out)?; loadscreen_textures::run(&data, &out) })(), // c-234 (68-B1)
         "title-music" => music::bake_title_track(&data, &out), // c-234 (68-B2)
         "music-markers" => (|| -> Result<(), String> {
             let x: f32 = arg2.parse().map_err(|_| format!("invalid x coordinate: {arg2:?}"))?;

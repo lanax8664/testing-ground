@@ -81,7 +81,9 @@ step_tests() {
 }
 
 step_vita() {
-    (cd "$APP_DIR" && cargo vita build vpk --release)
+    (cd "$APP_DIR" && cargo vita build vpk --release) && return 0
+    # c-264: ELF segment gap too small → grow ELF_GAP_PAD once and retry
+    bash "$ROOT/scripts/elf_gap_fix.sh" && (cd "$APP_DIR" && cargo vita build vpk --release)
 }
 
 

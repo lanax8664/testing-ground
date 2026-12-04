@@ -420,6 +420,10 @@ impl MenuInstance {
         }
         true
     }
+    /// Original flattened XML tile path, used by the on-demand scene snapshot.
+    pub fn tile_path(&self, index: usize) -> Option<&str> {
+        self.tiles.get(index).map(|tile| tile.path.as_str())
+    }
     /// c-P1: borrow the retained tree for the retained draw-list compiler.
     pub(crate) fn retained_parts(&self) -> RetainedParts<'_> {
         RetainedParts {

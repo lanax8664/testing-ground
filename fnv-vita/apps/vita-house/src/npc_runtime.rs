@@ -1211,8 +1211,57 @@ fn skin_mesh_cpu(
     }
     true
 }
-
 impl ActorSet {
+    pub(crate) fn write_debug_snapshot(&self, out: &mut String, time_seconds: f32) {
+        for actor in &self.actors {
+            let _ = writeln!(
+                out,
+                "npc ref={:08X} base={:08X} edid={:?} name={:?} cell={:?} pos={:?} yaw={} package={:08X} package_type={} dead={}",
+                actor.reference_form_id, actor.base_form_id, actor.base_edid, actor.display_name,
+                actor.owner_cell, actor.position, actor.rotation[2], actor.active_package,
+                actor.package_type, actor.dead,
+            );
+            let mut found_clip = false;
+            if let Some(row) = actor.animation_row {
+                for sidecar in self.animation_sidecars.iter()
+                    .filter(|sidecar| sidecar.cell_name == actor.owner_cell)
+                {
+                    let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
+                    let Some(clip) = animation.actor(row) else { continue };
+                    let duration_ms = clip.duration_ms();
+                    let _ = writeln!(
+                        out,
+                        "  animation=ANM1-row:{} time_seconds={} duration_ms={} cycle={} frames={} bones={}",
+                        row, time_seconds, duration_ms, clip.cycle(), clip.frame_count(), clip.bone_count(),
+                    );
+                    found_clip = true;
+                    break;
+                }
+            }
+            if !found_clip {
+                let _ = writeln!(out, "  animation=bind-pose/fallback time_seconds={}", time_seconds);
+            }
+            for (mesh_index, mesh) in actor.meshes.iter().enumerate() {
+                let status = match mesh.skin.as_ref() {
+                    Some(skin) if skin.skinned => "skinned",
+                    Some(skin) if skin.ready => "baked-pose-fallback",
+                    Some(_) => "skin-pending",
+                    None => "unskinned",
+                };
+                let _ = writeln!(
+                    out,
+                    "  mesh={} status={} source={:?}", mesh_index, status, mesh.source_path,
+                );
+            }
+            for (bone_index, bone) in actor.skeleton_bones.iter().enumerate() {
+                if bone.name.to_ascii_lowercase().contains("head") {
+                    if let Some(matrix) = actor.pose_matrices.get(bone_index) {
+                        let _ = writeln!(out, "  head_bone={} index={} pose={:?}", bone.name, bone_index, matrix.rows);
+                    }
+                }
+            }
+        }
+    }
     pub fn empty() -> Self {
         Self {
             actors: Vec::new(), combat_states: Vec::with_capacity(MAX_ACTOR_COMBAT_STATES),
@@ -1626,7 +1675,16 @@ impl ActorSet {
             if budget_exceeded { break; }
         }
         if budget_exceeded {
+            let first_fallback = !self.skin_budget_fallback;
             self.skin_budget_fallback = true;
+            if first_fallback {
+                crate::debug_snapshot::record(
+                    crate::debug_snapshot::Category::Animation,
+                    crate::debug_snapshot::Code::SkinBudgetFallback,
+                    skin_work_us.min(u32::MAX as u128) as u32,
+                    NPC_SKIN_BUDGET_US.min(u32::MAX as u128) as u32,
+                );
+            }
             for actor in &mut self.actors {
                 for mesh in &mut actor.meshes {
                     let Some(skin) = mesh.skin.as_mut() else { continue };
@@ -1644,8 +1702,29 @@ impl ActorSet {
                 skin_work_us, NPC_SKIN_BUDGET_US,
             ));
         }
+        let animation_sidecars = &self.animation_sidecars;
         for actor in &mut self.actors {
             if actor.skin_check_reported { continue; }
+            let clip = actor.animation_row.and_then(|row| {
+                animation_sidecars.iter()
+                    .find(|sidecar| sidecar.cell_name == actor.owner_cell)
+                    .and_then(|sidecar| AnimFile::parse(&sidecar.bytes).ok()?.actor(row))
+            });
+            if let Some(clip) = clip {
+                crate::debug_snapshot::record(
+                    crate::debug_snapshot::Category::Animation,
+                    crate::debug_snapshot::Code::AnimationClipStart,
+                    actor.reference_form_id,
+                    u32::from(clip.duration_ms()),
+                );
+            } else {
+                crate::debug_snapshot::record(
+                    crate::debug_snapshot::Category::Animation,
+                    crate::debug_snapshot::Code::AnimationFallback,
+                    actor.reference_form_id,
+                    actor.animation_row.unwrap_or(usize::MAX).min(u32::MAX as usize) as u32,
+                );
+            }
             let skinned = actor.meshes.iter().any(|mesh| {
                 mesh.skin.as_ref().is_some_and(|skin| skin.skinned)
             });
@@ -2003,6 +2082,12 @@ impl ActorSet {
             let type_flags = selected.map_or(0, |p| p.type_flags);
             let changed = self.actors[i].active_package != package_id;
             if changed {
+                crate::debug_snapshot::record(
+                    crate::debug_snapshot::Category::Ai,
+                    crate::debug_snapshot::Code::PackageChange,
+                    self.actors[i].reference_form_id,
+                    package_id,
+                );
                 let actor = &mut self.actors[i];
                 actor.active_package = package_id;
                 actor.package_type = package_type;

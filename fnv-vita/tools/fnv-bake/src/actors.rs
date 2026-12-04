@@ -148,6 +148,10 @@ pub fn bake_actors_where(
             .unwrap_or_default();
         let Some(npc) = resolve_npc(plugin, base_fid)? else { continue };
         let name = npc_display_name(npc.full_name.as_deref(), &base_edid);
+        let skin_diagnostics = actor_skin_diagnostics_enabled(
+            std::env::var("FNV_ACT1_SKIN_DIAG").ok().as_deref(),
+            &base_edid,
+        );
         let preferred_skeleton = if npc.is_female {
             "characters\\_female\\skeleton.nif"
         } else {
@@ -249,6 +253,9 @@ pub fn bake_actors_where(
                 posed_bone_transforms.as_ref(),
                 &skeleton_indices,
                 &skeleton_hierarchy,
+                &base_edid,
+                &skeleton_path,
+                skin_diagnostics,
                 &path,
                 if part.icon_is_texture { part.icon.as_deref() } else { None },
                 // c-157 interim (49-A2's single rule still mis-posed parts): bone-local parts use the skeleton
@@ -265,7 +272,13 @@ pub fn bake_actors_where(
                 shape_materials.push(material);
             }
         }
-
+        if skin_diagnostics {
+            let skinned_shapes = shape_skinning.iter().filter(|skin| skin.is_some()).count();
+            eprintln!(
+                "ACT1-SKIN-SUMMARY npc={base_edid} skeleton={skeleton_path} shapes={} skinned_shapes={skinned_shapes}",
+                shapes.len(),
+            );
+        }
         if all_tris.is_empty() { continue; }
         actors.push(ActorBake {
             form_id: rec.header.form_id,
@@ -291,6 +304,23 @@ fn npc_display_name(full_name: Option<&str>, editor_id: &str) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or(editor_id)
         .to_owned()
+}
+fn first_missing_skeleton_bone<'a>(
+    bone_names: &'a [String],
+    skeleton_indices: &HashMap<String, u32>,
+) -> Option<&'a str> {
+    bone_names.iter()
+        .find(|name| !skeleton_indices.contains_key(name.as_str()))
+        .map(String::as_str)
+}
+pub(crate) fn actor_skin_diagnostics_enabled(setting: Option<&str>, base_edid: &str) -> bool {
+    let Some(setting) = setting.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    setting == "1"
+        || setting.split(',').any(|entry| {
+            entry.trim().eq_ignore_ascii_case(base_edid)
+        })
 }
 struct NpcInfo {
     full_name: Option<String>,
@@ -1076,6 +1106,9 @@ fn extract_actor_part_geometry(
     posed_bone_transforms: Option<&HashMap<String, nif::scene::Transform>>,
     skeleton_indices: &HashMap<String, u32>,
     skeleton_hierarchy: &[crate::actor_instances::ActorSkeletonBone],
+    actor_edid: &str,
+    skeleton_path: &str,
+    skin_diagnostics: bool,
     part_path: &str,
     diffuse_override: Option<&str>,
     bone_local: bool,
@@ -1096,6 +1129,11 @@ fn extract_actor_part_geometry(
     }
     for (si, node) in scene.nodes.iter().enumerate() {
         let nif::scene::SceneNode::Shape(shape) = node else { continue };
+        if skin_diagnostics && shape.skin < 0 {
+            eprintln!(
+                "ACT1-SKIN-SHAPE npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} result=unskinned reason=no-NiSkinInstance"
+            );
+        }
         let mut properties = shape.properties.clone();
         #[allow(unused_assignments)] // c-203: debug label, every branch overwrites it
         let mut placement_path = "unclassified";
@@ -1235,7 +1273,17 @@ fn extract_actor_part_geometry(
         // Preserve the sampled idle pose in the existing ACT1 vertex stream,
         // but evaluate the same geometry against the skeleton's local bind pose.
         let bind_skin_mesh = if shape.skin >= 0 {
-            nif::scene::bind_pose_mesh_with_root_transform(nif, bytes, scene, si, Some(bone_transforms), bone_local).ok()
+            match nif::scene::bind_pose_mesh_with_root_transform(
+                nif, bytes, scene, si, Some(bone_transforms), bone_local,
+            ) {
+                Ok(mesh) => Some(mesh),
+                Err(error) => {
+                    if skin_diagnostics {
+                        eprintln!("ACT1-SKIN-BIND-ERROR npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} {error:?}");
+                    }
+                    None
+                }
+            }
         } else { None };
         trace_actor_positions(part_path, si, "ACT1-serialized-space", None, &mesh.positions);
         if std::env::var_os("FNV_ACT1_DEBUG").is_some() {
@@ -1255,7 +1303,7 @@ fn extract_actor_part_geometry(
             match nif::scene::skinning_data_with_root_transform(nif, bytes, scene, si, bone_local) {
                 Ok(data) => Some(data),
                 Err(error) => {
-                    eprintln!("ACT1-SKIN-EXPORT-ERROR part={part_path} shape={si} {error:?}");
+                    eprintln!("ACT1-SKIN-EXPORT-ERROR npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} {error:?}");
                     None
                 }
             }
@@ -1285,11 +1333,33 @@ fn extract_actor_part_geometry(
                 }
             }
         }
+        if skin_diagnostics && source_skin.is_some() && bind_expanded_vertices.len() != verts.len() {
+            eprintln!("ACT1-SKIN-BIND-DIAG npc={actor_edid} mesh={part_path} shape={si} bind_vertices={} expected_vertices={}", bind_expanded_vertices.len(), verts.len());
+        }
         let skinning = source_skin.and_then(|data| {
-            if data.bone_names.is_empty() || data.bone_names.len() > 256
-                || raw_expanded_weights.len() != verts.len() { return None; }
+            if data.bone_names.is_empty() || data.bone_names.len() > 256 {
+                if skin_diagnostics {
+                    let reason = if data.bone_names.is_empty() { "empty-bone-list" } else { "more-than-256-bones" };
+                    eprintln!("ACT1-SKIN-REJECT npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} reason={reason}");
+                }
+                return None;
+            }
+            if raw_expanded_weights.len() != verts.len() {
+                if skin_diagnostics {
+                    eprintln!("ACT1-SKIN-REJECT npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} reason=expanded-weight/vertex-count-mismatch weights={} vertices={}", raw_expanded_weights.len(), verts.len());
+                }
+                return None;
+            }
             let (root_parent_to_skin, root_parent_skeleton_index, inverse_shape) =
-                actor_skinning_frame(&data, skeleton_indices)?;
+                match actor_skinning_frame(&data, skeleton_indices) {
+                    Some(value) => value,
+                    None => {
+                        if skin_diagnostics {
+                            eprintln!("ACT1-SKIN-REJECT npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} reason=invalid-skinning-frame");
+                        }
+                        return None;
+                    }
+                };
             let bones: Option<Vec<crate::actor_instances::ActorSkinBone>> = data.bone_names.iter()
                 .zip(data.skin_to_bone.iter())
                 .map(|(name, inverse_bind)| skeleton_indices.get(name).map(|&skeleton_index| {
@@ -1301,10 +1371,28 @@ fn extract_actor_part_geometry(
                     }
                 }))
                 .collect();
-            let bones = bones?;
-            let influences = raw_expanded_weights.iter()
+            let bones = match bones {
+                Some(bones) => bones,
+                None => {
+                    if skin_diagnostics {
+                        let missing = first_missing_skeleton_bone(&data.bone_names, skeleton_indices)
+                            .unwrap_or("<unknown>");
+                        eprintln!("ACT1-SKIN-REJECT npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} reason=bone-not-in-skeleton bone={missing:?}");
+                    }
+                    return None;
+                }
+            };
+            let influences = match raw_expanded_weights.iter()
                 .map(|weights| crate::actor_instances::quantize_vertex_influences(weights))
-                .collect::<Result<Vec<_>, _>>().ok()?;
+                .collect::<Result<Vec<_>, _>>() {
+                    Ok(influences) => influences,
+                    Err(error) => {
+                        if skin_diagnostics {
+                            eprintln!("ACT1-SKIN-REJECT npc={actor_edid} mesh={part_path} shape={si} skeleton={skeleton_path} reason=invalid-influence detail={error:?}");
+                        }
+                        return None;
+                    }
+                };
             Some(crate::actor_instances::ActorSkinning {
                 root_parent_to_skin: transform_to_mat4(root_parent_to_skin),
                 root_parent_skeleton_index,
@@ -1627,7 +1715,21 @@ mod head_part_frame_tests {
 #[cfg(test)]
 mod actor_skin_frame_tests {
     use super::*;
-
+    #[test]
+    fn actor_skin_diagnostics_filter_exact_npc_editor_ids_case_insensitively() {
+        let filter = Some("GSEasyPete,GSSettlerAAM,GSSettlerAM");
+        assert!(actor_skin_diagnostics_enabled(filter, "GSEasyPete"));
+        assert!(actor_skin_diagnostics_enabled(filter, "gsettleraam"));
+        assert!(actor_skin_diagnostics_enabled(filter, "GSSettlerAM"));
+        assert!(!actor_skin_diagnostics_enabled(filter, "GSSettler"));
+        assert!(!actor_skin_diagnostics_enabled(None, "GSEasyPete"));
+    }
+    #[test]
+    fn first_missing_skeleton_bone_reports_exact_source_name() {
+        let names = vec!["Bip01".to_owned(), "Bip01 Spine2".to_owned()];
+        let skeleton = HashMap::from([("Bip01".to_owned(), 0)]);
+        assert_eq!(first_missing_skeleton_bone(&names, &skeleton), Some("Bip01 Spine2"));
+    }
     #[test]
     fn act1_skin_matrices_are_conjugated_into_part_model_space() {
         let shape = nif::scene::Transform {

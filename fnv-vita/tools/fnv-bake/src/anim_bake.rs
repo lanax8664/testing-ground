@@ -97,6 +97,14 @@ pub fn bake(
     }
     for (actor_index, actor) in actors.iter().enumerate() {
         let bones = act1_bones(actor, &clip)?;
+        if bones.is_empty()
+            && crate::actors::actor_skin_diagnostics_enabled(
+                std::env::var("FNV_ACT1_SKIN_DIAG").ok().as_deref(),
+                &actor.base_edid,
+            )
+        {
+            eprintln!("ANM1: npc={} ref={:08X} base={:08X} skeleton={} clip={} bones=0 frames=0 reason={}", actor.base_edid, actor.reference_form_id, actor.base_form_id, actor.skeleton_path, IDLE_PATH, empty_bone_reason(actor));
+        }
         let mut frames = Vec::new();
         if !bones.is_empty() {
             let bind_pose = skeleton_bind_poses[actor_index];
@@ -168,6 +176,12 @@ fn encode_unanimated_actors(actors: &[ActorInstance]) -> Result<Vec<u8>, String>
         frames: Vec::new(),
     }).collect();
     encode_records(&records)
+}
+fn empty_bone_reason(actor: &ActorInstance) -> &'static str {
+    if actor.shapes.is_empty() { "no-ACT1-shapes" }
+    else if actor.shapes.iter().all(|shape| shape.skinning.is_none()) {
+        "no-ACT1-shape-skinning-payload"
+    } else { "no-ordered-ACT1-skeleton-bones" }
 }
 fn act1_bones(actor: &ActorInstance, clip: &AnimClip) -> Result<Vec<BoneRecord>, String> {
     let track_names = (0..clip.bone_count())

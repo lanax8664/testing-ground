@@ -3,8 +3,8 @@
 //! The file owns its GLES2/vitaGL declarations so its parsers can be tested on
 //! a PC without linking a graphics library. Asset parsing happens in `load`;
 //! `begin`, `quad`, `text`, and `flush` reuse preallocated CPU/GPU buffers.
-
 use std::ffi::CString;
+use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::os::raw::{c_char, c_float, c_int, c_uint, c_void};
 use std::path::Path;
@@ -199,6 +199,27 @@ struct DrawRun {
     first_quad: usize,
     quad_count: usize,
 }
+const MAX_HUD_DEBUG_ITEMS: usize = 512;
+const HUD_DEBUG_TEXT_BYTES: usize = 96;
+#[derive(Clone, Copy)]
+struct HudDebugItem {
+    kind: u8,
+    texture: u32,
+    font: u8,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    alpha: f32,
+    text: [u8; HUD_DEBUG_TEXT_BYTES],
+    text_len: u8,
+}
+impl HudDebugItem {
+    const EMPTY: Self = Self {
+        kind: 0, texture: 0, font: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0,
+        alpha: 0.0, text: [0; HUD_DEBUG_TEXT_BYTES], text_len: 0,
+    };
+}
 
 /// Parsed assets plus one GL program and fixed-capacity draw buffers.
 pub struct Hud {
@@ -215,6 +236,8 @@ pub struct Hud {
     fonts: [Option<Font>; 9],
     vertices: Vec<HudVert>,
     runs: Vec<DrawRun>,
+    debug_draws: Vec<HudDebugItem>,
+    debug_draws_omitted: usize,
 }
 
 struct Reader<'a> {
@@ -574,7 +597,18 @@ fn emit_quad(
     vertices.push(HudVert { x: x + w, y: y + h, u: u1, v: v1, rgba });
     vertices.push(HudVert { x, y: y + h, u: u0, v: v1, rgba });
 }
-
+fn rotate_quad_vertices(vertices: &mut [HudVert], center_x: f32, center_y: f32, angle: f32) {
+    if !angle.is_finite() {
+        return;
+    }
+    let (sin, cos) = angle.sin_cos();
+    for vertex in vertices {
+        let x = vertex.x - center_x;
+        let y = vertex.y - center_y;
+        vertex.x = center_x + x * cos - y * sin;
+        vertex.y = center_y + x * sin + y * cos;
+    }
+}
 unsafe fn compile_shader(kind: c_uint, source: &str, label: &str) -> Result<c_uint, String> {
     let source = CString::new(source).map_err(|e| format!("HUD {label} shader source: {e}"))?;
     let shader = glCreateShader(kind);
@@ -817,6 +851,8 @@ impl Hud {
             fonts,
             vertices,
             runs,
+            debug_draws: Vec::with_capacity(MAX_HUD_DEBUG_ITEMS),
+            debug_draws_omitted: 0,
         })
     }
 
@@ -824,20 +860,61 @@ impl Hud {
     pub fn begin(&mut self) {
         self.vertices.clear();
         self.runs.clear();
+        self.debug_draws.clear();
+        self.debug_draws_omitted = 0;
     }
-
+    fn push_debug_draw(&mut self, mut item: HudDebugItem, text: &str) {
+        if self.debug_draws.len() >= MAX_HUD_DEBUG_ITEMS {
+            self.debug_draws_omitted = self.debug_draws_omitted.saturating_add(1);
+            return;
+        }
+        let mut len = text.len().min(HUD_DEBUG_TEXT_BYTES);
+        while !text.is_char_boundary(len) { len -= 1; }
+        item.text[..len].copy_from_slice(&text.as_bytes()[..len]);
+        item.text_len = len as u8;
+        self.debug_draws.push(item);
+    }
+    pub(crate) fn write_debug_snapshot(&self, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "renderer_hud_draws count={} omitted={} capacity={}",
+            self.debug_draws.len(), self.debug_draws_omitted, MAX_HUD_DEBUG_ITEMS,
+        );
+        for (index, item) in self.debug_draws.iter().enumerate() {
+            let text = std::str::from_utf8(&item.text[..item.text_len as usize]).unwrap_or("");
+            if item.kind == 0 {
+                let texture = self.texture_names.get(item.texture as usize).map(String::as_str).unwrap_or("<unknown-texture>");
+                let _ = writeln!(
+                    out,
+                    "  item={} tile_path=<renderer-quad> x={} y={} w={} h={} alpha={} texture={:?}",
+                    index, item.x, item.y, item.w, item.h, item.alpha, texture,
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  item={} tile_path=<renderer-text> x={} y={} w={} h={} alpha={} font={} string={:?}",
+                    index, item.x, item.y, item.w, item.h, item.alpha, item.font, text,
+                );
+            }
+        }
+    }
     /// Queue a full-texture quad. Invalid texture-table indices are ignored.
     pub fn quad(&mut self, q: &HudQuad) {
         let Some(texture) = self.textures.get(q.texture as usize) else {
             return;
         };
-        if texture.texture == 0 {
+        let gpu_texture = texture.texture;
+        if gpu_texture == 0 {
             return;
         }
+        self.push_debug_draw(HudDebugItem {
+            kind: 0, texture: q.texture, font: 0, x: q.x, y: q.y,
+            w: q.w, h: q.h, alpha: q.alpha, ..HudDebugItem::EMPTY
+        }, "");
         emit_quad(
             &mut self.vertices,
             &mut self.runs,
-            texture.texture,
+            gpu_texture,
             q.x,
             q.y,
             q.w,
@@ -849,7 +926,20 @@ impl Hud {
             [q.rgb[0], q.rgb[1], q.rgb[2], alpha_byte(q.alpha)],
         );
     }
-
+    /// Queue a full-texture quad rotated around its centre, without changing UVs.
+    pub fn quad_rotated(&mut self, q: &HudQuad, angle: f32) {
+        let first_vertex = self.vertices.len();
+        self.quad(q);
+        if self.vertices.len() != first_vertex + 4 {
+            return;
+        }
+        rotate_quad_vertices(
+            &mut self.vertices[first_vertex..first_vertex + 4],
+            q.x + q.w * 0.5,
+            q.y + q.h * 0.5,
+            angle,
+        );
+    }
     /// Queue a string using the baked glyph metrics. `y` is the top of the
     /// line box; the glyph baseline is `y + VFN1.baseline`. New lines advance
     /// by VFN1.line_spacing. UTF-8 code points above U+00FF become '?'.
@@ -857,6 +947,15 @@ impl Hud {
         if !(1..=9).contains(&t.font) {
             return;
         }
+        if self.fonts[t.font as usize - 1].is_none() {
+            return;
+        }
+        let debug_width = self.text_width(t.font, t.text);
+        let debug_height = self.line_height(t.font) * t.text.split('\n').count() as f32;
+        self.push_debug_draw(HudDebugItem {
+            kind: 1, texture: 0, font: t.font, x: t.x, y: t.y,
+            w: debug_width, h: debug_height, alpha: t.alpha, ..HudDebugItem::EMPTY
+        }, t.text);
         let Some(font) = self.fonts[t.font as usize - 1].as_ref() else {
             return;
         };
@@ -960,6 +1059,28 @@ impl Hud {
             return None;
         }
         Some((texture.width as f32, texture.height as f32))
+    }
+    /// Bytes in currently uploaded RGBA UI textures, including font atlases.
+    /// Reserved GL names are excluded until their first pixel upload.
+    pub fn resident_texture_bytes(&self) -> usize {
+        let texture_bytes = self.textures.iter()
+            .filter(|texture| texture.texture != 0)
+            .map(|texture| {
+                (texture.width as usize)
+                    .saturating_mul(texture.height as usize)
+                    .saturating_mul(4)
+            })
+            .fold(0usize, |total, bytes| total.saturating_add(bytes));
+        self.fonts.iter()
+            .flatten()
+            .flat_map(|font| font.atlases.iter())
+            .filter(|atlas| atlas.texture != 0)
+            .map(|atlas| {
+                (atlas.width as usize)
+                    .saturating_mul(atlas.height as usize)
+                    .saturating_mul(4)
+            })
+            .fold(texture_bytes, |total, bytes| total.saturating_add(bytes))
     }
     /// Reserve `N` reusable GL names and append them to the HUD texture table.
     /// The returned values are table indices accepted by `quad` and `texture_size`.
@@ -1198,6 +1319,28 @@ impl Hud {
 mod tests {
     use super::*;
 
+    #[test]
+    fn rotates_quad_positions_about_center_and_preserves_uvs() {
+        let mut vertices = [
+            HudVert { x: 0.0, y: 0.0, u: 0.0, v: 0.0, rgba: [255; 4] },
+            HudVert { x: 2.0, y: 0.0, u: 1.0, v: 0.0, rgba: [255; 4] },
+            HudVert { x: 2.0, y: 2.0, u: 1.0, v: 1.0, rgba: [255; 4] },
+            HudVert { x: 0.0, y: 2.0, u: 0.0, v: 1.0, rgba: [255; 4] },
+        ];
+        let original_uvs = vertices.map(|vertex| [vertex.u, vertex.v]);
+        rotate_quad_vertices(
+            &mut vertices,
+            1.0,
+            1.0,
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert!((vertices[0].x - 2.0).abs() < 0.0001);
+        assert!(vertices[0].y.abs() < 0.0001);
+        assert!((vertices[1].x - 2.0).abs() < 0.0001);
+        assert!((vertices[1].y - 2.0).abs() < 0.0001);
+        assert_eq!(vertices.map(|vertex| [vertex.u, vertex.v]), original_uvs);
+    }
+
     fn push_u16(out: &mut Vec<u8>, value: u16) {
         out.extend_from_slice(&value.to_le_bytes());
     }
@@ -1399,7 +1542,11 @@ mod tests {
             a_col: -1,
             vbo: 0,
             ibo: 0,
-            textures: Vec::new(),
+            textures: vec![
+                GpuTexture { texture: 1, width: 2, height: 3, dynamic: false },
+                GpuTexture { texture: 2, width: 4, height: 1, dynamic: true },
+                GpuTexture { texture: 0, width: 99, height: 99, dynamic: true },
+            ],
             texture_names: Vec::new(),
             fonts,
             vertices: Vec::with_capacity(MAX_HUD_QUADS * 4),
@@ -1410,9 +1557,9 @@ mod tests {
         assert_eq!(hud.text_width(1, "AB\nA"), 10.0);
         assert_eq!(hud.text_width(0, "AB"), 0.0);
         assert_eq!(hud.text_width(2, "AB"), 0.0);
+        assert_eq!(hud.resident_texture_bytes(), 60); // 24 + 16 + (16 + 4) font-atlas bytes
     }
 }
-
 // c-164: real-data probe hooks (PC harness only; not called on the Vita)
 #[doc(hidden)]
 pub fn test_parse_vfn1(bytes: &[u8]) -> Result<String, String> {

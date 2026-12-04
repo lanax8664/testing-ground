@@ -132,6 +132,9 @@ fn main_menu_texture_paths_from_ini(ini_texts: &[&str]) -> Vec<String> {
             }
         }
     }
+    if names[4].is_empty() {
+        names[4] = "main_background".to_owned();
+    }
     names.into_iter().enumerate().filter_map(|(index, name)| {
         if name.is_empty() {
             None
@@ -428,6 +431,13 @@ mod tests {
             "Interface\\Loading\\welcome4.dds",
             "Interface\\Main\\main_background.dds",
         ]);
+    }
+    #[test]
+    fn includes_vanilla_main_menu_background_when_loading_ini_omits_it() {
+        assert_eq!(
+            main_menu_texture_paths_from_ini(&["[Display]\nsMainMenuBackground=ignored\n[Loading]\niMaxScreens=4"]),
+            vec!["Interface\\Main\\main_background.dds"]
+        );
     }
     #[test]
     fn includes_all_three_vanilla_loading_wheel_texture_paths() {
