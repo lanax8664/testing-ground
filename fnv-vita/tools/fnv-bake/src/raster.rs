@@ -620,28 +620,41 @@ mod frame_cost_tests {
 
     #[test]
     fn two_quad_scene_reports_two_fragments_in_the_overlap() {
+        // c-268 (I1): updated to the HSR-aware rasteriser signature.
         let mut zbuf = vec![f32::INFINITY; 12 * 12];
         let mut overdraw = vec![0u32; 12 * 12];
-        let mut first = MaterialFrameStats::default();
-        let mut second = MaterialFrameStats::default();
+        let mut opaque_depth = vec![f32::INFINITY; 12 * 12];
+        let mut opaque_owner = vec![usize::MAX; 12 * 12];
+        let mut opaque_proxy = vec![0u64; 12 * 12];
+        let mut stats = [MaterialFrameStats::default(), MaterialFrameStats::default()];
         // The small fractional offset keeps pixel centres off each quad's
         // shared diagonal, so each quad contributes exactly one fragment.
-        draw_quad(
-            [[1.1, 1.2, 10.0], [1.1, 6.2, 10.0], [6.1, 6.2, 10.0], [6.1, 1.2, 10.0]],
-            2 | 4, 3, &mut first, &mut zbuf, &mut overdraw,
-        );
+        {
+            let (first, _) = stats.split_at_mut(1);
+            draw_quad(
+                [[1.1, 1.2, 10.0], [1.1, 6.2, 10.0], [6.1, 6.2, 10.0], [6.1, 1.2, 10.0]],
+                2 | 4, 0, 3, &mut first[0], &mut zbuf, &mut overdraw,
+                &mut opaque_depth, &mut opaque_owner, &mut opaque_proxy,
+            );
+        }
         draw_quad(
             [[3.1, 3.2, 5.0], [3.1, 8.2, 5.0], [8.1, 8.2, 5.0], [8.1, 3.2, 5.0]],
-            4, 2, &mut second, &mut zbuf, &mut overdraw,
+            4, 1, 2, &mut stats[1], &mut zbuf, &mut overdraw,
+            &mut opaque_depth, &mut opaque_owner, &mut opaque_proxy,
         );
         assert!(overdraw.iter().any(|&n| n == 2));
         assert_eq!(overdraw.iter().copied().max(), Some(2));
         assert_eq!(overdraw.iter().filter(|&&n| n == 2).count(), 9);
+        let (first, second) = (&stats[0], &stats[1]);
         assert!(first.pixels_drawn > 0);
         assert!(second.pixels_drawn > 0);
-        assert_eq!(first.pixels_x_lights, first.pixels_drawn * 3);
-        assert_eq!(second.pixels_x_lights, second.pixels_drawn * 2);
+        assert_eq!(first.pixels_x_chunk_light_proxy, first.pixels_drawn * 3);
+        assert_eq!(second.pixels_x_chunk_light_proxy, second.pixels_drawn * 2);
         assert_eq!(first.blended_pixels, first.pixels_drawn);
+        // Only the opaque quad takes part in hidden-surface removal.
+        finish_opaque_hsr(&mut stats, &opaque_owner, &opaque_proxy);
+        assert_eq!(stats[0].opaque_hsr_pixels, 0);
+        assert_eq!(stats[1].opaque_hsr_pixels, stats[1].pixels_drawn);
     }
 }
 

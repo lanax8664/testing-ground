@@ -41,7 +41,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 **Owner 2026-12-03 (hand-over):** the project is in Claude's hands; Claude picks the order, verifies on PC, and asks for a Vita test only every ~5–10 rounds with a checklist (do X/Y/Z; right? crash?). FO3 1:1 comes right after FNV — keep fo3-notes.md current.
 **Tooling (owner 2026-12-03: free hand for light/medium helper tools):** codemap (B1), gate.sh (B8), anim-check (B7), menu-shot, frame-cost, hunkapply skip-applied.
 **Per round:** `bash scripts/llm/codemap_index.sh` before mkreq; `bash scripts/gate.sh` after integrating (must say gate ok).
-**Now (2026-12-04):** a Fable session works on FABLE_HANDOFF.md; read FABLE_RESULT.md first when resuming.
+**Now (2026-12-04, end of long session):** Fable is not on the plan → the lead (Opus) works through FABLE_HANDOFF.md itself at HIGH effort in a fresh session. First: finish I1 (one failing baker test, see c-268), add fnv-bake/nif/codemap to gate tests. Helpers may run round 84 I3 + I8 only (I1 done by lead; I2 overlaps I4; I4–I7 = lead).
 **Speed rules:** (a) verify UI on PC with `fnv-bake menu-shot` (V7) before any device trip; (b) answers must carry diff headers (hdr.md rule 3; apply.sh injects them anyway); (c) the lead fixes ≤ 20-line bugs directly instead of a helper round; (d) device builds only when a round has visible changes.
 **Priority ladder (do top-down; each item = 1–3 short helper tasks):**
 1. Core loop playable: crosshair picking by real bounds (V8) · Pip-Boy/dialogue/HUD code-placed positions (V1–V3) · main-menu background (V4) · taken items stay taken (V5).

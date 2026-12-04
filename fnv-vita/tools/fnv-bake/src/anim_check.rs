@@ -872,7 +872,7 @@ mod tests {
         };
         let (edid_at, edid_len) = append("TestNpc");
         let (name_at, name_len) = append("Test NPC");
-        let (skeleton_at, skeleton_len) = append("meshes\\actors\\test.nif");
+        let (skeleton_path_at, skeleton_len) = append("meshes\\actors\\test.nif");
         let (shape_path_at, shape_path_len) = append("meshes\\actors\\test.nif");
         drop(append);
 
@@ -915,7 +915,7 @@ mod tests {
         put_u32(&mut act1, actor_at + 44, edid_len);
         put_u32(&mut act1, actor_at + 48, name_at);
         put_u32(&mut act1, actor_at + 52, name_len);
-        put_u32(&mut act1, actor_at + 56, skeleton_at);
+        put_u32(&mut act1, actor_at + 56, skeleton_path_at);
         put_u32(&mut act1, actor_at + 60, skeleton_len);
 
         put_u32(&mut act1, shape_at, 0);

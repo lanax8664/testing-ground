@@ -1719,7 +1719,7 @@ mod actor_skin_frame_tests {
     fn actor_skin_diagnostics_filter_exact_npc_editor_ids_case_insensitively() {
         let filter = Some("GSEasyPete,GSSettlerAAM,GSSettlerAM");
         assert!(actor_skin_diagnostics_enabled(filter, "GSEasyPete"));
-        assert!(actor_skin_diagnostics_enabled(filter, "gsettleraam"));
+        assert!(actor_skin_diagnostics_enabled(filter, "gssettleraam"));
         assert!(actor_skin_diagnostics_enabled(filter, "GSSettlerAM"));
         assert!(!actor_skin_diagnostics_enabled(filter, "GSSettler"));
         assert!(!actor_skin_diagnostics_enabled(None, "GSEasyPete"));
