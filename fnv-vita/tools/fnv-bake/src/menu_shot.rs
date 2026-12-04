@@ -232,10 +232,10 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             report_warnings("dialog", &warnings);
             dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
                 speaker_name: "Sunny Smiles",
-                speaker_text: None,
+                speaker_text: Some("Welcome to Goodsprings."),
                 topics: &DIALOG_SHOT_TOPICS,
                 selected: 1,
-                showing_text: false,
+                showing_text: true,
             })?;
         }
         "container" => {

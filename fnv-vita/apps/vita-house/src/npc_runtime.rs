@@ -517,6 +517,7 @@ struct ActorMeshSkin {
     // The existing renderer keeps its 24-byte stride; the tail is reserved
     // for the skinned normals and uploaded with the same VBO update.
     buffer: Vec<u8>,
+    baked_buffer: Vec<u8>,
     ready: bool,
     dirty: std::cell::Cell<bool>,
     last_pose_hash: u64,
@@ -936,6 +937,7 @@ struct PendingActorCell {
     shape_at: usize,
     vertex_at: usize,
     material_count: usize,
+    skin_baked_bytes: usize,
 }
 const MAX_ACTOR_UPLOAD_VERTICES: usize = 65_532;
 struct AnimCellSidecar {
@@ -1043,6 +1045,7 @@ fn build_mesh_skin(
         root_parent_pose_index,
         root_parent_to_skin: Mat4 { rows: root_parent_to_skin },
         buffer: Vec::new(),
+        baked_buffer: Vec::new(),
         ready: false,
         dirty: std::cell::Cell::new(false),
         last_pose_hash: 0,
@@ -1076,24 +1079,11 @@ fn skin_pose_hash(pose: &[Mat4]) -> u64 {
     }
     hash
 }
-
-fn restore_baked_pose(bind_vertices: &[ActorBindVertex], upload: &mut [u8]) -> bool {
-    let Some(render_bytes) = bind_vertices.len().checked_mul(24) else { return false; };
-    let Some(normal_bytes) = bind_vertices.len().checked_mul(12) else { return false; };
-    if render_bytes.checked_add(normal_bytes) != Some(upload.len()) { return false; }
-    for (index, vertex) in bind_vertices.iter().enumerate() {
-        let vertex_at = index * 24;
-        let normal_at = render_bytes + index * 12;
-        for axis in 0..3 {
-            upload[vertex_at + axis * 4..vertex_at + axis * 4 + 4]
-                .copy_from_slice(&vertex.position[axis].to_le_bytes());
-            upload[normal_at + axis * 4..normal_at + axis * 4 + 4]
-                .copy_from_slice(&vertex.normal[axis].to_le_bytes());
-        }
-    }
+fn restore_baked_pose(baked_upload: &[u8], upload: &mut [u8]) -> bool {
+    if baked_upload.len() != upload.len() { return false; }
+    upload.copy_from_slice(baked_upload);
     true
 }
-
 fn skin_bounds_in_view(
     model: &[f32; 16],
     bounds_min: [f32; 3],
@@ -1335,6 +1325,7 @@ impl ActorSet {
         let animation_bytes = load_animation_sidecar(data_dir, &cell.name);
         let animation_file = animation_bytes.as_ref().and_then(|bytes| AnimFile::parse(bytes).ok());
         let mut actors = Vec::with_capacity(file.actor_count);
+        let mut skin_baked_bytes = 0usize;
         for ai in 0..file.actor_count {
             let row = file.actor(ai).ok_or_else(|| format!("{}: actor {ai} truncated", path.display()))?;
             let skeleton_bones = file.actor_skeleton(ai);
@@ -1358,9 +1349,12 @@ impl ActorSet {
                     let mut skin = if animation_row.is_some() {
                         build_mesh_skin(&file, si, shape.first_vertex + first, count, &skeleton_bones, &bind_pose_vertices)
                     } else { None };
-                    let (gpu, skin_buffer) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
+                    let (gpu, skin_buffers) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
                     if let Some(skin) = skin.as_mut() {
-                        skin.buffer = skin_buffer.ok_or("ACT1 skinned VBO buffer missing")?;
+                        let (buffer, baked_buffer) = skin_buffers.ok_or("ACT1 skinned VBO buffer missing")?;
+                        skin_baked_bytes = skin_baked_bytes.saturating_add(baked_buffer.capacity());
+                        skin.buffer = buffer;
+                        skin.baked_buffer = baked_buffer;
                     }
                     meshes.push(ActorMesh {
                         gpu,
@@ -1414,6 +1408,12 @@ impl ActorSet {
                 skin_check_reported: false,
                 skin_frame_us: 0,
             });
+        }
+        if skin_baked_bytes != 0 {
+            super::log_line(&format!(
+                "npc skin: baked idle-pose backups +{skin_baked_bytes} bytes for {}",
+                cell.name,
+            ));
         }
         super::log_line(&format!("actors: loaded {} ACT1 actors for {}", actors.len(), cell.name));
         let mut set = Self::for_cell(cell, actors);
@@ -1519,7 +1519,7 @@ impl ActorSet {
             self.pending.push(PendingActorCell {
                 cell_name: cell_name.to_string(), bytes, layout,
                 actor_at: 0, shape_at: first_shape, vertex_at: 0,
-                material_count,
+                material_count, skin_baked_bytes: 0,
             });
         }
         super::log_line(&format!("actors: loaded {actor_count} ACT1 actors for {cell_name}"));
@@ -1689,7 +1689,7 @@ impl ActorSet {
                 for mesh in &mut actor.meshes {
                     let Some(skin) = mesh.skin.as_mut() else { continue };
                     if skin.skinned {
-                        if restore_baked_pose(&mesh.bind_pose_vertices, &mut skin.buffer) {
+                        if restore_baked_pose(&skin.baked_buffer, &mut skin.buffer) {
                             skin.ready = true;
                             skin.dirty.set(true);
                         }
@@ -1794,9 +1794,12 @@ impl ActorSet {
                         build_mesh_skin(&file, job.shape_at, shape.first_vertex + job.vertex_at, count,
                             &actor.skeleton_bones, &bind_pose_vertices)
                     } else { None };
-                    let (gpu, skin_buffer) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
+                    let (gpu, skin_buffers) = upload_mesh(gl, shape.material_id, raw, count, skin.is_some())?;
                     if let Some(skin) = skin.as_mut() {
-                        skin.buffer = skin_buffer.ok_or("ACT1 streamed skinned VBO buffer missing")?;
+                        let (buffer, baked_buffer) = skin_buffers.ok_or("ACT1 streamed skinned VBO buffer missing")?;
+                        job.skin_baked_bytes = job.skin_baked_bytes.saturating_add(baked_buffer.capacity());
+                        skin.buffer = buffer;
+                        skin.baked_buffer = baked_buffer;
                     }
                     actor.meshes.push(ActorMesh {
                         gpu, source_path: shape.source_path.to_string(), bind_pose_vertices,
@@ -1812,6 +1815,12 @@ impl ActorSet {
             }
             if complete {
                 let finished = self.pending.remove(i);
+                if finished.skin_baked_bytes != 0 {
+                    super::log_line(&format!(
+                        "npc skin: baked idle-pose backups +{} bytes for {}",
+                        finished.skin_baked_bytes, finished.cell_name,
+                    ));
+                }
                 super::log_line(&format!("actors: GPU-ready for {}", finished.cell_name));
             } else {
                 i += 1;
@@ -1963,6 +1972,39 @@ impl ActorSet {
         actor.logged_choice = false;
         actor.logged_default = false;
     }
+    /// Apply the native Combat package override. Attack AI is not implemented:
+    /// actors stop their sandbox route and only turn toward the player.
+    fn apply_combat_override(
+        actor: &mut ActorState,
+        target_ref_id: u32,
+        player_position: [f32; 3],
+        dt: f32,
+    ) {
+        actor.active_package = 0;
+        actor.package_type = 0xFF;
+        actor.path_len = 0;
+        actor.path_at = 0;
+        actor.repath_timer = 0.0;
+        actor.pause_timer = 0.0;
+        actor.sandbox_start_done = false;
+        actor.path_to_sandbox_start = false;
+        actor.path_to_sandbox_marker = false;
+        actor.sandbox_marker_ref = None;
+        if target_ref_id == PLAYER_REF_ID {
+            actor.path[0] = player_position;
+            let mut path_at = 0usize;
+            crate::nav::advance_path(
+                &mut actor.position,
+                &mut actor.rotation,
+                &actor.path,
+                1,
+                &mut path_at,
+                dt,
+                0.0,
+                actor.turn_rate_degrees,
+            );
+        }
+    }
     /// Pull script-host combat effects into the loaded NPC set. The Combat
     /// override halts package movement/selection here; no attack AI is run yet.
     pub fn sync_combat_state(&mut self, effects: Option<&WorldCommandLedger>) {
@@ -2062,6 +2104,16 @@ impl ActorSet {
         let idle_duration_range = self.sandbox_duration_range;
         for i in 0..self.actors.len() {
             if self.actors[i].dead { continue; }
+            let reference_form_id = self.actors[i].reference_form_id;
+            if let Some(combat) = self.combat_states.iter()
+                .find(|state| state.reference_form_id == reference_form_id)
+                .copied()
+            {
+                Self::apply_combat_override(
+                    &mut self.actors[i], combat.target_ref_id, player_position, dt,
+                );
+                continue;
+            }
             let (base_form_id, ref_id) = (self.actors[i].base_form_id, self.actors[i].reference_form_id);
             let evaluate_actor = evaluate_packages
                 || (!self.actors[i].logged_choice && !self.actors[i].logged_default);
@@ -2323,7 +2375,7 @@ fn upload_mesh(
     raw_vertices: &[u8],
     vertex_count: usize,
     with_skin_normals: bool,
-) -> Result<(GpuChunk, Option<Vec<u8>>), String> {
+) -> Result<(GpuChunk, Option<(Vec<u8>, Vec<u8>)>), String> {
     if raw_vertices.len() != vertex_count * ACT1_VERTEX_STRIDE || vertex_count > 65_532 {
         return Err("ACT1 mesh upload span is invalid".into());
     }
@@ -2355,7 +2407,10 @@ fn upload_mesh(
     let ibo = gl.gen_buffer();
     gl.buffer_data(false, vbo, &vertices);
     gl.buffer_data(true, ibo, &indices);
-    let skin_buffer = if with_skin_normals { Some(vertices) } else { None };
+    let skin_buffers = if with_skin_normals {
+        let baked_buffer = vertices.clone();
+        Some((vertices, baked_buffer))
+    } else { None };
     Ok((GpuChunk {
         vbo,
         ibo,
@@ -2370,9 +2425,8 @@ fn upload_mesh(
         far_group: vpak::FAR_NONE,
         group_center: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
         lod_state: std::cell::Cell::new(0),
-    }, skin_buffer))
+    }, skin_buffers))
 }
-
 fn resolve_reference(
     form_id: u32,
     actors: &[ActorState],
@@ -2672,6 +2726,33 @@ mod tests {
         assert_eq!(corpse.pose_matrices, pose);
         assert_eq!(corpse.animation_row, Some(0));
         assert!(!actors.mark_dead(1));
+    }
+    #[test]
+    fn player_combat_override_stops_sandbox_and_turns_without_walking() {
+        let mut actor = location_test_actor();
+        actor.active_package = 0x0100_9000;
+        actor.package_type = 12;
+        actor.path_len = 1;
+        actor.path_at = 0;
+        actor.path[0] = [100.0, 200.0, 300.0];
+        actor.path_to_sandbox_start = true;
+        actor.path_to_sandbox_marker = true;
+        actor.sandbox_marker_ref = Some(0x0100_1234);
+        let start = actor.position;
+
+        ActorSet::apply_combat_override(
+            &mut actor, PLAYER_REF_ID, [50.0, 20.0, 30.0], 1.0,
+        );
+
+        assert_eq!(actor.position, start);
+        assert_eq!(actor.active_package, 0);
+        assert_eq!(actor.package_type, 0xFF);
+        assert_eq!(actor.path_len, 0);
+        assert_eq!(actor.path_at, 0);
+        assert!(!actor.path_to_sandbox_start);
+        assert!(!actor.path_to_sandbox_marker);
+        assert_eq!(actor.sandbox_marker_ref, None);
+        assert!((actor.rotation[2] - core::f32::consts::FRAC_PI_2).abs() < 1.0e-4);
     }
     fn hand_built_act1() -> Vec<u8> {
         let mut strings = b"GSSunnySmilesSunny Smilesmeshes\\characters\\_male\\skeleton.nif".to_vec();
@@ -3063,20 +3144,22 @@ mod tests {
         ));
     }
     #[test]
-    fn baked_pose_restore_rewrites_positions_and_normals_but_keeps_uv_colour() {
-        let vertices = [ActorBindVertex {
-            position: [1.0, 2.0, 3.0],
-            normal: [0.0, 0.0, 1.0],
-        }];
-        let mut upload = [0xA5u8; 36];
-        assert!(restore_baked_pose(&vertices, &mut upload));
-        assert_eq!(&upload[0..4], &1.0f32.to_le_bytes());
-        assert_eq!(&upload[4..8], &2.0f32.to_le_bytes());
-        assert_eq!(&upload[8..12], &3.0f32.to_le_bytes());
-        assert!(upload[12..24].iter().all(|byte| *byte == 0xA5));
-        assert_eq!(&upload[24..28], &0.0f32.to_le_bytes());
-        assert_eq!(&upload[28..32], &0.0f32.to_le_bytes());
-        assert_eq!(&upload[32..36], &1.0f32.to_le_bytes());
+    fn baked_pose_restore_copies_initial_upload_byte_for_byte() {
+        // upload_mesh stores all 24-byte render rows first, then the 12-byte normal tail.
+        let mut baked_upload = Vec::with_capacity(3 * 36);
+        for vertex in 0..3 {
+            for byte in 0..24 {
+                baked_upload.push((vertex * 24 + byte) as u8);
+            }
+        }
+        for vertex in 0..3 {
+            for byte in 0..12 {
+                baked_upload.push((0x80 + vertex * 12 + byte) as u8);
+            }
+        }
+        let mut upload = vec![0xA5; baked_upload.len()];
+        assert!(restore_baked_pose(&baked_upload, &mut upload));
+        assert_eq!(upload, baked_upload);
     }
     #[test]
     fn pose_hash_is_stable_and_tracks_matrix_changes() {

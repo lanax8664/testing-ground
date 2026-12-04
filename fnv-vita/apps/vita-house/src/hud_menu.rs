@@ -106,7 +106,58 @@ fn resolve_icon_texture(
     slots[slot_index] = GpuIconSlot { icon_index, used: *clock };
     Some(texture_index)
 }
-
+/// Refresh one changed image tile from the retained menu's draw item.
+/// The caller refreshes all images once, then only image indices reported by
+/// RetainedMenu::changed_items().
+fn refresh_inventory_texture(
+    index: usize,
+    item: &ui::menu_retained::DrawItem,
+    renderer: &mut Hud,
+    icon_file: &IconFile<'_>,
+    gpu_textures: Option<[u32; ICON_GPU_SLOTS]>,
+    icon_cache: &mut IconCache<ICON_GPU_SLOTS>,
+    gpu_icon_slots: &mut [GpuIconSlot; ICON_GPU_SLOTS],
+    gpu_icon_clock: &mut u64,
+    texture_indices: &mut [Option<u32>],
+    missing_texture_names: &mut Vec<String>,
+) {
+    let filename = item.filename.as_deref();
+    let texture = if item.kind == DrawKind::Image && item.visible {
+        filename
+            .filter(|path| !path.is_empty())
+            .and_then(|path| {
+                renderer.texture_index(path).or_else(|| {
+                    let icon_index = icon_file.find_path(path)?;
+                    let texture_slots = gpu_textures.as_ref()?;
+                    resolve_icon_texture(
+                        renderer,
+                        icon_file,
+                        icon_index,
+                        icon_cache,
+                        gpu_icon_slots,
+                        gpu_icon_clock,
+                        texture_slots,
+                    )
+                })
+            })
+    } else {
+        None
+    };
+    if item.kind == DrawKind::Image
+        && item.visible
+        && filename.is_some_and(|path| !path.is_empty())
+        && texture.is_none()
+    {
+        let shown = filename.unwrap_or("<unset filename>");
+        if missing_texture_names.len() < 3
+            && !missing_texture_names.iter().any(|name| name == shown)
+        {
+            missing_texture_names.push(shown.to_owned());
+            eprintln!("inventory menu: missing image texture '{shown}'");
+        }
+    }
+    texture_indices[index] = texture;
+}
 /// Read the Player NPC_ record and derive its initial actor values from QPK GMSTs.
 pub fn load_player_actor_values(
     data_dir: &str,
@@ -682,7 +733,7 @@ fn selected_inventory_form_id(
         .map(|(_, form_id)| *form_id)
 }
 pub struct InventoryMenuView {
-    menu: MenuInstance,
+    menu: RetainedMenu,
     gmst_bytes: Vec<u8>,
     icon_bytes: Vec<u8>,
     vui_path: PathBuf,
@@ -696,9 +747,10 @@ pub struct InventoryMenuView {
     player_header: inventory_driver::PlayerHeaderValues,
     entries: Vec<InventoryEntry>,
     entry_form_ids: Vec<u32>,
-    evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
-    text_values: Vec<Option<String>>,
+    texture_cache_ready: bool,
+    tab_font: u8,
+    tabline_laid_out: bool,
     tab: InventoryTab,
     selected: usize,
     dirty: bool,
@@ -737,6 +789,13 @@ impl InventoryMenuView {
             InventoryTab::Weapons,
         );
         warnings.extend(menu.warnings().iter().cloned());
+        // Build the compiled evaluator and renderer-independent draw list once,
+        // after the row templates and their initial hidden state are installed.
+        let menu = RetainedMenu::new(menu, &environment);
+        let item_count = menu.items().len();
+        let tab_font = build.tab_label_tile_index(0)
+            .and_then(|index| menu.items().get(index))
+            .map_or(1, |item| item.font);
         Ok((
             Self {
                 menu,
@@ -753,9 +812,10 @@ impl InventoryMenuView {
                 player_header: inventory_driver::PlayerHeaderValues::default(),
                 entries: Vec::with_capacity(64),
                 entry_form_ids: Vec::with_capacity(64),
-                evaluated: Vec::new(),
-                texture_indices: Vec::new(),
-                text_values: Vec::new(),
+                texture_indices: vec![None; item_count],
+                texture_cache_ready: false,
+                tab_font,
+                tabline_laid_out: false,
                 tab: InventoryTab::Weapons,
                 selected: 0,
                 dirty: true,
@@ -771,16 +831,15 @@ impl InventoryMenuView {
             self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
             self.vui_loaded = true;
         }
-        self.dirty = true;
+        // The startup preload calls open() before input is enabled. Rebuild
+        // there so the first START press only applies the changed inventory.
+        if self.dirty {
+            self.rebuild(renderer);
+        }
         Ok(())
     }
-    /// Keep VUI1 textures resident; invalidate only the per-open draw cache.
-    pub fn close(&mut self, _renderer: &mut Hud) {
-        self.texture_indices.clear();
-        self.missing_texture_names.clear();
-        self.textures_missing = 0;
-        self.dirty = true;
-    }
+    /// Keep the VUI1 lease, retained draw list, and texture-index cache alive.
+    pub fn close(&mut self, _renderer: &mut Hud) {}
     /// Snapshot the current player inventory when the menu opens. Unknown
     /// FormIDs remain visible in Misc. rather than being silently discarded.
     pub fn set_inventory(&mut self, inventory: &Inventory, catalog: Option<&ItemTable<'_>>) {
@@ -892,95 +951,67 @@ impl InventoryMenuView {
             tiles_drawn: 0,
             textures_missing: self.textures_missing,
         };
-        for (index, tile) in self.evaluated.iter().enumerate() {
-            if !tile_is_visible(&self.evaluated, index) {
+        for (index, item) in self.menu.items().iter().enumerate() {
+            if !item.visible {
                 continue;
             }
-            if tile.kind.eq_ignore_ascii_case("image")
+            if item.kind == DrawKind::Image
                 && self.texture_indices.get(index).copied().flatten().is_none()
             {
                 // No icon-cache entry yet: leave the vanilla tile empty.
                 continue;
             }
-            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
-            let x = virtual_x_to_screen(virtual_x);
-            let y = virtual_y * VIRTUAL_TO_SCREEN;
-            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
-            let rgb = [
-                trait_channel(tile, "red"),
-                trait_channel(tile, "green"),
-                trait_channel(tile, "blue"),
-            ];
-            if tile.kind.eq_ignore_ascii_case("image") {
-                let Some(texture) = self.texture_indices.get(index).copied().flatten() else {
-                    continue;
-                };
-                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
-                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
-                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
-                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
-                    continue;
+            let x = virtual_x_to_screen(item.x);
+            let y = item.y * VIRTUAL_TO_SCREEN;
+            match item.kind {
+                DrawKind::Image => {
+                    let Some(texture) = self.texture_indices.get(index).copied().flatten() else {
+                        continue;
+                    };
+                    let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                    let width = item.width.unwrap_or(natural_size.0);
+                    let height = item.height.unwrap_or(natural_size.1);
+                    let zoom = item.zoom.unwrap_or(100.0) / 100.0;
+                    if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                        continue;
+                    }
+                    renderer.quad(&HudQuad {
+                        texture,
+                        x,
+                        y,
+                        w: width * zoom * VIRTUAL_TO_SCREEN,
+                        h: height * zoom * VIRTUAL_TO_SCREEN,
+                        alpha: item.alpha,
+                        rgb: item.rgb,
+                    });
+                    stats.tiles_drawn += 1;
                 }
-                renderer.quad(&HudQuad {
-                    texture,
-                    x,
-                    y,
-                    w: width * zoom * VIRTUAL_TO_SCREEN,
-                    h: height * zoom * VIRTUAL_TO_SCREEN,
-                    alpha,
-                    rgb,
-                });
-                stats.tiles_drawn += 1;
-            } else if tile.kind.eq_ignore_ascii_case("text") {
-                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else {
-                    continue;
-                };
-                if text.is_empty() {
-                    continue;
+                DrawKind::Text => {
+                    let Some(text) = item.text.as_deref() else {
+                        continue;
+                    };
+                    if text.is_empty() || renderer.line_height(item.font) <= 0.0 {
+                        continue;
+                    }
+                    renderer.text(&HudText {
+                        font: item.font,
+                        x,
+                        y,
+                        text,
+                        alpha: item.alpha,
+                        rgb: item.rgb,
+                        justify: item.justify,
+                    });
+                    stats.tiles_drawn += 1;
                 }
-                let font = trait_number(tile, "font")
-                    .unwrap_or(1.0)
-                    .trunc()
-                    .clamp(1.0, 9.0) as u8;
-                if renderer.line_height(font) <= 0.0 {
-                    continue;
-                }
-                let justify = trait_number(tile, "justify")
-                    .unwrap_or(1.0)
-                    .trunc() as u8;
-                renderer.text(&HudText {
-                    font,
-                    x,
-                    y,
-                    text,
-                    alpha,
-                    rgb,
-                    justify,
-                });
-                stats.tiles_drawn += 1;
+                DrawKind::Other => {}
             }
         }
         stats
     }
-
     fn rebuild(&mut self, renderer: &mut Hud) {
         let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful InventoryMenu load");
-        // IconFile borrows the retained bytes. Rebuilds happen only after a
-        // menu change, so the complete IIC1 index is not reparsed per frame.
-        let icon_file = IconFile::parse(&self.icon_bytes)
-            .expect("IIC1 bytes changed after successful InventoryMenu load");
-        if self.gpu_icon_textures.is_none() {
-            match renderer.reserve_dynamic_textures::<ICON_GPU_SLOTS>() {
-                Ok(textures) => self.gpu_icon_textures = Some(textures),
-                Err(error) => eprintln!("inventory icon texture reserve failed: {error}"),
-            }
-        }
-        let gpu_textures = self.gpu_icon_textures;
-        let icon_cache = &mut self.icon_cache;
-        let gpu_icon_slots = &mut self.gpu_icon_slots;
-        let gpu_icon_clock = &mut self.gpu_icon_clock;
         let environment = GmstMenuEnvironment { gmst };
         self.selected = inventory_driver::update_inventory_menu(
             &mut self.menu,
@@ -999,79 +1030,86 @@ impl InventoryMenuView {
             gmst.get_string("sValue"),
         );
         inventory_driver::update_player_header_menu(&mut self.menu, &self.build, &self.player_header);
-        // `load` has no renderer argument. Lay out the tabs on the first
-        // renderer-backed rebuild, and repeat only on subsequent menu rebuilds
-        // (never in the steady-state draw pass).
-        let tab_font = {
-            let tab_prefix = format!("{}/", inventory_driver::INVENTORY_TABLINE_PATH);
-            self.menu
-                .evaluate(&environment)
-                .iter()
-                .find(|tile| {
-                    tile.kind.eq_ignore_ascii_case("text")
-                        && tile.path.starts_with(&tab_prefix)
-                        && tile.string.as_ref().map(MenuValue::as_text).as_deref()
-                            == Some(InventoryTab::Weapons.label())
-                })
-                .and_then(|tile| trait_number(tile, "font"))
-                .unwrap_or(1.0)
-                .trunc()
-                .clamp(1.0, 9.0) as u8
-        };
-        if let Err(error) = inventory_driver::layout_tabline(
-            &mut self.menu,
-            inventory_driver::INVENTORY_TABLINE_PATH,
-            &inventory_driver::INVENTORY_TAB_LABELS,
-            &|text| renderer.text_width(tab_font, text),
-        ) {
-            eprintln!("inventory tabline layout failed: {error}");
+        if !self.tabline_laid_out {
+            if let Err(error) = inventory_driver::layout_tabline(
+                &mut self.menu,
+                inventory_driver::INVENTORY_TABLINE_PATH,
+                &inventory_driver::INVENTORY_TAB_LABELS,
+                &|text| renderer.text_width(self.tab_font, text),
+            ) {
+                eprintln!("inventory tabline layout failed: {error}");
+            } else {
+                self.tabline_laid_out = true;
+            }
         }
-        let next = self.menu.evaluate(&environment).to_vec();
-        self.texture_indices.clear();
-        self.texture_indices.reserve(next.len());
-        self.text_values.clear();
-        self.text_values.reserve(next.len());
-        self.textures_missing = 0;
-        for (index, tile) in next.iter().enumerate() {
-            let texture = if tile.kind.eq_ignore_ascii_case("image")
-                && tile_is_visible(&next, index)
-            {
-                let filename = tile.filename.as_ref().and_then(value_as_str);
-                let found = filename
-                    .filter(|path| !path.is_empty())
-                    .and_then(|path| {
-                        renderer.texture_index(path).or_else(|| {
-                            let icon_index = icon_file.find_path(path)?;
-                            let texture_indices = gpu_textures.as_ref()?;
-                            resolve_icon_texture(
-                                renderer,
-                                &icon_file,
-                                icon_index,
-                                icon_cache,
-                                gpu_icon_slots,
-                                gpu_icon_clock,
-                                texture_indices,
-                            )
-                        })
-                    });
-                if filename.is_some_and(|path| !path.is_empty()) && found.is_none() {
-                    self.textures_missing += 1;
-                    let shown = filename.unwrap_or("<unset filename>");
-                    if self.missing_texture_names.len() < 3
-                        && !self.missing_texture_names.iter().any(|name| name == shown)
-                    {
-                        self.missing_texture_names.push(shown.to_owned());
-                        eprintln!("inventory menu: missing image texture '{shown}'");
+        self.menu.update(&environment);
+        if self.gpu_icon_textures.is_none() {
+            match renderer.reserve_dynamic_textures::<ICON_GPU_SLOTS>() {
+                Ok(textures) => {
+                    self.gpu_icon_textures = Some(textures);
+                    self.texture_cache_ready = false;
+                }
+                Err(error) => eprintln!("inventory icon texture reserve failed: {error}"),
+            }
+        }
+        let item_count = self.menu.items().len();
+        if self.texture_indices.len() != item_count {
+            self.texture_indices.resize(item_count, None);
+            self.texture_cache_ready = false;
+        }
+        let items = self.menu.items();
+        let changed_items = self.menu.changed_items();
+        let refresh_all = !self.texture_cache_ready;
+        let refresh_images = refresh_all || changed_items.iter().any(|index| {
+            items.get(*index as usize)
+                .is_some_and(|item| item.kind == DrawKind::Image)
+        });
+        if refresh_images {
+            let icon_file = IconFile::parse(&self.icon_bytes)
+                .expect("IIC1 bytes changed after successful InventoryMenu load");
+            let gpu_textures = self.gpu_icon_textures;
+            let texture_indices = &mut self.texture_indices;
+            let icon_cache = &mut self.icon_cache;
+            let gpu_icon_slots = &mut self.gpu_icon_slots;
+            let gpu_icon_clock = &mut self.gpu_icon_clock;
+            let missing_texture_names = &mut self.missing_texture_names;
+            if refresh_all {
+                for (index, item) in items.iter().enumerate() {
+                    if item.kind == DrawKind::Image {
+                        refresh_inventory_texture(
+                            index, item, renderer, &icon_file, gpu_textures, icon_cache,
+                            gpu_icon_slots, gpu_icon_clock, texture_indices,
+                            missing_texture_names,
+                        );
                     }
                 }
-                found
             } else {
-                None
-            };
-            self.texture_indices.push(texture);
-            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+                for &changed_index in changed_items {
+                    let index = changed_index as usize;
+                    if let Some(item) = items.get(index) {
+                        if item.kind == DrawKind::Image {
+                            refresh_inventory_texture(
+                                index, item, renderer, &icon_file, gpu_textures, icon_cache,
+                                gpu_icon_slots, gpu_icon_clock, texture_indices,
+                                missing_texture_names,
+                            );
+                        }
+                    }
+                }
+            }
+            let mut missing = 0;
+            for (index, item) in items.iter().enumerate() {
+                if item.kind == DrawKind::Image
+                    && item.visible
+                    && item.filename.as_deref().is_some_and(|path| !path.is_empty())
+                    && texture_indices[index].is_none()
+                {
+                    missing += 1;
+                }
+            }
+            self.textures_missing = missing;
+            self.texture_cache_ready = true;
         }
-        self.evaluated = next;
         self.dirty = false;
     }
 }
@@ -1747,7 +1785,8 @@ impl DialogMenuView {
             dialog_driver::update_dialog_menu(&mut self.menu, &mut self.build, view)?;
             let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
                 .expect("GMS1 bytes changed after successful DialogMenu load");
-            let environment = GmstMenuEnvironment { gmst };
+            let base_environment = GmstMenuEnvironment { gmst };
+            let environment = dialog_driver::DialogMenuEnvironment::new(&base_environment, &self.menu);
             let next = self.menu.evaluate(&environment).to_vec();
             self.rebuild(renderer, next);
             self.last_view = Some(DialogMenuSnapshot::from_view(view));
@@ -2116,6 +2155,7 @@ mod tests {
     #[test]
     fn menu_paths_are_relative_to_menus_and_reject_traversal() {
         assert_eq!(menu_relative_path("menus\\main\\hud_main_menu.xml"), Some("main/hud_main_menu.xml".to_owned()));
+        assert_eq!(menu_relative_path("menus\\globals.xml"), Some("globals.xml".to_owned()));
         assert_eq!(menu_relative_path("MENUS/main/globals.xml"), Some("main/globals.xml".to_owned()));
         assert_eq!(menu_relative_path("menus\\..\\outside.xml"), None);
         assert_eq!(menu_relative_path("other\\hud.xml"), None);

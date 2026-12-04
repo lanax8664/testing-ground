@@ -54,7 +54,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 **Bottleneck log (measured; work through later):**
 - NPC CPU skinning 37–116 ms per NPC/frame (v92) → capped 2 ms + fallback (v93); real fix GPU skinning (F1).
 - Doc house v93: 314 draws / submit_ms 14–16 (CPU vitaGL submission); 164 dynamic clutter objects drawn individually → batch resting ones (H1). Vsync halves to 30 when a frame exceeds 16.7 ms.
-- Cell load: file_read 1.2–1.75 s per cell (v89), physics build 0.1–0.35 s → one-read loader landed (V6); re-measure.
+- Cell load: file_read still 1.28–1.71 s in v94 (~7–9 MB/s) despite the one-read loader; physics build 0.2–0.36 s → H10 (itemised timing + sceIoRead path).
 - Saloon: blended pixels 2–8× Doc house (frame-cost); TBDR → blend/discard cost; per-object light limit (Z4).
 - Pip-Boy open latency: textures now resident (v94, sound instant) but UI still late → menu re-created/evaluated per open (H9).
 

@@ -19,6 +19,7 @@ mod nav;
 mod skinning;
 mod pick;
 mod combat;
+mod npc_gpu_skin; // H0b part 1: palettes + shader source (not wired yet)
 mod autopilot; // G5: input-driven Goodsprings acceptance runner
 mod debug_snapshot; // G6: scene snapshot + event ring
 use std::ffi::CString;
@@ -193,7 +194,7 @@ mod render_size_tests {
 // ---------------------------------------------------------------------------
 // c-219: vita-elf-create needs ~3.5 KiB free between the text and data segments ("Cannot allocate N bytes for SCE data ... segment 1 overlaps"). If it fails again, change this size so the text end lands just past a 4 KiB boundary.
 #[used]
-static ELF_GAP_PAD: [u8; 3436] = [0; 3436];
+static ELF_GAP_PAD: [u8; 6704] = [0; 6704];
 // c-220: the export attribute must stay directly on HEAP_SIZE (v74 first build exported the pad array instead → heap 0 → abort before main)
 #[used]
 #[export_name = "_newlib_heap_size_user"]
@@ -449,6 +450,25 @@ fn log_line(msg: &str) {
         if let Some(ref mut f) = *g {
             let _ = writeln!(f, "{msg}");
             let _ = f.flush();
+        }
+    }
+}
+const PIPBOY_OPEN_STAGES: [&str; 8] = [
+    "press", "sound", "inventory", "header", "assets", "first-draw", "flush", "present",
+];
+fn record_pipboy_stage(
+    started: Option<Instant>,
+    stages: &mut [Option<u128>; 8],
+    index: usize,
+) {
+    if let Some(started) = started {
+        stages[index] = Some(started.elapsed().as_micros());
+    }
+}
+fn log_pipboy_stages(stages: &[Option<u128>; 8]) {
+    for (name, elapsed) in PIPBOY_OPEN_STAGES.iter().zip(stages.iter()) {
+        if let Some(us) = elapsed {
+            log_line(&format!("pipboy-open stage={name} us={us}"));
         }
     }
 }
@@ -1987,6 +2007,62 @@ fn find_look_target<'a>(
 fn door_prompt_text(verb: &str, door: &cells::Door) -> String {
     hud_menu::reticle_prompt_text(verb, &door.dest_name)
 }
+/// Ensure every loaded ACT1 NPC has a record-derived GameState reference.
+/// Existing references are updated in place, preserving inventory, actor-value
+/// damage, and the dead flag across streaming/cell reloads.
+fn register_loaded_npc_references(
+    state: &mut game::host::GameState<'_, '_>,
+    actors: &npc_runtime::ActorSet,
+    actor_base_table: Option<&game::actor_values::ActorBaseTable<'_>>,
+    actor_value_settings: Option<&game::actor_values::ActorValueSettings>,
+) {
+    for actor in &actors.actors {
+        let reference_id = actor.reference_form_id;
+        if reference_id == 0 || actor.base_form_id == 0 {
+            continue;
+        }
+        let cell_id = current_cell_form_id(state.world.refs.cells(), actor.owner_cell.as_str())
+            .unwrap_or(state.player_cell_id);
+        let position = game::host::Vec3::new(
+            actor.position[0], actor.position[1], actor.position[2],
+        );
+        if !state.register_reference(reference_id, actor.base_form_id, cell_id, position) {
+            log_line(&format!(
+                "npc reference: GameState capacity rejected {} ({reference_id:08X})",
+                actor.base_edid,
+            ));
+            continue;
+        }
+        if state.dead_reference(reference_id).is_some()
+            || state.reference(reference_id)
+                .and_then(|reference| reference.actor_value_layers.base_value(game::actor_values::AV_HEALTH))
+                .is_some_and(|health| health.is_finite() && health > 0.0)
+        {
+            continue;
+        }
+        let Some(record) = actor_base_table.and_then(|table| table.get(actor.base_form_id)) else {
+            log_line(&format!(
+                "npc actor values: {} ({reference_id:08X}) missing actors.av1 base {:08X}",
+                actor.base_edid, actor.base_form_id,
+            ));
+            continue;
+        };
+        let Some(settings) = actor_value_settings else {
+            log_line(&format!(
+                "npc actor values: {} ({reference_id:08X}) GMST settings unavailable",
+                actor.base_edid,
+            ));
+            continue;
+        };
+        let values = game::actor_values::derive_base_values(&record, settings);
+        if !state.install_actor_base_values(reference_id, actor.base_form_id, &values) {
+            log_line(&format!(
+                "npc actor values: GameState rejected {} ({reference_id:08X})",
+                actor.base_edid,
+            ));
+        }
+    }
+}
 #[cfg(test)]
 mod door_prompt_tests {
     use super::door_prompt_text;
@@ -2282,6 +2358,29 @@ fn real_main() {
     let gmst_f32 = |name: &str| {
         quest_pack.as_ref().and_then(|pack| pack.gmst_f32(name))
             .or_else(|| gmst_view.as_ref().and_then(|view| view.get_f32(name)))
+    };
+    let actor_base_bytes = match fs::read(quest_dir.join("actors.av1")) {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            log_line(&format!("npc actor values: actors.av1 read failed: {error}"));
+            None
+        }
+    };
+    let actor_base_table = actor_base_bytes.as_deref().and_then(|bytes| {
+        match game::actor_values::ActorBaseTable::parse(bytes) {
+            Ok(table) => Some(table),
+            Err(error) => {
+                log_line(&format!("npc actor values: actors.av1 parse failed: {error}"));
+                None
+            }
+        }
+    });
+    let actor_value_settings = match game::actor_values::ActorValueSettings::from_lookup(&gmst_f32) {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            log_line(&format!("npc actor values: GMST settings unavailable: {error}"));
+            None
+        }
     };
     // Keep the dialogue settings' source visible: QPK values take precedence
     // over the standalone GMS1 table, then the vanilla fallback constants.
@@ -2851,6 +2950,11 @@ fn real_main() {
         Ok(actors) => actors,
         Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
     };
+    if let Some(state) = quest_game.as_mut() {
+        register_loaded_npc_references(
+            state, &actor_set, actor_base_table.as_ref(), actor_value_settings.as_ref(),
+        );
+    }
     actor_set.set_sandbox_idle_timing(
         gmst_f32("fSandboxDurationBase").unwrap_or(10.0),
         gmst_f32("fSandboxDurationMultIdleMarker").unwrap_or(1.5),
@@ -2870,6 +2974,7 @@ fn real_main() {
     let mut menu_assets_mode = UiMode::None;
     let mut pipboy_hum_slot: Option<usize> = None;
     let mut pipboy_open_started: Option<Instant> = None;
+    let mut pipboy_open_stage_us: [Option<u128>; 8] = [None; 8];
     let mut ui_texture_bytes_reported = false;
     let mut menu_cursor: usize = 0;
     let mut start_was_held_long = false;
@@ -3133,7 +3238,15 @@ fn real_main() {
             );
         }
         let pressed = |mask: u32| buttons & mask != 0 && prev_buttons & mask == 0;
-
+        if pressed(SCE_CTRL_START)
+            && ui_mode != UiMode::Inventory
+            && ui_mode != UiMode::Dialogue
+            && ui_mode != UiMode::Container
+        {
+            pipboy_open_started = Some(Instant::now());
+            pipboy_open_stage_us = [None; 8];
+            pipboy_open_stage_us[0] = Some(0);
+        }
         if buttons & SCE_CTRL_START != 0 {
             start_held += 1;
             if start_held >= 60 { start_was_held_long = true; }
@@ -3145,20 +3258,26 @@ fn real_main() {
                 if opening_inventory {
                     pipboy_check_reported = false;
                     open_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
+                    record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 1);
                     if let Some(menu) = inventory_menu_view.as_mut() {
                         menu.set_inventory(&inventory, item_catalog.as_ref());
+                        record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 2);
                         let header_actor_values = quest_game
                             .as_ref()
                             .and_then(|state| state.reference(state.player_reference_id))
                             .map(|player| &player.actor_value_layers)
                             .or(player_actor_values.as_ref());
                         menu.set_player_header(&inventory, header_actor_values);
+                        record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 3);
                     }
                 } else {
                     close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                 }
             }
-            if ui_mode != UiMode::Inventory { pipboy_open_started = None; }
+            if ui_mode != UiMode::Inventory {
+                pipboy_open_started = None;
+                pipboy_open_stage_us = [None; 8];
+            }
             start_held = 0;
             start_was_held_long = false;
         }
@@ -3329,6 +3448,11 @@ fn real_main() {
                 Ok(actors) => actors,
                 Err(error) => { log_line(&format!("actor runtime: {error}")); npc_runtime::ActorSet::empty() }
             };
+            if let Some(state) = quest_game.as_mut() {
+                register_loaded_npc_references(
+                    state, &actor_set, actor_base_table.as_ref(), actor_value_settings.as_ref(),
+                );
+            }
             actor_set.set_sandbox_idle_timing(
                 gmst_f32("fSandboxDurationBase").unwrap_or(10.0),
                 gmst_f32("fSandboxDurationMultIdleMarker").unwrap_or(1.5),
@@ -3467,6 +3591,33 @@ fn real_main() {
             }
         }
         {
+            if let Some(state) = quest_game.as_mut() {
+                for actor_index in 0..actor_set.actors.len() {
+                    let reference_id = actor_set.actors[actor_index].reference_form_id;
+                    if reference_id == 0 {
+                        continue;
+                    }
+                    let health_depleted = state.reference(reference_id).is_some_and(|reference| {
+                        !reference.dead && combat::health_is_depleted(&reference.actor_value_layers)
+                    });
+                    if health_depleted {
+                        if let Err(error) = state.mark_reference_dead_if_health_depleted(reference_id) {
+                            log_line(&format!(
+                                "npc-death: {} ({reference_id:08X}) host transition failed: {error:?}",
+                                actor_set.actors[actor_index].base_edid,
+                            ));
+                        }
+                    }
+                    if state.dead_reference(reference_id).is_some()
+                        && actor_set.mark_dead(reference_id)
+                    {
+                        log_line(&format!(
+                            "check npc-death {}",
+                            actor_set.actors[actor_index].base_edid,
+                        ));
+                    }
+                }
+            }
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
             let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
             actor_set.sync_combat_state(quest_game.as_ref().map(|state| &state.world.effects));
@@ -3908,7 +4059,7 @@ fn real_main() {
                                 active_corpse_ref = Some(reference_id);
                                 menu_cursor = 0;
                                 ui_mode = UiMode::Container;
-                                log_line(&format!("check corpse-open {reference_id:08X} items={item_rows}"));
+                                log_line(&format!("check corpse-open {} items={item_rows}", cell_npcs[idx].edid));
                             } else {
                                 log_line(&format!("corpse {reference_id:08X}: ContainerMenu unavailable"));
                             }
@@ -4159,6 +4310,11 @@ fn real_main() {
         } else { Duration::ZERO };
         let actor_cells_changed = actor_set.sync_cells(&mut gl, &cell, stream.as_mut(), DATA_DIR);
         if actor_cells_changed {
+            if let Some(state) = quest_game.as_mut() {
+                register_loaded_npc_references(
+                    state, &actor_set, actor_base_table.as_ref(), actor_value_settings.as_ref(),
+                );
+            }
             actor_set.bind_talk_targets(&mut cell_npcs);
             actor_set.update_talk_targets(&mut cell_npcs);
         }
@@ -4576,6 +4732,7 @@ fn real_main() {
                     UiMode::Inventory => {
                         if let Some(menu) = inventory_menu_view.as_mut() {
                             if let Err(error) = menu.open(renderer) { log_line(&format!("inventory VUI: {error}")); }
+                            record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 4);
                         }
                     }
                     UiMode::Container => {
@@ -4709,6 +4866,9 @@ fn real_main() {
             UiMode::Inventory => {
                 if let (Some(menu), Some(renderer)) = (inventory_menu_view.as_mut(), hud.as_mut()) {
                     let stats = menu.draw(renderer);
+                    if pipboy_open_stage_us[5].is_none() {
+                        record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 5);
+                    }
                     if !pipboy_check_reported {
                         log_line(&format!("check pipboy-open tabs={} missing_textures={}", ::ui::inventory_driver::InventoryTab::ALL.len(), stats.textures_missing));
                         pipboy_check_reported = true;
@@ -4750,7 +4910,9 @@ fn real_main() {
         }
         ui_batch.flush(960.0, 544.0);
         if let Some(h) = hud.as_mut() { h.flush(960.0, 544.0); }
-
+        if ui_mode == UiMode::Inventory && pipboy_open_stage_us[6].is_none() {
+            record_pipboy_stage(pipboy_open_started, &mut pipboy_open_stage_us, 6);
+        }
 
         unsafe {
             submit_ms_acc += frame_start.elapsed().as_secs_f32() * 1000.0;
@@ -4767,7 +4929,10 @@ fn real_main() {
         }
         if ui_mode == UiMode::Inventory {
             if let Some(started) = pipboy_open_started.take() {
-                log_line(&format!("pipboy-open ms={:.1}", started.elapsed().as_secs_f32() * 1000.0));
+                record_pipboy_stage(Some(started), &mut pipboy_open_stage_us, 7);
+                let total_ms = started.elapsed().as_secs_f32() * 1000.0;
+                log_pipboy_stages(&pipboy_open_stage_us);
+                log_line(&format!("pipboy-open ms={total_ms:.1}"));
             }
             if !ui_texture_bytes_reported {
                 let bytes = hud.as_ref()

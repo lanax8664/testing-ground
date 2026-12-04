@@ -27,7 +27,7 @@ use crate::world::{WorldCommandState, WorldState, WORLD_COMMAND_LEDGER_CAPACITY}
 use core::fmt;
 const MAGIC: &[u8; 4] = b"SAV1";
 const LEGACY_MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -140,6 +140,10 @@ struct ParsedSave {
     player_cell_id: u32,
     engine_seconds: f64,
     player_xp: i64,
+    pending_skill_points: u32,
+    pending_perk_points: u32,
+    pending_level_up_events: u32,
+    skill_point_half_remainder: bool,
     active_quest: u32,
     quests: Vec<QuestState>,
     globals: Vec<GlobalValue>,
@@ -416,6 +420,12 @@ fn write_save_version(
             put_i32(out, row.aux2);
         }
     }
+    if version >= 6 {
+        put_u32(out, game.pending_skill_points);
+        put_u32(out, game.pending_perk_points);
+        put_u32(out, game.pending_level_up_events);
+        put_u32(out, if game.skill_point_half_remainder { 1 } else { 0 });
+    }
     let checksum = crc32(out);
     put_u32(out, checksum);
 }
@@ -446,7 +456,7 @@ pub fn read_save(
     let mut cursor = Cursor::new(&bytes[..data_len]);
     cursor.take(header_len)?;
     let version = cursor.u16()?;
-    if version != 1 && version != 2 && version != 3 && version != 4 && version != VERSION {
+    if !(1..=VERSION).contains(&version) {
         return Err(SaveError::VersionMismatch(version));
     }
     if cursor.u16()? != 0 { return Err(SaveError::InvalidData); }
@@ -803,12 +813,27 @@ pub fn read_save(
     } else {
         None
     };
+    let (pending_skill_points, pending_perk_points, pending_level_up_events, skill_point_half_remainder) =
+        if version >= 6 {
+            let skill_points = cursor.u32()?;
+            let perk_points = cursor.u32()?;
+            let level_up_events = cursor.u32()?;
+            let half_remainder = cursor.u32()?;
+            if half_remainder > 1 { return Err(SaveError::InvalidData); }
+            (skill_points, perk_points, level_up_events, half_remainder != 0)
+        } else {
+            (0, 0, 0, false)
+        };
     if !cursor.is_empty() { return Err(SaveError::InvalidData); }
     let parsed = ParsedSave {
         extra: save_extra,
         player_cell_id,
         engine_seconds,
         player_xp,
+        pending_skill_points,
+        pending_perk_points,
+        pending_level_up_events,
+        skill_point_half_remainder,
         active_quest,
         quests,
         globals,
@@ -912,6 +937,10 @@ pub fn read_save(
     game.reference_count = reference_count;
     game.factions = factions;
     game.player_xp = parsed.player_xp;
+    game.pending_skill_points = parsed.pending_skill_points;
+    game.pending_perk_points = parsed.pending_perk_points;
+    game.pending_level_up_events = parsed.pending_level_up_events;
+    game.skill_point_half_remainder = parsed.skill_point_half_remainder;
     game.set_player_location(parsed.player_cell_id, parsed.extra.player_position);
     game.restore_timing(&parsed.stopped_quests, &parsed.runtime_clocks, parsed.engine_seconds);
     *extra = parsed.extra;
@@ -1227,6 +1256,10 @@ mod tests {
         };
         assert!(source.factions.set_actor_faction_rank(0x0100_1200, ACTOR_ID, FACTION_ID, -1));
         source.player_xp = 1234;
+        source.pending_skill_points = 29;
+        source.pending_perk_points = 1;
+        source.pending_level_up_events = 1;
+        source.skill_point_half_remainder = true;
         source.tick(12.5).unwrap();
         assert_eq!(source.begin_script_run(QUEST_ID), 12.5);
         assert!(source.set_quest_processing_delay(QUEST_ID, 2.5));
@@ -1261,6 +1294,10 @@ mod tests {
         assert_eq!(target.player_cell_id, 10);
         assert_eq!(target.player_position, extra.player_position);
         assert_eq!(target.player_xp, 1234);
+        assert_eq!(target.pending_skill_points, 29);
+        assert_eq!(target.pending_perk_points, 1);
+        assert_eq!(target.pending_level_up_events, 1);
+        assert!(target.skill_point_half_remainder);
         assert_eq!(target.save_game_time_seconds(), 12.5);
         assert_eq!(
             target.save_quest_runtime_clocks().collect::<Vec<_>>(),

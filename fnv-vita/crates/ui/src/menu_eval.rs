@@ -302,7 +302,7 @@ impl MenuInstance {
             0,
         )?
         .ok_or_else(|| format!("menu file not found: {source_path}"))?;
-
+        let requires_globals = references_globals_source(&main_root);
         let globals_path = "menus\\globals.xml";
         let globals_root = load_expanded_root(
             globals_path,
@@ -311,6 +311,9 @@ impl MenuInstance {
             &mut Vec::new(),
             0,
         )?;
+        if requires_globals && globals_root.is_none() {
+            warnings.push("required menu source missing: menus\\globals.xml".to_owned());
+        }
 
         let mut templates = BTreeMap::new();
         collect_templates(&main_root, &mut templates);
@@ -1835,6 +1838,13 @@ fn parse_source_function(source: &str) -> (&str, Option<&str>) {
     }
     (source.trim(), None)
 }
+fn references_globals_source(node: &XmlNode) -> bool {
+    let references_globals = node.attribute("src").is_some_and(|source| {
+        let (function, argument) = parse_source_function(source);
+        argument.is_none() && function.eq_ignore_ascii_case("globals")
+    });
+    references_globals || node.children.iter().any(references_globals_source)
+}
 pub(crate) fn screen_value(name: &str, width: f64, height: f64, environment: &dyn MenuEnvironment) -> Option<MenuValue> {
     if name.eq_ignore_ascii_case("width") || name.eq_ignore_ascii_case("screenwidth") {
         Some(MenuValue::Number(width))
@@ -1844,6 +1854,10 @@ pub(crate) fn screen_value(name: &str, width: f64, height: f64, environment: &dy
         // c-225: screen() cropx/cropy = the safe-zone margins (Fallout_default.ini [Interface] iSafeZoneX/Y and the
         // ...Wide variants, all 15). Missing, they left DialogMenu's y expressions empty and the menu stuck at the top.
         environment.screen_trait(name).or(Some(MenuValue::Number(DEFAULT_SAFE_ZONE)))
+    } else if name.eq_ignore_ascii_case("resolutionconverter") {
+        // The Vita render target is 960x544; screen() is expressed in the 960-unit UI space.
+        // One physical pixel therefore occupies screen-height / 544 UI units.
+        environment.screen_trait(name).or(Some(MenuValue::Number(height / DEFAULT_SCREEN_HEIGHT)))
     } else {
         environment.screen_trait(name)
     }
@@ -2260,7 +2274,22 @@ mod tests {
         assert_eq!(number(&parent.y), 29.0);
         assert_eq!(number(&parent.alpha), 0.625);
     }
-
+    #[test]
+    fn globals_function_reads_the_vanilla_line_thickness_root_trait() {
+        let files = [
+            ("menus\\test.xml", r#"<menu name="Root"><rect name="Frame"><width><copy src="globals()" trait="_line_thickness"/></width></rect></menu>"#),
+            ("menus\\globals.xml", r#"<globals><_line_thickness>2.5</_line_thickness></globals>"#),
+        ];
+        let result = eval(&files, "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(number(&tile(&result, "Frame").width), 2.5);
+        assert!(!result.warnings.iter().any(|warning| warning == "required menu source missing: menus\\globals.xml"));
+    }
+    #[test]
+    fn missing_globals_file_is_reported_when_menu_references_globals() {
+        let xml = r#"<menu name="Root"><rect name="Frame"><width><copy src="globals()" trait="_line_thickness"/></width></rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert!(result.warnings.iter().any(|warning| warning == "required menu source missing: menus\\globals.xml"));
+    }
     #[test]
     fn resolves_true_false_and_string_entities_without_inventing_string_text() {
         let xml = r#"<menu name="Root"><rect name="A"><visible>&true;</visible><alpha>&false;</alpha><string>&-sAccept;</string></rect></menu>"#;
@@ -2312,5 +2341,12 @@ mod safe_zone_tests {
     fn screen_crop_traits_default_to_the_ini_safe_zone() {
         assert_eq!(screen_value("cropx", 960.0, 544.0, &EmptyMenuEnvironment), Some(MenuValue::Number(15.0)));
         assert_eq!(screen_value("CropY", 960.0, 544.0, &EmptyMenuEnvironment), Some(MenuValue::Number(15.0)));
+    }
+    #[test]
+    fn resolutionconverter_is_one_vita_pixel_in_ui_coordinates() {
+        let value = screen_value("resolutionconverter", 1694.1176470588234, 960.0, &EmptyMenuEnvironment)
+            .and_then(|value| value.as_number())
+            .unwrap();
+        assert!((value - (960.0 / 544.0)).abs() < 1.0e-9);
     }
 }

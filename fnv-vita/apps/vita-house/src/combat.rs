@@ -44,7 +44,7 @@ pub(crate) fn gun_damage(
 /// Apply direct health damage to an already initialized actor-value set.
 /// Returns the resulting current Health value.
 pub(crate) fn damage_health(layers: &mut ActorValueLayers, amount: f32) -> Option<f32> {
-    if !amount.is_finite() || amount <= 0.0 {
+    if !amount.is_finite() || amount <= 0.0 || !health_is_initialized(layers) {
         return None;
     }
     if !layers.damage_actor_value(AV_HEALTH, amount) {
@@ -52,7 +52,44 @@ pub(crate) fn damage_health(layers: &mut ActorValueLayers, amount: f32) -> Optio
     }
     layers.current_value(AV_HEALTH)
 }
-
+/// An empty host reference also reads as zero Health. Do not interpret that
+/// default as an actor death until record-derived Health has been installed.
+pub(crate) fn health_is_initialized(layers: &ActorValueLayers) -> bool {
+    layers.base_value(AV_HEALTH)
+        .is_some_and(|health| health.is_finite() && health > 0.0)
+}
+pub(crate) fn health_is_depleted(layers: &ActorValueLayers) -> bool {
+    health_is_initialized(layers)
+        && layers.current_value(AV_HEALTH)
+            .is_some_and(|health| health.is_finite() && health <= 0.0)
+}
+/// Apply combat damage to a placed GameState reference and commit the engine's
+/// one-shot death transition as soon as Health reaches zero.
+pub(crate) fn damage_reference_health(
+    state: &mut game::host::GameState<'_, '_>,
+    reference_form_id: u32,
+    amount: f32,
+) -> Result<Option<(f32, bool)>, game::vm::VmError> {
+    let health = {
+        let Some(reference) = state.reference_mut(reference_form_id) else {
+            return Err(game::vm::VmError::HostRejected);
+        };
+        if !health_is_initialized(&reference.actor_value_layers) {
+            return Ok(None);
+        }
+        let Some(health) = damage_health(&mut reference.actor_value_layers, amount) else {
+            return Ok(None);
+        };
+        reference.actor_values[AV_HEALTH] = health;
+        health
+    };
+    let newly_dead = if health <= 0.0 {
+        state.mark_reference_dead_if_health_depleted(reference_form_id)?
+    } else {
+        false
+    };
+    Ok(Some((health, newly_dead)))
+}
 /// A session-local loaded clip. Loading removes the clip's rounds from the
 /// reserve stack; unloading returns only the rounds that were not fired.
 /// Call this only after the selected catalog entry has been verified as WEAP.
@@ -177,7 +214,6 @@ mod tests {
         assert_eq!(hit.index, 41);
         assert!((hit.distance - 11.0).abs() < 0.0001);
     }
-
     #[test]
     fn health_damage_updates_actor_value_layers() {
         let mut base = [0.0f32; ACTOR_VALUE_COUNT];
@@ -186,7 +222,41 @@ mod tests {
         assert_eq!(damage_health(&mut layers, 15.0), Some(85.0));
         assert_eq!(layers.current_value(AV_HEALTH), Some(85.0));
     }
-
+    #[test]
+    fn empty_actor_value_state_is_not_mistaken_for_depleted_health() {
+        let layers = ActorValueLayers::empty();
+        assert!(!health_is_initialized(&layers));
+        assert!(!health_is_depleted(&layers));
+    }
+    #[test]
+    fn combat_damage_marks_game_reference_dead_once() {
+        let ct1 = *b"CT1\0\x02\0\0\0\0\0\0\0\0\0\0\0";
+        let table = game::params::CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = game::params::ImmediateOperandEvaluator;
+        let mut state = game::host::GameState::new(table, 0x14, &mut evaluator);
+        let reference_id = 0x0100_1234;
+        let base_form_id = 0x0100_5678;
+        assert!(state.register_reference(
+            reference_id,
+            base_form_id,
+            1,
+            game::host::Vec3::new(1.0, 2.0, 3.0),
+        ));
+        let mut base_values = [0.0f32; ACTOR_VALUE_COUNT];
+        base_values[AV_HEALTH] = 10.0;
+        assert!(state.install_actor_base_values(reference_id, base_form_id, &base_values));
+        assert_eq!(
+            damage_reference_health(&mut state, reference_id, 10.0).unwrap(),
+            Some((0.0, true)),
+        );
+        assert!(state.dead_reference(reference_id).is_some());
+        assert_eq!(state.actor_base_dead_count(base_form_id), 1);
+        assert_eq!(
+            damage_reference_health(&mut state, reference_id, 1.0).unwrap(),
+            Some((0.0, false)),
+        );
+        assert_eq!(state.actor_base_dead_count(base_form_id), 1);
+    }
     #[test]
     fn loaded_clip_consumes_reserve_and_unload_returns_only_unfired_rounds() {
         let ammo_id = 0x0100_1000;

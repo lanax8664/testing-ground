@@ -6,6 +6,7 @@
 //! globals.
 
 use std::collections::VecDeque;
+use crate::gmst::GmstView;
 use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
 
 /// c-P1: the trait writes the per-frame HUD functions perform. Implemented by
@@ -176,6 +177,10 @@ impl HudNotification {
             icon_path: icon_path.to_owned(),
             duration_ms,
         }
+    }
+    /// Build the native corner toast from the `sLevelUp` GameSetting.
+    pub fn level_up(gmst: &GmstView<'_>) -> Self {
+        Self::message(gmst.get_string("sLevelUp").unwrap_or("LEVEL UP"), "", 2_000)
     }
     pub fn quest_added(text: &str) -> Self {
         Self {
@@ -1279,7 +1284,7 @@ fn x87_round_to_i32(value: f64) -> i32 {
 
 #[cfg(test)]
 mod hud_driver_tests {
-    use super::{compass_marker_x, compass_strip_offset, create_hud, reticle_prompt_text, update_hud, HudEnv, HudInputs, HudNotification, HudNotificationQueue};
+    use super::{compass_marker_x, compass_strip_offset, create_hud, reticle_prompt_text, update_hud, HudEnv, HudInputs, HudNotification, HudNotificationKind, HudNotificationQueue};
     use crate::menu_eval::{EmptyMenuEnvironment, MenuInstance, MenuValue};
     use crate::gmst::GmstView;
     #[test]
@@ -1294,6 +1299,42 @@ mod hud_driver_tests {
         assert_eq!(queue.current().map(|notice| notice.text.as_str()), Some("second"));
         assert!(queue.advance(1_600));
         assert!(queue.current().is_none());
+    }
+    #[test]
+    fn level_up_notification_uses_slevelup_gmst_string() {
+        let settings = [
+            ("sLevelUp", "LEVEL UP"),
+            ("sLevelUpPerkCounter", "CHOOSE 1 PERK"),
+            ("sLevelUpTitleText", "WELCOME TO LEVEL 2"),
+        ];
+        let mut pool = Vec::new();
+        let mut rows = Vec::new();
+        for (name, value) in settings {
+            let name_offset = pool.len() as u32;
+            pool.extend_from_slice(name.as_bytes());
+            let value_offset = pool.len() as u32;
+            pool.extend_from_slice(value.as_bytes());
+            rows.push((name_offset, name.len() as u32, value_offset, value.len() as u32));
+        }
+        let mut bytes = b"GMS1".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&20u16.to_le_bytes());
+        bytes.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(pool.len() as u32).to_le_bytes());
+        for (name_offset, name_len, value_offset, value_len) in rows {
+            bytes.extend_from_slice(&name_offset.to_le_bytes());
+            bytes.extend_from_slice(&name_len.to_le_bytes());
+            bytes.push(1);
+            bytes.extend_from_slice(&[0, 0, 0]);
+            bytes.extend_from_slice(&value_offset.to_le_bytes());
+            bytes.extend_from_slice(&value_len.to_le_bytes());
+        }
+        bytes.extend_from_slice(&pool);
+        let gmst = GmstView::parse(&bytes).unwrap();
+        let notice = HudNotification::level_up(&gmst);
+        assert_eq!(notice.kind, HudNotificationKind::Message);
+        assert_eq!(notice.text, "LEVEL UP");
+        assert_eq!(notice.duration_ms, 2_000);
     }
     #[test]
     fn reticle_prompt_uses_game_verb_for_item_and_npc_targets() {

@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use crate::inventory::Inventory;
 use crate::clock::Clock; // c-206
-use crate::actor_values::{ActorValueLayers, AV_HEALTH, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
+use crate::actor_values::{ActorValueLayers, AV_HEALTH, AV_INTELLIGENCE, ACTOR_VALUE_COUNT, ACTOR_VALUE_STORAGE}; // c-207 (60-D)
 use crate::factions::{FactionTable, RELATION_ALLY, RELATION_FRIEND};
 use crate::reputation::ReputationTable;
 pub const OP_GET_BUTTON_PRESSED: u16 = 0x101F;
@@ -909,6 +909,12 @@ pub struct GameState<'ct1, 'hooks> {
     pub player_position: Vec3,
     pub player_cell_id: u32,
     pub player_xp: i64,
+    /// Unspent skill points awarded by level-ups; the character menu consumes these.
+    pub pending_skill_points: u32,
+    /// Unspent perk selections awarded at the configured perk interval.
+    pub pending_perk_points: u32,
+    pub(crate) pending_level_up_events: u32,
+    pub(crate) skill_point_half_remainder: bool,
     xp_base: i32,
     xp_bump_base: i32,
     // The app sets this while any UI menu is open. MenuMode with a nonzero
@@ -1007,6 +1013,10 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             player_position: Vec3::new(0.0, 0.0, 0.0),
             player_cell_id: 0,
             player_xp: 0,
+            pending_skill_points: 0,
+            pending_perk_points: 0,
+            pending_level_up_events: 0,
+            skill_point_half_remainder: false,
             xp_base: DEFAULT_XP_BASE,
             xp_bump_base: DEFAULT_XP_BUMP_BASE,
             menu_mode_open: false,
@@ -1069,15 +1079,15 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         let total = base_total.saturating_add(bump);
         total.clamp(0, i128::from(i64::MAX)) as i64
     }
-    fn xp_to_next_level(&self) -> i64 {
+    fn next_level_for_xp(&self) -> i64 {
         let current = self.player_xp.max(0);
         if self.xp_base == 0 && self.xp_bump_base == 0 {
-            return 0;
+            return 2;
         }
         let mut high = 2i64;
         while Self::xp_for_level(high, self.xp_base, self.xp_bump_base) <= current {
             if high > i64::MAX / 2 {
-                return 0;
+                return i64::MAX;
             }
             high *= 2;
         }
@@ -1090,7 +1100,61 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
                 high = middle;
             }
         }
-        Self::xp_for_level(low, self.xp_base, self.xp_bump_base).saturating_sub(current)
+        low
+    }
+    /// Player level derived from the same cumulative XP curve used by the game.
+    pub fn get_level(&self) -> i64 {
+        if self.xp_base == 0 && self.xp_bump_base == 0 {
+            return 1;
+        }
+        self.next_level_for_xp().saturating_sub(1).max(1)
+    }
+    /// XP still required to reach the next level (the script GetXPForNextLevel value).
+    pub fn get_xp_for_next_level(&self) -> i64 {
+        if self.xp_base == 0 && self.xp_bump_base == 0 {
+            return 0;
+        }
+        let current = self.player_xp.max(0);
+        Self::xp_for_level(self.next_level_for_xp(), self.xp_base, self.xp_bump_base)
+            .saturating_sub(current)
+    }
+    /// Consume all level-up events produced since the caller last polled.
+    pub fn take_level_up_events(&mut self) -> u32 {
+        std::mem::replace(&mut self.pending_level_up_events, 0)
+    }
+    /// Apply a signed RewardXP amount and bank awards for every crossed level.
+    /// Quest and objective XP arrive here through their original result scripts.
+    pub fn award_player_xp(&mut self, amount: i32) {
+        let old_level = self.get_level();
+        self.player_xp = self.player_xp.saturating_add(i64::from(amount));
+        let new_level = self.get_level();
+        if new_level <= old_level {
+            return;
+        }
+
+        let levels_gained = (new_level - old_level) as u128;
+        let intelligence = self.actor_value(self.player_reference_id, AV_INTELLIGENCE as i32)
+            .unwrap_or(0.0)
+            .max(0.0) as u32;
+        let base_per_level = 10u128 + u128::from(intelligence / 2);
+        let half_units = levels_gained
+            .saturating_mul(u128::from(intelligence % 2))
+            .saturating_add(if self.skill_point_half_remainder { 1 } else { 0 });
+        let skill_points = levels_gained
+            .saturating_mul(base_per_level)
+            .saturating_add(half_units / 2)
+            .min(u128::from(u32::MAX)) as u32;
+        self.skill_point_half_remainder = half_units % 2 != 0;
+        self.pending_skill_points = self.pending_skill_points.saturating_add(skill_points);
+
+        // Fallout: New Vegas grants a perk selection on every second level.
+        let perks_gained = (new_level / 2 - old_level / 2).max(0) as u128;
+        self.pending_perk_points = self.pending_perk_points.saturating_add(
+            perks_gained.min(u128::from(u32::MAX)) as u32,
+        );
+        self.pending_level_up_events = self.pending_level_up_events.saturating_add(
+            levels_gained.min(u128::from(u32::MAX)) as u32,
+        );
     }
     pub fn set_stage_runner(&mut self, runner: &'hooks dyn StageScriptRunner) {
         self.stage_runner = Some(Rc::new(BorrowedStageScriptRunner(runner)));
@@ -2649,7 +2713,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             OP_GET_LEVEL => {
                 let actor_ref = target.ok_or(VmError::MissingCommandReference)?;
                 if actor_ref == self.player_reference_id {
-                    Ok(1.0)
+                    Ok(self.get_level() as f64)
                 } else {
                     let base_form_id = self.actor_base_form_id(actor_ref);
                     let level = self.actor_base_level(base_form_id).unwrap_or(0);
@@ -2676,7 +2740,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                     0.0
                 })
             }
-            OP_GET_XP_FOR_NEXT_LEVEL => Ok(self.xp_to_next_level() as f64),
+            OP_GET_XP_FOR_NEXT_LEVEL => Ok(self.get_xp_for_next_level() as f64),
             OP_IS_PS3 => Ok(0.0),
             OP_GET_REPUTATION => {
                 let reputation_id = param_form(&params, 0)?;
@@ -3926,7 +3990,7 @@ OP_COMPLETE_QUEST => {
             }
             OP_REWARD_XP => {
                 let amount = param_i32(&params, 0)?;
-                self.player_xp = self.player_xp.saturating_add(i64::from(amount));
+                self.award_player_xp(amount);
                 Ok(())
             }
             OP_KILL_ACTOR => {
@@ -5903,6 +5967,11 @@ mod tests {
             eval_slice3(&mut game, OP_GET_LEVEL, &[], Some(ScriptReference::from_scro(PLAYER_FORM_ID)), &[]).unwrap(),
             1.0
         );
+        game.player_xp = 200;
+        assert_eq!(
+            eval_slice3(&mut game, OP_GET_LEVEL, &[], Some(ScriptReference::from_scro(PLAYER_FORM_ID)), &[]).unwrap(),
+            2.0
+        );
     }
     #[test]
     fn get_distance_uses_world_reference_fallback_and_rejects_another_cell() {
@@ -7053,6 +7122,32 @@ mod tests {
             game.player_xp = 100;
             assert_eq!(run_expression(game, OP_GET_XP_FOR_NEXT_LEVEL, "GetXPForNextLevel", None, &references, locals).unwrap(), 151.0);
         });
+    }
+    #[test]
+    fn reward_xp_crosses_thresholds_and_banks_vanilla_level_up_awards() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        game.reference_mut(PLAYER_FORM_ID).unwrap().actor_values[AV_INTELLIGENCE] = 9.0;
+
+        game.award_player_xp(199);
+        assert_eq!(game.get_level(), 1);
+        assert_eq!(game.pending_skill_points, 0);
+        assert_eq!(game.take_level_up_events(), 0);
+
+        game.award_player_xp(1);
+        assert_eq!(game.get_level(), 2);
+        assert_eq!(game.get_xp_for_next_level(), 350);
+        assert_eq!(game.pending_skill_points, 14);
+        assert_eq!(game.pending_perk_points, 1);
+        assert_eq!(game.take_level_up_events(), 1);
+
+        game.award_player_xp(350);
+        assert_eq!(game.get_level(), 3);
+        assert_eq!(game.pending_skill_points, 29);
+        assert_eq!(game.pending_perk_points, 1);
+        assert_eq!(game.take_level_up_events(), 1);
     }
     #[test]
     fn spell_item_parameter_accepts_spel_and_quest_parameter_accepts_qust() {

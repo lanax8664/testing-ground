@@ -216,7 +216,7 @@ mod tests {
   <template name="SyntheticContainerRow">
     <image name="ContainerRowRoot"><x>0</x><y><copy src="me()" trait="_y"/><add>2</add></y><height>20</height>
       <image name="ContainerRowMarker"><visible>0</visible></image>
-      <text name="ListItemText"><string><copy src="parent()" trait="string"/></string></text>
+      <text name="ListItemText"><string>stale child string</string></text>
     </image>
   </template>
   <template name="ListItemDecoration">
@@ -358,6 +358,14 @@ mod tests {
             &mut menu, &build, &player, &container, ContainerListSide::Container, 1,
         );
         let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
+        assert_eq!(
+            evaluated[build.player_rows[0].name.unwrap()].string.as_ref().map(MenuValue::as_text).as_deref(),
+            Some("Service Rifle"),
+        );
+        assert_eq!(
+            evaluated[build.container_rows[0].name.unwrap()].string.as_ref().map(MenuValue::as_text).as_deref(),
+            Some("Stimpak (3)"),
+        );
         assert_eq!(
             evaluated[build.container_title].string.as_ref().map(MenuValue::as_text).as_deref(),
             Some("Abandoned Shack Safe"),

@@ -14,7 +14,7 @@
 //! list creates one row per topic; this driver does the same and uses the
 //! container's viewport to keep the selected row in view.
 
-use crate::menu_eval::{EmptyMenuEnvironment, EvaluatedTile, MenuInstance, MenuValue};
+use crate::menu_eval::{EmptyMenuEnvironment, EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
 
 pub const DIALOG_MENU_FILE: &str = "menus\\dialog\\dialog_menu.xml";
 pub const DIALOG_ROOT_PATH: &str = "DialogMenu";
@@ -39,7 +39,65 @@ pub struct DialogView<'a> {
     pub selected: usize,
     pub showing_text: bool,
 }
-
+/// Snapshot of the DialogMenu root flags exposed through the menu's `io()` source.
+///
+/// FalloutNV.exe writes these as ordinary 1/0 tile traits. Menu XML condition
+/// operators use the evaluator's 2/1 true/false sentinels, so convert only at
+/// the `io_trait` boundary. Construct this after `update_dialog_menu` whenever
+/// the retained menu is rebuilt; the snapshot deliberately does not borrow the
+/// mutable `MenuInstance`.
+pub struct DialogMenuEnvironment<'a> {
+    base: &'a dyn MenuEnvironment,
+    showing_text: Option<MenuValue>,
+    dialog_visible: Option<MenuValue>,
+    show_subtitles: Option<MenuValue>,
+}
+impl<'a> DialogMenuEnvironment<'a> {
+    pub fn new(base: &'a dyn MenuEnvironment, menu: &MenuInstance) -> Self {
+        Self {
+            base,
+            showing_text: menu.trait_value(DIALOG_ROOT_PATH, "_ShowingText"),
+            dialog_visible: menu.trait_value(DIALOG_ROOT_PATH, "_DialogVisible"),
+            show_subtitles: menu.trait_value(DIALOG_ROOT_PATH, "_ShowSubtitles"),
+        }
+    }
+    fn io_value(&self, trait_name: &str) -> Option<MenuValue> {
+        let value = if trait_name.eq_ignore_ascii_case("_ShowingText") {
+            self.showing_text.as_ref()
+        } else if trait_name.eq_ignore_ascii_case("_DialogVisible") {
+            self.dialog_visible.as_ref()
+        } else if trait_name.eq_ignore_ascii_case("_ShowSubtitles") {
+            self.show_subtitles.as_ref()
+        } else {
+            None
+        };
+        value.and_then(|value| {
+            value.as_number().map(|number| {
+                MenuValue::Number(if number == 0.0 { 1.0 } else { 2.0 })
+            })
+        }).or_else(|| self.base.io_trait(trait_name))
+    }
+}
+impl MenuEnvironment for DialogMenuEnvironment<'_> {
+    fn resolve_game_string(&self, entity: &str) -> Option<String> {
+        self.base.resolve_game_string(entity)
+    }
+    fn io_trait(&self, trait_name: &str) -> Option<MenuValue> {
+        self.io_value(trait_name)
+    }
+    fn screen_trait(&self, trait_name: &str) -> Option<MenuValue> {
+        self.base.screen_trait(trait_name)
+    }
+    fn named_menu_trait(&self, menu_name: &str, trait_name: &str) -> Option<MenuValue> {
+        self.base.named_menu_trait(menu_name, trait_name)
+    }
+    fn random_integer(&self, upper_exclusive: u32) -> Option<u32> {
+        self.base.random_integer(upper_exclusive)
+    }
+    fn template_instances(&self, menu_path: &str) -> Vec<crate::menu_eval::TemplateInstance> {
+        self.base.template_instances(menu_path)
+    }
+}
 #[derive(Debug, Clone, Copy)]
 struct TopicRowBinding {
     root: usize,
@@ -495,10 +553,11 @@ mod tests {
     const FIXTURE_XML: &str = r#"
 <menu name="DialogMenu">
   <_ScrollbarHeight>110</_ScrollbarHeight>
+  <_ShowSubtitles>1</_ShowSubtitles>
   <rect name="NOGLOW_BRANCH">
     <image name="DM_TextBackground">
       <filename>textures\menus\test_dialog_background.dds</filename>
-      <visible><copy src="DialogMenu" trait="_ShowingText"/></visible>
+      <visible><copy src="io" trait="_ShowingText"/><and src="io" trait="_DialogVisible"/><and src="io" trait="_ShowSubtitles"/></visible>
       <width>500</width><height>150</height>
     </image>
     <hotrect name="DM_ClickRect"><visible>1</visible></hotrect>
@@ -517,8 +576,8 @@ mod tests {
         <rect name="left"></rect><rect name="right"></rect>
       </rect>
     </hotrect>
-    <image name="DM_TopBracket"><filename>textures\menus\test_dialog_top.dds</filename><visible><copy src="DialogMenu" trait="_ShowingText"/></visible><width>500</width><height>8</height></image>
-    <image name="DM_BottomBracket"><filename>textures\menus\test_dialog_bottom.dds</filename><visible><copy src="DialogMenu" trait="_ShowingText"/></visible><width>500</width><height>8</height></image>
+    <image name="DM_TopBracket"><filename>textures\menus\test_dialog_top.dds</filename><visible><copy src="io" trait="_ShowingText"/><and src="io" trait="_DialogVisible"/><and src="io" trait="_ShowSubtitles"/></visible><width>500</width><height>8</height></image>
+    <image name="DM_BottomBracket"><filename>textures\menus\test_dialog_bottom.dds</filename><visible><copy src="io" trait="_ShowingText"/><and src="io" trait="_DialogVisible"/><and src="io" trait="_ShowSubtitles"/></visible><width>500</width><height>8</height></image>
   </rect>
   <template name="DM_TopicTemplate">
     <hotrect name="DM_Topic"><x>0</x><y><copy src="me()" trait="_y"/></y><height>22</height>
@@ -695,7 +754,9 @@ mod tests {
             showing_text: true,
         };
         update_dialog_menu(&mut menu, &mut build, &view).unwrap();
-        let retained = crate::menu_retained::RetainedMenu::new(menu, &EmptyMenuEnvironment);
+        let base = EmptyMenuEnvironment;
+        let env = DialogMenuEnvironment::new(&base, &menu);
+        let retained = crate::menu_retained::RetainedMenu::new(menu, &env);
         for path in [
             "textures\\menus\\test_dialog_background.dds",
             "textures\\menus\\test_dialog_top.dds",
@@ -709,6 +770,48 @@ mod tests {
             assert!(item.alpha > 0.0, "dialog art {path} has zero alpha");
             assert!(item.width.unwrap_or(0.0) > 0.0, "dialog art {path} has no width");
             assert!(item.height.unwrap_or(0.0) > 0.0, "dialog art {path} has no height");
+        }
+    }
+    #[test]
+    fn dialog_io_snapshot_tracks_speaking_and_topic_list_flags() {
+        let mut menu = fixture_menu();
+        let (mut build, _) = create_dialog_menu(&mut menu).unwrap();
+        let topics = ["Tell me about this place."];
+        let speaking = DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: Some("Welcome to Goodsprings."),
+            topics: &topics,
+            selected: 0,
+            showing_text: true,
+        };
+        update_dialog_menu(&mut menu, &mut build, &speaking).unwrap();
+        let base = EmptyMenuEnvironment;
+        let speaking_env = DialogMenuEnvironment::new(&base, &menu);
+        assert_eq!(speaking_env.io_trait("_ShowingText").and_then(|v| v.as_number()), Some(2.0));
+        assert_eq!(speaking_env.io_trait("_DialogVisible").and_then(|v| v.as_number()), Some(2.0));
+        assert_eq!(speaking_env.io_trait("_ShowSubtitles").and_then(|v| v.as_number()), Some(2.0));
+
+        let topics_only = DialogView {
+            speaker_name: "Sunny Smiles",
+            speaker_text: None,
+            topics: &topics,
+            selected: 0,
+            showing_text: false,
+        };
+        update_dialog_menu(&mut menu, &mut build, &topics_only).unwrap();
+        let topics_env = DialogMenuEnvironment::new(&base, &menu);
+        assert_eq!(topics_env.io_trait("_ShowingText").and_then(|v| v.as_number()), Some(1.0));
+        assert_eq!(topics_env.io_trait("_DialogVisible").and_then(|v| v.as_number()), Some(2.0));
+        assert_eq!(topics_env.io_trait("_ShowSubtitles").and_then(|v| v.as_number()), Some(2.0));
+        let evaluated = menu.evaluate(&topics_env).to_vec();
+        for path in [
+            "DialogMenu/NOGLOW_BRANCH/DM_TextBackground",
+            "DialogMenu/NOGLOW_BRANCH/DM_TopBracket",
+            "DialogMenu/NOGLOW_BRANCH/DM_BottomBracket",
+        ] {
+            let tile = evaluated.iter().find(|tile| tile.path.eq_ignore_ascii_case(path)).unwrap();
+            assert_eq!(tile.visible.as_ref().and_then(MenuValue::as_number), Some(1.0),
+                "{path} should evaluate to the false condition sentinel in the topic-list state");
         }
     }
     #[test]

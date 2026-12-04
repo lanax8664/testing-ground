@@ -12,6 +12,7 @@ pub const AV_ACTION_POINTS: usize = 12;
 pub const AV_CARRY_WEIGHT: usize = 13;
 pub const AV_CRIT_CHANCE: usize = 14;
 pub const AV_HEALTH: usize = 16;
+pub const AV_INTELLIGENCE: usize = 9;
 pub const AV_FIRST_SPECIAL: usize = 5;
 pub const AV_LAST_SPECIAL: usize = 11;
 pub const AV_FIRST_SKILL: usize = 32;

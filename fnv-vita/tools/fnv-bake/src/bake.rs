@@ -34,6 +34,53 @@ struct DynBakeBody {
     bounds_max: [f32; 3],
 }
 
+/// Write the actor sidecars used by every `run_bake` caller (interior and exterior).
+/// `None` retains the existing valid-empty ANM1 fallback.
+fn write_actor_cell_sidecars(
+    out: &Path,
+    editor_id: &str,
+    actors: &[crate::actor_instances::ActorInstance],
+    animation_bytes: Option<Vec<u8>>,
+    idle_markers: &[crate::cell::IdleMarkerInstance],
+) -> Result<(), String> {
+    let actor_bytes = crate::actor_instances::encode(actors)?;
+    fs::write(out.join(format!("{editor_id}.act1")), actor_bytes)
+        .map_err(|error| error.to_string())?;
+
+    let animation_bytes = animation_bytes.unwrap_or_else(crate::anim_bake::encode_empty);
+    eprintln!(
+        "actors animation: {} actor rows, {} bytes",
+        actors.len(),
+        animation_bytes.len(),
+    );
+    fs::write(out.join(format!("{editor_id}.anm1")), animation_bytes)
+        .map_err(|error| error.to_string())?;
+
+    let idle_marker_bytes = crate::cell::encode_idle_markers(idle_markers)?;
+    fs::write(out.join(format!("{editor_id}.idm1")), idle_marker_bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Write PCK1 or remove a stale pick sidecar when this cell has no valid boxes.
+fn write_pick_cell_sidecar(
+    out: &Path,
+    editor_id: &str,
+    pick_boxes: &[crate::pick::PickBox],
+) -> Result<(), String> {
+    let pick_path = out.join(format!("{editor_id}.pick"));
+    if pick_boxes.is_empty() {
+        if let Err(error) = fs::remove_file(&pick_path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("removing stale {}: {error}", pick_path.display()));
+            }
+        }
+    } else {
+        crate::pick::write_cell_sidecar(out, editor_id, pick_boxes)?;
+    }
+    Ok(())
+}
+
 fn mat3_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
     let trace = m[0][0] + m[1][1] + m[2][2];
     let (x, y, z, w);
@@ -1539,16 +1586,7 @@ pub fn run_bake(
         });
     }
     let (pick_boxes, pick_stats) = pick_builder.finish();
-    let pick_path = out.join(format!("{editor_id}.pick"));
-    if pick_boxes.is_empty() {
-        if let Err(error) = fs::remove_file(&pick_path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("removing stale {}: {error}", pick_path.display()));
-            }
-        }
-    } else {
-        crate::pick::write_cell_sidecar(out, editor_id, &pick_boxes)?;
-    }
+    write_pick_cell_sidecar(out, editor_id, &pick_boxes)?;
     eprintln!(
         "pick: {} boxes; rows item={} container={} actor={} door={}; {} missing/degenerate bounds",
         pick_stats.boxes_written, pick_stats.item_rows, pick_stats.container_rows,

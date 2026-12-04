@@ -16,6 +16,7 @@
 //! (display name and stack count) while leaving art and marker assets in XML
 //! tile names. Missing optional bindings are reported as warnings, not guessed.
 use crate::menu_eval::{EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
+use crate::hud_driver::HudTileWriter;
 pub const INVENTORY_MENU_FILE: &str = "menus\\main\\inventory_menu.xml";
 pub const INVENTORY_LIST_PATH: &str =
     "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_InventoryList";
@@ -153,7 +154,7 @@ pub const INVENTORY_TAB_LABELS: [(&str, &str); 5] = [
 /// The original then truncates each button width before accumulating it and
 /// before advancing the next button's position.
 pub fn layout_tabline(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     tabline_path: &str,
     labels: &[(&str, &str)],
     text_width: &dyn Fn(&str) -> f32,
@@ -290,17 +291,41 @@ struct InventoryButtonBindings {
     modify_text: Option<usize>,
     repair_hint: Option<usize>,
     modify_hint: Option<usize>,
+    row_y: Option<f64>,
+    row_heights: [Option<f64>; 5],
 }
-fn inventory_button_bindings(menu: &MenuInstance) -> InventoryButtonBindings {
+fn inventory_button_bindings(
+    menu: &MenuInstance,
+    evaluated: &[EvaluatedTile],
+) -> InventoryButtonBindings {
     let path = |name: &str| format!("{INVENTORY_BUTTON_RECT_PATH}/{name}");
     let text = |name: &str| menu.tile_index(&format!("{}/button_text", path(name)));
     let hint = |name: &str| menu.tile_index(&format!("{}/PCShortcutLabel", path(name)));
+    let equip = menu.tile_index(&path("IM_EquipButton"));
+    let drop_item = menu.tile_index(&path("IM_DropButton"));
+    let repair = menu.tile_index(&path("IM_RepairButton"));
+    let hotkey = menu.tile_index(&path("IM_HotkeyButton"));
+    let modify = menu.tile_index(&path("IM_ModButton"));
+    let button_indices = [equip, drop_item, repair, hotkey, modify];
+    let row_y = button_indices.iter().flatten().find_map(|index| {
+        evaluated.get(*index)?
+            .y
+            .as_ref()
+            .and_then(MenuValue::as_number)
+            .filter(|value| value.is_finite())
+    });
+    let row_heights = button_indices.map(|index| {
+        index
+            .and_then(|index| evaluated.get(index))
+            .and_then(|tile| tile.height.as_ref())
+            .and_then(MenuValue::as_number)
+    });
     InventoryButtonBindings {
-        equip: menu.tile_index(&path("IM_EquipButton")),
-        drop_item: menu.tile_index(&path("IM_DropButton")),
-        repair: menu.tile_index(&path("IM_RepairButton")),
-        hotkey: menu.tile_index(&path("IM_HotkeyButton")),
-        modify: menu.tile_index(&path("IM_ModButton")),
+        equip,
+        drop_item,
+        repair,
+        hotkey,
+        modify,
         equip_text: text("IM_EquipButton"),
         drop_text: text("IM_DropButton"),
         repair_text: text("IM_RepairButton"),
@@ -308,6 +333,8 @@ fn inventory_button_bindings(menu: &MenuInstance) -> InventoryButtonBindings {
         modify_text: text("IM_ModButton"),
         repair_hint: hint("IM_RepairButton"),
         modify_hint: hint("IM_ModButton"),
+        row_y,
+        row_heights,
     }
 }
 fn bind_inventory_button_labels(
@@ -371,6 +398,12 @@ pub struct InventoryMenuBuild {
     item_stats: ItemStatsBindings,
     buttons: InventoryButtonBindings,
     player_header: PlayerHeaderBindings,
+}
+impl InventoryMenuBuild {
+    /// Main-menu tile index of a discovered tab label, in vanilla tab order.
+    pub fn tab_label_tile_index(&self, slot: usize) -> Option<usize> {
+        self.tab_labels.get(slot).copied().flatten()
+    }
 }
 /// Clone the vanilla row template under the list container and discover the
 /// available XML bindings. The list is allocated once and reused on selection
@@ -545,7 +578,7 @@ pub fn create_inventory_menu(
             warnings.push(format!("inventory item stat card tile not found: {card_name}"));
         }
     }
-    let buttons = inventory_button_bindings(menu);
+    let buttons = inventory_button_bindings(menu, &evaluated);
     bind_inventory_button_labels(menu, buttons, environment);
     // The native card filler has not been ported yet. Start with every card
     // hidden so an XML default or a previous selection cannot expose stale data.
@@ -637,7 +670,7 @@ fn find_player_header_bindings(
 /// Write the five player status values independently of the selected tab.
 /// Runtime traits intentionally override the XML's initial/copy formulas.
 pub fn update_player_header_menu(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     build: &InventoryMenuBuild,
     values: &PlayerHeaderValues,
 ) {
@@ -727,7 +760,7 @@ pub fn create_list_rows(
 /// Update an existing row set. `selected == None` leaves every row unselected;
 /// otherwise the index is relative to the complete `entries` slice.
 pub fn update_list_rows(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     rows: &ListRows,
     entries: &[ListRowData<'_>],
     selected: Option<usize>,
@@ -746,10 +779,9 @@ pub fn update_list_rows(
         total_height += rows.row_height;
         if let Some(entry) = entry {
             let display_name = if entry.count > 1 { format!("{} ({})", entry.name, entry.count) } else { entry.name.to_owned() };
-            if row.count.is_some() {
-                if let Some(index) = row.name {
-                    menu.set_trait_index(index, "string", MenuValue::Text(entry.name.to_owned()));
-                }
+            if let Some(index) = row.name {
+                let name = if row.count.is_some() { entry.name } else { display_name.as_str() };
+                menu.set_trait_index(index, "string", MenuValue::Text(name.to_owned()));
             }
             menu.set_trait_index(row.root, "string", MenuValue::Text(display_name));
             if let Some(index) = row.count {
@@ -770,7 +802,7 @@ pub fn update_list_rows(
 /// category-local item index, matching the menu's highlighted list item.
 /// Returns the clamped selected index (zero when the category is empty).
 pub fn update_inventory_menu(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     entries: &[InventoryEntry],
     build: &InventoryMenuBuild,
     selected: usize,
@@ -788,17 +820,13 @@ pub fn update_inventory_menu(
         .collect();
     update_list_rows(menu, &build.rows, &row_entries, Some(selected));
     let selected_entry = entries.iter().filter(|entry| entry.category == tab).nth(selected);
-    // InventoryEntry has no native PlayerCharacter::CanUse, worn, item-type,
-    // health, or repair-group fields. Keep CanUse conservative by category;
-    // do not claim that every weapon/apparel item is repairable. The exact
-    // repair path is exercised by inventory_button_state's host test below.
+    // The current entry has no native CanUse, worn, form-type, or repair-group
+    // peer fields; category is only a conservative CanUse approximation.
     let can_use = selected_entry.map_or(false, |entry| matches!(
         entry.category,
         InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid
     ));
-    // Per-item health, repair-group and worn facts are not in InventoryEntry.
-    // Leave Repair disabled until the runtime receives those original inputs.
-    let repairable = false;
+    let repairable = selected_entry.map_or(false, inventory_entry_repairable);
     let button_state = inventory_button_state(selected_entry.is_some(), can_use, repairable, tab);
     apply_inventory_button_state(menu, build.buttons, button_state);
     if let Some(entry) = selected_entry {
@@ -862,25 +890,31 @@ fn inventory_button_state(
         return InventoryButtonState::default();
     }
     InventoryButtonState {
-        equip: !repairable,
-        // Equip and Repair share one prompt position. Repair takes priority
-        // whenever the native IsItemRepairable predicate succeeds.
+        // The native first-button _faf follows the menu's CanUse trait.
+        equip: can_use,
+        drop_item: true,
         repair: repairable,
-        // Mod is shown on Weapons by native click_tab; Drop is its alternative.
-        drop_item: tab != InventoryTab::Weapons,
-        modify: tab == InventoryTab::Weapons,
         hotkey: true,
-        // UpdateButtons writes these native _FAF enable traits independently
-        // of the visibility choice above.
+        // UpdateButtons enables the Mod button for every non-AMMO form.
+        modify: tab != InventoryTab::Ammo,
         equip_enabled: can_use,
         drop_enabled: true,
         repair_enabled: repairable,
-        hotkey_enabled: tab != InventoryTab::Ammo,
-        modify_enabled: true,
+        hotkey_enabled: true,
+        modify_enabled: tab != InventoryTab::Ammo,
     }
 }
+/// The native repair test has a stack-count path and a repair-group peer path.
+/// InventoryEntry contains enough information to recognize the stack path.
+fn inventory_entry_repairable(entry: &InventoryEntry) -> bool {
+    matches!(entry.category, InventoryTab::Weapons | InventoryTab::Apparel)
+        && entry.count > 1
+        && entry.stats.condition.map_or(false, |condition| {
+            condition.is_finite() && condition < 1.0
+        })
+}
 fn apply_inventory_button_state(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     buttons: InventoryButtonBindings,
     state: InventoryButtonState,
 ) {
@@ -904,12 +938,45 @@ fn apply_inventory_button_state(
             );
         }
     }
+    layout_inventory_button_row(
+        menu,
+        buttons,
+        [state.equip, state.drop_item, state.repair, state.hotkey, state.modify],
+    );
+}
+/// Pack visible action tiles using their evaluated XML heights, not fixed pixels.
+fn layout_inventory_button_row(
+    menu: &mut dyn HudTileWriter,
+    buttons: InventoryButtonBindings,
+    visible: [bool; 5],
+) {
+    // The button roots are captured in their XML sibling order above.
+    let indices = [buttons.equip, buttons.drop_item, buttons.repair, buttons.hotkey, buttons.modify];
+    let Some(mut y) = buttons.row_y else { return; };
+    // Refuse a partial layout if any visible button lacks usable XML geometry.
+    for (slot, index) in indices.iter().copied().enumerate() {
+        if visible[slot] && index.is_some() {
+            let Some(height) = buttons.row_heights[slot] else { return; };
+            if !height.is_finite() || height <= 0.0 {
+                return;
+            }
+        }
+    }
+    for (slot, index) in indices.iter().copied().enumerate() {
+        let Some(index) = index else { continue; };
+        menu.set_trait_index(index, "y", MenuValue::Number(y));
+        if visible[slot] {
+            if let Some(height) = buttons.row_heights[slot] {
+                y += height;
+            }
+        }
+    }
 }
 /// Fill the stats cards backed by the current item catalog. Other cards stay
 /// hidden until their source data is added to the baked item/runtime tables.
 /// `weight_title` and `value_title` are the original sWeight/sValue GMST strings.
 pub fn update_item_stats_menu(
-    menu: &mut MenuInstance,
+    menu: &mut dyn HudTileWriter,
     entries: &[InventoryEntry],
     build: &InventoryMenuBuild,
     selected: usize,
@@ -1739,7 +1806,7 @@ mod tests {
         }
     }
     #[test]
-    fn category_headers_and_action_prompts_are_exclusive() {
+    fn category_headers_and_action_prompts_follow_selected_item_state() {
         let mut menu = fixture_menu();
         let (build, warnings) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
         assert!(warnings.iter().all(|warning| !warning.contains("item stat card tile not found")));
@@ -1799,32 +1866,76 @@ mod tests {
             let repair = evaluated[build.buttons.repair.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
             let drop_item = evaluated[build.buttons.drop_item.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
             let modify = evaluated[build.buttons.modify.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
-            assert_ne!(equip, repair, "exactly one of Equip/Repair is visible on {:?}", tab);
-            assert!(!(drop_item && modify), "Drop and Mod overlap on {:?}", tab);
-            assert_eq!(modify, tab == InventoryTab::Weapons);
-            assert_eq!(drop_item, tab != InventoryTab::Weapons);
+            assert_eq!(equip, matches!(tab, InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid));
+            assert!(drop_item, "Drop remains visible for a selected {:?} item", tab);
+            assert!(!repair, "single-count fixture item is not repairable on {:?}", tab);
+            assert_eq!(modify, tab != InventoryTab::Ammo);
             assert_eq!(
-                evaluated[build.buttons.hotkey.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0),
-                true,
-                "Hot Key remains visible even when disabled"
+                evaluated[build.buttons.hotkey.unwrap()].visible.as_ref().and_then(MenuValue::as_number),
+                Some(1.0),
+                "Hot Key remains visible for a selected item"
             );
             assert_eq!(
                 evaluated[build.buttons.hotkey.unwrap()].traits.get("_faf").and_then(MenuValue::as_number),
-                Some(if tab == InventoryTab::Ammo { 0.0 } else { 1.0 })
+                Some(1.0)
             );
         }
-        let repair_only = inventory_button_state(true, true, true, InventoryTab::Apparel);
-        assert!(repair_only.repair);
-        assert!(!repair_only.equip);
-        assert!(repair_only.equip_enabled);
-        assert!(repair_only.repair_enabled);
+        let repair_available = inventory_button_state(true, true, true, InventoryTab::Weapons);
+        assert!(repair_available.repair);
+        assert!(repair_available.equip);
+        assert!(repair_available.drop_item);
+        assert!(repair_available.equip_enabled);
+        assert!(repair_available.repair_enabled);
         let disabled_equip = inventory_button_state(true, false, false, InventoryTab::Misc);
-        assert!(disabled_equip.equip);
+        assert!(!disabled_equip.equip);
         assert!(!disabled_equip.equip_enabled);
         let none = inventory_button_state(false, true, true, InventoryTab::Weapons);
         assert!(!none.equip && !none.repair && !none.drop_item && !none.modify && !none.hotkey);
     }
-
+    #[test]
+    fn weapon_button_bar_shows_native_actions_in_separate_rows() {
+        let mut menu = fixture_menu();
+        for tile_name in [
+            "IM_EquipButton",
+            "IM_DropButton",
+            "IM_RepairButton",
+            "IM_HotkeyButton",
+            "IM_ModButton",
+        ] {
+            let path = format!("{INVENTORY_BUTTON_RECT_PATH}/{tile_name}");
+            let index = menu.tile_index(&path).expect("button tile in fixture");
+            assert!(menu.set_trait_index(index, "y", MenuValue::Number(12.0)));
+            assert!(menu.set_trait_index(index, "height", MenuValue::Number(18.0)));
+        }
+        let (build, _) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        let mut weapon = entry("Service Rifle", InventoryTab::Weapons, 50);
+        weapon.count = 2;
+        weapon.stats.condition = Some(0.6);
+        let items = vec![weapon];
+        update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons);
+        let evaluated = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
+        let buttons = [
+            ("Equip", build.buttons.equip.unwrap()),
+            ("Drop", build.buttons.drop_item.unwrap()),
+            ("Repair", build.buttons.repair.unwrap()),
+            ("Hot Key", build.buttons.hotkey.unwrap()),
+            ("Mod", build.buttons.modify.unwrap()),
+        ];
+        let expected_y = [12.0, 30.0, 48.0, 66.0, 84.0];
+        let mut previous_bottom = f64::NEG_INFINITY;
+        for ((label, index), expected) in buttons.iter().copied().zip(expected_y) {
+            assert_eq!(
+                evaluated[index].visible.as_ref().and_then(MenuValue::as_number),
+                Some(1.0),
+                "{label} should be visible for this damaged weapon stack",
+            );
+            let y = evaluated[index].y.as_ref().and_then(MenuValue::as_number).unwrap();
+            let height = evaluated[index].height.as_ref().and_then(MenuValue::as_number).unwrap();
+            assert_eq!(y, expected, "{label} row position");
+            assert!(y >= previous_bottom, "{label} overlaps the previous prompt");
+            previous_bottom = y + height;
+        }
+    }
     #[test]
     fn vanilla_prompt_strings_bind_to_their_own_text_tiles() {
         let mut menu = fixture_menu();
