@@ -56,7 +56,7 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Doc house v93: 314 draws / submit_ms 14–16 (CPU vitaGL submission); 164 dynamic clutter objects drawn individually → batch resting ones (H1). Vsync halves to 30 when a frame exceeds 16.7 ms.
 - Cell load: file_read 1.2–1.75 s per cell (v89), physics build 0.1–0.35 s → one-read loader landed (V6); re-measure.
 - Saloon: blended pixels 2–8× Doc house (frame-cost); TBDR → blend/discard cost; per-object light limit (Z4).
-- Pip-Boy open latency: per-open VUI texture loading (G2).
+- Pip-Boy open latency: textures now resident (v94, sound instant) but UI still late → menu re-created/evaluated per open (H9).
 
 ## 7. How to work with the helpers (what proved itself)
 - **Every request and follow-up is written for a brand-new chat** (owner 2026-12-01: chats get reset; old chats get lost). Full task + decisions + links; never "your earlier answer".

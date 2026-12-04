@@ -3871,7 +3871,7 @@ fn real_main() {
                             &mut session_picked_refs,
                             it.form_id,
                         );
-                        cell_items.remove(idx);
+                        cell_items[idx].picked = true; // c-265: mark, never remove — pick boxes (.pick) index this list
                         log_line(&format!(
                             "pickup ref={:08X} base={:08X} dyn_base={:08X} physics_removed={} ledger_disabled={} inventory_recorded={}",
                             it.form_id, it.base_fid, dynamic_base.unwrap_or(0), physics_removed, ledger_disabled, inventory_recorded
@@ -4506,7 +4506,7 @@ fn real_main() {
             match look_target {
                 Some(LookTarget::Item(index)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeTake"))
-                    .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_items[index].name)),
+                    .and_then(|verb| cell_items.get(index).map(|item| hud_menu::reticle_prompt_text(verb, &item.name))),
                 Some(LookTarget::Npc(index)) => {
                     let dead = cell_npcs[index].actor_index
                         .and_then(|actor_index| actor_set.actors.get(actor_index))
