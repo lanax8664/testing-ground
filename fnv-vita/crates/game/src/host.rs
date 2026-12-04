@@ -243,6 +243,15 @@ pub const OP_SET_GLOBAL_TIME_MULTIPLIER: u16 = 0x1186;
 pub const OP_PIPBOY_RADIO_OFF: u16 = 0x1224;
 pub const OP_TRIGGER_SCREEN_SPLATTER: u16 = 0x1240;
 pub const OP_SET_SCREEN_SPLATTER_FADE: u16 = 0x1243;
+pub const OP_PLAY_GROUP: u16 = 0x1013;
+pub const OP_SET_PC_SLEEP_HOURS: u16 = 0x10bd;
+pub const OP_IS_SPELL_TARGET: u16 = 0x10df;
+pub const OP_SET_IN_CHARGEN: u16 = 0x10e7;
+pub const OP_FORCE_WEATHER: u16 = 0x112d;
+pub const OP_SET_SCALE: u16 = 0x113c;
+pub const OP_GET_DESTRUCTION_STAGE: u16 = 0x11d7;
+pub const OP_GET_LINKED_REF: u16 = 0x116b;
+pub const OP_REMOVE_ALL_TYPED_ITEMS: u16 = 0x1249;
 // Zero-based slot in actor_values::ACTOR_VALUE_NAMES.
 const AV_KARMA: i32 = 23;
 // Host-local world-effect kinds appended after world_effect::{1..=6}.
@@ -282,6 +291,14 @@ const EFFECT_PC_CAN_USE_POWER_ARMOR: u16 = 37;
 // Host-local quest effects; world_effect's shared IDs remain unchanged.
 const EFFECT_RESET_QUEST: u16 = 38;
 const EFFECT_SET_QUEST_DELAY: u16 = 39;
+// Host-local effects retained for subsystems not yet simulated by GameState.
+const EFFECT_PC_SLEEP_HOURS: u16 = 40;
+const EFFECT_IN_CHARGEN: u16 = 41;
+const EFFECT_PLAY_GROUP: u16 = 42;
+const EFFECT_FORCE_WEATHER: u16 = 43;
+const EFFECT_REFERENCE_SCALE_BITS: u16 = 44;
+const EFFECT_REMOVE_ALL_TYPED_ITEMS: u16 = 45;
+const EFFECT_REMOVE_ALL_TYPED_ITEMS_EXCEPTIONS: u16 = 46;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. The game-data loader can replace these through
@@ -302,6 +319,9 @@ fn is_expression_extension(opcode: u16) -> bool {
             | OP_GET_CASINO_WINNINGS_LEVEL
             | OP_IS_PLAYER_IN_REGION
             | OP_IS_DLC_INSTALLED
+            | OP_IS_SPELL_TARGET
+            | OP_GET_DESTRUCTION_STAGE
+            | OP_GET_LINKED_REF
     )
 }
 /// Registers every command in the CT1 table with the VM. The registry stores a
@@ -445,6 +465,9 @@ impl FormReferenceValidator for GameFormValidator<'_> {
         reference: ScriptReference,
         _context: &ParamEvalContext<'_>,
     ) -> bool {
+        let Some(form_id) = reference.form_id else { return false; };
+        if form_id == 0 { return false; }
+        if parameter_type == 0x3d { return true; }
         let Some(form) = self.form(reference) else { return false; };
         if form.form_id == 0 { return false; }
         if let Some((low, high)) = exact_reference_form_type(parameter_type) {
@@ -2139,7 +2162,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     }
 
     fn remove_item(&mut self, target: u32, item_id: u32, count: i32, silent: bool) -> Result<(), VmError> {
-        let Some(reference) = self.reference_mut(target) else { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1201\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); };
+        let Some(reference) = self.ensure_reference(target) else { return Err(VmError::HostRejected); };
         // c-103: like the original, RemoveItem takes what is there (min(held, count));
         // removing an item the ref doesn't hold is a silent no-op, not a script error.
         let count = count.min(reference.inventory.count_of(item_id));
@@ -2306,12 +2329,11 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let (first_cell, a) = match self.reference_position_in_cell(first) {
             Ok(position) => position,
             Err(VmError::HostRejected)
-                if first == self.player_reference_id && self.player_cell_id == 0 =>
+                if (first == self.player_reference_id && self.player_cell_id == 0)
+                    || self.world_reference(first).map_or(false, |reference| reference.cell_id() == 0) =>
             {
-                // The offline quest runner seeds PlayerRef before it has a
-                // scene/cell transform. Keep the condition evaluable, but make
-                // the missing input visible in the host ledger. Live gameplay
-                // should set the player location before running this condition.
+                // A reference without a parent CELL has no meaningful world distance.
+                // Keep the offline runner evaluable and surface the missing input.
                 self.log_once(OP_GET_DISTANCE, HostLogKind::DistancePositionUnavailable);
                 return Ok(0.0);
             }
@@ -2320,7 +2342,8 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let (second_cell, b) = match self.reference_position_in_cell(second) {
             Ok(position) => position,
             Err(VmError::HostRejected)
-                if second == self.player_reference_id && self.player_cell_id == 0 =>
+                if (second == self.player_reference_id && self.player_cell_id == 0)
+                    || self.world_reference(second).map_or(false, |reference| reference.cell_id() == 0) =>
             {
                 self.log_once(OP_GET_DISTANCE, HostLogKind::DistancePositionUnavailable);
                 return Ok(0.0);
@@ -2414,8 +2437,12 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         allow_movement: bool,
     ) -> Result<(), VmError> {
         // Vanilla StartConversation does nothing when either actor is disabled.
-        let source_disabled = self.reference(source).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1297\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?.disabled;
-        let target_disabled = self.reference(target).ok_or_else(|| { if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1298\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected })?.disabled;
+        let source_disabled = self.reference(source).map(|state| state.disabled)
+            .or_else(|| self.world.refs.is_disabled(source))
+            .ok_or(VmError::HostRejected)?;
+        let target_disabled = self.reference(target).map(|state| state.disabled)
+            .or_else(|| self.world.refs.is_disabled(target))
+            .ok_or(VmError::HostRejected)?;
         if source_disabled || target_disabled { return Ok(()); }
         let kind = if target == self.player_reference_id { MessageKind::ForceGreet } else { MessageKind::StartConversation };
         self.queue_message(MessageEvent {
@@ -2493,6 +2520,26 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             OP_IS_DLC_INSTALLED => {
                 let _requested_dlc = param_string(&params, 0)?;
                 self.log_once(OP_IS_DLC_INSTALLED, HostLogKind::ConditionSubsystemUnavailable);
+                Ok(0.0)
+            }
+            OP_IS_SPELL_TARGET => {
+                let _actor = target.ok_or(VmError::MissingCommandReference)?;
+                let _magic_item = param_form(&params, 0)?;
+                // Vanilla IsSpellTarget is documented as deprecated/unreliable;
+                // this host has no active magic-effect target registry.
+                self.log_once(OP_IS_SPELL_TARGET, HostLogKind::ConditionSubsystemUnavailable);
+                Ok(0.0)
+            }
+            OP_GET_DESTRUCTION_STAGE => {
+                let _reference = target.ok_or(VmError::MissingCommandReference)?;
+                // GECK specifies -1 when no destruction data/stage is available.
+                self.log_once(OP_GET_DESTRUCTION_STAGE, HostLogKind::ConditionSubsystemUnavailable);
+                Ok(-1.0)
+            }
+            OP_GET_LINKED_REF => {
+                let _reference = target.ok_or(VmError::MissingCommandReference)?;
+                // The baked world-reference row does not yet retain XLKR linked-reference data.
+                self.log_once(OP_GET_LINKED_REF, HostLogKind::ConditionSubsystemUnavailable);
                 Ok(0.0)
             }
             OP_GET_LEVEL => {
@@ -2918,6 +2965,16 @@ fn optional_i32(params: &DecodedParams<'_>, index: usize, default: i32) -> Resul
     }
 }
 
+fn optional_form_i32(params: &DecodedParams<'_>, index: usize, default: i32) -> Result<i32, VmError> {
+    match params.get(index) {
+        None | Some(Param::Empty) => Ok(default),
+        Some(Param::FormReference { reference, .. }) => {
+            reference.form_id.map(|id| id as i32).ok_or(VmError::InvalidCommandParameter)
+        }
+        Some(_) => param_i32(params, index),
+    }
+}
+
 fn optional_f32(params: &DecodedParams<'_>, index: usize, default: f32) -> Result<f32, VmError> {
     match params.get(index) {
         None | Some(Param::Empty) => Ok(default),
@@ -3102,10 +3159,9 @@ impl ScriptHost for GameState<'_, '_> {
                 } else {
                     requested_level
                 };
-                // GECK documents the second integer as the new owner. The ownership
-                // subsystem is not wired into this host, so preserve it in aux2
-                // without applying an ownership change.
-                let extra = optional_i32(&params, 1, previous.map_or(0, |entry| entry.aux2))?;
+                // The optional second argument is an owner FormID. This host does not
+                // apply ownership changes yet, so it preserves the ID in the ledger.
+                let extra = optional_form_i32(&params, 1, previous.map_or(0, |entry| entry.aux2))?;
                 if self.world.effects.set(world_effect::UNLOCKED, target, 0, lock_level, extra) {
                     Ok(())
                 } else {
@@ -3138,6 +3194,57 @@ impl ScriptHost for GameState<'_, '_> {
                 } else {
                     Err(VmError::HostRejected)
                 }
+            }
+            OP_SET_PC_SLEEP_HOURS => {
+                let hours = param_i32(&params, 0)?;
+                if self.world.effects.set(EFFECT_PC_SLEEP_HOURS, self.player_reference_id, hours, 0, 0) {
+                    Ok(())
+                } else { Err(VmError::HostRejected) }
+            }
+            OP_SET_IN_CHARGEN => {
+                let enabled = param_i32(&params, 0)? != 0;
+                if self.world.effects.set(EFFECT_IN_CHARGEN, self.player_reference_id, enabled as i32, 0, 0) {
+                    Ok(())
+                } else { Err(VmError::HostRejected) }
+            }
+            OP_PLAY_GROUP => {
+                let actor = Self::target_form_id(call.target)?;
+                let group = param_i32(&params, 0)?;
+                let init_flag = param_i32(&params, 1)?;
+                if self.world.effects.set(
+                    EFFECT_PLAY_GROUP, actor, group, init_flag, 0,
+                ) { Ok(()) } else { Err(VmError::HostRejected) }
+            }
+            OP_FORCE_WEATHER => {
+                let weather = param_form(&params, 0)?;
+                let override_weather = optional_i32(&params, 1, 0)? != 0;
+                if self.world.effects.set(
+                    EFFECT_FORCE_WEATHER, self.player_reference_id, weather as i32, override_weather as i32, 0,
+                ) { Ok(()) } else { Err(VmError::HostRejected) }
+            }
+            OP_SET_SCALE => {
+                let reference = Self::target_form_id(call.target)?;
+                let scale = param_f32(&params, 0)?;
+                if !scale.is_finite() { return Err(VmError::InvalidCommandParameter); }
+                if self.world.effects.set(EFFECT_REFERENCE_SCALE_BITS, reference, scale.to_bits() as i32, 0, 0) {
+                    Ok(())
+                } else { Err(VmError::HostRejected) }
+            }
+            OP_REMOVE_ALL_TYPED_ITEMS => {
+                let source = Self::target_form_id(call.target)?;
+                let destination = optional_form(&params, 0, 0)?;
+                let retain_ownership = optional_i32(&params, 1, 0)? != 0;
+                let suppress_messages = optional_i32(&params, 2, 0)? != 0;
+                let type_code = optional_i32(&params, 3, -1)?;
+                let exceptions = optional_form(&params, 4, 0)?;
+                let flags = (retain_ownership as i32) | ((suppress_messages as i32) << 1);
+                if !self.world.effects.set(
+                    EFFECT_REMOVE_ALL_TYPED_ITEMS, source, destination as i32, type_code, flags,
+                ) { return Err(VmError::HostRejected); }
+                if !self.world.effects.set(
+                    EFFECT_REMOVE_ALL_TYPED_ITEMS_EXCEPTIONS, source, exceptions as i32, 0, 0,
+                ) { return Err(VmError::HostRejected); }
+                Ok(())
             }
             OP_SET_UNCONSCIOUS => {
                 let target = Self::target_form_id(call.target)?;
@@ -4275,6 +4382,12 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_ADD_TAG_SKILLS
             | OP_SET_PC_CAN_USE_POWER_ARMOR
             | OP_CLEAR_SCREEN_SPLATTER
+            | OP_PLAY_GROUP
+            | OP_SET_PC_SLEEP_HOURS
+            | OP_SET_IN_CHARGEN
+            | OP_FORCE_WEATHER
+            | OP_SET_SCALE
+            | OP_REMOVE_ALL_TYPED_ITEMS
     )
 }
 #[cfg(test)]
@@ -4329,7 +4442,7 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 63 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 73 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
@@ -4345,7 +4458,7 @@ mod tests {
             (OP_COMPLETE_QUEST as u32, "CompleteQuest", false, false, &[(0x0e, 0)]),
             (OP_RESET_QUEST as u32, "ResetQuest", false, false, &[(0x0e, 0)]),
             (OP_SET_QUEST_DELAY as u32, "SetQuestDelay", false, false, &[(0x0e, 0), (0x02, 0)]),
-            (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x01, 1)]),
+            (OP_LOCK as u32, "Lock", true, false, &[(0x01, 0), (0x3d, 1)]),
             (OP_UNLOCK as u32, "UnLock", true, false, &[(0x01, 0)]),
             (OP_HAS_BEEN_EATEN as u32, "HasBeenEaten", true, true, &[]),
             (OP_GET_IS_CURRENT_PACKAGE as u32, "GetIsCurrentPackage", true, true, &[(0x3d, 0)]),
@@ -4393,6 +4506,16 @@ mod tests {
             (OP_GET_SHOULD_ATTACK as u32, "GetShouldAttack", true, true, &[(0x06, 0)]),
             (OP_GET_DESTROYED as u32, "GetDestroyed", true, true, &[]),
             (OP_GET_XP_FOR_NEXT_LEVEL as u32, "GetXPForNextLevel", false, true, &[]),
+            (OP_PLAY_GROUP as u32, "PlayGroup", true, false, &[(0x0a, 0), (0x01, 0)]),
+            (OP_SET_PC_SLEEP_HOURS as u32, "SetPCSleepHours", false, false, &[(0x01, 0)]),
+            (OP_IS_SPELL_TARGET as u32, "IsSpellTarget", true, true, &[(0x0b, 0)]),
+            (OP_SET_IN_CHARGEN as u32, "SetInChargen", false, false, &[(0x01, 0)]),
+            (OP_FORCE_WEATHER as u32, "ForceWeather", false, false, &[(0x25, 0), (0x01, 1)]),
+            (OP_SET_SCALE as u32, "SetScale", true, false, &[(0x02, 0)]),
+            (OP_GET_DESTRUCTION_STAGE as u32, "GetDestructionStage", true, true, &[]),
+            (OP_GET_LINKED_REF as u32, "GetLinkedRef", true, false, &[]),
+            (OP_REMOVE_ALL_TYPED_ITEMS as u32, "RemoveAllTypedItems", true, false, &[(0x03, 1), (0x01, 1), (0x01, 1), (0x01, 1), (0x1b, 1)]),
+            (OP_REMOVE_ITEM as u32, "RemoveItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
         ];
         let mut specs = specs;
         specs.sort_by_key(|spec| spec.0);
@@ -4523,7 +4646,7 @@ mod tests {
         let actor_id = 0x0100_4444;
         let magic_item_id = 0x0100_5555;
         assert!(game.register_form(FormMetadata::new(actor_id, 0x3b)));
-        assert!(game.register_form(FormMetadata::new(magic_item_id, 0x3d)));
+        assert!(game.register_form(FormMetadata::new(magic_item_id, 0x14)));
         assert!(game.register_reference(actor_id, actor_id, 1, Vec3::default()));
         let references = [
             ScriptReference::from_scro(actor_id),
@@ -4592,31 +4715,34 @@ mod tests {
         let activator_forms = [FormMetadata::new(activator_id, 0x15)];
         let mut validator = GameFormValidator { forms: &activator_forms };
         assert!(!validator.accepts(0x15, ScriptReference::from_scro(activator_id), &context));
+        let mut generic_validator = GameFormValidator { forms: &[] };
+        assert!(generic_validator.accepts(
+            0x3d, ScriptReference::from_scro(0x0100_7302), &context,
+        ));
     }
     #[test]
     fn lock_records_locked_state_and_preserves_level_for_zero() {
-        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+        with_actor_fixture(|game, references, locals, actor_id, magic_item_id| {
             let mut lock = Vec::new();
             put_u16(&mut lock, 2);
             numeric(&mut lock, 75);
-            numeric(&mut lock, 0x1234);
+            ref_param(&mut lock, 2);
             run_statement(game, OP_LOCK, "Lock", &lock, Some(references[0]), &references, locals).unwrap();
             let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
-            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, 0x1234));
+            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, magic_item_id as i32));
 
             let mut unlock = Vec::new();
             put_u16(&mut unlock, 1);
             numeric(&mut unlock, 0);
             run_statement(game, OP_UNLOCK, "UnLock", &unlock, Some(references[0]), &references, locals).unwrap();
             let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
-            assert_eq!((state.value, state.aux1, state.aux2), (1, 75, 0x1234));
-
+            assert_eq!((state.value, state.aux1, state.aux2), (1, 75, magic_item_id as i32));
             let mut relock_without_level_change = Vec::new();
             put_u16(&mut relock_without_level_change, 1);
             numeric(&mut relock_without_level_change, 0);
             run_statement(game, OP_LOCK, "Lock", &relock_without_level_change, Some(references[0]), &references, locals).unwrap();
             let state = game.world.effects.get(world_effect::UNLOCKED, actor_id).unwrap();
-            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, 0x1234));
+            assert_eq!((state.value, state.aux1, state.aux2), (0, 75, magic_item_id as i32));
         });
     }
     #[test]
@@ -4711,6 +4837,98 @@ mod tests {
         run_statement(&mut game, OP_ENABLE_FAST_TRAVEL, "EnableFastTravel", &enabled, None, &references, &mut locals).unwrap();
         let travel = game.world.effects.get(world_effect::FAST_TRAVEL, PLAYER_FORM_ID).unwrap();
         assert_eq!((travel.value, travel.aux1, travel.aux2), (1, 1, 0));
+    }
+
+    #[test]
+    fn unsupported_quest_tail_commands_are_retained_without_claiming_execution() {
+        with_actor_fixture(|game, references, locals, actor_id, _magic_item_id| {
+            let weather_id = 0x0100_6101;
+            let container_id = 0x0100_6102;
+            let exception_list_id = 0x0100_6103;
+            assert!(game.register_form(FormMetadata::new(weather_id, 0x55)));
+            let mut container_form = FormMetadata::new(container_id, 0x3d);
+            container_form.container_can_hold = true;
+            assert!(game.register_form(container_form));
+            assert!(game.register_form(FormMetadata::new(exception_list_id, 0x41)));
+            let typed_references = [
+                references[0],
+                references[1],
+                ScriptReference::from_scro(weather_id),
+                ScriptReference::from_scro(container_id),
+                ScriptReference::from_scro(exception_list_id),
+            ];
+
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 6);
+            run_statement(game, OP_SET_PC_SLEEP_HOURS, "SetPCSleepHours", &payload, None, &typed_references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_PC_SLEEP_HOURS, game.player_reference_id).unwrap().value, 6);
+
+            payload.clear();
+            put_u16(&mut payload, 1);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_SET_IN_CHARGEN, "SetInChargen", &payload, None, &typed_references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_IN_CHARGEN, game.player_reference_id).unwrap().value, 1);
+
+            payload.clear();
+            put_u16(&mut payload, 2);
+            put_i16(&mut payload, 0x1234);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_PLAY_GROUP, "PlayGroup", &payload, Some(references[0]), &typed_references, locals).unwrap();
+            let group = game.world.effects.get(EFFECT_PLAY_GROUP, actor_id).unwrap();
+            assert_eq!((group.value, group.aux1, group.aux2), (0x1234, 1, 0));
+
+            payload.clear();
+            put_u16(&mut payload, 2);
+            ref_param(&mut payload, 3);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_FORCE_WEATHER, "ForceWeather", &payload, None, &typed_references, locals).unwrap();
+            let weather = game.world.effects.get(EFFECT_FORCE_WEATHER, game.player_reference_id).unwrap();
+            assert_eq!((weather.value as u32, weather.aux1), (weather_id, 1));
+
+            payload.clear();
+            put_u16(&mut payload, 1);
+            float_operand(&mut payload, 0.75);
+            run_statement(game, OP_SET_SCALE, "SetScale", &payload, Some(references[0]), &typed_references, locals).unwrap();
+            assert_eq!(game.world.effects.get(EFFECT_REFERENCE_SCALE_BITS, actor_id).unwrap().value as u32, 0.75f32.to_bits());
+
+            payload.clear();
+            put_u16(&mut payload, 5);
+            ref_param(&mut payload, 4);
+            numeric(&mut payload, 1);
+            numeric(&mut payload, 1);
+            numeric(&mut payload, 40);
+            ref_param(&mut payload, 5);
+            run_statement(game, OP_REMOVE_ALL_TYPED_ITEMS, "RemoveAllTypedItems", &payload, Some(references[0]), &typed_references, locals).unwrap();
+            let remove = game.world.effects.get(EFFECT_REMOVE_ALL_TYPED_ITEMS, actor_id).unwrap();
+            assert_eq!((remove.value as u32, remove.aux1, remove.aux2), (container_id, 40, 3));
+            assert_eq!(game.world.effects.get(EFFECT_REMOVE_ALL_TYPED_ITEMS_EXCEPTIONS, actor_id).unwrap().value as u32, exception_list_id);
+        });
+    }
+    #[test]
+    fn is_spell_target_and_destruction_stage_return_documented_unavailable_values() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 1);
+            ref_param(&mut payload, 2);
+            assert_eq!(run_expression_payload(game, OP_IS_SPELL_TARGET, "IsSpellTarget", &payload, Some(references[0]), &references, locals).unwrap(), 0.0);
+            assert_eq!(run_expression(game, OP_GET_DESTRUCTION_STAGE, "GetDestructionStage", Some(references[0]), &references, locals).unwrap(), -1.0);
+            assert_eq!(run_expression(game, OP_GET_LINKED_REF, "GetLinkedRef", Some(references[0]), &references, locals).unwrap(), 0.0);
+        });
+    }
+
+    #[test]
+    fn remove_item_materializes_an_unloaded_reference_before_noop_removal() {
+        with_actor_fixture(|game, references, locals, _actor_id, _magic_item_id| {
+            let target = 0x0100_7777;
+            let mut payload = Vec::new();
+            put_u16(&mut payload, 3);
+            ref_param(&mut payload, 2);
+            numeric(&mut payload, 5);
+            numeric(&mut payload, 1);
+            run_statement(game, OP_REMOVE_ITEM, "RemoveItem", &payload, Some(ScriptReference::from_scro(target)), &references, locals).unwrap();
+            assert!(game.reference(target).is_some());
+        });
     }
     #[test]
     fn first_seven_commands_use_the_documented_parameters_and_world_ledger() {

@@ -274,6 +274,9 @@ fn main() {
                     counts.bools, counts.raw
                 );
             };
+            let documented_defaults = gmst::read_defaults_toml(include_str!("../data/gmst_defaults.toml"))?;
+            print_layer("documented defaults", &documented_defaults);
+            layers.push(documented_defaults);
             let exe_path = std::env::var_os("FNV_GMST_EXE")
                 .map(PathBuf::from)
                 .or_else(|| {
@@ -324,7 +327,8 @@ fn main() {
                     Ok(table) => table,
                     Err(error) => { eprintln!("warning: {}: {error} (FNV exe settings layer skipped)", path.display()); gmst::GmstTable { entries: Vec::new() } }
                 };
-                let existing = gmst::merge(&layers);
+                // The first layer is a documented fallback, not an executable or user override.
+                let existing = gmst::merge(&layers[1..]);
                 let additions = gmst::GmstTable {
                     entries: scanned.entries.into_iter()
                         .filter(|candidate| !existing.entries.iter().any(|entry| {

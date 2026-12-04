@@ -18,6 +18,7 @@ mod npc_runtime;
 mod nav;
 mod skinning;
 mod pick;
+mod combat;
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;

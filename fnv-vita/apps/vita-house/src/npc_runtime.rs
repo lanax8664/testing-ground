@@ -362,14 +362,15 @@ impl<'a> ActorFile<'a> {
             source_path: read_string(self.bytes, self.strings_at, self.strings_len, u32_at(self.bytes, at + 12)?, u32_at(self.bytes, at + 16)?)?,
         })
     }
-    fn skin_shape(&self, index: usize) -> Option<(usize, usize, [[f32; 4]; 4])> {
+    fn skin_shape(&self, index: usize) -> Option<(usize, usize, Option<usize>, [[f32; 4]; 4])> {
         if self.version < ACT1_VERSION || index >= self.shape_count { return None; }
         let row = self.skin_shapes_at.checked_add(index.checked_mul(ACT1_SKIN_SHAPE_STRIDE)?)?;
         let first = u32_at(self.bytes, row)? as usize;
         let count = u16_at(self.bytes, row + 4)? as usize;
+        let root_parent_pose_index = u16_at(self.bytes, row + 6)?.checked_sub(1).map(usize::from);
         let mut matrix = [[0.0f32; 4]; 4];
         for r in 0..4 { for c in 0..4 { matrix[r][c] = f32_at(self.bytes, row + 8 + (r * 4 + c) * 4)?; }}
-        Some((first, count, matrix))
+        Some((first, count, root_parent_pose_index, matrix))
     }
     fn skin_bone(&self, index: usize) -> Option<(u32, &'a str, [[f32; 4]; 4])> {
         if self.version < ACT1_VERSION || index >= self.skin_bone_count { return None; }
@@ -508,6 +509,7 @@ struct ActorMeshSkin {
     bones: Vec<SkinBone>,
     matrices: Vec<Mat4>,
     influences: Vec<SkinInfluence>,
+    root_parent_pose_index: Option<usize>,
     root_parent_to_skin: Mat4,
     // 24-byte render vertices followed by one 12-byte normal per vertex.
     // The existing renderer keeps its 24-byte stride; the tail is reserved
@@ -988,8 +990,12 @@ fn build_mesh_skin(
     {
         return None;
     }
-    let (first_bone, bone_count, root_parent_to_skin) = file.skin_shape(shape_index)?;
+    let (first_bone, bone_count, root_parent_pose_index, root_parent_to_skin) =
+        file.skin_shape(shape_index)?;
     if bone_count == 0 { return None; }
+    if root_parent_pose_index.is_some_and(|index| index >= skeleton.len()) {
+        return None;
+    }
     let mut bones = Vec::with_capacity(bone_count);
     for local_bone in 0..bone_count {
         let (skeleton_index, _, inverse_bind) = file.skin_bone(first_bone.checked_add(local_bone)?)?;
@@ -1011,6 +1017,7 @@ fn build_mesh_skin(
         bones,
         matrices: vec![Mat4::identity(); bone_count],
         influences,
+        root_parent_pose_index,
         root_parent_to_skin: Mat4 { rows: root_parent_to_skin },
         buffer: Vec::new(),
         ready: false,
@@ -1372,12 +1379,12 @@ impl ActorSet {
                 }
                 for mesh in &mut actor.meshes {
                     let Some(skin) = mesh.skin.as_mut() else { continue };
-                    if skinning::skin_matrices(&actor.pose_matrices, &skin.bones, &mut skin.matrices).is_err() {
+                    if skinning::skin_matrices_with_root_parent(
+                        &actor.pose_matrices, &skin.bones, skin.root_parent_pose_index,
+                        skin.root_parent_to_skin, &mut skin.matrices,
+                    ).is_err() {
                         skin.ready = false;
                         continue;
-                    }
-                    for matrix in &mut skin.matrices {
-                        *matrix = skin.root_parent_to_skin.mul(*matrix);
                     }
                     skin.ready = skin_mesh_cpu(
                         &mesh.bind_pose_vertices, &skin.influences, &skin.matrices, &mut skin.buffer,

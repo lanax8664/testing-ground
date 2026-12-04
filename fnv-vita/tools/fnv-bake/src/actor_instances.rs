@@ -56,6 +56,7 @@ pub struct ActorShape {
 #[derive(Clone, Debug)]
 pub struct ActorSkinning {
     pub root_parent_to_skin: [[f32; 4]; 4],
+    pub root_parent_skeleton_index: Option<u32>,
     pub bones: Vec<ActorSkinBone>,
     pub influences: Vec<ActorInfluence>,
     pub skeleton_bones: Vec<ActorSkeletonBone>,
@@ -298,6 +299,7 @@ fn encode_skin_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
         [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
     let mut bone_count = 0usize;
     for actor in actors {
+        let ordered_skeleton = ordered_skeleton_bones(actor)?;
         for shape in &actor.shapes {
             let skin = shape.skinning.as_ref();
             let bones = skin.map(|value| value.bones.as_slice()).unwrap_or(&[]);
@@ -312,7 +314,17 @@ fn encode_skin_extension(actors: &[ActorInstance]) -> Result<Vec<u8>, String> {
             push_u32(&mut shape_rows, first_bone);
             push_u16(&mut shape_rows, u16::try_from(bones.len())
                 .map_err(|_| "ACT1 shape bone count exceeds u16".to_string())?);
-            push_u16(&mut shape_rows, 0);
+            let root_parent_pose_index = match skin.and_then(|value| value.root_parent_skeleton_index) {
+                Some(root_parent) => {
+                    let pose_index = ordered_skeleton.iter()
+                        .position(|bone| bone.skeleton_index == root_parent)
+                        .ok_or_else(|| format!("ACT1 root-parent node {root_parent} is missing from pose"))?;
+                    u16::try_from(pose_index + 1)
+                        .map_err(|_| "ACT1 root-parent pose index exceeds u16".to_string())?
+                }
+                None => 0,
+            };
+            push_u16(&mut shape_rows, root_parent_pose_index);
             let root = skin.map(|value| value.root_parent_to_skin).unwrap_or(identity);
             for row in root {
                 for value in row {
@@ -395,6 +407,17 @@ pub(crate) fn ordered_skeleton_bones(
                     "ACT1 v4 skeleton node {} ({}) is missing",
                     skin_bone.skeleton_index, skin_bone.name
                 ))?;
+                ordered.push(node);
+            }
+        }
+    }
+    for shape in &actor.shapes {
+        if let Some(root_parent) = shape.skinning.as_ref()
+            .and_then(|skin| skin.root_parent_skeleton_index)
+        {
+            if !ordered.iter().any(|known| known.skeleton_index == root_parent) {
+                let node = hierarchy.iter().find(|node| node.skeleton_index == root_parent)
+                    .ok_or_else(|| format!("ACT1 v4 root-parent node {root_parent} is missing"))?;
                 ordered.push(node);
             }
         }
@@ -1003,6 +1026,7 @@ mod tests {
                 }).collect(),
                 skinning: Some(ActorSkinning {
                     root_parent_to_skin: identity4,
+                    root_parent_skeleton_index: Some(3),
                     bones: vec![ActorSkinBone {
                         skeleton_index: 5,
                         name: "Bip01 Finger".to_string(),
@@ -1042,6 +1066,7 @@ mod tests {
         let bytes = encode(&[actor]).unwrap();
         let file = ActorFile::parse(&bytes).unwrap();
         assert_eq!(file.skeleton_actor(0), Some((0, 3, 3)));
+        assert_eq!(u16::from_le_bytes([bytes[file.skin_shapes_at + 6], bytes[file.skin_shapes_at + 7]]), 3);
         let finger = file.skeleton_bone(0).unwrap();
         let non_accum = file.skeleton_bone(1).unwrap();
         let root = file.skeleton_bone(2).unwrap();

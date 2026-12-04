@@ -25,7 +25,8 @@ if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
 else
     HOST_TARGET_DIR="$VITA_DIR/target"
 fi
-BAKE_BIN="$HOST_TARGET_DIR/debug/fnv-bake"
+BAKE_BIN="$HOST_TARGET_DIR/release/fnv-bake"
+CODEMAP_BIN="$HOST_TARGET_DIR/release/codemap"
 
 summary() {
     printf '%s\n' "$1" | tee -a "$SUMMARY_FILE"
@@ -64,6 +65,9 @@ fail_gate() {
     print_first_error_block "$file"
     summary "gate stopped; full logs: ${RUN_DIR#"$ROOT/"}"
     exit "$status"
+}
+step_release_tools() {
+    (cd "$VITA_DIR" && cargo build --release -p fnv-bake -p codemap)
 }
 
 step_build() {
@@ -187,7 +191,59 @@ step_menu_shot() {
         "$BAKE_BIN" "${common[@]}" menu-shot "$kind" ../logs/bake/ui "../logs/bake/menu-shots/${kind}.png"
     )
 }
-
+step_anim_check() {
+    local cell="$1"
+    (
+        cd "$VITA_DIR" || exit 1
+        local remaining=$((REAL_CHECK_DEADLINE - SECONDS))
+        if (( remaining <= 0 )); then
+            printf 'error: real-data check time budget exhausted before anim-check %s\n' "$cell" >&2
+            exit 124
+        fi
+        timeout --kill-after=1s "$remaining" "$BAKE_BIN" --out ../logs/bake anim-check "$cell"
+    )
+}
+step_frame_cost() {
+    local cell="$1"
+    (
+        cd "$VITA_DIR" || exit 1
+        local spawn_file="../logs/bake/${cell}.spawn"
+        local vpak_file="../logs/bake/${cell}.vpak"
+        if [[ ! -s "$spawn_file" ]]; then
+            printf 'error: spawn sidecar missing: %s\n' "$spawn_file" >&2
+            exit 1
+        fi
+        if [[ ! -s "$vpak_file" ]]; then
+            printf 'error: VPAK missing: %s\n' "$vpak_file" >&2
+            exit 1
+        fi
+        local x y z extra
+        read -r x y z extra < "$spawn_file" || {
+            printf 'error: cannot read spawn sidecar: %s\n' "$spawn_file" >&2
+            exit 1
+        }
+        if [[ -z "$x" || -z "$y" || -z "$z" || -n "${extra:-}" ]]; then
+            printf 'error: invalid spawn sidecar (expected exactly three coordinates): %s\n' "$spawn_file" >&2
+            exit 1
+        fi
+        local remaining=$((REAL_CHECK_DEADLINE - SECONDS))
+        if (( remaining <= 0 )); then
+            printf 'error: real-data check time budget exhausted before frame-cost %s\n' "$cell" >&2
+            exit 124
+        fi
+        # The sidecar stores xyz only; use neutral yaw/pitch and the Vita's explicit 960x544 viewport.
+        timeout --kill-after=1s "$remaining" "$BAKE_BIN" --out ../logs/bake --w 960 --h 544 frame-cost "$vpak_file" "$x" "$y" "$z" 0 0
+    )
+}
+# 0. Refresh release tools before any gate command can use fnv-bake.
+capture_step release_tools step_release_tools
+if [[ "$LAST_STATUS" -ne 0 ]]; then
+    fail_gate "release tools FAILED (exit $LAST_STATUS)" "$LAST_LOG" "$LAST_STATUS"
+fi
+if [[ ! -x "$BAKE_BIN" || ! -x "$CODEMAP_BIN" ]]; then
+    fail_gate "release tools missing: fnv-bake or codemap" "$LAST_LOG" 1
+fi
+summary 'release tools ok (fnv-bake, codemap)'
 # 1. Host workspace build.
 capture_step build step_build
 if [[ "$LAST_STATUS" -ne 0 ]]; then

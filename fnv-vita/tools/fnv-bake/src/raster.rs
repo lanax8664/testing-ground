@@ -241,11 +241,38 @@ pub fn run_render(vpak_path: &str, out_dir: &Path, width: u32, height: u32) -> R
 #[derive(Clone, Copy, Debug, Default)]
 struct MaterialFrameStats {
     pixels_drawn: u64,
-    pixels_x_lights: u64,
+    pixels_x_chunk_light_proxy: u64,
     blended_pixels: u64,
+    discard_test_candidates: u64,
+    non_hsr_pixels: u64,
+    non_hsr_pixels_x_chunk_light_proxy: u64,
+    opaque_hsr_pixels: u64,
+    opaque_hsr_pixels_x_chunk_light_proxy: u64,
     depth_pass_fragments: u64,
 }
-
+// vita-house bakes object-local lighting into vertex colours; its GLSL fragment
+// shader samples the texture, applies alpha discard and fog, but has no light loop.
+const FRAGMENT_SHADER_LOCAL_LIGHT_EVALS_PER_PIXEL: u64 = 0;
+// After all triangles have been rasterised, charge each pixel to the nearest
+// ordinary opaque fragment. Blended/discard-tested candidates are kept
+// separately because their texture-dependent visibility is not known here.
+fn finish_opaque_hsr(
+    material_stats: &mut [MaterialFrameStats],
+    opaque_owner: &[usize],
+    opaque_chunk_light_proxy: &[u64],
+) {
+    for (&material_index, &chunk_aabb_light_proxy) in opaque_owner.iter().zip(opaque_chunk_light_proxy.iter()) {
+        if material_index == usize::MAX {
+            continue;
+        }
+        if let Some(stats) = material_stats.get_mut(material_index) {
+            stats.opaque_hsr_pixels = stats.opaque_hsr_pixels.saturating_add(1);
+            stats.opaque_hsr_pixels_x_chunk_light_proxy = stats
+                .opaque_hsr_pixels_x_chunk_light_proxy
+                .saturating_add(chunk_aabb_light_proxy);
+        }
+    }
+}
 fn clip_depth(
     input: &[[f32; 3]],
     output: &mut Vec<[f32; 3]>,
@@ -303,9 +330,13 @@ fn raster_cost_triangle(
     width: usize,
     height: usize,
     material_flags: u16,
-    light_count: u64,
+    material_index: usize,
+    chunk_aabb_light_proxy: u64,
     zbuf: &mut [f32],
     overdraw: &mut [u32],
+    opaque_depth: &mut [f32],
+    opaque_owner: &mut [usize],
+    opaque_chunk_light_proxy: &mut [u64],
     stats: &mut MaterialFrameStats,
 ) {
     let (x0, y0) = (screen[0][0], screen[0][1]);
@@ -337,7 +368,10 @@ fn raster_cost_triangle(
     let depth_test = material_flags & (1 << 6) == 0;
     let depth_write = material_flags & (1 << 7) == 0;
     let blended = material_flags & ((1 << 1) | (1 << 5)) != 0;
-
+    let alpha_test = material_flags & 1 != 0;
+    // Blend-only draws also enable the runtime 8/255 alpha discard.
+    let discard_test = alpha_test || material_flags & (1 << 1) != 0;
+    let hsr_eligible = !alpha_test && !blended && depth_test && depth_write;
     for y in min_y..=max_y {
         for x in min_x..=max_x {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -351,9 +385,28 @@ fn raster_cost_triangle(
             let pixel = y * width + x;
             overdraw[pixel] = overdraw[pixel].saturating_add(1);
             stats.pixels_drawn = stats.pixels_drawn.saturating_add(1);
-            stats.pixels_x_lights = stats.pixels_x_lights.saturating_add(light_count);
+            stats.pixels_x_chunk_light_proxy = stats.pixels_x_chunk_light_proxy.saturating_add(chunk_aabb_light_proxy);
+            if discard_test {
+                // Count covered fragments entering the shader discard predicate;
+                // actual rejected texels require sampling the source alpha texture.
+                stats.discard_test_candidates = stats.discard_test_candidates.saturating_add(1);
+            }
             if blended {
                 stats.blended_pixels = stats.blended_pixels.saturating_add(1);
+            }
+            if hsr_eligible {
+                if depth < opaque_depth[pixel] {
+                    opaque_depth[pixel] = depth;
+                    opaque_owner[pixel] = material_index;
+                    opaque_chunk_light_proxy[pixel] = chunk_aabb_light_proxy;
+                }
+            } else {
+                // Count every covered blend/alpha-test fragment (and opaque
+                // fragments without normal depth test+write) as shader work.
+                stats.non_hsr_pixels = stats.non_hsr_pixels.saturating_add(1);
+                stats.non_hsr_pixels_x_chunk_light_proxy = stats
+                    .non_hsr_pixels_x_chunk_light_proxy
+                    .saturating_add(chunk_aabb_light_proxy);
             }
             let depth_pass = !depth_test || depth < zbuf[pixel];
             if depth_pass {
@@ -399,6 +452,9 @@ pub fn run_frame_cost(
     let tan_half_fov = (70.0f32.to_radians() * 0.5).tan();
     let mut zbuf = vec![f32::INFINITY; pixel_count];
     let mut overdraw = vec![0u32; pixel_count];
+    let mut opaque_depth = vec![f32::INFINITY; pixel_count];
+    let mut opaque_owner = vec![usize::MAX; pixel_count];
+    let mut opaque_chunk_light_proxy = vec![0u64; pixel_count];
     let mut material_stats = vec![MaterialFrameStats::default(); pak.materials.len()];
     let lights: Vec<LightInstance> = pak.lights.iter().map(|light| LightInstance {
         pos: light.position,
@@ -477,55 +533,88 @@ pub fn run_frame_cost(
                     w,
                     h,
                     material.flags,
+                    material_index,
                     chunk_light_count as u64,
                     &mut zbuf,
                     &mut overdraw,
+                    &mut opaque_depth,
+                    &mut opaque_owner,
+                    &mut opaque_chunk_light_proxy,
                     &mut material_stats[material_index],
                 );
             }
         }
     }
-
+    finish_opaque_hsr(&mut material_stats, &opaque_owner, &opaque_chunk_light_proxy);
     let total_pixels: u64 = material_stats.iter().map(|s| s.pixels_drawn).sum();
-    let total_pixel_lights: u64 = material_stats.iter().map(|s| s.pixels_x_lights).sum();
+    let total_raw_chunk_light_proxy_work: u64 = material_stats.iter().map(|s| s.pixels_x_chunk_light_proxy).sum();
     let total_blended: u64 = material_stats.iter().map(|s| s.blended_pixels).sum();
+    let total_discard_candidates: u64 = material_stats.iter().map(|s| s.discard_test_candidates).sum();
+    let total_opaque_hsr: u64 = material_stats.iter().map(|s| s.opaque_hsr_pixels).sum();
+    let total_post_hsr_pixels: u64 = material_stats
+        .iter()
+        .map(|s| s.non_hsr_pixels + s.opaque_hsr_pixels)
+        .sum();
+    let total_post_hsr_chunk_light_proxy_work: u64 = material_stats
+        .iter()
+        .map(|s| s.non_hsr_pixels_x_chunk_light_proxy + s.opaque_hsr_pixels_x_chunk_light_proxy)
+        .sum();
+    let avg_chunk_aabb_proxy_after_hsr = if total_post_hsr_pixels == 0 {
+        0.0
+    } else {
+        total_post_hsr_chunk_light_proxy_work as f64 / total_post_hsr_pixels as f64
+    };
     let total_depth_pass: u64 = material_stats.iter().map(|s| s.depth_pass_fragments).sum();
     let covered = overdraw.iter().filter(|&&n| n != 0).count() as u64;
     let overdraw_extra = total_pixels.saturating_sub(covered);
     let max_fragments = overdraw.iter().copied().max().unwrap_or(0);
     println!("frame-cost: {}", vpak_path);
     println!("camera_eye={eye:?} yaw={yaw:.4} pitch={pitch:.4} size={}x{} fov_y=70 near=5 far=6000", w, h);
-    println!("chunks={chunks} triangles={triangles} lights={} max_chunk_lights={} chunk_light_refs={chunk_light_refs}", lights.len(), max_chunk_lights);
-    println!("material  flags   diffuse  pixels_drawn  pixels_x_lights  blended_pixels  depth_pass");
+    println!("chunks={chunks} triangles={triangles} lights={} max_chunk_aabb_light_proxy={} chunk_aabb_light_proxy_refs={chunk_light_refs}", lights.len(), max_chunk_lights);
+    println!("material flags diffuse raw_px raw_chunk_aabb_proxy blend_px discard_candidates opaque_hsr_px opaque_hsr_chunk_aabb_proxy post_hsr_px post_hsr_chunk_aabb_proxy avg_chunk_aabb_proxy_per_px fragment_local_light_evals_per_px depth_pass");
     for (id, (material, stats)) in pak.materials.iter().zip(material_stats.iter()).enumerate() {
-        println!("{:8} {:#06x} {:8} {:13} {:16} {:15} {:10}",
+        let post_hsr_pixels = stats.non_hsr_pixels + stats.opaque_hsr_pixels;
+        let post_hsr_chunk_light_proxy_work =
+            stats.non_hsr_pixels_x_chunk_light_proxy + stats.opaque_hsr_pixels_x_chunk_light_proxy;
+        let avg_chunk_aabb_proxy_after_hsr = if post_hsr_pixels == 0 {
+            0.0
+        } else {
+            post_hsr_chunk_light_proxy_work as f64 / post_hsr_pixels as f64
+        };
+        println!("{:8} {:#06x} {:8} {:10} {:13} {:9} {:13} {:13} {:18} {:11} {:16} {:14.2} {:10} {:10}",
             id, material.flags, material.diffuse_tex, stats.pixels_drawn,
-            stats.pixels_x_lights, stats.blended_pixels, stats.depth_pass_fragments);
+            stats.pixels_x_chunk_light_proxy, stats.blended_pixels, stats.discard_test_candidates,
+            stats.opaque_hsr_pixels, stats.opaque_hsr_pixels_x_chunk_light_proxy,
+            post_hsr_pixels, post_hsr_chunk_light_proxy_work, avg_chunk_aabb_proxy_after_hsr, FRAGMENT_SHADER_LOCAL_LIGHT_EVALS_PER_PIXEL,
+            stats.depth_pass_fragments);
     }
-    println!("total: pixels_drawn={total_pixels} covered_pixels={covered} overdraw_extra={overdraw_extra} max_fragments_per_pixel={max_fragments} pixels_x_lights={total_pixel_lights} blended_pixels={total_blended} depth_pass={total_depth_pass}");
-    println!("estimate_only: depth/coverage raster; alpha-test texture holes are not sampled; chunk light counts are Z4 first-three sphere/AABB selections, recomputed from chunk bounds");
+    println!("total: raw_pixels={total_pixels} covered_pixels={covered} overdraw_extra={overdraw_extra} max_fragments_per_pixel={max_fragments} raw_pixels_x_chunk_aabb_proxy={total_raw_chunk_light_proxy_work} blended_pixels={total_blended} discard_test_candidates={total_discard_candidates} opaque_hsr_pixels={total_opaque_hsr} post_hsr_shader_pixels={total_post_hsr_pixels} post_hsr_chunk_aabb_proxy_work={total_post_hsr_chunk_light_proxy_work} avg_chunk_aabb_proxy_per_post_hsr_pixel={avg_chunk_aabb_proxy_after_hsr:.2} fragment_local_light_evaluations_per_pixel={FRAGMENT_SHADER_LOCAL_LIGHT_EVALS_PER_PIXEL} fragment_local_light_evaluations_after_hsr=0 depth_pass={total_depth_pass}");
+    println!("estimate_only: discard_test_candidates count covered fragments entering the shader discard predicate (explicit alpha-test and blend-only 8/255 cutoff, not sampled-texture holes); HSR keeps the nearest depth-tested/depth-writing non-blended opaque fragment per pixel and counts every blend/alpha-test fragment; per-chunk light counts are Z4 first-three sphere/AABB proxies because VPAK has no source-object light mapping");
     Ok(())
 }
 
 #[cfg(test)]
 mod frame_cost_tests {
-    use super::{raster_cost_triangle, MaterialFrameStats};
-
+    use super::{finish_opaque_hsr, raster_cost_triangle, MaterialFrameStats};
     fn draw_quad(
         quad: [[f32; 3]; 4],
         material_flags: u16,
-        lights: u64,
+        material_index: usize,
+        chunk_aabb_light_proxy: u64,
         stats: &mut MaterialFrameStats,
         zbuf: &mut [f32],
         overdraw: &mut [u32],
+        opaque_depth: &mut [f32],
+        opaque_owner: &mut [usize],
+        opaque_chunk_light_proxy: &mut [u64],
     ) {
         raster_cost_triangle(
-            [quad[0], quad[1], quad[2]], 12, 12, material_flags, lights,
-            zbuf, overdraw, stats,
+            [quad[0], quad[1], quad[2]], 12, 12, material_flags, material_index, chunk_aabb_light_proxy,
+            zbuf, overdraw, opaque_depth, opaque_owner, opaque_chunk_light_proxy, stats,
         );
         raster_cost_triangle(
-            [quad[0], quad[2], quad[3]], 12, 12, material_flags, lights,
-            zbuf, overdraw, stats,
+            [quad[0], quad[2], quad[3]], 12, 12, material_flags, material_index, chunk_aabb_light_proxy,
+            zbuf, overdraw, opaque_depth, opaque_owner, opaque_chunk_light_proxy, stats,
         );
     }
 

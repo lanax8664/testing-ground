@@ -49,7 +49,51 @@ impl Mat4 {
         }
         Self { rows: out }
     }
-
+    /// Invert an affine transform (including non-uniform scale and shear).
+    fn inverse_affine(self) -> Option<Self> {
+        let m = self.rows;
+        let (a, b, c) = (m[0][0], m[0][1], m[0][2]);
+        let (d, e, f) = (m[1][0], m[1][1], m[1][2]);
+        let (g, h, i) = (m[2][0], m[2][1], m[2][2]);
+        let c00 = e * i - f * h;
+        let c01 = c * h - b * i;
+        let c02 = b * f - c * e;
+        let c10 = f * g - d * i;
+        let c11 = a * i - c * g;
+        let c12 = c * d - a * f;
+        let c20 = d * h - e * g;
+        let c21 = b * g - a * h;
+        let c22 = a * e - b * d;
+        let determinant = a * c00 + b * c10 + c * c20;
+        let determinant_scale = [a, b, c, d, e, f, g, h, i]
+            .iter()
+            .fold(0.0f32, |largest, value| largest.max(value.abs()));
+        if !determinant.is_finite() || determinant_scale == 0.0
+            || (determinant.abs() as f64) / (determinant_scale as f64).powi(3) <= 1.0e-12
+        {
+            return None;
+        }
+        let inverse_determinant = 1.0 / determinant;
+        let mut rows = Self::identity().rows;
+        rows[0][0] = c00 * inverse_determinant;
+        rows[0][1] = c01 * inverse_determinant;
+        rows[0][2] = c02 * inverse_determinant;
+        rows[1][0] = c10 * inverse_determinant;
+        rows[1][1] = c11 * inverse_determinant;
+        rows[1][2] = c12 * inverse_determinant;
+        rows[2][0] = c20 * inverse_determinant;
+        rows[2][1] = c21 * inverse_determinant;
+        rows[2][2] = c22 * inverse_determinant;
+        for row in 0..3 {
+            rows[row][3] = -(rows[row][0] * m[0][3]
+                + rows[row][1] * m[1][3]
+                + rows[row][2] * m[2][3]);
+        }
+        if rows.iter().flatten().any(|value| !value.is_finite()) {
+            return None;
+        }
+        Some(Self { rows })
+    }
     /// Transform an affine point (implicit homogeneous coordinate 1).
     pub fn transform_point(self, point: [f32; 3]) -> [f32; 3] {
         [
@@ -95,8 +139,9 @@ pub enum SkinningError {
     ParentCycle,
     InvalidClip,
     InvalidSkinBoneIndex,
+    InvalidRootParentIndex,
+    SingularRootParentTransform,
 }
-
 #[derive(Clone, Copy)]
 struct LocalTrs {
     translation: [f32; 3],
@@ -173,23 +218,43 @@ pub fn pose_bones(
     Ok(())
 }
 
-/// Compute `pose[skin_bone.pose_index] * skin_bone.inverse_bind` for each
-/// ACT1 skin bone. The output length must equal `skin_bones.len()`.
+/// Compute skin matrices when the skin has no separate root-parent node.
 pub fn skin_matrices(
     pose: &[Mat4],
     skin_bones: &[SkinBone],
     out: &mut [Mat4],
 ) -> Result<(), SkinningError> {
+    skin_matrices_with_root_parent(pose, skin_bones, None, Mat4::identity(), out)
+}
+/// Compute `RootParentToSkin * inverse(RootParentWorld) * BoneWorld * SkinToBone`.
+/// `root_parent_pose_index` is an actor-local pose index, not a NIF block index.
+/// The output length must equal `skin_bones.len()`; no heap allocation occurs.
+pub fn skin_matrices_with_root_parent(
+    pose: &[Mat4],
+    skin_bones: &[SkinBone],
+    root_parent_pose_index: Option<usize>,
+    root_parent_to_skin: Mat4,
+    out: &mut [Mat4],
+) -> Result<(), SkinningError> {
     if out.len() != skin_bones.len() {
         return Err(SkinningError::OutputLength);
     }
+    let root_parent_inverse = match root_parent_pose_index {
+        Some(index) => pose.get(index).copied()
+            .ok_or(SkinningError::InvalidRootParentIndex)?
+            .inverse_affine().ok_or(SkinningError::SingularRootParentTransform)?,
+        None => Mat4::identity(),
+    };
     for bone in skin_bones {
         if bone.pose_index >= pose.len() {
             return Err(SkinningError::InvalidSkinBoneIndex);
         }
     }
     for (dst, bone) in out.iter_mut().zip(skin_bones) {
-        *dst = pose[bone.pose_index].mul(bone.inverse_bind);
+        *dst = root_parent_to_skin
+            .mul(root_parent_inverse)
+            .mul(pose[bone.pose_index])
+            .mul(bone.inverse_bind);
     }
     Ok(())
 }
@@ -587,7 +652,33 @@ mod tests {
             test_bone(3, None, "Bip01", [100.0, 0.0, 0.0]),
         ]
     }
-
+    #[test]
+    fn skin_matrix_factors_out_root_parent_world_translation() {
+        // The hand-built NonAccum track animates the root parent by 230 units.
+        let mut bytes = hand_built_clip(Some(0));
+        // First frame, second ANM1 bone row: x=230.00, y=z=0.
+        put_i16(&mut bytes, 104, 23_000);
+        put_i16(&mut bytes, 106, 0);
+        put_i16(&mut bytes, 108, 0);
+        let animation = AnimFile::parse(&bytes).unwrap();
+        let clip = animation.actor(0).unwrap();
+        let skeleton = vec![
+            test_bone(4, None, "Bip01 NonAccum", [0.0, 0.0, 0.0]),
+            test_bone(99, Some(0), "Bip02", [0.0, 0.0, 0.0]),
+        ];
+        let mut pose = [Mat4::identity(); 2];
+        pose_bones(&skeleton, Some(&clip), 0.0, &mut pose).unwrap();
+        assert_eq!(pose[0].transform_point([0.0; 3]), [230.0, 0.0, 0.0]);
+        let bones = [SkinBone { pose_index: 1, inverse_bind: Mat4::identity() }];
+        let mut corrected = [Mat4::identity(); 1];
+        skin_matrices_with_root_parent(
+            &pose, &bones, Some(0), Mat4::identity(), &mut corrected,
+        ).unwrap();
+        assert_eq!(corrected[0].transform_point([0.0; 3]), [0.0, 0.0, 0.0]);
+        let mut legacy = [Mat4::identity(); 1];
+        skin_matrices(&pose, &bones, &mut legacy).unwrap();
+        assert_eq!(legacy[0].transform_point([0.0; 3]), [230.0, 0.0, 0.0]);
+    }
     #[test]
     fn animated_non_accum_track_suppresses_accumulation_root_bind_transform() {
         let bytes = hand_built_clip(Some(0));

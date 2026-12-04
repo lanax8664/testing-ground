@@ -470,6 +470,7 @@ mod tests {
                 vertices,
                 skinning: Some(ActorSkinning {
                     root_parent_to_skin: identity4,
+                    root_parent_skeleton_index: None,
                     bones: vec![ActorSkinBone {
                         skeleton_index: 5,
                         name: "Bip01 Finger".to_string(),

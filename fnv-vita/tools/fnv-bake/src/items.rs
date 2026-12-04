@@ -207,10 +207,26 @@ const MASTER_ITEM_TYPES: [(&[u8; 4], &str); 11] = [
     (b"NOTE", "NOTE"),
     (b"WEAP", "WEAP"),
 ];
-const MASTER_ITEM_ENTRY_BYTES: usize = 32;
+const MASTER_ITEM_ENTRY_BYTES: usize = 80;
 const MASTER_ITEM_FLAG_QUEST: u8 = 1 << 0;
 const MASTER_ITEM_FLAG_PLAYABLE: u8 = 1 << 1;
-
+#[derive(Debug, Clone, Copy, Default)]
+struct MasterWeaponBake {
+    base_damage: i16,
+    clip_size: u8,
+    ammo_use: u8,
+    ammo_form_id: u32,
+    projectile_form_id: u32,
+    min_range: f32,
+    max_range: f32,
+    fire_rate: f32,
+    attack_shots_per_sec: f32,
+    fire_sound_3d: u32,
+    fire_sound_3d_loop: u32,
+    fire_sound_2d: u32,
+    no_ammo_sound: u32,
+    skill: i32,
+}
 #[derive(Debug)]
 struct MasterItemBake {
     form_id: u32,
@@ -220,6 +236,7 @@ struct MasterItemBake {
     weight: f32,
     name: String,
     icon: String,
+    weapon: MasterWeaponBake,
 }
 pub(crate) fn master_item_kind_code(kind: &str) -> Option<u8> {
     match kind {
@@ -251,7 +268,42 @@ fn optional_i32(data: Option<&[u8]>, offset: usize) -> Option<i32> {
 fn optional_f32(data: Option<&[u8]>, offset: usize) -> Option<f32> {
     optional_u32(data, offset).map(f32::from_bits).filter(|v| v.is_finite())
 }
-
+fn optional_i16(data: Option<&[u8]>, offset: usize) -> Option<i16> {
+    let b = data?.get(offset..offset.checked_add(2)?)?;
+    Some(i16::from_le_bytes([b[0], b[1]]))
+}
+fn optional_u8(data: Option<&[u8]>, offset: usize) -> Option<u8> {
+    data?.get(offset).copied()
+}
+fn parse_master_weapon_fields(
+    kind: &str,
+    data: Option<&[u8]>,
+    dnam: Option<&[u8]>,
+    ammo: Option<&[u8]>,
+    fire_sounds: [u32; 2],
+    fire_2d: Option<&[u8]>,
+    no_ammo: Option<&[u8]>,
+) -> MasterWeaponBake {
+    if kind != "WEAP" {
+        return MasterWeaponBake::default();
+    }
+    MasterWeaponBake {
+        base_damage: optional_i16(data, 12).unwrap_or(0),
+        clip_size: optional_u8(data, 14).unwrap_or(0),
+        ammo_use: optional_u8(dnam, 14).unwrap_or(0),
+        ammo_form_id: optional_u32(ammo, 0).unwrap_or(0),
+        projectile_form_id: optional_u32(dnam, 36).unwrap_or(0),
+        min_range: optional_f32(dnam, 44).unwrap_or(0.0),
+        max_range: optional_f32(dnam, 48).unwrap_or(0.0),
+        fire_rate: optional_f32(dnam, 64).unwrap_or(0.0),
+        attack_shots_per_sec: optional_f32(dnam, 88).unwrap_or(0.0),
+        fire_sound_3d: fire_sounds[0],
+        fire_sound_3d_loop: fire_sounds[1],
+        fire_sound_2d: optional_u32(fire_2d, 0).unwrap_or(0),
+        no_ammo_sound: optional_u32(no_ammo, 0).unwrap_or(0),
+        skill: optional_i32(dnam, 104).unwrap_or(0),
+    }
+}
 /// Decode only the display fields needed by the Vita. All offsets are relative
 /// to the documented record-specific subrecord layouts, not one shared DATA layout.
 pub(crate) fn parse_master_item_fields(
@@ -340,9 +392,24 @@ pub fn bake_items_it1(plugin: &Plugin) -> Result<(Vec<u8>, [usize; 11]), String>
             let enit = record.get(FourCC::new(b"ENIT")).map(|s| s.data.as_slice());
             let bmdt = record.get(FourCC::new(b"BMDT")).map(|s| s.data.as_slice());
             let dnam = record.get(FourCC::new(b"DNAM")).map(|s| s.data.as_slice());
+            let ammo = record.get(FourCC::new(b"NAM0")).map(|s| s.data.as_slice());
+            let fire_2d = record.get(FourCC::new(b"XNAM")).map(|s| s.data.as_slice());
+            let no_ammo = record.get(FourCC::new(b"TNAM")).map(|s| s.data.as_slice());
+            let mut fire_sounds = [0u32; 2];
+            let mut fire_sound_count = 0usize;
+            for subrecord in &record.subrecords {
+                if (subrecord.kind == FourCC::new(b"SNAM")
+                    || subrecord.kind == FourCC::new(b"NAM7"))
+                    && fire_sound_count < fire_sounds.len()
+                {
+                    fire_sounds[fire_sound_count] = optional_u32(Some(&subrecord.data), 0).unwrap_or(0);
+                    fire_sound_count += 1;
+                }
+            }
             let (value, weight, flags) = parse_master_item_fields(
                 kind, data, dat2, enit, bmdt, dnam, entry.header.flags,
             );
+            let weapon = parse_master_weapon_fields(kind, data, dnam, ammo, fire_sounds, fire_2d, no_ammo);
             let form_id = entry.header.form_id.0;
             let name = record.full_name()
                 .filter(|s| !s.trim().is_empty())
@@ -351,7 +418,7 @@ pub fn bake_items_it1(plugin: &Plugin) -> Result<(Vec<u8>, [usize; 11]), String>
             let icon = record.get(FourCC::new(b"ICON"))
                 .map(|s| s.zstring())
                 .unwrap_or_default();
-            rows.push(MasterItemBake { form_id, kind_code, flags, value, weight, name, icon });
+            rows.push(MasterItemBake { form_id, kind_code, flags, value, weight, name, icon, weapon });
             counts[(kind_code - 1) as usize] += 1;
         }
     }
@@ -377,14 +444,27 @@ pub fn bake_items_it1(plugin: &Plugin) -> Result<(Vec<u8>, [usize; 11]), String>
         entry[20..24].copy_from_slice(&name_len.to_le_bytes());
         entry[24..28].copy_from_slice(&icon_offset.to_le_bytes());
         entry[28..32].copy_from_slice(&icon_len.to_le_bytes());
+        entry[32..34].copy_from_slice(&row.weapon.base_damage.to_le_bytes());
+        entry[34] = row.weapon.clip_size;
+        entry[35] = row.weapon.ammo_use;
+        entry[36..40].copy_from_slice(&row.weapon.ammo_form_id.to_le_bytes());
+        entry[40..44].copy_from_slice(&row.weapon.projectile_form_id.to_le_bytes());
+        entry[44..48].copy_from_slice(&row.weapon.min_range.to_le_bytes());
+        entry[48..52].copy_from_slice(&row.weapon.max_range.to_le_bytes());
+        entry[52..56].copy_from_slice(&row.weapon.fire_rate.to_le_bytes());
+        entry[56..60].copy_from_slice(&row.weapon.attack_shots_per_sec.to_le_bytes());
+        entry[60..64].copy_from_slice(&row.weapon.fire_sound_3d.to_le_bytes());
+        entry[64..68].copy_from_slice(&row.weapon.fire_sound_3d_loop.to_le_bytes());
+        entry[68..72].copy_from_slice(&row.weapon.fire_sound_2d.to_le_bytes());
+        entry[72..76].copy_from_slice(&row.weapon.no_ammo_sound.to_le_bytes());
+        entry[76..80].copy_from_slice(&row.weapon.skill.to_le_bytes());
         entries.extend_from_slice(&entry);
     }
-
     let count = u32::try_from(rows.len()).map_err(|_| "too many item records for items.it1".to_owned())?;
     let pool_len = u32::try_from(strings.len()).map_err(|_| "items.it1 string pool exceeds u32".to_owned())?;
     let mut out = Vec::with_capacity(16 + entries.len() + strings.len());
     out.extend_from_slice(b"IT1\0");
-    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&3u32.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&pool_len.to_le_bytes());
     out.extend_from_slice(&entries);
@@ -402,7 +482,39 @@ mod items_it1_tests {
     fn put_f32(data: &mut [u8], offset: usize, value: f32) {
         data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
-
+    #[test]
+    fn decodes_weap_fire_fields_from_documented_data_and_dnam_offsets() {
+        let mut data = [0u8; 15];
+        data[12..14].copy_from_slice(&18i16.to_le_bytes());
+        data[14] = 12;
+        let mut dnam = [0u8; 108];
+        dnam[14] = 1;
+        dnam[36..40].copy_from_slice(&0x0100_1234u32.to_le_bytes());
+        put_f32(&mut dnam, 44, 10.0);
+        put_f32(&mut dnam, 48, 120.0);
+        put_f32(&mut dnam, 64, 1.25);
+        put_f32(&mut dnam, 88, 2.5);
+        dnam[104..108].copy_from_slice(&41i32.to_le_bytes());
+        let ammo = 0x0100_2345u32.to_le_bytes();
+        let fire_2d = 0x0100_3456u32.to_le_bytes();
+        let no_ammo = 0x0100_4567u32.to_le_bytes();
+        let weapon = parse_master_weapon_fields(
+            "WEAP", Some(&data), Some(&dnam), Some(&ammo),
+            [0x0100_5678, 0x0100_6789], Some(&fire_2d), Some(&no_ammo),
+        );
+        assert_eq!(weapon.base_damage, 18);
+        assert_eq!(weapon.clip_size, 12);
+        assert_eq!(weapon.ammo_use, 1);
+        assert_eq!(weapon.ammo_form_id, 0x0100_2345);
+        assert_eq!(weapon.projectile_form_id, 0x0100_1234);
+        assert_eq!((weapon.min_range, weapon.max_range), (10.0, 120.0));
+        assert_eq!((weapon.fire_rate, weapon.attack_shots_per_sec), (1.25, 2.5));
+        assert_eq!(weapon.skill, 41);
+        assert_eq!(weapon.fire_sound_3d, 0x0100_5678);
+        assert_eq!(weapon.fire_sound_3d_loop, 0x0100_6789);
+        assert_eq!(weapon.fire_sound_2d, 0x0100_3456);
+        assert_eq!(weapon.no_ammo_sound, 0x0100_4567);
+    }
     #[test]
     fn decodes_each_falloutnv_item_record_layout() {
         let mut weap = [0u8; 12];

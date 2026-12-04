@@ -566,6 +566,73 @@ fn repair_unclosed_start_tags(text: &str) -> String {
     out.push_str(&text[last..]);
     out
 }
+// Menu includes are parsed as separate XML documents. The parser can resolve
+// declarations local to a document, but an included prefab cannot see entities
+// declared by its parent HUD XML. Carry those declarations down the include
+// tree and resolve only references the parser actually left unresolved.
+const MAX_MENU_ENTITY_DEPTH: usize = 16;
+
+fn collect_menu_entity_declarations(source: &str, entities: &mut BTreeMap<String, String>) {
+    // Reuse the UI crate's scanner: unlike a raw substring search, it ignores
+    // comments and CDATA and handles quoted internal declarations.
+    for (name, value) in ui::menus_fix::collect_entities(&[source]) {
+        // The parent declaration wins as includes are walked depth-first.
+        entities.entry(name).or_insert(value);
+    }
+}
+
+fn expand_menu_entity_references(
+    value: &str,
+    entities: &BTreeMap<String, String>,
+    unresolved: Option<&BTreeSet<String>>,
+    depth: usize,
+) -> String {
+    if depth >= MAX_MENU_ENTITY_DEPTH { return value.to_owned(); }
+    let mut output = String::with_capacity(value.len());
+    let mut cursor = 0usize;
+    loop {
+        let Some(relative_amp) = value[cursor..].find('&') else {
+            output.push_str(&value[cursor..]);
+            break;
+        };
+        let amp = cursor + relative_amp;
+        output.push_str(&value[cursor..amp]);
+        let Some(relative_end) = value[amp + 1..].find(';') else {
+            output.push_str(&value[amp..]);
+            break;
+        };
+        let end = amp + 1 + relative_end;
+        let name = &value[amp + 1..end];
+        let may_expand = unresolved.map_or(true, |names| names.contains(name));
+        if may_expand {
+            if let Some(replacement) = entities.get(name) {
+                // Replacement text may itself reference another declared
+                // entity; nested expansion is allowed only after the first
+                // unresolved reference has been established by the parser.
+                output.push_str(&expand_menu_entity_references(replacement, entities, None, depth + 1));
+                cursor = end + 1;
+                continue;
+            }
+        }
+        output.push_str(&value[amp..=end]);
+        cursor = end + 1;
+    }
+    output
+}
+
+fn resolve_menu_entity_references(
+    node: &mut ui::menus::XmlNode,
+    entities: &BTreeMap<String, String>,
+    unresolved: &BTreeSet<String>,
+) {
+    node.text = expand_menu_entity_references(&node.text, entities, Some(unresolved), 0);
+    for (_, value) in &mut node.attributes {
+        *value = expand_menu_entity_references(value, entities, Some(unresolved), 0);
+    }
+    for child in &mut node.children {
+        resolve_menu_entity_references(child, entities, unresolved);
+    }
+}
 
 fn load_menu_xml_for_traits<F>(
     path: &str,
@@ -573,6 +640,7 @@ fn load_menu_xml_for_traits<F>(
     stack: &mut Vec<String>,
     warnings: &mut Vec<String>,
     depth: usize,
+    inherited_entities: &BTreeMap<String, String>,
 ) -> Option<ui::menus::XmlNode>
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
@@ -590,13 +658,18 @@ where
         Ok(text) => text,
         Err(error) => { warnings.push(format!("trait scan: {path} is not UTF-8: {error}")); return None; }
     };
+    let mut entities = inherited_entities.clone();
+    collect_menu_entity_declarations(text, &mut entities);
     let repaired = repair_unclosed_start_tags(text);
-    let mut root = match ui::menus::parse_document(&repaired) {
-        Ok(document) => document.root,
+    let document = match ui::menus::parse_document(&repaired) {
+        Ok(document) => document,
         Err(error) => { warnings.push(format!("trait scan: could not parse {path}: {error}")); return None; }
     };
+    let unresolved_entities = document.unresolved_entities;
+    let mut root = document.root;
+    resolve_menu_entity_references(&mut root, &entities, &unresolved_entities);
     stack.push(path.to_owned());
-    expand_menu_includes_for_traits(&mut root, path, read_file, stack, warnings, depth);
+    expand_menu_includes_for_traits(&mut root, path, read_file, stack, warnings, depth, &entities);
     stack.pop();
     Some(root)
 }
@@ -608,6 +681,7 @@ fn expand_menu_includes_for_traits<F>(
     stack: &mut Vec<String>,
     warnings: &mut Vec<String>,
     depth: usize,
+    inherited_entities: &BTreeMap<String, String>,
 )
 where
     F: FnMut(&str) -> Option<Vec<u8>>,
@@ -621,7 +695,7 @@ where
             };
             let mut found = None;
             for candidate in include_paths(current_path, src) {
-                if let Some(included) = load_menu_xml_for_traits(&candidate, read_file, stack, warnings, depth + 1) {
+                if let Some(included) = load_menu_xml_for_traits(&candidate, read_file, stack, warnings, depth + 1, inherited_entities) {
                     found = Some(included);
                     break;
                 }
@@ -629,7 +703,7 @@ where
             if let Some(included) = found { expanded.extend(included.children); }
             else { warnings.push(format!("trait scan: {current_path}: unresolved include '{src}'")); }
         } else {
-            expand_menu_includes_for_traits(&mut child, current_path, read_file, stack, warnings, depth);
+            expand_menu_includes_for_traits(&mut child, current_path, read_file, stack, warnings, depth, inherited_entities);
             expanded.push(child);
         }
     }
@@ -770,7 +844,8 @@ where
     let path = normalize_menu_path(menu_path);
     let mut warnings = Vec::new();
     let mut stack = Vec::new();
-    let Some(root) = load_menu_xml_for_traits(&path, &mut read_file, &mut stack, &mut warnings, 0) else {
+    let no_inherited_entities = BTreeMap::new();
+    let Some(root) = load_menu_xml_for_traits(&path, &mut read_file, &mut stack, &mut warnings, 0, &no_inherited_entities) else {
         warnings.push("trait scan: literal font/zoom/color values remain unresolved".to_owned());
         return (BTreeMap::new(), BTreeSet::new(), BTreeMap::new(), warnings);
     };
@@ -786,7 +861,7 @@ where
     if path != "menus\\globals.xml" {
         let mut globals_stack = Vec::new();
         if let Some(globals) = load_menu_xml_for_traits(
-            "menus\\globals.xml", &mut read_file, &mut globals_stack, &mut warnings, 0,
+            "menus\\globals.xml", &mut read_file, &mut globals_stack, &mut warnings, 0, &no_inherited_entities,
         ) {
             collect_literal_texture_paths(&globals, false, false, None, &mut texture_paths, &mut atlas_paths);
         }
@@ -1316,7 +1391,45 @@ mod tests {
         assert_eq!(extras.get("Root/Dynamic").and_then(|v| v.font), None);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
+    #[test]
+    fn parent_dtd_entity_in_included_prefab_copy_adds_vats_texture() {
+        let mut files = BTreeMap::new();
+        files.insert("menus\\main\\hud.xml".to_owned(), br#"<!DOCTYPE menu [
+            <!-- <!ENTITY fake_path "Interface\\VATS\\fake.dds"> -->
+            <!ENTITY vats_path "Interface\\VATS\\vats_bar.dds">
+            <!ENTITY vats_bar "&vats_path;">
+        ]>
+        <menu name="Root"><include src="vats_prefab.xml"/></menu>"#.to_vec());
+        files.insert("menus\\main\\vats_prefab.xml".to_owned(), br#"<prefab>
+            <image name="VATSBar"><filename><copy>&vats_bar;</copy></filename></image>
+            <image name="FakeBar"><filename><copy>&fake_path;</copy></filename></image>
+        </prefab>"#.to_vec());
+        let (_extras, texture_paths, _atlases, warnings) = collect_menu_extras(
+            "menus\\main\\hud.xml",
+            |path| files.get(path).cloned(),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(texture_paths.contains("textures\\interface\\vats\\vats_bar.dds"));
+        assert!(!texture_paths.contains("textures\\interface\\vats\\fake.dds"));
+    }
 
+    #[test]
+    fn escaped_parent_entity_reference_is_not_reexpanded_in_an_include() {
+        let mut files = BTreeMap::new();
+        files.insert("menus\\main\\hud.xml".to_owned(), br#"<!DOCTYPE menu [
+            <!ENTITY vats_bar "Interface\\VATS\\vats_bar.dds">
+        ]>
+        <menu name="Root"><include src="escaped_prefab.xml"/></menu>"#.to_vec());
+        files.insert("menus\\main\\escaped_prefab.xml".to_owned(), br#"<prefab>
+            <image name="Literal"><filename>&amp;vats_bar;</filename></image>
+        </prefab>"#.to_vec());
+        let (_extras, texture_paths, _atlases, warnings) = collect_menu_extras(
+            "menus\\main\\hud.xml",
+            |path| files.get(path).cloned(),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!texture_paths.contains("textures\\interface\\vats\\vats_bar.dds"));
+    }
     #[test]
     fn unnamed_root_and_fragment_paths_match_menu_eval() {
         let mut files = BTreeMap::new();

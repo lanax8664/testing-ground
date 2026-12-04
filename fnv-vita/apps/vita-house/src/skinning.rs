@@ -572,7 +572,7 @@ mod tests {
     }
 }
 }
-
 pub use nif::skin::{
-    pose_bones, skin_matrices, skin_vertex, ActorSkeletonBone, Mat4, SkinBone, SkinningError,
+    pose_bones, skin_matrices, skin_matrices_with_root_parent, skin_vertex,
+    ActorSkeletonBone, Mat4, SkinBone, SkinningError,
 };

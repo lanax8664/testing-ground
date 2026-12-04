@@ -109,7 +109,19 @@ fn main() {
     let (mut ok, mut failed) = (0, 0);
     for (n, mut h) in parse(&answer).into_iter().enumerate() {
         trim_blank(&mut h);
-        let Some(file) = resolve(root, &h.path) else { println!("FAILED hunk {n} {}: file not found", h.path); failed += 1; continue };
+        let Some(file) = resolve(root, &h.path) else {
+            // c-258: "@@ -0,0 +1,N @@" against a missing file (no /dev/null header) creates the file.
+            if h.old.is_empty() && !h.new.is_empty() {
+                let rel = h.path.trim_start_matches("fnv-vita/");
+                let target = if root.join("fnv-vita").is_dir() { root.join("fnv-vita").join(rel) } else { root.join(rel) };
+                if !dry {
+                    if let Some(dir) = target.parent() { fs::create_dir_all(dir).expect("create dir"); }
+                    fs::write(&target, h.new.join("\n") + "\n").expect("write new file");
+                }
+                println!("ok     hunk {n} {}: created new file", h.path); ok += 1; continue;
+            }
+            println!("FAILED hunk {n} {}: file not found", h.path); failed += 1; continue
+        };
         let text = fs::read_to_string(&file).expect("read file");
         let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
         // c-255: a hunk whose result is already in the file was applied before (re-runs, overlapping parts):

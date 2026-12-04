@@ -139,7 +139,15 @@ fn kind_value(info: &SymbolInformation) -> i32 {
 
 // Values below are SCIP SymbolInformation.Kind discriminants.
 fn is_function_kind(kind: i32) -> bool {
-    matches!(kind, 17 | 26 | 66 | 70 | 71)
+    matches!(kind, 17 | 26 | 66 | 70 | 71 | 80)
+}
+
+fn is_item_boundary_kind(info: &SymbolInformation) -> bool {
+    let kind = kind_value(info);
+    is_function_kind(kind)
+        || kind == 49 // SCIP Struct.
+        // SCIP has no Impl kind; rust-analyzer encodes impl items as `impl#...` Type symbols.
+        || (kind == 54 && info.symbol.contains("impl#"))
 }
 
 fn is_public_api_kind(kind: i32) -> bool {
@@ -379,8 +387,28 @@ fn build_graph(index: &Index) -> Graph {
     for (id, function) in functions.iter().enumerate() {
         functions_by_path.entry(function.path.clone()).or_default().push(id);
     }
-    // rust-analyzer may omit an enclosing range on a definition occurrence.
-    // In that case, use this definition through the next definition in its file.
+    // Build lexical boundaries from all item definitions, not only callables.
+    let mut item_starts_by_path: HashMap<String, Vec<Position>> = HashMap::new();
+    for document in &index.documents {
+        let mut starts = Vec::new();
+        for occurrence in &document.occurrences {
+            if occurrence.symbol_roles & ROLE_DEFINITION == 0 {
+                continue;
+            }
+            let Some(info) = symbol_info.get(&occurrence.symbol) else {
+                continue;
+            };
+            if !is_item_boundary_kind(info) {
+                continue;
+            }
+            if let Some(span) = occurrence_span(occurrence) {
+                starts.push(span.start);
+            }
+        }
+        starts.sort();
+        starts.dedup();
+        item_starts_by_path.insert(document.relative_path.clone(), starts);
+    }
     let document_ends: HashMap<String, Position> = index.documents.iter().map(|document| {
         let text_end = document.text.split('\n').count() as i32;
         let occurrence_end = document.occurrences.iter()
@@ -404,8 +432,10 @@ fn build_graph(index: &Index) -> Graph {
                 .unwrap_or(0);
             Position { line, character: 0 }
         });
-        for index in 0..ids.len() {
-            let id = ids[index];
+        let item_starts = item_starts_by_path.get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        for id in ids.iter().copied() {
             if functions[id].has_enclosing_range {
                 continue;
             }
@@ -413,9 +443,9 @@ fn build_graph(index: &Index) -> Graph {
                 line: functions[id].definition_start.line,
                 character: 0,
             };
-            let end = ids
-                .get(index + 1)
-                .map(|next| functions[*next].definition_start)
+            let end = item_starts.iter()
+                .find(|next| next.line > start.line)
+                .map(|next| Position { line: next.line, character: 0 })
                 .unwrap_or(file_end);
             if end > start {
                 functions[id].body = Span { start, end };
@@ -801,7 +831,76 @@ mod tests {
         assert!(graph.callees[first].iter().any(|link| link.other == second));
         assert!(graph.callees[second].iter().any(|link| graph.functions[link.other].name == "leaf"));
     }
+    #[test]
+    fn missing_enclosing_ranges_stop_at_struct_and_impl_items() {
+        let mut document = Document::new();
+        document.relative_path = "src/item_boundaries.rs".to_owned();
+        document.text = "fn first() {\n    second();\n}\nstruct Marker;\nfn after_struct() {}\nimpl Marker {\n    fn method() { leaf(); }\n    fn create() { second(); }\n}\nfn second() {}\nfn leaf() {}\n".to_owned();
+        let first = "rust-analyzer test 0 first().";
+        let after_struct = "rust-analyzer test 0 after_struct().";
+        let method = "rust-analyzer test 0 method().";
+        let create = "rust-analyzer test 0 Marker#create().";
+        let second = "rust-analyzer test 0 second().";
+        let leaf = "rust-analyzer test 0 leaf().";
+        let marker = "rust-analyzer test 0 Marker#.";
+        let impl_symbol = "rust-analyzer test 0 impl#[Marker].";
 
+        document.symbols.push(make_info(first, "first"));
+        document.symbols.push(make_info(after_struct, "after_struct"));
+        let mut method_info = make_info(method, "method");
+        method_info.kind = EnumOrUnknown::new(symbol_information::Kind::Method);
+        document.symbols.push(method_info);
+        let mut create_info = make_info(create, "create");
+        create_info.kind = EnumOrUnknown::new(symbol_information::Kind::StaticMethod);
+        document.symbols.push(create_info);
+        document.symbols.push(make_info(second, "second"));
+        document.symbols.push(make_info(leaf, "leaf"));
+        let mut marker_info = make_info(marker, "Marker");
+        marker_info.kind = EnumOrUnknown::new(symbol_information::Kind::Struct);
+        document.symbols.push(marker_info);
+        let mut impl_info = make_info(impl_symbol, "impl");
+        impl_info.kind = EnumOrUnknown::new(symbol_information::Kind::Type);
+        document.symbols.push(impl_info);
+
+        add_definition(&mut document, first, 0, 0, 12);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_reference(&mut document, second, 1, 4, 10);
+        add_definition(&mut document, marker, 3, 3, 13);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_definition(&mut document, after_struct, 4, 4, 20);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_definition(&mut document, impl_symbol, 5, 5, 18);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_definition(&mut document, method, 6, 6, 18);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_reference(&mut document, leaf, 6, 18, 22);
+        add_definition(&mut document, create, 7, 7, 19);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_reference(&mut document, second, 7, 18, 24);
+        add_definition(&mut document, second, 9, 9, 13);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+        add_definition(&mut document, leaf, 10, 10, 11);
+        document.occurrences.last_mut().unwrap().enclosing_range.clear();
+
+        let mut index = Index::new();
+        index.documents.push(document);
+        let graph = build_graph(&index);
+        let first_id = graph.functions.iter().position(|f| f.name == "first").unwrap();
+        let after_struct_id = graph.functions.iter().position(|f| f.name == "after_struct").unwrap();
+        let method_id = graph.functions.iter().position(|f| f.name == "method").unwrap();
+        let create_id = graph.functions.iter().position(|f| f.name == "create").unwrap();
+        let second_id = graph.functions.iter().position(|f| f.name == "second").unwrap();
+        let leaf_id = graph.functions.iter().position(|f| f.name == "leaf").unwrap();
+
+        assert_eq!(graph.functions[first_id].body.end.line, 3);
+        assert_eq!(graph.functions[after_struct_id].body.end.line, 5);
+        assert_eq!(graph.functions[method_id].body.end.line, 7);
+        assert_eq!(graph.functions[create_id].body.end.line, 9);
+        assert!(graph.callees[first_id].iter().any(|link| link.other == second_id));
+        assert!(graph.callees[method_id].iter().any(|link| link.other == leaf_id));
+        assert!(graph.callees[create_id].iter().any(|link| link.other == second_id));
+        assert!(!graph.callees[after_struct_id].iter().any(|link| link.other == leaf_id));
+    }
     #[test]
     fn callers_prioritize_production_and_limit_test_callers_to_three() {
         let mut document = Document::new();

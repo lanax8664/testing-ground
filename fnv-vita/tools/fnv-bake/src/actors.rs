@@ -1277,11 +1277,22 @@ fn extract_actor_part_geometry(
                     }))
                 .collect();
             let bones = bones?;
+            let (root_parent_to_skin, root_parent_skeleton_index) =
+                match data.root_parent_name.as_ref()
+                    .and_then(|name| skeleton_indices.get(name).copied())
+                {
+                    Some(index) => (data.root_parent_to_skin, Some(index)),
+                    None => {
+                        let inverse = nif::scene::inverse_transform(&data.root_parent_world)?;
+                        (data.root_parent_to_skin.mul(&inverse), None)
+                    }
+                };
             let influences = raw_expanded_weights.iter()
                 .map(|weights| crate::actor_instances::quantize_vertex_influences(weights))
                 .collect::<Result<Vec<_>, _>>().ok()?;
             Some(crate::actor_instances::ActorSkinning {
-                root_parent_to_skin: transform_to_mat4(data.root_parent_to_skin),
+                root_parent_to_skin: transform_to_mat4(root_parent_to_skin),
+                root_parent_skeleton_index,
                 bones,
                 influences,
                 skeleton_bones: skeleton_hierarchy.to_vec(),

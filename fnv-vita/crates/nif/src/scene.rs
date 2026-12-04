@@ -129,6 +129,8 @@ pub struct Mesh {
 #[derive(Debug, Clone)]
 pub struct SkinningData {
     pub root_parent_to_skin: Transform,
+    pub root_parent_world: Transform,
+    pub root_parent_name: Option<String>,
     pub bone_names: Vec<String>,
     pub skin_to_bone: Vec<Transform>,
     pub vertex_weights: Vec<Vec<(usize, f32)>>,
@@ -603,8 +605,7 @@ fn read_skin_transform(c: &mut Cur<'_>) -> Result<Transform, NifError> {
         scale: c.f32()?,
     })
 }
-
-fn inverse_transform(value: &Transform) -> Option<Transform> {
+pub fn inverse_transform(value: &Transform) -> Option<Transform> {
     if !value.scale.is_finite() || value.scale.abs() < 1.0e-8 {
         return None;
     }
@@ -1173,6 +1174,19 @@ pub fn skinning_data(
     if instance.data_ref < 0 {
         return Err(skin_error("NiSkinInstance has no NiSkinData"));
     }
+    let root_parent_name = if instance.skeleton_root >= 0 {
+        match scene.nodes.get(instance.skeleton_root as usize) {
+            Some(SceneNode::Node(node)) if node.name.is_some() => {
+                parent_node_name(scene, instance.skeleton_root as usize)
+            }
+            _ => None,
+        }
+    } else { None };
+    let local_nodes = node_world_transforms(scene);
+    let root_parent_world = root_parent_name.as_ref()
+        .and_then(|name| local_nodes.get(name))
+        .copied()
+        .unwrap_or_default();
     let (root_parent_to_skin, bones) =
         parse_skin_data(nif, bytes, instance.data_ref as usize)?;
     if instance.bone_refs.len() != bones.len() {
@@ -1199,6 +1213,8 @@ pub fn skinning_data(
     )?;
     Ok(SkinningData {
         root_parent_to_skin,
+        root_parent_world,
+        root_parent_name,
         bone_names,
         skin_to_bone: bones.into_iter().map(|bone| bone.skin_to_bone).collect(),
         vertex_weights,

@@ -1094,6 +1094,136 @@ pub fn read_defaults_tsv(text: &str) -> Result<GmstTable, String> {
     }
     Ok(table)
 }
+/// Remove a TOML comment without treating a `#` inside a basic string as a comment.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+        } else if ch == '"' {
+            quoted = true;
+        } else if ch == '#' {
+            return &line[..index];
+        }
+    }
+    line
+}
+
+fn parse_toml_hex_escape(
+    chars: &mut std::str::Chars<'_>,
+    digits: usize,
+    line_number: usize,
+    name: &str,
+) -> Result<char, String> {
+    let mut value = 0u32;
+    for _ in 0..digits {
+        let digit = chars.next().and_then(|ch| ch.to_digit(16)).ok_or_else(|| {
+            format!("GMST TOML line {line_number} ({name}): invalid Unicode escape")
+        })?;
+        value = (value << 4) | digit;
+    }
+    char::from_u32(value).ok_or_else(|| {
+        format!("GMST TOML line {line_number} ({name}): invalid Unicode scalar value")
+    })
+}
+
+fn parse_toml_basic_string(text: &str, line_number: usize, name: &str) -> Result<String, String> {
+    let mut chars = text.chars();
+    if chars.next() != Some('"') {
+        return Err(format!("GMST TOML line {line_number} ({name}): expected a quoted string"));
+    }
+    let mut out = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                if chars.any(|tail| !tail.is_whitespace()) {
+                    return Err(format!("GMST TOML line {line_number} ({name}): trailing text after string"));
+                }
+                return Ok(out);
+            }
+            '\\' => {
+                let escaped = chars.next().ok_or_else(|| {
+                    format!("GMST TOML line {line_number} ({name}): incomplete string escape")
+                })?;
+                match escaped {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'b' => out.push('\u{8}'),
+                    'f' => out.push('\u{c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => out.push(parse_toml_hex_escape(&mut chars, 4, line_number, name)?),
+                    'U' => out.push(parse_toml_hex_escape(&mut chars, 8, line_number, name)?),
+                    _ => return Err(format!(
+                        "GMST TOML line {line_number} ({name}): unsupported string escape \\{escaped}"
+                    )),
+                }
+            }
+            control if control.is_control() => {
+                return Err(format!("GMST TOML line {line_number} ({name}): control character in string"));
+            }
+            other => out.push(other),
+        }
+    }
+    Err(format!("GMST TOML line {line_number} ({name}): unterminated string"))
+}
+
+/// Read the flat `name = value` TOML subset used by `data/gmst_defaults.toml`.
+/// The GameSetting prefix is authoritative for the value kind: `s`, `f`, `i`,
+/// or `b`. Strings use TOML basic-string quoting and escapes; tables/arrays are
+/// deliberately rejected because GMST defaults are scalar values.
+pub fn read_defaults_toml(text: &str) -> Result<GmstTable, String> {
+    let mut table = GmstTable::default();
+    for (zero_line, raw_line) in text.lines().enumerate() {
+        let line_number = zero_line + 1;
+        let line = strip_toml_comment(raw_line.trim_end_matches('\r')).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (raw_name, raw_value) = line.split_once('=').ok_or_else(|| {
+            format!("GMST TOML line {line_number}: expected `name = value`")
+        })?;
+        let name = raw_name.trim();
+        if !is_game_setting_name(name.as_bytes()) {
+            return Err(format!("GMST TOML line {line_number}: invalid GameSetting name '{name}'"));
+        }
+        if table.entries.iter().any(|entry: &GmstEntry| entry.name.eq_ignore_ascii_case(name)) {
+            return Err(format!("GMST TOML line {line_number}: duplicate GameSetting '{name}'"));
+        }
+        let value_text = raw_value.trim();
+        let value = match name.as_bytes()[0] {
+            b's' => GmstValue::String(parse_toml_basic_string(value_text, line_number, name)?),
+            b'f' => {
+                let parsed = value_text.parse::<f32>().map_err(|error| {
+                    format!("GMST TOML line {line_number} ({name}): invalid f32 '{value_text}': {error}")
+                })?;
+                if !parsed.is_finite() {
+                    return Err(format!("GMST TOML line {line_number} ({name}): f32 must be finite"));
+                }
+                GmstValue::Float(parsed)
+            }
+            b'i' => GmstValue::Int(value_text.parse::<i32>().map_err(|error| {
+                format!("GMST TOML line {line_number} ({name}): invalid i32 '{value_text}': {error}")
+            })?),
+            b'b' => GmstValue::Bool(match value_text {
+                "true" => 1,
+                "false" => 0,
+                _ => return Err(format!("GMST TOML line {line_number} ({name}): expected true or false")),
+            }),
+            _ => return Err(format!("GMST TOML line {line_number}: unsupported GameSetting prefix in '{name}'")),
+        };
+        table.entries.push(GmstEntry { name: name.to_owned(), value });
+    }
+    Ok(table)
+}
 
 /// Merge ordered sources. A later layer replaces an earlier entry with the
 /// same ASCII-case-insensitive editor ID; new entries append in layer order.
@@ -1216,7 +1346,55 @@ mod defaults_tests {
         assert_eq!(table.entries[3].value, GmstValue::Bool(1));
         assert_eq!(table.entries[4].value, GmstValue::Raw(u32::MAX));
     }
-
+    #[test]
+    fn toml_reader_uses_prefix_types_and_preserves_hash_inside_basic_strings() {
+        let table = read_defaults_toml(concat!(
+            "# header comment\n",
+            "sGreeting = \"Hi # there\" # trailing comment\n",
+            "fSpeed = 1.25\n",
+            "iCount = -12\n",
+            "bEnabled = true\n",
+        )).unwrap();
+        assert_eq!(table.entries.len(), 4);
+        assert_eq!(table.entries[0].value, GmstValue::String("Hi # there".to_owned()));
+        assert_eq!(table.entries[1].value, GmstValue::Float(1.25));
+        assert_eq!(table.entries[2].value, GmstValue::Int(-12));
+        assert_eq!(table.entries[3].value, GmstValue::Bool(1));
+    }
+    #[test]
+    fn shipped_default_table_matches_the_checked_in_production_inventory() {
+        let table = read_defaults_toml(include_str!("../data/gmst_defaults.toml")).unwrap();
+        let counts = table.counts();
+        assert_eq!(table.entries.len(), 64);
+        assert_eq!(counts.strings, 24);
+        assert_eq!(counts.floats, 39);
+        assert_eq!(counts.ints, 1);
+        let has = |name: &str| table.entries.iter().any(|entry| entry.name == name);
+        assert!(has("sContinue"));
+        assert!(has("sInventoryDamageResistance"));
+        assert!(has("sPCMenuHintX"));
+        assert!(has("fAVDActionPointsBase"));
+        assert!(has("fAVDSkillSurvivalBase"));
+        assert!(has("fMaxArmorRating"));
+        assert!(has("iActivatePickLength"));
+        assert!(!has("fNoticeTextTimePerCharacter"));
+        assert!(!has("iCapsLimit"));
+    }
+    #[test]
+    fn esm_layer_overrides_documented_toml_defaults() {
+        let defaults = read_defaults_toml(include_str!("../data/gmst_defaults.toml")).unwrap();
+        let esm = GmstTable { entries: vec![
+            GmstEntry { name: "sContinue".to_owned(), value: GmstValue::String("Continue (ESM)".to_owned()) },
+            GmstEntry { name: "fAVDActionPointsBase".to_owned(), value: GmstValue::Float(71.0) },
+        ] };
+        let merged = merge(&[defaults, esm]);
+        let continue_value = merged.entries.iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case("sContinue")).unwrap();
+        let action_points = merged.entries.iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case("fAVDActionPointsBase")).unwrap();
+        assert_eq!(continue_value.value, GmstValue::String("Continue (ESM)".to_owned()));
+        assert_eq!(action_points.value, GmstValue::Float(71.0));
+    }
     #[test]
     fn previous_sources_build_menu_gmst_without_optional_fnv_exe_layer() {
         // FO3 executable defaults are the first pre-existing layer.

@@ -13,13 +13,32 @@ use crate::inventory::Inventory;
 use core::str;
 
 pub const ITEMS_MAGIC: &[u8; 4] = b"IT1\0";
-pub const ITEMS_VERSION: u32 = 1;
+pub const ITEMS_VERSION: u32 = 3;
 pub const ITEMS_HEADER_BYTES: usize = 16;
-pub const ITEMS_ENTRY_BYTES: usize = 32;
+pub const ITEMS_ENTRY_BYTES: usize = 80;
+const ITEMS_ENTRY_BYTES_V2: usize = 76;
+const ITEMS_ENTRY_BYTES_V1: usize = 32;
 pub const MAX_ITEMS: usize = 32_768;
 
 pub const ITEM_FLAG_QUEST: u8 = 1 << 0;
 pub const ITEM_FLAG_PLAYABLE: u8 = 1 << 1;
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WeaponInfo {
+    pub base_damage: i16,
+    pub clip_size: u8,
+    pub ammo_use: u8,
+    pub ammo_form_id: u32,
+    pub projectile_form_id: u32,
+    pub min_range: f32,
+    pub max_range: f32,
+    pub fire_rate: f32,
+    pub attack_shots_per_sec: f32,
+    pub fire_sound_3d: u32,
+    pub fire_sound_3d_loop: u32,
+    pub fire_sound_2d: u32,
+    pub no_ammo_sound: u32,
+    pub skill: i32,
+}
 
 /// Stable display/sort order. The numeric codes are part of the `IT1` format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +101,7 @@ pub struct ItemInfo<'a> {
     pub weight: f32,
     pub name: &'a str,
     pub icon: &'a str,
+    pub weapon: WeaponInfo,
 }
 
 impl ItemInfo<'_> {
@@ -100,8 +120,8 @@ pub struct ItemTable<'a> {
     entries: &'a [u8],
     strings: &'a [u8],
     count: usize,
+    entry_bytes: usize,
 }
-
 impl<'a> ItemTable<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         if bytes.len() < ITEMS_HEADER_BYTES {
@@ -111,15 +131,20 @@ impl<'a> ItemTable<'a> {
             return Err("items.it1: bad magic".to_owned());
         }
         let version = read_u32(bytes, 4).ok_or_else(|| "items.it1: missing version".to_owned())?;
-        if version != ITEMS_VERSION {
+        let entry_bytes = match version {
+            1 => ITEMS_ENTRY_BYTES_V1,
+            2 => ITEMS_ENTRY_BYTES_V2,
+            ITEMS_VERSION => ITEMS_ENTRY_BYTES,
+            _ => {
             return Err(format!("items.it1: unsupported version {version}"));
-        }
+            }
+        };
         let count = read_u32(bytes, 8).ok_or_else(|| "items.it1: missing count".to_owned())? as usize;
         let string_len = read_u32(bytes, 12).ok_or_else(|| "items.it1: missing string length".to_owned())? as usize;
         if count > MAX_ITEMS {
             return Err(format!("items.it1: item count {count} exceeds capacity {MAX_ITEMS}"));
         }
-        let entries_len = count.checked_mul(ITEMS_ENTRY_BYTES)
+        let entries_len = count.checked_mul(entry_bytes)
             .ok_or_else(|| "items.it1: entry-size overflow".to_owned())?;
         let strings_start = ITEMS_HEADER_BYTES.checked_add(entries_len)
             .ok_or_else(|| "items.it1: table-size overflow".to_owned())?;
@@ -133,6 +158,7 @@ impl<'a> ItemTable<'a> {
             entries: &bytes[ITEMS_HEADER_BYTES..strings_start],
             strings: &bytes[strings_start..],
             count,
+            entry_bytes,
         };
         let mut previous = None;
         for index in 0..count {
@@ -191,8 +217,8 @@ impl<'a> ItemTable<'a> {
     }
 
     fn item_at(&self, index: usize) -> Option<ItemInfo<'a>> {
-        let start = index.checked_mul(ITEMS_ENTRY_BYTES)?;
-        let entry = self.entries.get(start..start.checked_add(ITEMS_ENTRY_BYTES)?)?;
+        let start = index.checked_mul(self.entry_bytes)?;
+        let entry = self.entries.get(start..start.checked_add(self.entry_bytes)?)?;
         let form_id = read_u32(entry, 0)?;
         let kind = ItemType::from_code(*entry.get(4)?)?;
         let flags = *entry.get(5)?;
@@ -200,7 +226,36 @@ impl<'a> ItemTable<'a> {
         let weight = read_f32(entry, 12)?;
         let name = pool_string(self.strings, read_u32(entry, 16)?, read_u32(entry, 20)?)?;
         let icon = pool_string(self.strings, read_u32(entry, 24)?, read_u32(entry, 28)?)?;
-        Some(ItemInfo { form_id, kind, flags, value, weight, name, icon })
+        let weapon = if self.entry_bytes >= ITEMS_ENTRY_BYTES_V2 {
+            let min_range = read_f32(entry, 44)?;
+            let max_range = read_f32(entry, 48)?;
+            let fire_rate = read_f32(entry, 52)?;
+            let attack_shots_per_sec = read_f32(entry, 56)?;
+            if !min_range.is_finite() || !max_range.is_finite()
+                || !fire_rate.is_finite() || !attack_shots_per_sec.is_finite()
+            {
+                return None;
+            }
+            WeaponInfo {
+                base_damage: i16::from_le_bytes([*entry.get(32)?, *entry.get(33)?]),
+                clip_size: *entry.get(34)?,
+                ammo_use: *entry.get(35)?,
+                ammo_form_id: read_u32(entry, 36)?,
+                projectile_form_id: read_u32(entry, 40)?,
+                min_range,
+                max_range,
+                fire_rate,
+                attack_shots_per_sec,
+                fire_sound_3d: read_u32(entry, 60)?,
+                fire_sound_3d_loop: read_u32(entry, 64)?,
+                fire_sound_2d: read_u32(entry, 68)?,
+                no_ammo_sound: read_u32(entry, 72)?,
+                skill: if self.entry_bytes >= ITEMS_ENTRY_BYTES { read_i32(entry, 76)? } else { 0 },
+            }
+        } else {
+            WeaponInfo::default()
+        };
+        Some(ItemInfo { form_id, kind, flags, value, weight, name, icon, weapon })
     }
 }
 
@@ -262,6 +317,22 @@ mod tests {
             entry[20..24].copy_from_slice(&name_len.to_le_bytes());
             entry[24..28].copy_from_slice(&icon_offset.to_le_bytes());
             entry[28..32].copy_from_slice(&icon_len.to_le_bytes());
+            if kind == ItemType::Weap {
+                entry[32..34].copy_from_slice(&18i16.to_le_bytes());
+                entry[34] = 12;
+                entry[35] = 1;
+                entry[36..40].copy_from_slice(&0x0100_2345u32.to_le_bytes());
+                entry[40..44].copy_from_slice(&0x0100_1234u32.to_le_bytes());
+                entry[44..48].copy_from_slice(&10.0f32.to_le_bytes());
+                entry[48..52].copy_from_slice(&120.0f32.to_le_bytes());
+                entry[52..56].copy_from_slice(&1.25f32.to_le_bytes());
+                entry[56..60].copy_from_slice(&2.5f32.to_le_bytes());
+                entry[60..64].copy_from_slice(&0x0100_5678u32.to_le_bytes());
+                entry[64..68].copy_from_slice(&0x0100_6789u32.to_le_bytes());
+                entry[68..72].copy_from_slice(&0x0100_3456u32.to_le_bytes());
+                entry[72..76].copy_from_slice(&0x0100_4567u32.to_le_bytes());
+                entry[76..80].copy_from_slice(&41i32.to_le_bytes());
+            }
             entries.extend_from_slice(&entry);
         }
         let mut out = Vec::new();
@@ -292,8 +363,52 @@ mod tests {
         }
         assert!(table.get(0xDEAD_BEEF).is_none());
         assert!(table.get(0x0100_0004).unwrap().is_quest_item());
+        let weapon = table.get(0x0100_000B).unwrap().weapon;
+        assert_eq!(weapon.base_damage, 18);
+        assert_eq!((weapon.clip_size, weapon.ammo_use), (12, 1));
+        assert_eq!(weapon.ammo_form_id, 0x0100_2345);
+        assert_eq!(weapon.projectile_form_id, 0x0100_1234);
+        assert_eq!((weapon.min_range, weapon.max_range), (10.0, 120.0));
+        assert_eq!((weapon.fire_rate, weapon.attack_shots_per_sec), (1.25, 2.5));
+        assert_eq!(weapon.skill, 41);
+        assert_eq!(weapon.fire_sound_3d, 0x0100_5678);
+        assert_eq!(weapon.fire_sound_3d_loop, 0x0100_6789);
+        assert_eq!(weapon.fire_sound_2d, 0x0100_3456);
+        assert_eq!(weapon.no_ammo_sound, 0x0100_4567);
     }
-
+    #[test]
+    fn accepts_legacy_v1_item_rows_without_weapon_payload() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(ITEMS_MAGIC);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let mut entry = [0u8; ITEMS_ENTRY_BYTES_V1];
+        entry[0..4].copy_from_slice(&0x0100_000A_u32.to_le_bytes());
+        entry[4] = ItemType::Note as u8;
+        bytes.extend_from_slice(&entry);
+        let table = ItemTable::parse(&bytes).unwrap();
+        assert_eq!(table.get(0x0100_000A).unwrap().weapon, WeaponInfo::default());
+    }
+    #[test]
+    fn accepts_v2_weapon_rows_without_skill_field() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(ITEMS_MAGIC);
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        let mut entry = [0u8; ITEMS_ENTRY_BYTES_V2];
+        entry[0..4].copy_from_slice(&0x0100_000B_u32.to_le_bytes());
+        entry[4] = ItemType::Weap as u8;
+        entry[34] = 6;
+        entry[35] = 1;
+        bytes.extend_from_slice(&entry);
+        let table = ItemTable::parse(&bytes).unwrap();
+        let weapon = table.get(0x0100_000B).unwrap().weapon;
+        assert_eq!(weapon.clip_size, 6);
+        assert_eq!(weapon.ammo_use, 1);
+        assert_eq!(weapon.skill, 0);
+    }
     #[test]
     fn inventory_total_uses_master_weights_and_handles_missing_forms() {
         let bytes = fixture();

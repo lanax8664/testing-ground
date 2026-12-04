@@ -2,7 +2,7 @@
 //! Uses `nif::skin`, the same pose and vertex-skinning code linked by Vita.
 
 use game::anm::AnimFile;
-use nif::skin::{pose_bones, skin_matrices, skin_vertex, ActorSkeletonBone, Mat4, SkinBone};
+use nif::skin::{pose_bones, skin_matrices_with_root_parent, skin_vertex, ActorSkeletonBone, Mat4, SkinBone};
 use std::fs;
 use std::path::Path;
 
@@ -375,13 +375,16 @@ impl Act1 {
         })
     }
 
-    fn shape_skin(&self, bytes: &[u8], index: usize) -> Result<(usize, usize, Mat4), String> {
+    fn shape_skin(&self, bytes: &[u8], index: usize) -> Result<(usize, usize, Option<usize>, Mat4), String> {
         if index >= self.shape_count {
             return Err("SKN3 shape index out of bounds".into());
         }
         let row = self.skin_shapes_at + index * SKN3_SHAPE;
         let first = u32_at(bytes, row).ok_or("SKN3 first bone missing")? as usize;
         let count = u16_at(bytes, row + 4).ok_or("SKN3 bone count missing")? as usize;
+        let root_parent_pose_index = u16_at(bytes, row + 6)
+            .ok_or("SKN3 root-parent pose index missing")?
+            .checked_sub(1).map(usize::from);
         let mut rows = [[0.0f32; 4]; 4];
         for r in 0..4 {
             for c in 0..4 {
@@ -389,7 +392,7 @@ impl Act1 {
                     .ok_or("SKN3 root-parent matrix truncated")?;
             }
         }
-        Ok((first, count, Mat4 { rows }))
+        Ok((first, count, root_parent_pose_index, Mat4 { rows }))
     }
 
     fn skin_bone(&self, bytes: &[u8], index: usize) -> Result<(u32, Mat4), String> {
@@ -465,22 +468,64 @@ struct ActorReport {
     worst_bone: Option<String>,
     status: ActorStatus,
 }
-
+#[derive(Debug)]
+struct BoneErrorReport {
+    name: String,
+    parent: Option<String>,
+    vertices: usize,
+    max_error: Option<f32>,
+    mean_error: Option<f64>,
+}
 #[derive(Debug)]
 struct CheckReport {
     actors: Vec<ActorReport>,
+    worst_actor_name: Option<String>,
+    worst_actor_bones: Vec<BoneErrorReport>,
+}
+
+fn bone_error_table(
+    skeleton: &[ActorSkeletonBone],
+    error_sum: &[f64],
+    error_max: &[f32],
+    vertex_count: &[usize],
+) -> Vec<BoneErrorReport> {
+    let mut order: Vec<usize> = (0..skeleton.len()).collect();
+    order.sort_by_key(|&index| {
+        let mut depth = 0usize;
+        let mut parent = skeleton[index].parent_index;
+        while let Some(parent_index) = parent {
+            if parent_index >= skeleton.len() || depth >= skeleton.len() {
+                break;
+            }
+            depth += 1;
+            parent = skeleton[parent_index].parent_index;
+        }
+        depth
+    });
+    order.into_iter().map(|index| {
+        let count = vertex_count[index];
+        BoneErrorReport {
+            name: skeleton[index].name.clone(),
+            parent: skeleton[index].parent_index
+                .and_then(|parent| skeleton.get(parent))
+                .map(|bone| bone.name.clone()),
+            vertices: count,
+            max_error: (count != 0).then_some(error_max[index]),
+            mean_error: (count != 0).then_some(error_sum[index] / count as f64),
+        }
+    }).collect()
 }
 
 fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, String> {
     let act1 = Act1::parse(act1_bytes)?;
     let animations = AnimFile::parse(anm1_bytes).map_err(|error| error.to_string())?;
     let mut reports = Vec::with_capacity(act1.actor_count);
-
+    let mut worst_actor: Option<(f32, String, Vec<BoneErrorReport>)> = None;
     for actor_index in 0..act1.actor_count {
         let actor = act1.actor(act1_bytes, actor_index).ok_or("ACT1 actor row invalid")?;
         let mut skinned_shapes = 0usize;
         for shape_index in actor.first_shape..actor.first_shape + actor.shape_count {
-            let (_, bone_count, _) = act1.shape_skin(act1_bytes, shape_index)?;
+            let (_, bone_count, _, _) = act1.shape_skin(act1_bytes, shape_index)?;
             let shape = act1.shape(act1_bytes, shape_index).ok_or("ACT1 shape row invalid")?;
             if bone_count != 0 && shape.vertex_count != 0 {
                 skinned_shapes += 1;
@@ -560,11 +605,13 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
         let mut max_error = 0.0f32;
         let mut bone_error = vec![0.0f64; skeleton.len()];
         let mut bone_weight = vec![0u64; skeleton.len()];
+        let mut dominant_error_sum = vec![0.0f64; skeleton.len()];
+        let mut dominant_error_max = vec![0.0f32; skeleton.len()];
+        let mut dominant_vertex_count = vec![0usize; skeleton.len()];
         let mut actor_error: Option<String> = None;
-
         for shape_index in actor.first_shape..actor.first_shape + actor.shape_count {
             let shape = act1.shape(act1_bytes, shape_index).ok_or("ACT1 shape row invalid")?;
-            let (first_skin_bone, skin_bone_count, root_parent_to_skin) =
+            let (first_skin_bone, skin_bone_count, root_parent_pose_index, root_parent_to_skin) =
                 act1.shape_skin(act1_bytes, shape_index)?;
             if skin_bone_count == 0 {
                 continue;
@@ -582,14 +629,12 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
                 break;
             }
             let mut matrices = vec![Mat4::identity(); skin_bones.len()];
-            if let Err(error) = skin_matrices(&pose, &skin_bones, &mut matrices) {
+            if let Err(error) = skin_matrices_with_root_parent(
+                &pose, &skin_bones, root_parent_pose_index, root_parent_to_skin, &mut matrices,
+            ) {
                 actor_error = Some(format!("shape {shape_index} skin matrix failed: {error:?}"));
                 break;
             }
-            for matrix in &mut matrices {
-                *matrix = root_parent_to_skin.mul(*matrix);
-            }
-
             for vertex_index in shape.first_vertex..shape.first_vertex + shape.vertex_count {
                 let (bind_position, bind_normal) = act1.bind_vertex(act1_bytes, vertex_index)?;
                 let (bone_indices, weights) = act1.influence(act1_bytes, vertex_index)?;
@@ -615,6 +660,7 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
                 max_error = max_error.max(error);
                 sum_error += error as f64;
                 total_vertices += 1;
+                let mut dominant: Option<(usize, u8)> = None;
                 for slot in 0..4 {
                     let weight = weights[slot];
                     if weight == 0 {
@@ -626,9 +672,17 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
                     };
                     bone_error[skin_bone.pose_index] += error as f64 * weight as f64;
                     bone_weight[skin_bone.pose_index] += weight as u64;
+                    if dominant.map_or(true, |(_, dominant_weight)| weight > dominant_weight) {
+                        dominant = Some((skin_bone.pose_index, weight));
+                    }
                 }
                 if actor_error.is_some() {
                     break;
+                }
+                if let Some((pose_index, _)) = dominant {
+                    dominant_error_sum[pose_index] += error as f64;
+                    dominant_error_max[pose_index] = dominant_error_max[pose_index].max(error);
+                    dominant_vertex_count[pose_index] += 1;
                 }
             }
             if actor_error.is_some() {
@@ -669,6 +723,12 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
             })
             .map(|(index, _)| index);
         let worst_bone = worst_bone_index.map(|index| skeleton[index].name.clone());
+        let bone_table = bone_error_table(
+            &skeleton, &dominant_error_sum, &dominant_error_max, &dominant_vertex_count,
+        );
+        if worst_actor.as_ref().map_or(true, |(prior_max, _, _)| max_error > *prior_max) {
+            worst_actor = Some((max_error, actor.name.to_string(), bone_table));
+        }
         let pass = max_error < PASS_ERROR;
         reports.push(ActorReport {
             reference_form_id: actor.reference_form_id,
@@ -681,8 +741,11 @@ fn check_bytes(act1_bytes: &[u8], anm1_bytes: &[u8]) -> Result<CheckReport, Stri
             status: if pass { ActorStatus::Pass } else { ActorStatus::Fail(format!("max error is not below {PASS_ERROR:.2}")) },
         });
     }
-
-    Ok(CheckReport { actors: reports })
+    let (worst_actor_name, worst_actor_bones) = match worst_actor {
+        Some((_, name, bones)) => (Some(name), bones),
+        None => (None, Vec::new()),
+    };
+    Ok(CheckReport { actors: reports, worst_actor_name, worst_actor_bones })
 }
 
 pub fn run(out_dir: &Path, cell: &str) -> Result<(), String> {
@@ -738,6 +801,19 @@ pub fn run(out_dir: &Path, cell: &str) -> Result<(), String> {
                     actor.reference_form_id, actor.base_form_id, actor.display_name, reason,
                 );
             }
+        }
+    }
+    if let Some(name) = report.worst_actor_name.as_deref() {
+        println!("  per-bone dominant-vertex errors for {name} (parent-first):");
+        for bone in &report.worst_actor_bones {
+            println!(
+                "    {:<28} parent={} vertices={} max={} mean={}",
+                bone.name,
+                bone.parent.as_deref().unwrap_or("<root>"),
+                bone.vertices,
+                bone.max_error.map(|value| format!("{value:.6}")).unwrap_or_else(|| "n/a".into()),
+                bone.mean_error.map(|value| format!("{value:.6}")).unwrap_or_else(|| "n/a".into()),
+            );
         }
     }
     println!(
@@ -969,5 +1045,30 @@ mod tests {
         let report = check_bytes(&act1, &anm1).expect("synthetic ACT1/ANM1 must parse");
         assert!(matches!(&report.actors[0].status, ActorStatus::Fail(_)));
         assert_eq!(report.actors[0].max_error, Some(1.0));
+    }
+    #[test]
+    fn dominant_vertex_error_table_is_parent_first() {
+        let make_bone = |skeleton_index, parent_index, name: &str| ActorSkeletonBone {
+            skeleton_index,
+            parent_index,
+            name: name.to_string(),
+            translation: [0.0; 3],
+            rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+        };
+        let skeleton = vec![
+            make_bone(5, Some(1), "Bip01 Finger"),
+            make_bone(4, Some(2), "Bip01 NonAccum"),
+            make_bone(3, None, "Bip01"),
+        ];
+        let rows = bone_error_table(
+            &skeleton, &[8.0, 6.0, 2.0], &[5.0, 4.0, 2.0], &[2, 2, 1],
+        );
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            vec!["Bip01", "Bip01 NonAccum", "Bip01 Finger"]);
+        assert_eq!(rows[2].parent.as_deref(), Some("Bip01 NonAccum"));
+        assert_eq!(rows[2].vertices, 2);
+        assert_eq!(rows[2].max_error, Some(5.0));
+        assert_eq!(rows[2].mean_error, Some(4.0));
     }
 }

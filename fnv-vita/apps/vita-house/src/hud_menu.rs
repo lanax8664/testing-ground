@@ -648,6 +648,17 @@ fn build_player_header_values(
         caps: caps.to_string(),
     }
 }
+fn selected_inventory_form_id(
+    entries: &[InventoryEntry],
+    form_ids: &[u32],
+    tab: InventoryTab,
+    selected: usize,
+) -> Option<u32> {
+    entries.iter().zip(form_ids.iter())
+        .filter(|(entry, _)| entry.category == tab)
+        .nth(selected)
+        .map(|(_, form_id)| *form_id)
+}
 pub struct InventoryMenuView {
     menu: MenuInstance,
     gmst_bytes: Vec<u8>,
@@ -662,6 +673,7 @@ pub struct InventoryMenuView {
     build: InventoryMenuBuild,
     player_header: inventory_driver::PlayerHeaderValues,
     entries: Vec<InventoryEntry>,
+    entry_form_ids: Vec<u32>,
     evaluated: Vec<EvaluatedTile>,
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
@@ -718,6 +730,7 @@ impl InventoryMenuView {
                 build,
                 player_header: inventory_driver::PlayerHeaderValues::default(),
                 entries: Vec::with_capacity(64),
+                entry_form_ids: Vec::with_capacity(64),
                 evaluated: Vec::new(),
                 texture_indices: Vec::new(),
                 text_values: Vec::new(),
@@ -753,10 +766,15 @@ impl InventoryMenuView {
     /// FormIDs remain visible in Misc. rather than being silently discarded.
     pub fn set_inventory(&mut self, inventory: &Inventory, catalog: Option<&ItemTable<'_>>) {
         self.entries.clear();
+        self.entry_form_ids.clear();
         let count = inventory.slot_count.min(inventory.slots.len());
         if count > self.entries.capacity() {
             self.entries.reserve(count - self.entries.capacity());
         }
+        if count > self.entry_form_ids.capacity() {
+            self.entry_form_ids.reserve(count - self.entry_form_ids.capacity());
+        }
+        let mut rows = Vec::with_capacity(count);
         for slot in &inventory.slots[..count] {
             if slot.count <= 0 {
                 continue;
@@ -778,20 +796,24 @@ impl InventoryMenuView {
                     InventoryTab::Misc,
                 ),
             };
-            self.entries.push(InventoryEntry {
+            rows.push((InventoryEntry {
                 name,
                 count: slot.count,
                 weight,
                 value,
                 icon_path,
                 category,
-            });
+            }, slot.item_id));
         }
-        self.entries.sort_by(|left, right| {
+        rows.sort_by(|(left, _), (right, _)| {
             inventory_tab_rank(left.category)
                 .cmp(&inventory_tab_rank(right.category))
                 .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
         });
+        for (entry, form_id) in rows {
+            self.entries.push(entry);
+            self.entry_form_ids.push(form_id);
+        }
         self.tab = InventoryTab::Weapons;
         self.selected = 0;
         self.dirty = true;
@@ -829,7 +851,18 @@ impl InventoryMenuView {
             self.dirty = true;
         }
     }
-
+    /// FormID behind the selected Weapons-tab row, preserving the menu's sort order.
+    pub fn selected_weapon_form_id(&self) -> Option<u32> {
+        if self.tab != InventoryTab::Weapons {
+            return None;
+        }
+        selected_inventory_form_id(
+            &self.entries,
+            &self.entry_form_ids,
+            InventoryTab::Weapons,
+            self.selected,
+        )
+    }
     pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
         if self.dirty {
             self.rebuild(renderer);
@@ -2247,5 +2280,32 @@ mod hud_notice_tests {
             (quest_id == 0x0100_1234).then(|| "Back in the Saddle".to_owned())
         });
         assert_eq!(text.as_deref(), Some("Back in the Saddle"));
+    }
+}
+#[cfg(test)]
+mod selected_weapon_identity_tests {
+    use super::*;
+
+    #[test]
+    fn selected_form_id_tracks_sorted_rows_and_filters_by_tab() {
+        let entries = vec![
+            InventoryEntry {
+                name: "Laser Rifle".to_owned(), count: 1, weight: 8.0, value: 120,
+                icon_path: String::new(), category: InventoryTab::Weapons,
+            },
+            InventoryEntry {
+                name: "Bottle Cap".to_owned(), count: 20, weight: 0.01, value: 1,
+                icon_path: String::new(), category: InventoryTab::Misc,
+            },
+            InventoryEntry {
+                name: "9mm Pistol".to_owned(), count: 1, weight: 3.0, value: 50,
+                icon_path: String::new(), category: InventoryTab::Weapons,
+            },
+        ];
+        let form_ids = [0x0100_0001, 0x0100_0002, 0x0100_0003];
+        assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Weapons, 0), Some(0x0100_0001));
+        assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Weapons, 1), Some(0x0100_0003));
+        assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Misc, 0), Some(0x0100_0002));
+        assert_eq!(selected_inventory_form_id(&entries, &form_ids, InventoryTab::Weapons, 2), None);
     }
 }
