@@ -36,7 +36,7 @@ sync_file(){ # <local> <remote path without ftp prefix>
   done; echo "FAILED $key"; SYNC_FAIL=$((SYNC_FAIL+1)); return 1; }
 mkd(){ curl -sS -q --ftp-method nocwd -Q "MKD /ux0:/data/fnvhouse/$1" "$FTP//ux0:/data/" >/dev/null 2>&1; }
 sync_all(){
-  for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn,containers} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
+  for f in logs/bake/{GS,WastelandNV}*.{vpak,vcol,spawn,doors,fog,items,npcs,act1,nav,dyn,containers,pick,idm1,anm1,rpt1} logs/bake/*.dialogue logs/bake/quests.qst logs/bake/quests.qpk logs/bake/cmdtable.ct1 logs/bake/items.it1 logs/bake/packages.pk1 logs/bake/actors.av1; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/$(basename "$f")"; done
   # c-257: gmst.gms1 only if it is not smaller than the copy last sent (a fresh gmst-bake shrank it to ~30 KB once)
   G=logs/bake/gmst.gms1; if [ -f $G ]; then if [ "$(stat -c %s $G)" -ge "${GMST_MIN_BYTES:-60000}" ]; then sync_file $G ux0:/data/fnvhouse/gmst.gms1; else echo "SKIP gmst.gms1: only $(stat -c %s $G) bytes (< ${GMST_MIN_BYTES:-60000}); pull the Vita copy back first"; fi; fi
   mkd voice; for f in logs/bake/voice/*.pcm; do [ -f "$f" ] && sync_file "$f" "ux0:/data/fnvhouse/voice/$(basename "$f")"; done
