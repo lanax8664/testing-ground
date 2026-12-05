@@ -5,7 +5,7 @@
 set -eu; cd "$(dirname "$0")/../logs/bake"
 { for f in *; do [ -f "$f" ] || continue
     case "$f" in *.glb|*.png|*_report.txt|*.mat-sources.txt|check.txt|autosteps.txt|log*.txt|snapshot_*|manifest.txt|*.vca) continue ;; esac
-    case "$f" in *.vpak|*.vcol|*.spawn|*.doors|*.items|*.npcs|*.act1|*.anm1|*.idm1|*.nav|*.dyn|*.containers|*.pick|*.acti|*.rpt1|*.fog|*.dialogue) continue ;; esac
+    case "$f" in *.vpak|*.vcol|*.spawn|*.doors|*.items|*.npcs|*.act1|*.anm1|*.idm1|*.nav|*.dyn|*.containers|*.pick|*.acti|*.term|*.rpt1|*.fog|*.dialogue) continue ;; esac
     echo "$(stat -L -c%s "$f") $f"; done
   find ui -maxdepth 1 -type f \( -name '*.vui' -o -name '*.vfn' -o -name '*.ini' -o -name '*.bin' -o -name '*.iic' \) -printf '%s %p\n'
   [ -f ui_sounds/index.bin ] && echo "$(stat -c%s ui_sounds/index.bin) ui_sounds/index.bin"

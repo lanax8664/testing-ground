@@ -26,7 +26,7 @@ bash scripts/card_manifest.sh >/dev/null
   ( cd "$SRC"; for f in *; do [ -f "$f" ] || continue
       case "$f" in *.glb|*.png|*_report.txt|*.mat-sources.txt|check.txt|autosteps.txt|log*.txt|snapshot_*|manifest.txt|*.vca) continue ;; esac
       n="${f%.*}"; [[ "$n" =~ ^(.+)_-?[0-9]+_-?[0-9]+$ ]] && continue      # exterior cells travel inside the parts
-      if [ -f "$PARTS/cells.vcx" ]; then case "$f" in *.vpak|*.vcol|*.spawn|*.doors|*.items|*.npcs|*.act1|*.anm1|*.idm1|*.nav|*.dyn|*.containers|*.pick|*.acti|*.rpt1|*.dialogue) continue ;; esac; fi  # c-304: inside cells.<part>.vca
+      if [ -f "$PARTS/cells.vcx" ]; then case "$f" in *.vpak|*.vcol|*.spawn|*.doors|*.items|*.npcs|*.act1|*.anm1|*.idm1|*.nav|*.dyn|*.containers|*.pick|*.acti|*.term|*.rpt1|*.dialogue) continue ;; esac; fi  # c-304: inside cells.<part>.vca
       printf '%s\t%s\n' "$SRC/$f" "$f"; done )
   ( cd "$SRC"; find ui ui_sounds sfx -type f 2>/dev/null | while read -r f; do printf '%s\t%s\n' "$SRC/$f" "$f"; done )
   [ -d "$PARTS" ] && for f in "$PARTS"/*.vca "$PARTS"/*.vcx; do [ -f "$f" ] && printf '%s\t%s\n' "$f" "$(basename "$f")"; done

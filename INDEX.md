@@ -120,5 +120,6 @@
 ## Reference (read-only, not in git)
 - nv-rs (GPL-3, docs + esm/bsa crates used by PC tools) → ref/nv-rs/crates/esm/src/lib.rs :: pub use
 - fnv_decomp (CC0 contributors' work) → ref/fnv_decomp/README.md
+- fnv_decomp_psvita_port (CC0, another FNV Vita project: clean-room C++ "3D data viewer", ~15k lines, raw sceGxm renderer, not in git; c-319). Use only for Vita-side technique (GXM shader patcher, BSA/DDS on Vita, cpu_workers); NOT a behaviour source ([D-00]: its game logic is hand-made). Its PDB_NAMES.md = ref/fnv_decomp (same file). Never use its world/ or assets/ files (extracted game data); never run its Python tools → ref/fnv_decomp_psvita_port/src/renderer/gxm_renderer.cpp
 - Game data → <steam-library>/Fallout New Vegas/Data/FalloutNV.esm
 - [WORKFLOW.md](WORKFLOW.md) — general workflow & code rules (helpers, verification, snapshots, performance-minded code); template for new projects

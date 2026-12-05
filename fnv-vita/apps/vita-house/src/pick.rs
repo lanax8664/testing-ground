@@ -7,6 +7,8 @@ pub const PICK_KIND_ACTOR: u8 = 3;
 pub const PICK_KIND_DOOR: u8 = 4;
 /// c-298: scripted activator (row N of the cell's `.acti` sidecar).
 pub const PICK_KIND_ACTIVATOR: u8 = 5;
+/// c-320 (M2): placed terminals (REFR of a TERM); rows in the cell's `.term` sidecar.
+pub const PICK_KIND_TERMINAL: u8 = 6;
 
 /// c-298: one `.acti` row: the REFR, its base's SCPT and display name (FULL; empty = no prompt).
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +17,8 @@ pub struct Activator {
     pub script_id: u32,
     pub base_id: u32,
     pub name: String,
+    /// c-320: a terminal row (`.term`); X opens the ComputersMenu instead of running OnActivate.
+    pub terminal: bool,
 }
 
 /// Parses `ref script base name` rows; `#` lines are comments.
@@ -25,9 +29,33 @@ pub fn parse_activators(text: &str) -> Vec<Activator> {
         let script_id = u32::from_str_radix(parts.next()?, 16).ok()?;
         let base_id = u32::from_str_radix(parts.next()?, 16).ok()?;
         let name = parts.next().unwrap_or("").trim().to_owned();
-        Some(Activator { reference, script_id, base_id, name })
+        Some(Activator { reference, script_id, base_id, name, terminal: false })
     }).collect()
 }
+/// c-320: `.term` rows are `ref base name` (no script column).
+pub fn parse_terminals(text: &str) -> Vec<Activator> {
+    text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| {
+        let mut parts = line.splitn(3, ' ');
+        let reference = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let base_id = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let name = parts.next().unwrap_or("").trim().to_owned();
+        Some(Activator { reference, script_id: 0, base_id, name, terminal: true })
+    }).collect()
+}
+
+/// c-320: a cell's activators followed by its terminals; returns the rows and the `.acti` row count
+/// (terminal pick index N maps to row acti_count + N).
+fn read_cell_activators(dir: &str, cell: &str) -> (Vec<Activator>, usize) {
+    let base = cells::cell_dir(dir, cell);
+    let mut rows = cells::read_file(&base.join(format!("{cell}.acti")))
+        .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
+    let acti_count = rows.len();
+    if let Ok(bytes) = cells::read_file(&base.join(format!("{cell}.term"))) {
+        rows.extend(parse_terminals(&String::from_utf8_lossy(&bytes)));
+    }
+    (rows, acti_count)
+}
+
 const HEADER_BYTES: usize = 12;
 const RECORD_BYTES: usize = 53;
 const MAX_RECORDS: usize = 65_536;
@@ -78,7 +106,7 @@ impl PickTable {
         for row in 0..count {
             let at = HEADER_BYTES + row * RECORD_BYTES;
             let kind = bytes[at];
-            if !(PICK_KIND_ITEM..=PICK_KIND_ACTIVATOR).contains(&kind) {
+            if !(PICK_KIND_ITEM..=PICK_KIND_TERMINAL).contains(&kind) {
                 return Err("PCK1 contains an unknown object kind");
             }
             let index = u32_at(bytes, at + 1).ok_or("PCK1 index truncated")?;
@@ -275,10 +303,8 @@ impl PickCache {
         self.ring = actor_cells.len() > 1 || actor_cells.first().map_or(false, |(name, _)| name != cell_name);
         let dir = directory.to_string_lossy();
         // c-314: outdoors the activators of the ring (rebased like doors), indoors the cell's own.
-        self.activators = if self.ring { Vec::new() } else {
-            cells::read_file(&cells::cell_dir(&dir, cell_name).join(format!("{cell_name}.acti")))
-                .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default()
-        };
+        let (primary_rows, primary_acti) = if self.ring { (Vec::new(), 0) } else { read_cell_activators(&dir, cell_name) };
+        self.activators = primary_rows;
 
         let mut merged = Vec::new();
         let mut errors: Vec<String> = Vec::new();
@@ -289,8 +315,9 @@ impl PickCache {
                 let ring = self.ring;
                 let ring_loot = !loot.is_empty();
                 merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR
-                    && !(ring && (bounds.kind == PICK_KIND_DOOR || bounds.kind == PICK_KIND_ACTIVATOR))
-                    && !(ring_loot && (bounds.kind == PICK_KIND_ITEM || bounds.kind == PICK_KIND_CONTAINER))));
+                    && !(ring && (bounds.kind == PICK_KIND_DOOR || bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL))
+                    && !(ring_loot && (bounds.kind == PICK_KIND_ITEM || bounds.kind == PICK_KIND_CONTAINER)))
+                    .map(|mut bounds| { if bounds.kind == PICK_KIND_TERMINAL { bounds.kind = PICK_KIND_ACTIVATOR; bounds.index += primary_acti as u32; } bounds }));
             }
             Ok(None) => {}
             Err(error) => { self.present = true; errors.push(error); }
@@ -300,10 +327,11 @@ impl PickCache {
             let path = cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.pick"));
             let door_offset = self.ring_doors.len();
             let activator_offset = self.activators.len();
+            let mut acti_count = 0;
             if self.ring {
-                if let Ok(bytes) = cells::read_file(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.acti"))) {
-                    self.activators.extend(parse_activators(&String::from_utf8_lossy(&bytes)));
-                }
+                let (rows, count) = read_cell_activators(&dir, actor_cell);
+                self.activators.extend(rows);
+                acti_count = count;
             }
             if self.ring {
                 if let Ok(text) = cells::read_string(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.doors"))) {
@@ -329,9 +357,10 @@ impl PickCache {
                             rebased.index += door_offset as u32;
                             if (rebased.index as usize) < self.ring_doors.len() { merged.push(rebased); }
                         }
-                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ACTIVATOR) {
+                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL) {
                             let mut rebased = *bounds;
                             rebased.index += activator_offset as u32;
+                            if bounds.kind == PICK_KIND_TERMINAL { rebased.kind = PICK_KIND_ACTIVATOR; rebased.index += acti_count as u32; }
                             if (rebased.index as usize) < self.activators.len() { merged.push(rebased); }
                         }
                     }

@@ -1187,6 +1187,8 @@ fn real_main() {
     }
     // The fast-travel list is built on first use (Triangle in the Pip-Boy), not at start.
     let mut fast_travel: Option<creative::FastTravel> = None;
+    // c-320: terminals.trm1 (L1/L2), read on the first terminal activation.
+    let mut terminal_bytes: Option<Vec<u8>> = None;
     log_line(&format!("creative mode: {creative_mode}"));
     if let Some(state) = quest_game.as_ref() {
         if let Some(saved_inventory) = state.player_inventory() {
@@ -2746,6 +2748,14 @@ fn real_main() {
                         pending_door_travel = Some((dest, Some((door.dest_pos, door.dest_yaw))));
                     } else {
                         log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
+                    }
+                }
+                Some(LookTarget::Activator(activator)) if activator.terminal => {
+                    // c-320: terminal (PCK1 kind 6). ComputersMenu view = request P1; until then log its menu.
+                    let bytes = terminal_bytes.get_or_insert_with(|| cells::read_file(std::path::Path::new(&format!("{DATA_DIR}/terminals.trm1"))).unwrap_or_default());
+                    match game::terminals::TerminalPack::parse(bytes).ok().and_then(|pack| pack.terminal(activator.base_id).map(|view| (view.header().unwrap_or("").chars().take(60).collect::<String>(), view.difficulty(), view.items().count()))) {
+                        Some((header, difficulty, items)) => log_line(&format!("terminal {:08X} base {:08X} \"{}\": difficulty {difficulty}, {items} menu items, header \"{header}\"", activator.reference, activator.base_id, activator.name)),
+                        None => log_line(&format!("terminal {:08X} base {:08X}: not in terminals.trm1", activator.reference, activator.base_id)),
                     }
                 }
                 Some(LookTarget::Activator(activator)) => {
