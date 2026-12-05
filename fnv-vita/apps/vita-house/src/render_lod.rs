@@ -117,7 +117,7 @@ mod lod_tests {
 
 /// c-063 autopilot line format (seconds from main-loop start):
 ///   `<start> goto <CellName>` · `<start> <end> stick <lx> <ly> <rx> <ry>` (0..255, 128 = centre) · `<start> quit`
-pub(crate) enum AutoAct { Goto(String), Stick([u8; 4]), Quit, Shot }
+pub(crate) enum AutoAct { Goto(String, Option<([f32; 3], f32)>), Stick([u8; 4]), Quit, Shot }
 pub(crate) struct AutoStep { pub(crate) start: f32, pub(crate) end: f32, pub(crate) act: AutoAct, pub(crate) done: bool }
 
 pub(crate) fn load_autopilot() -> Vec<AutoStep> {
@@ -127,7 +127,9 @@ pub(crate) fn load_autopilot() -> Vec<AutoStep> {
         let w: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
         let f = |i: usize| w.get(i).and_then(|s| s.parse::<f32>().ok());
         let step = match (w.get(1).copied(), w.get(2).copied()) {
-            (Some("goto"), _) => w.get(2).map(|c| AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Goto(c.to_string()), done: false }),
+            (Some("goto"), _) => w.get(2).map(|c| { // c-322: optional `x y z yaw` (fast-travel landing checks)
+                let at = match (f(3), f(4), f(5)) { (Some(x), Some(y), Some(z)) => Some(([x, y, z], f(6).unwrap_or(0.0))), _ => None };
+                AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Goto(c.to_string(), at), done: false } }),
             (Some("quit"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Quit, done: false }),
             (Some("shot"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Shot, done: false }), // c-298: screenshot (EMU checks)
             (_, Some("stick")) => {

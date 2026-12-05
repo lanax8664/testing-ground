@@ -103,7 +103,7 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "nif-strings" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
@@ -545,6 +545,22 @@ fn main() {
             Ok(())
         })(),
         // c-136 (45-B): parse every .kf in the BSAs (+ mod overlay) with nif::kf; report failures by error kind
+        // c-321: list a BSA file's printable strings (e.g. a head part's `Prn` parent node, skin blocks).
+        "nif-strings" => (|| -> Result<(), String> {
+            let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Meshes.bsa"])?;
+            if arg1.ends_with('/') || arg1.ends_with('\\') {
+                let prefix = arg1.to_lowercase().replace('/', "\\");
+                let mut paths: Vec<String> = arch.archives.iter().flat_map(|(_, a)| a.files().iter().map(|f| f.path.clone())).filter(|p| p.to_lowercase().replace('/', "\\").starts_with(&prefix)).collect();
+                paths.sort(); paths.dedup();
+                for p in paths { println!("{p}"); }
+                return Ok(());
+            }
+            let (bytes, found) = arch.read(&arg1).ok_or_else(|| format!("{arg1}: not in the archives"))?;
+            println!("{found} ({} bytes)", bytes.len());
+            let mut run = String::new();
+            for &b in &bytes { if (0x20..0x7f).contains(&b) { run.push(b as char); } else { if run.len() >= 3 { println!("  {run}"); } run.clear(); } }
+            Ok(())
+        })(),
         "kf-scan" => (|| -> Result<(), String> {
             let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa", "Fallout - Textures.bsa", "Fallout - Textures2.bsa"])?;
             let mut paths: Vec<String> = arch.archives.iter().flat_map(|(_, a)| a.files().iter().map(|f| f.path.clone())).filter(|p| p.to_lowercase().ends_with(".kf")).collect();

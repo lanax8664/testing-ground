@@ -31,3 +31,7 @@ pub mod terminals; // c-308 L2
 pub mod barter; // c-311 L11
 pub mod leveling;
 pub mod fast_travel; // c-318 M5
+pub mod combat_ai; // c-322 round N
+pub mod game_time; // c-322 round N
+pub mod respawn; // c-322 round N
+pub mod weapon_fire; // c-322 round N

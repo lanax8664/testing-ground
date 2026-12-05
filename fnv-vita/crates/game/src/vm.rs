@@ -397,6 +397,16 @@ pub trait ScriptHost {
     fn set_global(&mut self, global_form_id: u32, value: f64) -> Result<(), VmError>;
     fn set_reference_variable(&mut self, target: ScriptReference, variable_id: u32, value: f64) -> Result<(), VmError>;
     fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError>;
+    /// Optional host-specific statement dispatch before the ordinary command
+    /// handler. Returning `None` preserves the original `execute_command` path.
+    /// This keeps the VM generic while allowing hosts to add small command
+    /// families without duplicating their main dispatcher.
+    fn execute_command_extension(
+        &mut self,
+        _call: &mut CommandCall<'_>,
+    ) -> Option<Result<(), VmError>> {
+        None
+    }
     fn log_unknown_command_once(&mut self, opcode: u16);
     /// c-294: `Begin MenuMode <type>`: true when that menu is the open one (no type = any menu).
     fn menu_mode_matches(&mut self, _menu_type: u32) -> bool { true }
@@ -412,7 +422,15 @@ pub trait ScriptHost {
 
 pub type CommandHandler = fn(&mut dyn ScriptHost, &mut CommandCall<'_>) -> Result<(), VmError>;
 pub type ExpressionCommandHandler = fn(&mut dyn ScriptHost, &mut ExpressionCommandCall<'_>) -> Result<f64, VmError>;
-pub fn host_command_handler(host: &mut dyn ScriptHost, call: &mut CommandCall<'_>) -> Result<(), VmError> { host.execute_command(call) }
+pub fn host_command_handler(
+    host: &mut dyn ScriptHost,
+    call: &mut CommandCall<'_>,
+) -> Result<(), VmError> {
+    match host.execute_command_extension(call) {
+        Some(result) => result,
+        None => host.execute_command(call),
+    }
+}
 pub fn host_expression_command_handler(host: &mut dyn ScriptHost, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> { host.execute_expression_command(call) }
 
 #[derive(Clone, Copy)]

@@ -235,6 +235,13 @@ pub const OP_REMOVE_NOTE: u16 = 0x117d;
 pub const OP_MARK_FOR_DELETE: u16 = 0x11bb;
 pub const OP_GET_WEAPON_HEALTH_PERC: u16 = 0x11f4;
 pub const OP_ADD_REPUTATION_EXACT: u16 = 0x123b;
+pub const OP_GET_SITTING: u16 = 0x109f;
+pub const OP_GET_FURNITURE_MARKER_ID: u16 = 0x10a0;
+pub const OP_IS_CURRENT_FURNITURE_REF: u16 = 0x10a2;
+pub const OP_IS_CURRENT_FURNITURE_OBJ: u16 = 0x10a3;
+pub const OP_REMOVE_REPUTATION: u16 = 0x123a;
+pub const OP_REMOVE_REPUTATION_EXACT: u16 = 0x123c;
+pub const OP_GET_REPUTATION_PCT: u16 = 0x123e;
 pub const OP_MOVE_TO_MARKER_WITH_FADE: u16 = 0x124f;
 pub const OP_REMOVE_SPELL: u16 = 0x101d;
 pub const OP_IS_WEAPON_OUT: u16 = 0x1065;
@@ -309,6 +316,7 @@ const EFFECT_REFERENCE_SCALE_BITS: u16 = 44;
 const EFFECT_REMOVE_ALL_TYPED_ITEMS: u16 = 45;
 const EFFECT_REMOVE_ALL_TYPED_ITEMS_EXCEPTIONS: u16 = 46;
 const EFFECT_UNEQUIP_ITEM: u16 = 47;
+const EFFECT_FURNITURE_STATE: u16 = 48;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. The game-data loader can replace these through
@@ -320,8 +328,6 @@ const DEFAULT_XP_BUMP_BASE: i32 = 150;
 const CT1_REGISTRY_NAME: &str = "CT1 command";
 const FORM_TYPE_QUEST: u8 = 0x47; // c-252: QUST is form type 0x47 (questrun.rs table; was 0x19)
 const PLAYER_FORM_ID: u32 = 0x0000_0014;
-// These functions have host implementations, but some CT1 builds expose a
-// null CommandInfo.eval pointer and therefore clear the generic condition bit.
 fn is_expression_extension(opcode: u16) -> bool {
     matches!(
         opcode,
@@ -334,6 +340,11 @@ fn is_expression_extension(opcode: u16) -> bool {
             | OP_IS_SPELL_TARGET
             | OP_GET_DESTRUCTION_STAGE
             | OP_GET_LINKED_REF
+            | OP_GET_REPUTATION_PCT
+            | OP_GET_SITTING // c-322 N2
+            | OP_GET_FURNITURE_MARKER_ID
+            | OP_IS_CURRENT_FURNITURE_REF
+            | OP_IS_CURRENT_FURNITURE_OBJ
     )
 }
 /// Registers every command in the CT1 table with the VM. The registry stores a
@@ -524,6 +535,20 @@ impl FormReferenceValidator for GameFormValidator<'_> {
     }
 }
 
+/// The current furniture interaction state owned by one actor reference.
+/// Values follow the GECK GetSitting / GetFurnitureMarkerID contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FurnitureState {
+    /// 0 = not sitting, 1 = loading idle, 2 = getting ready to sit,
+    /// 3 = sitting, 4 = getting ready to stand.
+    pub sitting_state: u8,
+    /// 0 = none, 1..=10 = bed markers, 11..=20 = chair markers.
+    pub marker_id: u8,
+    /// Current placed furniture reference FormID (zero when none).
+    pub furniture_ref_id: u32,
+    /// Current furniture base-form FormID (zero when none).
+    pub furniture_obj_id: u32,
+}
 pub struct GameReferenceState {
     pub form_id: u32,
     pub base_form_id: u32,
@@ -1459,6 +1484,37 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             .binary_search_by_key(&form_id, |r| r.form_id)
             .ok()
             .map(|index| &self.references[index])
+    }
+
+    /// Replace an actor's current furniture state. The ledger row is keyed by
+    /// actor reference, so it remains addressable while that actor's cell unloads.
+    /// Returns false for a null actor, an out-of-range native state, or a full ledger.
+    pub fn set_furniture_state(&mut self, actor_ref_id: u32, state: FurnitureState) -> bool {
+        if actor_ref_id == 0 || state.sitting_state > 4 || state.marker_id > 20 {
+            return false;
+        }
+        let packed = u32::from(state.sitting_state) | (u32::from(state.marker_id) << 8);
+        self.world.effects.set(
+            EFFECT_FURNITURE_STATE,
+            actor_ref_id,
+            packed as i32,
+            state.furniture_ref_id as i32,
+            state.furniture_obj_id as i32,
+        )
+    }
+    /// Return an actor's current furniture state, or the native all-zero state
+    /// when no furniture-state row has been installed for that actor.
+    pub fn furniture_state(&self, actor_ref_id: u32) -> FurnitureState {
+        let Some(row) = self.world.effects.get(EFFECT_FURNITURE_STATE, actor_ref_id) else {
+            return FurnitureState::default();
+        };
+        let packed = row.value as u32;
+        FurnitureState {
+            sitting_state: (packed & 0xff) as u8,
+            marker_id: ((packed >> 8) & 0xff) as u8,
+            furniture_ref_id: row.aux1 as u32,
+            furniture_obj_id: row.aux2 as u32,
+        }
     }
     pub fn reference_mut(&mut self, form_id: u32) -> Option<&mut GameReferenceState> {
         let index = self.references[..self.reference_count]
@@ -2802,7 +2858,44 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     }
 
     fn expression_value(&mut self, call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> {
-        self.expression_value_in_context(call, false)
+        // c-322: merged N9 (GetReputationPct) + N2 (furniture condition functions).
+        if call.opcode == OP_GET_REPUTATION_PCT {
+            let params = self.params_for_expression(call)?;
+            let reputation_id = param_form(&params, 0)?;
+            let fame_infamy = param_i32(&params, 1)?;
+            return Ok(f64::from(
+                self.reputation
+                    .get_reputation_pct(reputation_id, fame_infamy)
+                    .unwrap_or(0.0),
+            ));
+        }
+        match call.opcode {
+            OP_GET_SITTING
+            | OP_GET_FURNITURE_MARKER_ID
+            | OP_IS_CURRENT_FURNITURE_REF
+            | OP_IS_CURRENT_FURNITURE_OBJ => {
+                let params = self.params_for_expression(call)?;
+                let actor_ref_id = call
+                    .target
+                    .and_then(|reference| reference.form_id)
+                    .ok_or(VmError::MissingCommandReference)?;
+                let state = self.furniture_state(actor_ref_id);
+                match call.opcode {
+                    OP_GET_SITTING => Ok(f64::from(state.sitting_state)),
+                    OP_GET_FURNITURE_MARKER_ID => Ok(f64::from(state.marker_id)),
+                    OP_IS_CURRENT_FURNITURE_REF => {
+                        let requested_ref = param_form(&params, 0)?;
+                        Ok(if state.furniture_ref_id == requested_ref { 1.0 } else { 0.0 })
+                    }
+                    OP_IS_CURRENT_FURNITURE_OBJ => {
+                        let requested_obj = param_form(&params, 0)?;
+                        Ok(if state.furniture_obj_id == requested_obj { 1.0 } else { 0.0 })
+                    }
+                    _ => Err(VmError::UnknownCommand),
+                }
+            }
+            _ => self.expression_value_in_context(call, false),
+        }
     }
 
     fn expression_value_in_context(&mut self, call: &mut ExpressionCommandCall<'_>, set_context: bool) -> Result<f64, VmError> {
@@ -3337,6 +3430,47 @@ fn param_string<'a>(params: &DecodedParams<'a>, index: usize) -> Result<&'a [u8]
 }
 
 impl ScriptHost for GameState<'_, '_> {
+    fn execute_command_extension(
+        &mut self,
+        call: &mut CommandCall<'_>,
+    ) -> Option<Result<(), VmError>> {
+        if !matches!(call.opcode, OP_REMOVE_REPUTATION | OP_REMOVE_REPUTATION_EXACT) {
+            return None;
+        }
+
+        self.last_host_rejection = None;
+        let result = (|| -> Result<(), VmError> {
+            let params = self.params_for_statement(call)?;
+            let reputation_id = param_form(&params, 0)?;
+            let fame_infamy = param_i32(&params, 1)?;
+            let changed = match call.opcode {
+                OP_REMOVE_REPUTATION => {
+                    let selector = param_i32(&params, 2)?;
+                    self.reputation
+                        .remove_reputation(reputation_id, fame_infamy, selector)
+                }
+                OP_REMOVE_REPUTATION_EXACT => {
+                    let amount = param_f32(&params, 2)?;
+                    self.reputation
+                        .remove_reputation_exact(reputation_id, fame_infamy, amount)
+                }
+                _ => return Err(VmError::UnknownCommand),
+            };
+            if changed {
+                Ok(())
+            } else {
+                Err(VmError::HostRejected)
+            }
+        })();
+
+        if matches!(result, Err(VmError::HostRejected)) && self.last_host_rejection.is_none() {
+            self.record_host_rejection(
+                call.opcode,
+                "reputation removal rejected (unknown REPU, invalid axis/amount, or invalid bump selector)",
+            );
+        }
+        Some(result)
+    }
     fn menu_mode_matches(&mut self, menu_type: u32) -> bool { self.open_menu_type == menu_type }
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         let Some(active) = self.active_event else { return false; };
@@ -4658,27 +4792,28 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_SET_STAGE
             | 0x121A | 0x1225 | 0x1268 | 0x1218 | OP_ADD_SPECIAL_POINTS // c-097
             | 0x1244 | 0x1245 // c-298 ShowLoveTesterMenu(Params)
-| 0x1034 // SayTo
-| 0x1037 // StopQuest
-| 0x105C // Look
-| 0x105D // StopLook
-| 0x1061 // DisablePlayerControls
-| 0x1060 // EnablePlayerControls
-| 0x1036 // StartQuest
-| OP_RESET_QUEST
-| OP_SET_QUEST_DELAY
-| 0x11DD // ForceActiveQuest
-| 0x11E1 // GetPlayerName
-| 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA // c-102 (+ ResetAI)
-| 0x1097 // AddScriptPackage
-| 0x10CC // SetDestroyed
-| 0x10DA // ShowRaceMenu
-| 0x1190 // PlayIdle
+            | 0x1034 // SayTo
+            | 0x1037 // StopQuest
+            | 0x105C // Look
+            | 0x105D // StopLook
+            | 0x1061 // DisablePlayerControls
+            | 0x1060 // EnablePlayerControls
+            | 0x1036 // StartQuest
+            | OP_RESET_QUEST
+            | OP_SET_QUEST_DELAY
+            | 0x11DD // ForceActiveQuest
+            | 0x11E1 // GetPlayerName
+            | 0x1098 | 0x114A | 0x115E | 0x1191 | 0x1192 | 0x11FA // c-102 (+ ResetAI)
+            | 0x1097 // AddScriptPackage
+            | 0x10CC // SetDestroyed
+            | 0x10DA // ShowRaceMenu
+            | 0x1190 // PlayIdle
             | OP_ADD_ITEM
             | OP_REMOVE_ITEM
             | OP_MOVE_TO
             | OP_SET_REPUTATION
             | OP_ADD_REPUTATION
+            | OP_REMOVE_REPUTATION
             | OP_START_CONVERSATION
             | OP_SHOW_MESSAGE
             | OP_PLAY_SOUND
@@ -4712,6 +4847,7 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_MOVE_TO_MARKER_WITH_FADE
             | OP_SET_IGNORE_FRIENDLY_HITS
             | OP_ADD_REPUTATION_EXACT
+            | OP_REMOVE_REPUTATION_EXACT
             | OP_ADD_NOTE
             | OP_REMOVE_NOTE
             | OP_MARK_FOR_DELETE
@@ -7382,5 +7518,215 @@ mod tests {
         assert!(validator.accepts(0x07, references[0], &context));
         assert!(!validator.accepts(0x07, references[1], &context));
         assert!(validator.accepts(0x0e, references[1], &context));
+    }
+
+    fn furniture_ct1() -> Vec<u8> {
+        // ParamInfo 0x04 = ObjectReferenceID; 0x14 = Furniture.
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 4] = [
+            (OP_GET_SITTING as u32, "GetSitting", true, false, &[]),
+            (
+                OP_GET_FURNITURE_MARKER_ID as u32,
+                "GetFurnitureMarkerID",
+                true,
+                false,
+                &[],
+            ),
+            (
+                OP_IS_CURRENT_FURNITURE_REF as u32,
+                "IsCurrentFurnitureRef",
+                true,
+                false,
+                &[(0x04, 0)],
+            ),
+            (
+                OP_IS_CURRENT_FURNITURE_OBJ as u32,
+                "IsCurrentFurnitureObj",
+                true,
+                false,
+                &[(0x14, 0)],
+            ),
+        ];
+        let mut specs = specs;
+        specs.sort_by_key(|spec| spec.0);
+        let mut strings = Vec::new();
+        let mut command_records = Vec::new();
+        let mut param_records: Vec<(u32, u32, u32)> = Vec::new();
+        for (opcode, name, needs_ref, condition, params) in specs {
+            let mut record = Vec::new();
+            let mut all_params = Vec::new();
+            add_command(
+                &mut record,
+                &mut strings,
+                opcode,
+                name,
+                needs_ref,
+                condition,
+                params,
+                &mut all_params,
+            );
+            let first = param_records.len() as u32;
+            for ((type_name_offset, type_id), (_, optional)) in
+                all_params.iter().zip(params.iter())
+            {
+                param_records.push((*type_name_offset, *type_id, *optional));
+            }
+            record[16..20].copy_from_slice(&first.to_le_bytes());
+            command_records.extend_from_slice(&record);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"CT1\0");
+        put_u16(&mut out, 1);
+        put_u16(&mut out, specs.len() as u16);
+        put_u32(&mut out, param_records.len() as u32);
+        put_u32(&mut out, strings.len() as u32);
+        out.extend_from_slice(&command_records);
+        for (name_offset, type_id, optional) in param_records {
+            put_u32(&mut out, name_offset);
+            put_u32(&mut out, type_id);
+            put_u32(&mut out, optional);
+        }
+        out.extend_from_slice(&strings);
+        out
+    }
+    
+    #[test]
+    fn furniture_conditions_read_actor_state_and_compare_both_form_ids() {
+        let ct1 = furniture_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+    
+        let actor_id = 0x0100_4444;
+        let furniture_ref_id = 0x0100_5555;
+        let other_furniture_ref_id = 0x0100_5556;
+        let furniture_obj_id = 0x0100_6666;
+        let other_furniture_obj_id = 0x0100_6667;
+    
+        assert!(game.register_form(FormMetadata::new(actor_id, 0x3b)));
+        assert!(game.register_form(FormMetadata::new(furniture_ref_id, 0x3a)));
+        assert!(game.register_form(FormMetadata::new(other_furniture_ref_id, 0x3a)));
+        assert!(game.register_form(FormMetadata::new(furniture_obj_id, 0x55)));
+        assert!(game.register_form(FormMetadata::new(other_furniture_obj_id, 0x55)));
+        assert!(game.register_reference(actor_id, actor_id, 1, Vec3::default()));
+    
+        let state = FurnitureState {
+            sitting_state: 3,
+            marker_id: 14,
+            furniture_ref_id,
+            furniture_obj_id,
+        };
+        assert!(game.set_furniture_state(actor_id, state));
+        assert_eq!(game.furniture_state(actor_id), state);
+        assert_eq!(game.furniture_state(0x0100_7777), FurnitureState::default());
+    
+        for opcode in [
+            OP_GET_SITTING,
+            OP_GET_FURNITURE_MARKER_ID,
+            OP_IS_CURRENT_FURNITURE_REF,
+            OP_IS_CURRENT_FURNITURE_OBJ,
+        ] {
+            assert!(is_expression_extension(opcode));
+        }
+    
+        let references = [
+            ScriptReference::from_scro(actor_id),
+            ScriptReference::from_scro(furniture_ref_id),
+            ScriptReference::from_scro(other_furniture_ref_id),
+            ScriptReference::from_scro(furniture_obj_id),
+            ScriptReference::from_scro(other_furniture_obj_id),
+        ];
+        let target = Some(ScriptReference::from_scro(actor_id));
+        let locals = ScriptLocals::new();
+    
+        assert_eq!(
+            run_expression(
+                &mut game,
+                OP_GET_SITTING,
+                "GetSitting",
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            3.0,
+        );
+        assert_eq!(
+            run_expression(
+                &mut game,
+                OP_GET_FURNITURE_MARKER_ID,
+                "GetFurnitureMarkerID",
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            14.0,
+        );
+    
+        let mut current_ref_payload = Vec::new();
+        put_i16(&mut current_ref_payload, 1);
+        ref_param(&mut current_ref_payload, 2);
+        assert_eq!(
+            run_expression_payload(
+                &mut game,
+                OP_IS_CURRENT_FURNITURE_REF,
+                "IsCurrentFurnitureRef",
+                &current_ref_payload,
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            1.0,
+        );
+        let mut other_ref_payload = Vec::new();
+        put_i16(&mut other_ref_payload, 1);
+        ref_param(&mut other_ref_payload, 3);
+        assert_eq!(
+            run_expression_payload(
+                &mut game,
+                OP_IS_CURRENT_FURNITURE_REF,
+                "IsCurrentFurnitureRef",
+                &other_ref_payload,
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            0.0,
+        );
+    
+        let mut current_obj_payload = Vec::new();
+        put_i16(&mut current_obj_payload, 1);
+        ref_param(&mut current_obj_payload, 4);
+        assert_eq!(
+            run_expression_payload(
+                &mut game,
+                OP_IS_CURRENT_FURNITURE_OBJ,
+                "IsCurrentFurnitureObj",
+                &current_obj_payload,
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            1.0,
+        );
+        let mut other_obj_payload = Vec::new();
+        put_i16(&mut other_obj_payload, 1);
+        ref_param(&mut other_obj_payload, 5);
+        assert_eq!(
+            run_expression_payload(
+                &mut game,
+                OP_IS_CURRENT_FURNITURE_OBJ,
+                "IsCurrentFurnitureObj",
+                &other_obj_payload,
+                target,
+                &references,
+                &locals,
+            )
+            .unwrap(),
+            0.0,
+        );
     }
 }

@@ -14,6 +14,7 @@
 //! v5 appends the sorted runtime world-effect ledger, including door state.
 //! v6 appends pending player skill/perk points, level-up events and the skill half-unit remainder.
 //! v7 appends sorted retained timed-QUST locals as (quest FormID, local ID, f64) rows.
+use crate::reputation::MAX_REPUTATIONS;
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
 use crate::containers::{ContainerRollState, ContainerTakeState, MAX_CONTAINER_ROLLS, MAX_CONTAINER_ROLL_ITEMS, MAX_CONTAINER_TAKES};
 use crate::factions::FactionTable;
@@ -30,6 +31,10 @@ use core::fmt;
 const MAGIC: &[u8; 4] = b"SAV1";
 const LEGACY_MAGIC: &[u8; 8] = b"FNVSV001";
 const VERSION: u16 = 7;
+const REPUTATION_SAVE_MAGIC: [u8; 4] = *b"RPU1";
+const REPUTATION_SAVE_FOOTER: [u8; 4] = *b"RPEX";
+const REPUTATION_SAVE_FOOTER_LEN: usize = 12;
+const REPUTATION_SAVE_ROW_LEN: usize = 12;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -982,19 +987,161 @@ pub fn read_save(
     Ok(())
 }
 
-/// Encode a save snapshot into a newly allocated byte vector.
-/// `extra` carries scene/player rotation and container state owned by the app.
 pub fn save(game: &GameState<'_, '_>, extra: &SaveExtra) -> Vec<u8> {
+    save_with_reputation(game, extra)
+}
+
+pub fn load(bytes: &[u8], game: &mut GameState<'_, '_>) -> Result<SaveExtra, SaveError> {
+    load_with_reputation(bytes, game)
+}
+
+/// Append a separately checksummed reputation section after the normal SAV
+/// payload. The footer stores the base and extension lengths, allowing the v7
+/// payload and its checksum to remain byte-for-byte unchanged.
+fn append_reputation_extension(game: &GameState<'_, '_>, out: &mut Vec<u8>) {
+    let base_len = out.len();
+    let rows = game.reputation.save_rows();
+    debug_assert!(rows.len() <= MAX_REPUTATIONS);
+
+    let mut extension = Vec::with_capacity(12 + rows.len() * REPUTATION_SAVE_ROW_LEN);
+    extension.extend_from_slice(&REPUTATION_SAVE_MAGIC);
+    put_u32(&mut extension, rows.len() as u32);
+    for (form_id, fame, infamy) in rows {
+        debug_assert_ne!(form_id, 0);
+        debug_assert!(fame.is_finite() && infamy.is_finite());
+        put_u32(&mut extension, form_id);
+        put_f32(&mut extension, fame);
+        put_f32(&mut extension, infamy);
+    }
+    let extension_checksum = crc32(&extension);
+    put_u32(&mut extension, extension_checksum);
+
+    let extension_len = extension.len();
+    out.extend_from_slice(&extension);
+    put_u32(out, base_len as u32);
+    put_u32(out, extension_len as u32);
+    out.extend_from_slice(&REPUTATION_SAVE_FOOTER);
+}
+
+/// Separate the base SAV payload from the optional reputation extension.
+/// Files without the RPEX footer are legacy saves and return `None` for rows.
+fn split_reputation_extension(
+    bytes: &[u8],
+) -> Result<(&[u8], Option<Vec<(u32, f32, f32)>>), SaveError> {
+    if bytes.len() < REPUTATION_SAVE_FOOTER_LEN
+        || bytes.get(bytes.len() - 4..) != Some(&REPUTATION_SAVE_FOOTER[..])
+    {
+        return Ok((bytes, None));
+    }
+
+    let footer_start = bytes.len() - REPUTATION_SAVE_FOOTER_LEN;
+    let base_len = u32::from_le_bytes(
+        bytes[footer_start..footer_start + 4]
+            .try_into()
+            .map_err(|_| SaveError::Truncated)?,
+    ) as usize;
+    let extension_len = u32::from_le_bytes(
+        bytes[footer_start + 4..footer_start + 8]
+            .try_into()
+            .map_err(|_| SaveError::Truncated)?,
+    ) as usize;
+    if base_len == 0
+        || extension_len < 12
+        || base_len.checked_add(extension_len) != Some(footer_start)
+    {
+        return Err(SaveError::InvalidData);
+    }
+
+    let extension = bytes
+        .get(base_len..footer_start)
+        .ok_or(SaveError::InvalidData)?;
+    if extension.get(..4) != Some(&REPUTATION_SAVE_MAGIC[..]) {
+        return Err(SaveError::InvalidData);
+    }
+    let payload_len = extension_len.checked_sub(4).ok_or(SaveError::InvalidData)?;
+    let expected_checksum = u32::from_le_bytes(
+        extension[payload_len..]
+            .try_into()
+            .map_err(|_| SaveError::Truncated)?,
+    );
+    if crc32(&extension[..payload_len]) != expected_checksum {
+        return Err(SaveError::ChecksumMismatch);
+    }
+
+    let mut cursor = Cursor::new(&extension[..payload_len]);
+    if cursor.take(4)? != &REPUTATION_SAVE_MAGIC[..] {
+        return Err(SaveError::InvalidData);
+    }
+    let count = cursor.count(MAX_REPUTATIONS)?;
+    let expected_payload_len = 8usize
+        .checked_add(count.checked_mul(REPUTATION_SAVE_ROW_LEN).ok_or(SaveError::InvalidData)?)
+        .ok_or(SaveError::InvalidData)?;
+    if payload_len != expected_payload_len {
+        return Err(SaveError::InvalidData);
+    }
+
+    let mut rows = Vec::with_capacity(count);
+    let mut previous_form_id = 0u32;
+    for _ in 0..count {
+        let form_id = cursor.u32()?;
+        let fame = cursor.f32()?;
+        let infamy = cursor.f32()?;
+        if form_id == 0
+            || form_id <= previous_form_id
+            || !fame.is_finite()
+            || !infamy.is_finite()
+        {
+            return Err(SaveError::InvalidData);
+        }
+        previous_form_id = form_id;
+        rows.push((form_id, fame, infamy));
+    }
+    if !cursor.is_empty() {
+        return Err(SaveError::InvalidData);
+    }
+
+    Ok((
+        bytes.get(..base_len).ok_or(SaveError::InvalidData)?,
+        Some(rows),
+    ))
+}
+
+/// Encode a complete engine snapshot, including reputation, without changing
+/// the existing version-7 SAV payload.
+pub fn save_with_reputation(game: &GameState<'_, '_>, extra: &SaveExtra) -> Vec<u8> {
     let mut bytes = Vec::new();
     write_save(game, extra, &mut bytes);
+    append_reputation_extension(game, &mut bytes);
     bytes
 }
 
-/// Restore the host state and return the app-owned portion of the snapshot.
-/// The caller applies the returned rotation/metadata and retains its container state.
-pub fn load(bytes: &[u8], game: &mut GameState<'_, '_>) -> Result<SaveExtra, SaveError> {
+/// Restore the base engine snapshot and its optional reputation section.
+/// Legacy SAV files without an RPU1 section start with neutral reputation.
+pub fn load_with_reputation(
+    bytes: &[u8],
+    game: &mut GameState<'_, '_>,
+) -> Result<SaveExtra, SaveError> {
+    let (base_bytes, saved_rows) = split_reputation_extension(bytes)?;
+
+    // Validate the entire reputation snapshot against the currently installed
+    // REPU table before read_save mutates any other part of the destination.
+    let mut restored_reputation = game.reputation.clone();
+    match saved_rows.as_deref() {
+        Some(rows) => {
+            if !restored_reputation.restore_rows(rows) {
+                return Err(SaveError::InvalidData);
+            }
+        }
+        None => {
+            if !restored_reputation.restore_rows(&[]) {
+                return Err(SaveError::InvalidData);
+            }
+        }
+    }
+
     let mut extra = SaveExtra::default();
-    read_save(bytes, game, &mut extra)?;
+    read_save(base_bytes, game, &mut extra)?;
+    game.reputation = restored_reputation;
     Ok(extra)
 }
 
@@ -1191,7 +1338,7 @@ mod tests {
         let mut eval_a = ImmediateOperandEvaluator;
         let mut source = make_game(&ct1, &mut eval_a);
         install_base_world(&mut source);
-        let bytes = save(&source, &SaveExtra::default());
+        let bytes = { let mut out = Vec::new(); write_save(&source, &SaveExtra::default(), &mut out); out }; // c-322: base SAV only (read_save below); save() adds the RPU1 trailer
 
         let mut eval_b = ImmediateOperandEvaluator;
         let mut target = make_game(&ct1, &mut eval_b);
@@ -1558,5 +1705,112 @@ mod tests {
         assert_eq!(read_save(&truncated, &mut target, &mut extra), Err(SaveError::Truncated));
         assert_eq!(extra, old_extra);
         assert_eq!(target.reference(PLAYER_ID).unwrap().actor_value_layers.current_value(AV_HEALTH), Some(100.0));
+    }
+    #[test]
+    fn reputation_extension_round_trips_rows_and_resets_unlisted_reputations() {
+        let ct1 = empty_ct1();
+        let reputation_id = 0x0100_6000;
+        let destination_only_id = 0x0100_6001;
+
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        assert!(source.reputation.add_record(reputation_id, 100.0));
+        assert!(source.reputation.set_reputation(reputation_id, 1, 72.5));
+        assert!(source.reputation.set_reputation(reputation_id, 0, 3.25));
+        let bytes = save(&source, &SaveExtra::default());
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.reputation.add_record(reputation_id, 100.0));
+        assert!(target.reputation.add_record(destination_only_id, 50.0));
+        assert!(target.reputation.set_reputation(reputation_id, 1, 9.0));
+        assert!(target.reputation.set_reputation(destination_only_id, 1, 8.0));
+
+        load(&bytes, &mut target).unwrap();
+        assert_eq!(target.reputation.fame(reputation_id), Some(72.5));
+        assert_eq!(target.reputation.infamy(reputation_id), Some(3.25));
+        assert_eq!(target.reputation.fame(destination_only_id), Some(0.0));
+        assert_eq!(target.reputation.infamy(destination_only_id), Some(0.0));
+    }
+
+    #[test]
+    fn reputation_extension_checksum_failure_does_not_mutate_reputation() {
+        let ct1 = empty_ct1();
+        let reputation_id = 0x0100_6000;
+
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        assert!(source.reputation.add_record(reputation_id, 100.0));
+        assert!(source.reputation.set_reputation(reputation_id, 1, 42.0));
+        let mut bytes = save(&source, &SaveExtra::default());
+        let corrupted_checksum_byte = bytes.len() - REPUTATION_SAVE_FOOTER_LEN - 1;
+        bytes[corrupted_checksum_byte] ^= 0x80;
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.reputation.add_record(reputation_id, 100.0));
+        assert!(target.reputation.set_reputation(reputation_id, 1, 7.0));
+
+        assert_eq!(load(&bytes, &mut target), Err(SaveError::ChecksumMismatch));
+        assert_eq!(target.reputation.fame(reputation_id), Some(7.0));
+    }
+
+    #[test]
+    fn legacy_save_without_reputation_extension_loads_neutral_reputation() {
+        let ct1 = empty_ct1();
+        let reputation_id = 0x0100_6000;
+
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+        assert!(source.reputation.add_record(reputation_id, 100.0));
+        assert!(source.reputation.set_reputation(reputation_id, 1, 20.0));
+        let mut legacy_bytes = Vec::new();
+        write_save(&source, &SaveExtra::default(), &mut legacy_bytes);
+
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        assert!(target.reputation.add_record(reputation_id, 100.0));
+        assert!(target.reputation.set_reputation(reputation_id, 1, 99.0));
+
+        load(&legacy_bytes, &mut target).unwrap();
+        assert_eq!(target.reputation.fame(reputation_id), Some(0.0));
+        assert_eq!(target.reputation.infamy(reputation_id), Some(0.0));
+    }
+
+    #[test]
+    fn furniture_state_survives_save_round_trip() {
+        let ct1 = empty_ct1();
+        let mut eval_a = ImmediateOperandEvaluator;
+        let mut source = make_game(&ct1, &mut eval_a);
+        install_base_world(&mut source);
+    
+        let state = crate::host::FurnitureState {
+            sitting_state: 4,
+            marker_id: 20,
+            furniture_ref_id: 0xf100_5555,
+            furniture_obj_id: 0xe200_6666,
+        };
+        assert!(source.set_furniture_state(ACTOR_ID, state));
+    
+        let extra = SaveExtra::default();
+        let mut bytes = Vec::new();
+        write_save(&source, &extra, &mut bytes);
+    
+        let mut eval_b = ImmediateOperandEvaluator;
+        let mut target = make_game(&ct1, &mut eval_b);
+        install_base_world(&mut target);
+        let loaded_extra = load(&bytes, &mut target).unwrap();
+    
+        assert_eq!(loaded_extra, extra);
+        assert_eq!(target.furniture_state(ACTOR_ID), state);
+        let mut reencoded = Vec::new();
+        write_save(&target, &loaded_extra, &mut reencoded);
+        assert_eq!(bytes, reencoded);
     }
 }

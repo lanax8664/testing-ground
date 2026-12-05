@@ -20,6 +20,7 @@ mod skinning;
 mod pick;
 mod combat;
 mod npc_gpu_skin; // H0b part 1 + c-269 (I4): GPU skinning wired (nif::gpu_skin)
+mod ime; // c-322 N7 Vita system keyboard (sceImeDialog)
 mod creative; // c-276: creative mode (caps, fast travel) — owner test aid
 mod autopilot; // G5: input-driven Goodsprings acceptance runner
 mod debug_snapshot; // G6: scene snapshot + event ring
@@ -1497,14 +1498,14 @@ fn real_main() {
             sceCtrlPeekBufferPositive(0, &mut pad, 1);
         }
         let auto_t = auto_t0.elapsed().as_secs_f32();
-        let mut auto_goto: Option<String> = None;
+        let mut auto_goto: Option<(String, Option<([f32; 3], f32)>)> = None;
         let mut auto_quit = false;
         let mut auto_shot = false;
         for a in auto.iter_mut() {
             if auto_t < a.start || (a.done && a.end <= a.start) { continue; }
             match &a.act {
                 AutoAct::Stick(l) if auto_t < a.end => { pad.lx = l[0]; pad.ly = l[1]; pad.rx = l[2]; pad.ry = l[3]; }
-                AutoAct::Goto(c) if !a.done => { auto_goto = Some(c.clone()); a.done = true; }
+                AutoAct::Goto(c, at) if !a.done => { auto_goto = Some((c.clone(), *at)); a.done = true; }
                 AutoAct::Quit if !a.done => { auto_quit = true; a.done = true; }
                 AutoAct::Shot if !a.done => { auto_shot = true; a.done = true; }
                 _ => {}
@@ -1657,8 +1658,10 @@ fn real_main() {
                 if pressed(SCE_CTRL_CIRCLE) || pressed(SCE_CTRL_TRIANGLE) { ui_mode = UiMode::Inventory; }
                 if pressed(SCE_CTRL_CROSS) {
                     if let Some(marker) = ft.current() {
-                        log_line(&format!("fast travel: {} -> {} {:?}", marker.name, marker.cell, marker.pos));
-                        pending_door_travel = Some((marker.cell.clone(), Some((marker.pos, marker.yaw))));
+                        // c-322 (N4): land on the marker's linked ref (XLKR, TESObjectREFR::GetLinkedRef 0x00569b80), else the marker.
+                        let (position, yaw) = creative::fast_travel_destination(&marker.reference);
+                        log_line(&format!("fast travel: {} -> {} {:?}", marker.name, marker.travel_cell(), position));
+                        pending_door_travel = Some((marker.travel_cell().to_owned(), Some((position, yaw))));
                         close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                         ui_mode = UiMode::None;
                     }
@@ -1729,7 +1732,7 @@ fn real_main() {
         if false { log_line(&format!("fog values: near {} far {} enabled {}", fog.near, fog.far, fog.enabled)); }
         // SQUARE remains the cell-cycle stress test. Doors travel only after X activation.
         let mut travel: Option<(String, Option<([f32; 3], f32)>)> = None;
-        if let Some(c) = auto_goto.take() { log_line(&format!("autopilot: goto {c}")); travel = Some((c, None)); }
+        if let Some((c, at)) = auto_goto.take() { log_line(&format!("autopilot: goto {c} {at:?}")); travel = Some((c, at)); }
         if pressed(SCE_CTRL_SQUARE) {
             // c-313: Goodsprings test cells, then the first marker of each other worldspace (Freeside …)
             let extra = square_extra.get_or_insert_with(|| creative::other_world_entries(DATA_DIR));

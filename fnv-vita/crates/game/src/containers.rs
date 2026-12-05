@@ -547,6 +547,22 @@ impl ContainerTakeState {
         self.len += 1;
         true
     }
+    /// Keep take rows for containers accepted by `keep`; return the number removed.
+    /// The fixed-capacity array is compacted in place and does not allocate.
+    pub fn retain_containers<F>(&mut self, mut keep: F) -> usize
+    where F: FnMut(u32) -> bool {
+        let old_len = self.len;
+        let mut write = 0usize;
+        for read in 0..old_len {
+            let entry = self.entries[read];
+            if keep(entry.container_ref_id) {
+                self.entries[write] = entry;
+                write += 1;
+            }
+        }
+        self.len = write;
+        old_len - write
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -608,6 +624,38 @@ impl ContainerRollState {
         };
         self.record_len += 1;
         true
+    }
+    /// Keep saved rolls for containers accepted by `keep`.
+    /// Returns `(removed_records, removed_item_rows)`; compaction is in-place.
+    pub fn retain_containers<F>(&mut self, mut keep: F) -> (usize, usize)
+    where F: FnMut(u32) -> bool {
+        let old_record_len = self.record_len;
+        let old_item_len = self.item_len;
+        let mut write_record = 0usize;
+        let mut write_item = 0usize;
+        for read_record in 0..old_record_len {
+            let record = self.records[read_record];
+            let start = record.item_start as usize;
+            let count = usize::from(record.item_count);
+            let Some(end) = start.checked_add(count) else { continue; };
+            if end > old_item_len || !keep(record.container_ref_id) {
+                continue;
+            }
+            for offset in 0..count {
+                let item = self.items[start + offset];
+                self.items[write_item + offset] = item;
+            }
+            self.records[write_record] = ContainerRollRecord {
+                container_ref_id: record.container_ref_id,
+                item_start: write_item as u32,
+                item_count: record.item_count,
+            };
+            write_item += count;
+            write_record += 1;
+        }
+        self.record_len = write_record;
+        self.item_len = write_item;
+        (old_record_len - write_record, old_item_len - write_item)
     }
 }
 
