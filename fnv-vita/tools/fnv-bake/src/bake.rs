@@ -1594,12 +1594,22 @@ pub fn run_bake(
         pick_builder.append_activators(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
     };
     fs::write(out.join(format!("{editor_id}.acti")), &activators).map_err(|e| e.to_string())?;
+    // M2: terminal row N in `.term` is addressed by PCK1 kind 6 / index N.
+    let terminals = if terrain.is_empty() {
+        pick_builder.append_terminals(&plugin, &|entry, _pos| entry.cell == Some(cell.form_id))
+    } else {
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for triangle in &terrain { for point in &triangle.pos { for axis in 0..2 { mn[axis] = mn[axis].min(point[axis]); mx[axis] = mx[axis].max(point[axis]); } } }
+        pick_builder.append_terminals(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
+    };
+    fs::write(out.join(format!("{editor_id}.term")), &terminals).map_err(|e| e.to_string())?;
     let (pick_boxes, pick_stats) = pick_builder.finish();
     write_pick_cell_sidecar(out, editor_id, &pick_boxes)?;
     eprintln!(
-        "pick: {} boxes; rows item={} container={} actor={} door={} activator={}; {} missing/degenerate bounds",
+        "pick: {} boxes; rows item={} container={} actor={} door={} activator={} terminal={}; {} missing/degenerate bounds",
         pick_stats.boxes_written, pick_stats.item_rows, pick_stats.container_rows,
-        pick_stats.actor_rows, pick_stats.door_rows, pick_stats.activator_rows, pick_stats.missing_bounds,
+        pick_stats.actor_rows, pick_stats.door_rows, pick_stats.activator_rows, pick_stats.terminal_rows,
+        pick_stats.missing_bounds,
     );
     eprintln!("doors: {} linked, {} skipped", doors.lines().filter(|l| !l.starts_with('#')).count(), doors.lines().filter(|l| l.starts_with("# skip")).count());
     eprintln!("collision: {} tris, {} bytes; spawn {:?}", world.tri_count(), vcol.len(), spawn);

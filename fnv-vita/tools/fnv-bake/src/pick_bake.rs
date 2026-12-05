@@ -11,6 +11,8 @@ const ACTOR_KIND: u8 = 3;
 const DOOR_KIND: u8 = 4;
 /// c-298: scripted activators (REFR of an ACTI with SCRI); rows in the cell's `.acti` sidecar.
 const ACTIVATOR_KIND: u8 = 5;
+/// M2 (c-318): placed terminal references; rows in the cell's `.term` sidecar.
+const TERMINAL_KIND: u8 = 6;
 const RUNTIME_ITEM_LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +61,7 @@ pub struct PickStats {
     pub actor_rows: usize,
     pub door_rows: usize,
     pub activator_rows: usize,
+    pub terminal_rows: usize,
     pub boxes_written: usize,
     pub missing_bounds: usize,
 }
@@ -281,6 +284,53 @@ impl<'a> PickBuilder<'a> {
         text
     }
 
+    /// M2 (c-318): every non-deleted REFR whose NAME resolves to a TERM record.
+    /// The zero-based `.term` row index is also stored in the kind-6 pick box.
+    pub fn append_terminals(
+        &mut self,
+        plugin: &Plugin,
+        keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool,
+    ) -> String {
+        let mut text = String::new();
+        let mut index = 0u32;
+        for entry in plugin.records() {
+            if entry.header.kind != FourCC::new(b"REFR") || entry.header.flags & 0x20 != 0 {
+                continue;
+            }
+            let Ok(reference) = plugin.record(entry) else { continue };
+            let Some(data) = reference.get(FourCC::new(b"DATA")) else { continue };
+            if data.data.len() < 24 { continue; }
+            let position = [f32_at(&data.data, 0), f32_at(&data.data, 4), f32_at(&data.data, 8)];
+            if !keep(entry, position) { continue; }
+            let Some(base_id) = reference.get(FourCC::new(b"NAME"))
+                .filter(|sub| sub.data.len() >= 4)
+                .map(|sub| u32_at(&sub.data, 0))
+            else { continue };
+            let Some(base_entry) = plugin.get(FormId(base_id)) else { continue };
+            if base_entry.header.kind != FourCC::new(b"TERM") { continue; }
+            let Ok(base) = plugin.record(base_entry) else { continue };
+            // Record::full_name uses Subrecord::zstring, which decodes CP1252.
+            let name = base.full_name().unwrap_or_default();
+            let model = base.get(FourCC::new(b"MODL"))
+                .map(|sub| sub.zstring())
+                .unwrap_or_default();
+            let rotation = [f32_at(&data.data, 12), f32_at(&data.data, 16), f32_at(&data.data, 20)];
+            let scale = reference.get(FourCC::new(b"XSCL"))
+                .filter(|sub| sub.data.len() >= 4)
+                .map(|sub| f32_at(&sub.data, 0))
+                .unwrap_or(1.0);
+            let clean: String = name.chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
+            text.push_str(&format!("{:08X} {:08X} {clean}\n", entry.header.form_id.0, base_id));
+            self.stats.terminal_rows += 1;
+            // Keep the sidecar row even if the model/bounds are unavailable:
+            // following terminal indices must never shift.
+            self.push_model(TERMINAL_KIND, index, &model, position, rotation, scale);
+            index = index.saturating_add(1);
+        }
+        text
+    }
     pub fn finish(mut self) -> (Vec<PickBox>, PickStats) {
         self.stats.boxes_written = self.boxes.len();
         (self.boxes, self.stats)

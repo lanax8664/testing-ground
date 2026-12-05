@@ -46,6 +46,7 @@ pub mod menu_retained; // c-P1: compiled retained HUD draw list
 pub mod hud_driver;
 pub mod inventory_driver;
 pub mod container_driver;
+pub mod barter_driver;
 pub mod dialog_driver;
 pub mod stats_driver; // c-289: Pip-Boy STATS page (native StatsMenu writes)
 pub mod text_edit_driver; // c-298 K1: TextEditMenu (name entry)
@@ -56,6 +57,7 @@ pub mod message_driver; // c-308 L7
 pub mod hacking_driver; // c-308 L8
 pub mod lockpick_driver; // c-308 L9
 pub mod sleepwait_driver; // c-308 L10 // c-300: LoveTesterMenu (SPECIAL machine) page/point logic
+pub mod quests_driver; // M11: Pip-Boy DATA / Quests page
 pub mod gmst;
 pub mod icons;
 
@@ -87,3 +89,4 @@ mod texture_key_tests {
         );
     }
 }
+pub mod map_driver; // c-318 M4

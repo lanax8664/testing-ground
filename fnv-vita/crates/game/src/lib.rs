@@ -2,6 +2,7 @@
 pub mod actor_base; // c-276: ABT1 actor base data for conditions
 pub mod anm; // ANM1 borrowed sidecar reader (no allocation)
 pub mod actor_values;
+pub mod combat_damage;
 pub mod conditions;
 pub mod packages; // c-184 (52-A)
 pub mod dialogue;
@@ -28,3 +29,5 @@ pub mod object_scripts; // c-296
 pub mod triggers; // c-296
 pub mod terminals; // c-308 L2
 pub mod barter; // c-311 L11
+pub mod leveling;
+pub mod fast_travel; // c-318 M5
