@@ -26,7 +26,7 @@ extern "C" {
 }
 
 #[cfg(target_os = "vita")]
-fn configure_worker_thread() {
+pub fn configure_worker_thread() {
     // User core 1 | user core 2. Thread ID 0 means the calling thread.
     unsafe {
         let affinity = sceKernelChangeThreadCpuAffinityMask(0, 0x0002_0000 | 0x0004_0000);
@@ -51,7 +51,7 @@ fn configure_worker_thread() {
 
 #[cfg(not(target_os = "vita"))]
 #[inline]
-fn configure_worker_thread() {}
+pub fn configure_worker_thread() {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key { gx: i32, gy: i32 }

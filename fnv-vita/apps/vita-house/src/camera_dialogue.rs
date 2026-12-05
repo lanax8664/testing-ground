@@ -231,7 +231,7 @@ impl DialogueCache {
         } else {
             Path::new(DATA_DIR).join(format!("{edid}.dialogue"))
         };
-        let db = match fs::read(&path) {
+        let db = match cells::read_file(&path) { // c-304: archive-aware (cells.<part>.vca)
             Ok(db) => db,
             Err(e) => { log_line(&format!("npc {edid}: dialogue read failed ({e})")); return None; }
         };

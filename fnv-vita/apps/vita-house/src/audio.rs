@@ -303,7 +303,8 @@ pub fn parse_clip(bytes: &[u8]) -> Option<Clip> {
 }
 
 pub fn load_clip(path: &str) -> Option<Clip> {
-    let b = std::fs::read(path).ok()?;
+    // c-303: archive-aware (voice/*.pcm come from voice.vca when it exists; loose files otherwise)
+    let b = cells::read_file(std::path::Path::new(path)).ok()?;
     parse_clip(&b)
 }
 

@@ -1588,3 +1588,28 @@ pub fn test_parse_vfn1(bytes: &[u8]) -> Result<String, String> {
 }
 #[doc(hidden)]
 pub fn test_parse_vui(bytes: &[u8]) -> Result<usize, String> { parse_vui1_textures(bytes).map(|t| t.len()) }
+
+/// c-307: the font metrics alone (no GL atlases), so menus can be built and measured on a worker
+/// thread while the main menu runs (the three gameplay menus took ~30 s on the main thread).
+#[derive(Clone)]
+pub(crate) struct FontMetrics { fonts: Vec<Option<(f32, [Glyph; VFN_GLYPH_COUNT])>> }
+
+impl Hud {
+    pub(crate) fn font_metrics(&self) -> FontMetrics {
+        FontMetrics { fonts: self.fonts.iter().map(|font| font.as_ref().map(|font| (font.baseline, font.glyphs))).collect() }
+    }
+}
+
+impl ::ui::text_layout::TextMeasure for FontMetrics {
+    fn advance(&self, font: u8, code: u8) -> Option<f32> {
+        let (_, glyphs) = self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        Some(letter_advance_for_measurement(glyphs[usize::from(code)]) * ::ui::text_layout::UI_TEXT_DPI)
+    }
+    fn tallest_glyph(&self, font: u8) -> Option<f32> {
+        let (_, glyphs) = self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        Some(glyphs.iter().map(|glyph| glyph.height).fold(0.0f32, f32::max) * ::ui::text_layout::UI_TEXT_DPI)
+    }
+    fn base_line(&self, font: u8) -> Option<f32> {
+        Some(self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?.0 * ::ui::text_layout::UI_TEXT_DPI)
+    }
+}

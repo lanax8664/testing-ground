@@ -91,7 +91,7 @@ pub(crate) fn frame_gl_counts() -> (u32, u32) {
 // ---------------------------------------------------------------------------
 // c-219: vita-elf-create needs ~3.5 KiB free between the text and data segments ("Cannot allocate N bytes for SCE data ... segment 1 overlaps"). If it fails again, change this size so the text end lands just past a 4 KiB boundary.
 #[used]
-static ELF_GAP_PAD: [u8; 10088] = [0; 10088];
+static ELF_GAP_PAD: [u8; 11836] = [0; 11836];
 // c-220: the export attribute must stay directly on HEAP_SIZE (v74 first build exported the pad array instead → heap 0 → abort before main)
 #[used]
 #[export_name = "_newlib_heap_size_user"]
@@ -288,6 +288,25 @@ fn real_main() {
     let max_clocks = std::path::Path::new("ux0:data/fnvhouse/maxclocks").exists();
     if max_clocks { set_max_clocks(); } else { log_line(&format!("clocks: left as set by the system ({}); create ux0:data/fnvhouse/maxclocks for 444/222", clocks())); }
     // v113: the c-299 GL state cache and clutter batching run only with their flag files (device-unverified; v112 black screen).
+    // c-302: start-up data check — every global file in manifest.txt (written at build time) must be on the
+    // card with the same size; v113 ran on stale data (no opening, no menu sounds) without any sign of it.
+    match fs::read_to_string(format!("{DATA_DIR}/manifest.txt")) {
+        Ok(text) => {
+            let (mut checked, mut bad) = (0usize, 0usize);
+            for line in text.lines() {
+                let Some((size, path)) = line.split_once(' ') else { continue };
+                let Ok(want) = size.parse::<u64>() else { continue };
+                checked += 1;
+                let have = fs::metadata(format!("{DATA_DIR}/{path}")).map(|m| m.len()).ok();
+                if have != Some(want) {
+                    bad += 1;
+                    log_line(&format!("DATA CHECK FAIL {path}: card {} vs build {want} bytes", have.map_or("missing".to_owned(), |h| h.to_string())));
+                }
+            }
+            log_line(&format!("check data-manifest checked={checked} bad={bad}"));
+        }
+        Err(_) => log_line("DATA CHECK FAIL manifest.txt missing (card data older than v114)"),
+    }
     let use_draw_cache = std::path::Path::new("ux0:data/fnvhouse/drawcache").exists();
     let use_batches = std::path::Path::new("ux0:data/fnvhouse/batches").exists();
     log_line(&format!("v113 flags: drawcache={use_draw_cache} batches={use_batches}"));
@@ -504,7 +523,8 @@ fn real_main() {
     let mut move_us_acc = 0.0f32;
     // v20 (c-036): neighbour exterior cells stream in around the player; one long-lived collision scratch (0 allocs per move)
     let mut stream: Option<cells::stream::ExteriorStreamer> = None;
-    let mut scratch = collide::Scratch::new();
+    let mut move_scratch: Vec<collide::Scratch> = Vec::new(); // c-306: one per collided world
+    let (mut near_doors, mut near_doors_key): (Vec<cells::Door>, Vec<u32>) = (Vec::new(), Vec::new()); // c-306
     let mut translucent = translucent::TranslucentList::with_capacity_at_cell_load(1024); // v22: grows only at cell loads
     let mut translucent_drawn_acc = 0u32;
     let mut fog_culled_acc = 0u32;
@@ -535,6 +555,19 @@ fn real_main() {
             }
         }
     };
+    // c-307: build the gameplay menus (inventory, container, dialog) on a worker while the main menu runs.
+    let menu_worker = hud.as_ref().map(|renderer| {
+        let metrics = renderer.font_metrics();
+        std::thread::Builder::new().name("menus".into()).stack_size(8 << 20) /* c-310: 1 MiB crashed on the device (deep XML expansion) */.spawn(move || {
+            cells::stream::configure_worker_thread(); // c-311: cores 1-2, lower priority (v121: shared core 0, start-up 2x slower)
+            let started = Instant::now();
+            let inventory = hud_menu::InventoryMenuView::load(DATA_DIR, Some(&metrics as &dyn ::ui::text_layout::TextMeasure));
+            let container = hud_menu::ContainerMenuView::load(DATA_DIR);
+            let dialog = hud_menu::DialogMenuView::load(DATA_DIR);
+            log_line(&format!("menus worker: inventory + container + dialog built in {} ms", started.elapsed().as_millis()));
+            (inventory, container, dialog)
+        }).ok()
+    }).flatten();
     let mut title_view = match hud.as_ref() {
         Some(renderer) => match main_menu::TitleMenuView::load(DATA_DIR, renderer) {
             Ok((view, warnings)) => {
@@ -1283,7 +1316,13 @@ fn real_main() {
     // c-281: Pip-Boy pages STATS(0) ITEMS(1) DATA(2), L/R cycles; page views load on first use.
     let mut pipboy_page: usize = 1;
     let mut pipboy_pages: [Option<hud_menu::PipboyPageView>; 3] = [None, None, None];
-    let mut inventory_menu_view = match hud_menu::InventoryMenuView::load(DATA_DIR, hud.as_ref().map(|hud| hud as &dyn ::ui::text_layout::TextMeasure)) {
+    let wait_menus = Instant::now();
+    let (worker_inventory, worker_container, worker_dialog) = match menu_worker.map(|worker| worker.join()) {
+        Some(Ok(built)) => (Some(built.0), Some(built.1), Some(built.2)),
+        _ => (None, None, None),
+    };
+    log_line(&format!("menus worker: waited {} ms", wait_menus.elapsed().as_millis()));
+    let mut inventory_menu_view = match worker_inventory.unwrap_or_else(|| hud_menu::InventoryMenuView::load(DATA_DIR, hud.as_ref().map(|hud| hud as &dyn ::ui::text_layout::TextMeasure))) {
         Ok((menu, warnings)) => {
             for warning in warnings {
                 log_line(&format!("inventory menu: {warning}"));
@@ -1300,7 +1339,7 @@ fn real_main() {
     let mut pipboy_check_reported = false;
     // ContainerMenu uses its own XML and VUI1 texture bundle.
     let mut container_menu_view = if hud.is_some() {
-        match hud_menu::ContainerMenuView::load(DATA_DIR) {
+        match worker_container.unwrap_or_else(|| hud_menu::ContainerMenuView::load(DATA_DIR)) {
             Ok((menu, warnings)) => {
                 for warning in warnings { log_line(&format!("container menu: {warning}")); }
                 log_line("container menu: parsed menus/container_menu.xml; VUI1 preloaded before gameplay");
@@ -1318,7 +1357,7 @@ fn real_main() {
     let mut container_menu_reported = container_menu_view.is_none();
     // Parse DialogMenu now; its VUI1 bundle is primed with the other menu assets below.
     let mut dialog_menu_view = if hud.is_some() {
-        match hud_menu::DialogMenuView::load(DATA_DIR) {
+        match worker_dialog.unwrap_or_else(|| hud_menu::DialogMenuView::load(DATA_DIR)) {
             Ok((menu, warnings)) => {
                 log_line(&format!(
                     "dialog menu: parsed menus/dialog/dialog_menu.xml; VUI1 preloaded before gameplay ({} warnings)",
@@ -2253,7 +2292,7 @@ fn real_main() {
                 cell_npcs.clear();
                 npc_pick_cells.clear();
                 for dy in -1..=1 { for dx in -1..=1 {
-                    let name = format!("WastelandNV_{}_{}", here.0 + dx, here.1 + dy);
+                    let name = format!("{}_{}_{}", ext_world(&cell.name).map_or("WastelandNV", |(world, _, _)| world), here.0 + dx, here.1 + dy); // c-309: any worldspace (Freeside)
                     let offset = cell_npcs.len();
                     cell_npcs.extend(load_cell_npcs(&name));
                     npc_pick_cells.push((name, offset));
@@ -2265,6 +2304,18 @@ fn real_main() {
             npc_key = None;
         }
         actor_set.update_talk_targets(&mut cell_npcs);
+        // c-306: outdoors the doors of the resident streamed cells are targetable too (was: only the entry
+        // cell's doors, so houses in the next cells had no prompt). Rebuilt when the resident set changes.
+        {
+            let key: Vec<u32> = std::iter::once(cell.doors.len() as u32).chain(stream.as_ref().into_iter().flat_map(|s| s.cells().map(|c| c.doors.len() as u32 ^ (c.name.len() as u32) << 16))).collect();
+            if key != near_doors_key {
+                near_doors = cell.doors.clone();
+                if let Some(s) = stream.as_ref() {
+                    for c in s.cells() { if c.name != cell.name { near_doors.extend(c.doors.iter().cloned()); } }
+                }
+                near_doors_key = key;
+            }
+        }
         let look_target = if ui_mode == UiMode::None {
             if let Some(error) = pick_cache.load_for_cells(Path::new(DATA_DIR), &cell.name, &npc_pick_cells) {
                 log_line(&error);
@@ -2275,7 +2326,7 @@ fn real_main() {
                 &cell_items,
                 &cell_containers.containers,
                 &cell_npcs,
-                &cell.doors,
+                pick_cache.ring_doors().unwrap_or(&near_doors),
                 pick_cache.table(),
                 pick_cache.activators(),
                 pick_cache.is_present(),
@@ -2765,6 +2816,19 @@ fn real_main() {
             let w_here = if ext_key(&cell.name).map_or(true, |k| k == here) { cell.world.as_ref() } else {
                 stream.as_ref().and_then(|s| s.cells().find(|c| ext_key(&c.name) == Some(here))).and_then(|c| c.world.as_ref())
             };
+            // c-306: plus the resident neighbour cells around the feet (objects owned by the next cell block too)
+            let mut near_worlds: Vec<&collide::World> = Vec::with_capacity(9);
+            if let Some(w) = w_here {
+                near_worlds.push(w);
+                if let Some(here_world) = ext_key(&cell.name).filter(|k| *k != here && (k.0 - here.0).abs() <= 1 && (k.1 - here.1).abs() <= 1).and(cell.world.as_ref()) { near_worlds.push(here_world); }
+                if let Some(s) = stream.as_ref() {
+                    for c in s.cells() {
+                        let Some(k) = ext_key(&c.name) else { continue };
+                        if k == here || (k.0 - here.0).abs() > 1 || (k.1 - here.1).abs() > 1 { continue; }
+                        if let Some(cw) = c.world.as_ref() { if !near_worlds.iter().any(|x| std::ptr::eq(*x, cw)) { near_worlds.push(cw); } }
+                    }
+                }
+            }
             if let Some(w) = w_here {
                 // flat forward/right from yaw; L held = walk, otherwise run (FNV default)
                 let (fx, fy) = (cam.yaw.cos(), cam.yaw.sin());
@@ -2780,7 +2844,7 @@ fn real_main() {
                 }
                 let t_move = Instant::now();
                 let old_feet = feet;
-                let r = w.move_capsule_scratch(&capsule, feet, [dx, dy, vz * dt], on_ground, &move_params, &mut scratch);
+                let r = collide::World::move_capsule_multi(&near_worlds, &capsule, feet, [dx, dy, vz * dt], on_ground, &move_params, &mut move_scratch); let _ = w;
                 move_us_acc += t_move.elapsed().as_secs_f32() * 1.0e6;
                 if r.pos.iter().all(|c| c.is_finite()) {
                     feet = r.pos;

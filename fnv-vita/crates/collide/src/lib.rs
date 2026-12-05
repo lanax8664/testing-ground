@@ -326,6 +326,48 @@ impl World {
         }
         MoveResult{pos,on_ground,hit_wall}
     }
+    /// c-306: one capsule move against several worlds (the cell under the feet + resident neighbours):
+    /// the original collides against every loaded cell, so objects owned by a neighbour cell (car and
+    /// building wrecks across the border) block too. Same steps as `move_capsule_scratch`, each step
+    /// resolved against every world in turn. `scratch` grows to one entry per world.
+    pub fn move_capsule_multi(worlds:&[&World],cap:&Capsule,mut pos:[f32;3],delta:[f32;3],was_on_ground:bool,p:&MoveParams,scratch:&mut Vec<Scratch>)->MoveResult{
+        if worlds.len()==1 { if scratch.is_empty(){scratch.push(Scratch::new());} return worlds[0].move_capsule_scratch(cap,pos,delta,was_on_ground,p,&mut scratch[0]); }
+        let r=if finite(cap.radius)&&cap.radius>0.1{cap.radius}else{16.0};
+        let h=if finite(cap.height)&&cap.height>=2.0*r{cap.height}else{72.0};
+        let c=Capsule{radius:r,height:h};
+        let d=if finite(delta[0])&&finite(delta[1])&&finite(delta[2]){delta}else{[0.0;3]};
+        let skin=if finite(p.skin){p.skin.max(0.01)}else{0.5};
+        let mp=MoveParams{skin,..*p};
+        let step=(r*0.5).max(0.5);
+        let steps=((len2(d).sqrt()/step).ceil() as usize).max(1).min(512);
+        let part=mul(d,1.0/steps as f32);
+        let mut on_ground=false;let mut hit_wall=false;
+        let reach=r+skin+len2(d).sqrt()*0.5+1.0;
+        while scratch.len()<worlds.len(){scratch.push(Scratch::new());}
+        for (w,s) in worlds.iter().zip(scratch.iter_mut()){ w.candidates_into(pos[0]+d[0]*0.5,pos[1]+d[1]*0.5,reach,&mut s.cand); }
+        for _ in 0..steps {
+            pos=vadd(pos,part);
+            for (w,s) in worlds.iter().zip(scratch.iter_mut()){
+                if s.cand.is_empty(){continue;}
+                let (g,wl)=w.resolve(&mut pos,&c,&mp,&s.cand,&mut s.contacts); on_ground|=g;hit_wall|=wl;
+            }
+        }
+        if was_on_ground && p.step_height>0.0 && finite(p.step_height) {
+            for (w,s) in worlds.iter().zip(scratch.iter_mut()){
+                if s.cand.is_empty(){continue;}
+                let (g,_)=w.resolve(&mut pos,&c,&mp,&s.cand,&mut s.contacts); on_ground|=g;
+            }
+        }
+        if !on_ground && d[2]<=0.0 {
+            let probe=[pos[0],pos[1],pos[2]-skin*2.0];
+            for (w,s) in worlds.iter().zip(scratch.iter_mut()){
+                if s.cand.is_empty(){continue;}
+                w.sphere_contacts(probe,&c,skin,&s.cand,&mut s.contacts);
+                if s.contacts.iter().any(|(n,pen,_)| *pen>0.0 && n[2]>=p.max_slope_cos) {on_ground=true;break;}
+            }
+        }
+        MoveResult{pos,on_ground,hit_wall}
+    }
     pub fn raycast(&self,from:[f32;3],dir:[f32;3],max_t:f32)->Option<(f32,[f32;3])>{
         if !finite(max_t)||max_t<0.0{return None;}
         let d=norm(dir);let mut best=max_t;let mut hit=None;

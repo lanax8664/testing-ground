@@ -241,12 +241,18 @@ pub struct PickCache {
     present: bool,
     table: Option<PickTable>,
     activators: Vec<Activator>,
+    /// c-309: outdoors, the doors of the 3x3 ring around the feet (in ring order); door pick rows
+    /// are rebased into this list. Empty indoors (the cell's own doors are used).
+    ring_doors: Vec<cells::Door>,
+    ring: bool,
 }
 
 impl PickCache {
     /// Load static picks for the current cell, then merge ACTOR rows from the
     /// exact ordered list used to build `cell_npcs`. Each offset rebases a
     /// cell-local NPC index into the concatenated runtime target vector.
+    /// c-309: outdoors (a ring of cells) door rows also come from every ring cell, and an unreadable
+    /// neighbour no longer drops every target.
     pub fn load_for_cells(
         &mut self,
         directory: &Path,
@@ -260,37 +266,58 @@ impl PickCache {
         self.actor_cells.extend_from_slice(actor_cells);
         self.table = None;
         self.present = false;
-        self.activators = cells::read_file(&cells::cell_dir(&directory.to_string_lossy(), cell_name).join(format!("{cell_name}.acti")))
+        self.ring_doors.clear();
+        self.ring = actor_cells.len() > 1 || actor_cells.first().map_or(false, |(name, _)| name != cell_name);
+        let dir = directory.to_string_lossy();
+        self.activators = cells::read_file(&cells::cell_dir(&dir, cell_name).join(format!("{cell_name}.acti")))
             .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
 
         let mut merged = Vec::new();
-        let primary_path = cells::cell_dir(&directory.to_string_lossy(), &cell_name).join(format!("{cell_name}.pick"));
+        let mut errors: Vec<String> = Vec::new();
+        let primary_path = cells::cell_dir(&dir, cell_name).join(format!("{cell_name}.pick"));
         match read_pick_file(&primary_path) {
             Ok(Some(table)) => {
                 self.present = true;
-                merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR));
+                let ring = self.ring;
+                merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR && !(ring && bounds.kind == PICK_KIND_DOOR)));
             }
             Ok(None) => {}
-            Err(error) => { self.present = true; return Some(error); }
+            Err(error) => { self.present = true; errors.push(error); }
         }
 
         for (actor_cell, offset) in actor_cells {
-            let path = cells::cell_dir(&directory.to_string_lossy(), &actor_cell).join(format!("{actor_cell}.pick"));
+            let path = cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.pick"));
+            let door_offset = self.ring_doors.len();
+            if self.ring {
+                if let Ok(text) = cells::read_string(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.doors"))) {
+                    self.ring_doors.extend(cells::parse_doors(&text, &mut |_| {}));
+                }
+            }
             match read_pick_file(&path) {
                 Ok(Some(table)) => {
                     self.present = true;
                     if let Err(error) = append_rebased_actors(&mut merged, &table, *offset) {
-                        return Some(format!("pick sidecar {}: {error}", path.display()));
+                        errors.push(format!("pick sidecar {}: {error}", path.display()));
+                    }
+                    if self.ring {
+                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_DOOR) {
+                            let mut rebased = *bounds;
+                            rebased.index += door_offset as u32;
+                            if (rebased.index as usize) < self.ring_doors.len() { merged.push(rebased); }
+                        }
                     }
                 }
                 Ok(None) => {}
-                Err(error) => { self.present = true; return Some(error); }
+                Err(error) => { self.present = true; errors.push(error); }
             }
         }
 
         self.table = Some(PickTable { boxes: merged });
-        None
+        if errors.is_empty() { None } else { Some(errors.join("; ")) }
     }
+
+    /// c-309: Some(doors of the ring) outdoors, None indoors.
+    pub fn ring_doors(&self) -> Option<&[cells::Door]> { self.ring.then_some(self.ring_doors.as_slice()) }
 
     pub fn table(&self) -> Option<&PickTable> { self.table.as_ref() }
     pub fn activators(&self) -> &[Activator] { &self.activators }

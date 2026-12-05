@@ -25,6 +25,7 @@ do_build(){
   HV=$((0x${HV:6:2}${HV:4:2}${HV:2:2}${HV:0:2}))
   if [ -z "$A" ] || [ $((0x$A % 4)) -ne 0 ] || [ "$HV" -lt $((64<<20)) ]; then echo "BUILD FAILED: _newlib_heap_size_user bad (addr=$A value=$HV)"; return 1; fi
   cp fnv-vita/apps/vita-house/target/armv7-sony-vita-newlibeabihf/release/vita-house.vpk dist/fnvhouse.vpk || return 1
+  bash scripts/card_manifest.sh >/dev/null  # c-302: start-up data check list
   sha256sum dist/fnvhouse.vpk "$PAK" | cut -c1-16,65-; echo "BUILD OK -> dist/fnvhouse.vpk + $PAK"
 }
 do_push(){

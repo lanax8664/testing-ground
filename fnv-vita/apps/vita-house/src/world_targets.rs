@@ -81,7 +81,7 @@ pub(crate) fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
     if !version2 { lines = txt.lines(); }
     for line in lines {
         let Some((edid, name, [x, y, z])) = parse_npc_sidecar_line(line, version2) else { continue };
-        if !Path::new(DATA_DIR).join(format!("{edid}.dialogue")).exists() {
+        if !cells::file_exists(&Path::new(DATA_DIR).join(format!("{edid}.dialogue"))) { // c-309: archive-aware (cells.<part>.vca)
             log_line(&format!("npc {edid}: no dialogue"));
             continue;
         }

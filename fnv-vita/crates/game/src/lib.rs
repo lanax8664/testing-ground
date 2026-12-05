@@ -26,3 +26,5 @@ pub mod save;
 pub mod info_run; // c-294
 pub mod object_scripts; // c-296
 pub mod triggers; // c-296
+pub mod terminals; // c-308 L2
+pub mod barter; // c-311 L11

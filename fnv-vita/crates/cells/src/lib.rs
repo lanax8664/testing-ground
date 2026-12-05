@@ -199,7 +199,7 @@ pub struct Cell {
 // ---------------------------------------------------------------------------
 // Door file parsing
 // ---------------------------------------------------------------------------
-fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
+pub fn parse_doors(text: &str, log: &mut dyn FnMut(&str)) -> Vec<Door> {
     let mut out = Vec::new();
     for (lineno, raw) in text.lines().enumerate() {
         let line = raw.trim();

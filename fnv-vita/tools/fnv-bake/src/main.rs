@@ -57,6 +57,7 @@ mod menu_shot;
 mod mapmarkers; // c-276: fast travel / Pip-Boy map markers
 mod actor_base_bake; // c-276: ABT1 actor base data
 mod physics_scan;
+mod terminals; // c-308 L1
 use std::env;
 use std::path::PathBuf;
 use std::process;
@@ -102,7 +103,7 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
@@ -441,6 +442,7 @@ fn main() {
         })(), // c-152
         "font-bake" => (|| -> Result<(), String> { let s = fonts::run(&data, &out)?; println!("{s}"); Ok(()) })(),
         "qpack" => (|| -> Result<(), String> { let s = questrun::build_qpack(&data, &out)?; println!("{s}"); Ok(()) })(), // c-114
+        "terminals" => terminals::run(&data, &out), // c-308 L1
         "questrun" => (|| -> Result<(), String> { let s = questrun::run_questrun(&data, &out, &arg1, std::env::var("FNV_QR_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5))?; print!("{s}"); Ok(()) })(),
         "asset-store" => (|| -> Result<(), String> {
             let selection = if arg1.is_empty() { "GSDocMitchellHouse" } else { arg1.as_str() };

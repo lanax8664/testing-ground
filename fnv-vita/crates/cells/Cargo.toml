@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 vpak = { path = "../vpak" }
 collide = { path = "../collide" }
-lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode"] }
+lz4_flex = { version = "0.11", default-features = false, features = ["checked-decode", "safe-encode"] } # c-304: fast decode (bounds-checked), was safe-decode
 
 [dev-dependencies]
 miniz_oxide = "0.8"
