@@ -245,6 +245,8 @@ pub struct PickCache {
     /// are rebased into this list. Empty indoors (the cell's own doors are used).
     ring_doors: Vec<cells::Door>,
     ring: bool,
+    /// c-314: (cell, item offset, container offset) of the ring loot; empty = the cell's own rows.
+    loot: Vec<(String, usize, usize)>,
 }
 
 impl PickCache {
@@ -258,8 +260,11 @@ impl PickCache {
         directory: &Path,
         cell_name: &str,
         actor_cells: &[(String, usize)],
+        loot: &[(String, usize, usize)],
     ) -> Option<String> {
-        if self.cell_name == cell_name && self.actor_cells.as_slice() == actor_cells { return None; }
+        if self.cell_name == cell_name && self.actor_cells.as_slice() == actor_cells && self.loot.as_slice() == loot { return None; }
+        self.loot.clear();
+        self.loot.extend_from_slice(loot);
         self.cell_name.clear();
         self.cell_name.push_str(cell_name);
         self.actor_cells.clear();
@@ -269,8 +274,11 @@ impl PickCache {
         self.ring_doors.clear();
         self.ring = actor_cells.len() > 1 || actor_cells.first().map_or(false, |(name, _)| name != cell_name);
         let dir = directory.to_string_lossy();
-        self.activators = cells::read_file(&cells::cell_dir(&dir, cell_name).join(format!("{cell_name}.acti")))
-            .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
+        // c-314: outdoors the activators of the ring (rebased like doors), indoors the cell's own.
+        self.activators = if self.ring { Vec::new() } else {
+            cells::read_file(&cells::cell_dir(&dir, cell_name).join(format!("{cell_name}.acti")))
+                .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default()
+        };
 
         let mut merged = Vec::new();
         let mut errors: Vec<String> = Vec::new();
@@ -279,7 +287,10 @@ impl PickCache {
             Ok(Some(table)) => {
                 self.present = true;
                 let ring = self.ring;
-                merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR && !(ring && bounds.kind == PICK_KIND_DOOR)));
+                let ring_loot = !loot.is_empty();
+                merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR
+                    && !(ring && (bounds.kind == PICK_KIND_DOOR || bounds.kind == PICK_KIND_ACTIVATOR))
+                    && !(ring_loot && (bounds.kind == PICK_KIND_ITEM || bounds.kind == PICK_KIND_CONTAINER))));
             }
             Ok(None) => {}
             Err(error) => { self.present = true; errors.push(error); }
@@ -288,6 +299,12 @@ impl PickCache {
         for (actor_cell, offset) in actor_cells {
             let path = cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.pick"));
             let door_offset = self.ring_doors.len();
+            let activator_offset = self.activators.len();
+            if self.ring {
+                if let Ok(bytes) = cells::read_file(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.acti"))) {
+                    self.activators.extend(parse_activators(&String::from_utf8_lossy(&bytes)));
+                }
+            }
             if self.ring {
                 if let Ok(text) = cells::read_string(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.doors"))) {
                     self.ring_doors.extend(cells::parse_doors(&text, &mut |_| {}));
@@ -299,11 +316,23 @@ impl PickCache {
                     if let Err(error) = append_rebased_actors(&mut merged, &table, *offset) {
                         errors.push(format!("pick sidecar {}: {error}", path.display()));
                     }
+                    if let Some((_, item_offset, container_offset)) = loot.iter().find(|(name, _, _)| name == actor_cell) {
+                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ITEM || bounds.kind == PICK_KIND_CONTAINER) {
+                            let mut rebased = *bounds;
+                            rebased.index += if bounds.kind == PICK_KIND_ITEM { *item_offset } else { *container_offset } as u32;
+                            merged.push(rebased);
+                        }
+                    }
                     if self.ring {
                         for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_DOOR) {
                             let mut rebased = *bounds;
                             rebased.index += door_offset as u32;
                             if (rebased.index as usize) < self.ring_doors.len() { merged.push(rebased); }
+                        }
+                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ACTIVATOR) {
+                            let mut rebased = *bounds;
+                            rebased.index += activator_offset as u32;
+                            if (rebased.index as usize) < self.activators.len() { merged.push(rebased); }
                         }
                     }
                 }

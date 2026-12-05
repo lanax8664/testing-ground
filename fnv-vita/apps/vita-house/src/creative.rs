@@ -102,3 +102,17 @@ mod tests {
         assert_eq!(markers[0].pos, [-70992.0, 2560.0, 9344.0]);
     }
 }
+
+/// c-313: Square's test cycle continues past the Goodsprings cells to the first map marker of every
+/// other worldspace (owner: "clicking square doesn't get me to Freeside"). Read once from mapmarkers.txt.
+pub fn other_world_entries(data_dir: &str) -> Vec<(String, [f32; 3], f32)> {
+    let text = fs::read_to_string(Path::new(data_dir).join("mapmarkers.txt")).unwrap_or_default();
+    let mut seen: Vec<String> = vec!["WastelandNV".to_owned()];
+    let mut out = Vec::new();
+    for marker in parse_markers(&text) {
+        if seen.contains(&marker.world) { continue; }
+        seen.push(marker.world.clone());
+        out.push((marker.cell, marker.pos, marker.yaw));
+    }
+    out
+}

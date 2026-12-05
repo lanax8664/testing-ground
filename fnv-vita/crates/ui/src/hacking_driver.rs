@@ -964,3 +964,839 @@ mod tests {
         assert_eq!(game.select(dud_pos), HackOutcome::AlreadyFinished);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Renderer-free HackingMenu tile construction and native tile updates.
+// ---------------------------------------------------------------------------
+
+use crate::menu_eval::{MenuEnvironment, MenuInstance, MenuValue};
+
+const HACKING_MENU_ROOT: &str = "HackingMenu";
+const HACKING_HEADER_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_header_rect";
+const HACKING_INTRO_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_intro_rect";
+const HACKING_FILE_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_password_file_rect";
+const HACKING_LOG_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_password_log_rect";
+const HACKING_CURSOR_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_cursor";
+const HACKING_ENTRY_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_password_log_rect/hacking_password_entry";
+const HACKING_LOCKED_LINE_ONE_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_locked_message_rect/hacking_locked_message_text_1";
+const HACKING_LOCKED_LINE_TWO_PATH: &str = "HackingMenu/hacking_depth_rect/hacking_locked_message_rect/hacking_locked_message_text_2";
+const HACKING_INTRO_TEMPLATE: &str = "hacking_intro_template";
+const HACKING_GUESS_TEMPLATE: &str = "hacking_guess_template";
+const HACKING_FILE_TEMPLATE: &str = "hacking_password_file_template";
+const HACKING_LOG_TEMPLATE: &str = "hacking_password_log_template";
+const HACKING_GUESS_TILE_NAME: &str = "hacking_guess_block";
+const HACKING_LOG_ROW_NAME: &str = "hacking_password_log_entry";
+const HACKING_FILE_LINE_BYTES: usize = 12;
+const HACKING_FILE_LINE_COUNT: usize = HACKING_FILE_CHARACTERS / HACKING_FILE_LINE_BYTES;
+const HACKING_TILE_CHAR_WIDTH: i32 = 0x11;
+
+/// Original `-sName` entities consumed by HackingMenu's static string writes.
+/// The exact EditorIDs are not present in the decompiled unit; callers pass the
+/// names recovered from the owner's GMST table rather than guessing them here.
+#[derive(Clone, Copy, Debug)]
+pub struct HackingMenuStringNames<'a> {
+    pub lockout_messages: [&'a str; 2],
+    pub header_settings: [&'a str; 2],
+    pub guesses_label: &'a str,
+}
+
+/// Strings resolved from the owner's GameSettings table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedHackingMenuStrings {
+    pub lockout_messages: [String; 2],
+    pub header_settings: [String; 2],
+    pub guesses_label: String,
+}
+
+impl ResolvedHackingMenuStrings {
+    /// Form tile inputs after the caller applies the executable's GUESSES_FORMAT
+    /// to the current count and `guesses_label`. `root_prompt` is the separate
+    /// executable string constant `PROMPT_TEXT`, not a GameSetting.
+    pub fn tile_text<'a>(
+        &'a self,
+        root_prompt: &'a str,
+        formatted_guesses_line: &'a str,
+        file_line_format: &'a str,
+    ) -> HackingMenuText<'a> {
+        HackingMenuText {
+            root_prompt,
+            lockout_messages: [
+                self.lockout_messages[0].as_str(),
+                self.lockout_messages[1].as_str(),
+            ],
+            header_lines: [
+                self.header_settings[0].as_str(),
+                self.header_settings[1].as_str(),
+                formatted_guesses_line,
+            ],
+            file_line_format,
+        }
+    }
+}
+
+/// Resolve each original string entity through the same menu environment used
+/// by XML `-sName` shortcuts. No strings are synthesized when a key is missing.
+pub fn resolve_hacking_menu_strings(
+    environment: &dyn MenuEnvironment,
+    names: HackingMenuStringNames<'_>,
+) -> Result<ResolvedHackingMenuStrings, String> {
+    fn resolve(environment: &dyn MenuEnvironment, name: &str) -> Result<String, String> {
+        if !name.starts_with("-s") || name.len() <= 2 {
+            return Err(format!("HackingMenu string key '{name}' is not a -sName entity"));
+        }
+        environment
+            .resolve_game_string(name)
+            .ok_or_else(|| format!("HackingMenu string key '{name}' did not resolve"))
+    }
+
+    Ok(ResolvedHackingMenuStrings {
+        lockout_messages: [
+            resolve(environment, names.lockout_messages[0])?,
+            resolve(environment, names.lockout_messages[1])?,
+        ],
+        header_settings: [
+            resolve(environment, names.header_settings[0])?,
+            resolve(environment, names.header_settings[1])?,
+        ],
+        guesses_label: resolve(environment, names.guesses_label)?,
+    })
+}
+
+/// Already-resolved original strings for the static HackingMenu tile writes.
+/// `header_lines` contains the two settings strings followed by the already
+/// formatted guesses line (the executable's GUESSES_FORMAT plus its setting string).
+/// `file_line_format` is the original two-string printf format at 0x01012058;
+/// it is interpreted below rather than replaced with a hand-written label.
+#[derive(Clone, Copy, Debug)]
+pub struct HackingMenuText<'a> {
+    /// Executable static `PROMPT_TEXT`, written to root trait `user0` on access.
+    pub root_prompt: &'a str,
+    pub lockout_messages: [&'a str; 2],
+    pub header_lines: [&'a str; 3],
+    pub file_line_format: &'a str,
+}
+
+/// Layout values copied from the terminal's native `iYStart`/`iYInterval`.
+#[derive(Clone, Copy, Debug)]
+pub struct HackingMenuLayout {
+    pub y_start: i32,
+    pub y_interval: i32,
+}
+
+/// Concrete XML tiles created or addressed by the HackingMenu driver.
+#[derive(Clone, Debug)]
+pub struct HackingMenuTiles {
+    pub root: usize,
+    pub intro: usize,
+    pub header: usize,
+    pub file: usize,
+    pub log: usize,
+    pub cursor: usize,
+    pub entry: usize,
+    pub locked_message_lines: [usize; 2],
+    pub header_lines: Option<[usize; 3]>,
+    pub guess_blocks: Vec<usize>,
+    /// `hacking_password_file_target` template roots, in native line order.
+    pub file_rows: Vec<usize>,
+    /// Alias of `file_rows`: the native TerminalIO text tile is the file-template hotrect root.
+    pub file_text_tiles: Vec<usize>,
+}
+
+fn required_hacking_tile(menu: &MenuInstance, path: &str) -> Result<usize, String> {
+    menu.tile_index(path)
+        .ok_or_else(|| format!("HackingMenu is missing required tile '{path}'"))
+}
+
+fn set_hacking_number(
+    menu: &mut MenuInstance,
+    tile: usize,
+    trait_name: &str,
+    value: f64,
+) -> Result<(), String> {
+    if menu.set_trait_index(tile, trait_name, MenuValue::Number(value)) {
+        Ok(())
+    } else {
+        Err(format!("HackingMenu tile index {tile} rejected numeric trait '{trait_name}'"))
+    }
+}
+
+fn set_hacking_text(
+    menu: &mut MenuInstance,
+    tile: usize,
+    trait_name: &str,
+    value: &str,
+) -> Result<(), String> {
+    if menu.set_trait_text_index(tile, trait_name, value) {
+        Ok(())
+    } else {
+        Err(format!("HackingMenu tile index {tile} rejected text trait '{trait_name}'"))
+    }
+}
+
+/// Interpret the original two-`%s` C format used by `STRING_SPRINTF`.
+/// `%%` is supported; other conversions fail rather than silently changing
+/// the game's file-line rendering.
+fn format_native_file_line(format: &str, address: &str, bytes: &[u8]) -> Result<String, String> {
+    let contents = String::from_utf8_lossy(bytes);
+    let mut output = String::with_capacity(format.len() + address.len() + contents.len());
+    let mut arguments = 0usize;
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            output.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => output.push('%'),
+            Some('s') if arguments == 0 => {
+                output.push_str(address);
+                arguments += 1;
+            }
+            Some('s') if arguments == 1 => {
+                output.push_str(&contents);
+                arguments += 1;
+            }
+            Some(other) => {
+                return Err(format!("unsupported conversion '%{other}' in FILE_LINE_FORMAT"));
+            }
+            None => return Err("FILE_LINE_FORMAT ends with an incomplete '%'".to_owned()),
+        }
+    }
+    if arguments != 2 {
+        return Err(format!("FILE_LINE_FORMAT used {arguments} of its required two %s arguments"));
+    }
+    Ok(output)
+}
+
+/// Build the native password-file phase of HackingMenu in the retained menu.
+///
+/// The caller supplies strings resolved from the original settings/executable,
+/// the low 16 bits of the 408-byte buffer address, and native `iYStart` /
+/// `iYInterval`. `terminal_locked_out` is the separate terminal-access result;
+/// it is not the same state as a later failed guess in `HackingGame`.
+pub fn create_hacking_menu_tiles(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    game: &HackingGame<'_>,
+    text: HackingMenuText<'_>,
+    layout: HackingMenuLayout,
+    file_address_low: u16,
+    terminal_locked_out: bool,
+) -> Result<HackingMenuTiles, String> {
+    let root = required_hacking_tile(menu, HACKING_MENU_ROOT)?;
+    let intro = required_hacking_tile(menu, HACKING_INTRO_PATH)?;
+    let header = required_hacking_tile(menu, HACKING_HEADER_PATH)?;
+    let file = required_hacking_tile(menu, HACKING_FILE_PATH)?;
+    let log = required_hacking_tile(menu, HACKING_LOG_PATH)?;
+    let cursor = required_hacking_tile(menu, HACKING_CURSOR_PATH)?;
+    let entry = required_hacking_tile(menu, HACKING_ENTRY_PATH)?;
+    let locked_message_lines = [
+        required_hacking_tile(menu, HACKING_LOCKED_LINE_ONE_PATH)?,
+        required_hacking_tile(menu, HACKING_LOCKED_LINE_TWO_PATH)?,
+    ];
+
+    for template in [
+        HACKING_INTRO_TEMPLATE,
+        HACKING_GUESS_TEMPLATE,
+        HACKING_FILE_TEMPLATE,
+        HACKING_LOG_TEMPLATE,
+    ] {
+        if !menu.template_names().any(|name| name.eq_ignore_ascii_case(template)) {
+            return Err(format!("HackingMenu is missing required template '{template}'"));
+        }
+    }
+
+    set_hacking_text(menu, locked_message_lines[0], "string", text.lockout_messages[0])?;
+    set_hacking_text(menu, locked_message_lines[1], "string", text.lockout_messages[1])?;
+    if terminal_locked_out {
+        set_hacking_number(menu, root, "user2", 1.0)?;
+        set_hacking_number(menu, cursor, "visible", 0.0)?;
+        menu.evaluate(environment);
+        return Ok(HackingMenuTiles {
+            root, intro, header, file, log, cursor, entry, locked_message_lines,
+            header_lines: None, guess_blocks: Vec::new(), file_rows: Vec::new(), file_text_tiles: Vec::new(),
+        });
+    }
+    // Create writes PROMPT_TEXT to the menu tile's 0x1004/user0 trait only
+    // after terminal access succeeds. TerminalIO kind 0 takes its x offset
+    // from root 0x1007/user3 and converts that value with _ftol2.
+    set_hacking_text(menu, root, "user0", text.root_prompt)?;
+    let root_x = menu
+        .evaluate(environment)
+        .get(root)
+        .and_then(|tile| tile.traits.get("user3"))
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0)
+        .trunc() as i32;
+    let header_y = [
+        layout.y_start,
+        layout.y_start.wrapping_add(layout.y_interval),
+        layout.y_start.wrapping_add(layout.y_interval.wrapping_mul(3)),
+    ];
+    let mut header_lines = [0usize; 3];
+    for index in 0..3 {
+        let tile = menu.add_template_instance(HACKING_HEADER_PATH, HACKING_INTRO_TEMPLATE, None)?;
+        set_hacking_text(menu, tile, "string", text.header_lines[index])?;
+        set_hacking_number(menu, tile, "x", f64::from(root_x))?;
+        set_hacking_number(menu, tile, "y", f64::from(header_y[index]))?;
+        header_lines[index] = tile;
+    }
+
+    // Native listindex is the previous count (zero-based), while the
+    // SetText suffix uses the count after the tile has been appended (one-based).
+    let mut guess_blocks = Vec::with_capacity(game.total_attempts() as usize);
+    for index in 0..game.total_attempts() as usize {
+        let tile = menu.add_template_instance(HACKING_HEADER_PATH, HACKING_GUESS_TEMPLATE, None)?;
+        set_hacking_number(menu, tile, "listindex", index as f64)?;
+        let label = format!("{HACKING_GUESS_TILE_NAME}_{}", index + 1);
+        // Native Tile::SetText writes the hotrect's text/string trait; it
+        // does not replace the XML filename/texture asset.
+        set_hacking_text(menu, tile, "string", &label)?;
+        guess_blocks.push(tile);
+    }
+
+    let mut file_rows = Vec::new();
+    let mut file_text_tiles = Vec::new();
+    if game.words_remaining() != 0 {
+        file_rows.reserve(HACKING_FILE_LINE_COUNT);
+        file_text_tiles.reserve(HACKING_FILE_LINE_COUNT);
+        let mut line_strings = Vec::with_capacity(HACKING_FILE_LINE_COUNT);
+        for line_index in 0..HACKING_FILE_LINE_COUNT {
+            let start = line_index * HACKING_FILE_LINE_BYTES;
+            let end = start + HACKING_FILE_LINE_BYTES;
+            let address = file_address_low.wrapping_add(start as u16);
+            let address_text = format!("0x{address:04X}");
+            line_strings.push(format_native_file_line(
+                text.file_line_format,
+                &address_text,
+                &game.file_bytes()[start..end],
+            )?);
+        }
+        for line_index in 0..HACKING_FILE_LINE_COUNT {
+            let tile = menu.add_template_instance(HACKING_FILE_PATH, HACKING_FILE_TEMPLATE, None)?;
+            let column = line_index % 17;
+            let row = line_index / 17;
+            // Native TerminalIO's returned template tile receives 0xfac/listindex,
+            // 0x1004/user0 and the animated `string` value. It is the hotrect
+            // root returned by RenderTemplate, not its nested decorative text node.
+            set_hacking_number(menu, tile, "listindex", column as f64)?;
+            set_hacking_number(menu, tile, "user0", row as f64)?;
+            set_hacking_text(menu, tile, "string", &line_strings[line_index])?;
+            file_rows.push(tile);
+            file_text_tiles.push(tile);
+        }
+        // MakePasswordFile hides the intro only after a non-empty file was made.
+        set_hacking_number(menu, intro, "visible", 0.0)?;
+    }
+
+
+    // The third header row's x/y determine the original user1/user2 cursor anchor.
+    let evaluated = menu.evaluate(environment);
+    let third = evaluated
+        .get(header_lines[2])
+        .ok_or_else(|| "third HackingMenu header line is outside the evaluated tree".to_owned())?;
+    let left = third.x.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0);
+    let top = third.y.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0);
+    let guess_line_end = left + (text.header_lines[2].len() as f64 * f64::from(HACKING_TILE_CHAR_WIDTH));
+    set_hacking_number(menu, header, "user1", guess_line_end)?;
+    set_hacking_number(menu, header, "user2", top)?;
+    menu.evaluate(environment);
+
+    Ok(HackingMenuTiles {
+        root,
+        intro,
+        header,
+        file,
+        log,
+        cursor,
+        entry,
+        locked_message_lines,
+        header_lines: Some(header_lines),
+        guess_blocks,
+        file_rows,
+        file_text_tiles,
+    })
+}
+
+/// Replace the dynamic third header line after a guess or an attempt reset.
+/// The formatted string is supplied by the caller using the native GUESSES_FORMAT.
+pub fn update_hacking_attempts_line(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    tiles: &HackingMenuTiles,
+    formatted_line: &str,
+) -> Result<(), String> {
+    let line = tiles.header_lines.ok_or_else(|| "locked HackingMenu has no guesses header line".to_owned())?[2];
+    set_hacking_text(menu, line, "string", formatted_line)?;
+    let evaluated = menu.evaluate(environment);
+    let left = evaluated
+        .get(line)
+        .and_then(|tile| tile.x.as_ref())
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0);
+    let top = evaluated
+        .get(line)
+        .and_then(|tile| tile.y.as_ref())
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0);
+    let end = left + (formatted_line.len() as f64 * f64::from(HACKING_TILE_CHAR_WIDTH));
+    set_hacking_number(menu, tiles.header, "user1", end)?;
+    set_hacking_number(menu, tiles.header, "user2", top)?;
+    menu.evaluate(environment);
+    Ok(())
+}
+
+/// Scroll existing log rows and append native `hacking_password_log_template` rows.
+/// Existing listindex values move down by the number of new lines; new rows are
+/// assigned `count - i - 1`, matching `HackingMenu::ScrollLog`.
+pub fn append_hacking_log_lines(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    tiles: &HackingMenuTiles,
+    lines: &[&str],
+) -> Result<Vec<usize>, String> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let old_rows: Vec<(usize, f64)> = menu
+        .evaluate(environment)
+        .iter()
+        .enumerate()
+        .filter(|(_, tile)| {
+            tile.parent_index == Some(tiles.log)
+                && tile.name.as_deref().map_or(false, |name| name.eq_ignore_ascii_case(HACKING_LOG_ROW_NAME))
+        })
+        .map(|(index, tile)| {
+            let list_index = tile.traits.get("listindex").and_then(MenuValue::as_number).unwrap_or(0.0);
+            (index, list_index)
+        })
+        .collect();
+
+    for (index, list_index) in old_rows {
+        set_hacking_number(menu, index, "listindex", list_index + lines.len() as f64)?;
+    }
+
+    let mut created = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let tile = menu.add_template_instance(HACKING_LOG_PATH, HACKING_LOG_TEMPLATE, None)?;
+        set_hacking_number(menu, tile, "listindex", (lines.len() - index - 1) as f64)?;
+        set_hacking_text(menu, tile, "string", line)?;
+        created.push(tile);
+    }
+    menu.evaluate(environment);
+    Ok(created)
+}
+
+/// Apply the native terminal-access lockout tile writes. This is separate from
+/// `HackingGame::is_locked_out`, which represents a lockout caused by guesses.
+pub fn set_hacking_menu_locked_out(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    tiles: &HackingMenuTiles,
+) -> Result<(), String> {
+    set_hacking_number(menu, tiles.root, "user2", 1.0)?;
+    set_hacking_number(menu, tiles.cursor, "visible", 0.0)?;
+    menu.evaluate(environment);
+    Ok(())
+}
+
+fn evaluated_number(tile: &crate::menu_eval::EvaluatedTile, name: &str) -> i32 {
+    tile.traits
+        .get(name)
+        .and_then(MenuValue::as_number)
+        .unwrap_or(0.0)
+        .trunc() as i32
+}
+
+fn ancestor_position(
+    evaluated: &[crate::menu_eval::EvaluatedTile],
+    mut parent: Option<usize>,
+    stop_at: usize,
+    mut x: i32,
+    mut y: i32,
+) -> Result<(i32, i32), String> {
+    while let Some(index) = parent {
+        if index == stop_at {
+            return Ok((x, y));
+        }
+        let tile = evaluated
+            .get(index)
+            .ok_or_else(|| format!("HackingMenu ancestor index {index} is outside the evaluated tree"))?;
+        x = x.wrapping_add(evaluated_number(tile, "x"));
+        y = y.wrapping_add(evaluated_number(tile, "y"));
+        parent = tile.parent_index;
+    }
+    Err("HackingMenu cursor parent is not an ancestor of the text tile".to_owned())
+}
+
+/// Put the cursor after the visible entry text, matching native
+/// `HackingMenu::UpdateCursorPos` (0x0076ab40).
+pub fn position_hacking_cursor_after_entry(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    tiles: &HackingMenuTiles,
+) -> Result<(), String> {
+    let evaluated = menu.evaluate(environment);
+    let cursor_parent = evaluated
+        .get(tiles.cursor)
+        .and_then(|tile| tile.parent_index)
+        .ok_or_else(|| "HackingMenu cursor has no parent tile".to_owned())?;
+    let entry = evaluated
+        .get(tiles.entry)
+        .ok_or_else(|| "HackingMenu entry tile is outside the evaluated tree".to_owned())?;
+    let visible = entry.visible.as_ref().map_or(false, MenuValue::is_true);
+    let length = if visible {
+        entry.string.as_ref().map(MenuValue::as_text).unwrap_or_default().len()
+    } else {
+        0
+    };
+    let (x, _) = ancestor_position(evaluated, Some(tiles.entry), cursor_parent, 0, 0)?;
+    let x = x.wrapping_add((length as i32).wrapping_mul(HACKING_TILE_CHAR_WIDTH));
+    set_hacking_number(menu, tiles.cursor, "x", f64::from(x))?;
+    menu.evaluate(environment);
+    Ok(())
+}
+
+/// Put the cursor after a terminal line's text, matching native
+/// `HackingMenu::UpdateScrollingCursor` (0x0076ac10). A first-character space
+/// gives a zero text length, as in the executable.
+pub fn position_hacking_cursor_after_line(
+    menu: &mut MenuInstance,
+    environment: &dyn MenuEnvironment,
+    tiles: &HackingMenuTiles,
+    text_tile_index: usize,
+) -> Result<(), String> {
+    let evaluated = menu.evaluate(environment);
+    let cursor_parent = evaluated
+        .get(tiles.cursor)
+        .and_then(|tile| tile.parent_index)
+        .ok_or_else(|| "HackingMenu cursor has no parent tile".to_owned())?;
+    let text_tile = evaluated
+        .get(text_tile_index)
+        .ok_or_else(|| format!("terminal line tile {text_tile_index} is outside the evaluated tree"))?;
+    let text = text_tile.string.as_ref().map(MenuValue::as_text).unwrap_or_default();
+    let length = if text.as_bytes().first().copied() == Some(b' ') { 0 } else { text.len() };
+    let local_x = text_tile.x.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0);
+    let local_y = text_tile.y.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0);
+    let x = (local_x + (length as f64 * f64::from(HACKING_TILE_CHAR_WIDTH))).trunc() as i32;
+    let y = local_y.trunc() as i32;
+    let (x, y) = ancestor_position(evaluated, text_tile.parent_index, cursor_parent, x, y)?;
+    set_hacking_number(menu, tiles.cursor, "x", f64::from(x))?;
+    set_hacking_number(menu, tiles.cursor, "y", f64::from(y))?;
+    menu.evaluate(environment);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+    use crate::menu_eval::EmptyMenuEnvironment;
+
+    const GARBAGE: &[u8] = b"!@#$%^&*_+-=([{<)]}>";
+    const OPEN: &[u8] = b"([{<";
+    const CLOSE: &[u8] = b")]}>";
+    const WORDS: &[&str] = &["AAAA", "AAAB", "AABB", "ABBB", "BBBB"];
+
+    const MENU_XML: &str = r#"
+    <menu name="HackingMenu"><class>0</class><stackingtype>0</stackingtype><alpha>1</alpha><locus>0</locus><menufade>0</menufade><systemcolor>0</systemcolor><user1>0</user1><user2>0</user2><user3>0</user3>
+      <image name="hacking_background"><id>0</id><filename>Interface\\Main\\main_background.dds</filename><target>0</target><width>960</width><height>544</height><zoom>1</zoom><depth>0</depth><alpha>1</alpha></image>
+      <rect name="hacking_depth_rect"><id>1</id><depth>0</depth><locus>0</locus><width>960</width><height>544</height><x>10</x><y>20</y>
+        <hotrect name="hacking_cursor"><id>2</id><font>1</font><filename></filename><texatlas>0</texatlas><alpha>1</alpha><height>16</height><width>2</width><_blink_interval>500</_blink_interval></hotrect>
+        <rect name="hacking_intro_rect"><id>3</id><visible>1</visible><locus>0</locus><width>500</width><height>100</height></rect>
+        <rect name="hacking_header_rect"><id>4</id><visible>1</visible><locus>0</locus><width>500</width><height>100</height><user1>0</user1><user2>0</user2></rect>
+        <rect name="hacking_password_file_rect"><id>5</id><visible>1</visible><locus>0</locus><y>5</y><width>500</width><height>400</height><user1>0</user1><user2>0</user2><user3>0</user3><user4>0</user4><user5>0</user5><_start_col2>17</_start_col2>
+          <hotrect name="hacking_floating_text_background"><locus>0</locus><target>0</target><depth>0</depth><visible>1</visible><alpha>1</alpha><x>0</x><y>0</y><height>10</height><width>10</width><_offset>0</_offset><filename></filename><texatlas>0</texatlas><text name="hacking_floating_text"><font>1</font><depth>0</depth><alpha>1</alpha><string>floating</string><y>0</y><red>1</red><green>1</green><blue>1</blue></text></hotrect>
+          <hotrect name="hacking_floating_text2_background"><locus>0</locus><target>0</target><depth>0</depth><visible>1</visible><alpha>1</alpha><x>0</x><y>0</y><height>10</height><width>10</width><filename></filename><texatlas>0</texatlas><_offset>0</_offset><text name="hacking_floating_text_2"><font>1</font><depth>0</depth><string>floating2</string><y>0</y><alpha>1</alpha><red>1</red><green>1</green><blue>1</blue></text></hotrect>
+        </rect>
+        <rect name="hacking_password_log_rect"><id>6</id><visible>1</visible><locus>0</locus><x>1</x><y>2</y><width>300</width><height>120</height>
+          <text name="hacking_password_prompt"><font>1</font><string>prompt</string><alpha>1</alpha><x>0</x><y>0</y></text>
+          <text name="hacking_password_entry"><id>7</id><font>1</font><alpha>1</alpha><x>3</x><y>4</y></text>
+        </rect>
+        <rect name="hacking_locked_message_rect"><depth>0</depth><locus>0</locus><visible>0</visible><width>300</width><height>40</height>
+          <text name="hacking_locked_message_text_1"><id>8</id><font>1</font><string>locked1</string><x>0</x><y>0</y></text>
+          <text name="hacking_locked_message_text_2"><id>9</id><font>1</font><string>locked2</string><x>0</x><y>15</y></text>
+        </rect>
+      </rect>
+      <template name="hacking_password_file_template">
+        <hotrect name="hacking_password_file_target"><id>10</id><visible>1</visible><target>0</target><locus>0</locus><alpha>1</alpha><width>180</width><height>16</height><x>2</x><y>3</y><repeathorizontal>1</repeathorizontal><repeatvertical>1</repeatvertical>
+          <text name="hacking_password_file_row"><font>1</font><string></string><alpha>1</alpha><x>6</x><y>7</y></text>
+        </hotrect>
+      </template>
+      <template name="hacking_password_log_template"><text name="hacking_password_log_entry"><font>1</font><visible>1</visible><alpha>1</alpha><x>0</x><y>0</y></text></template>
+      <template name="hacking_intro_template"><text name="hacking_intro_text"><visible>1</visible><font>1</font><alpha>1</alpha></text></template>
+      <template name="hacking_guess_template"><hotrect name="hacking_guess_block"><visible>1</visible><x>0</x><y>0</y><height>16</height><width>16</width><alpha>1</alpha><filename></filename><texatlas>0</texatlas></hotrect></template>
+    </menu>
+    "#;
+
+    pub(super) fn test_game<'a>(rng: &'a mut dyn FnMut(u32) -> u32) -> HackingGame<'a> {
+        HackingGame::new(
+            HackingDifficulty::new(4, 50.0, 5, 5, GARBAGE, OPEN, CLOSE),
+            75.0,
+            WORDS,
+            rng,
+        )
+    }
+
+    pub(super) fn test_menu() -> (MenuInstance, EmptyMenuEnvironment) {
+        let environment = EmptyMenuEnvironment;
+        let menu = MenuInstance::load(
+            "menus\\hackingmenu.xml",
+            960.0,
+            544.0,
+            |path| {
+                if path.eq_ignore_ascii_case("menus\\hackingmenu.xml") {
+                    Some((MENU_XML.as_bytes().to_vec(), "synthetic HackingMenu XML".to_owned()))
+                } else {
+                    None
+                }
+            },
+            &environment,
+        )
+        .unwrap();
+        (menu, environment)
+    }
+
+    pub(super) fn text_data() -> HackingMenuText<'static> {
+        HackingMenuText {
+            root_prompt: ">",
+            lockout_messages: ["LOCKED ONE", "LOCKED TWO"],
+            header_lines: ["header one", "header two", "guesses 4"],
+            file_line_format: "%s %s",
+        }
+    }
+
+    pub(super) fn rng_for_test() -> impl FnMut(u32) -> u32 {
+        let mut placement = 0u32;
+        move |upper| {
+            if upper == 0 {
+                0
+            } else if upper == 403 {
+                let result = placement;
+                placement += 10;
+                result % upper
+            } else {
+                0
+            }
+        }
+    }
+
+    struct SyntheticStringEnvironment;
+
+    impl MenuEnvironment for SyntheticStringEnvironment {
+        fn resolve_game_string(&self, entity: &str) -> Option<String> {
+            let value = match entity {
+                "-sHackLockOne" => "LOCK ONE",
+                "-sHackLockTwo" => "LOCK TWO",
+                "-sHackHeaderOne" => "HEADER ONE",
+                "-sHackHeaderTwo" => "HEADER TWO",
+                "-sHackGuesses" => "GUESSES",
+                _ => return None,
+            };
+            Some(value.to_owned())
+        }
+    }
+
+    #[test]
+    fn resolves_hacking_strings_through_menu_environment() {
+        let resolved = resolve_hacking_menu_strings(
+            &SyntheticStringEnvironment,
+            HackingMenuStringNames {
+                lockout_messages: ["-sHackLockOne", "-sHackLockTwo"],
+                header_settings: ["-sHackHeaderOne", "-sHackHeaderTwo"],
+                guesses_label: "-sHackGuesses",
+            },
+        )
+        .unwrap();
+        assert_eq!(resolved.lockout_messages, [String::from("LOCK ONE"), String::from("LOCK TWO")]);
+        assert_eq!(resolved.header_settings, [String::from("HEADER ONE"), String::from("HEADER TWO")]);
+        assert_eq!(resolved.guesses_label, "GUESSES");
+        let text = resolved.tile_text(">", "4 GUESSES", "%s %s");
+        assert_eq!(text.header_lines, ["HEADER ONE", "HEADER TWO", "4 GUESSES"]);
+    }
+
+    #[test]
+    fn rejects_non_game_string_keys_and_unresolved_names() {
+        let bad_key = resolve_hacking_menu_strings(
+            &SyntheticStringEnvironment,
+            HackingMenuStringNames {
+                lockout_messages: ["LockOne", "-sHackLockTwo"],
+                header_settings: ["-sHackHeaderOne", "-sHackHeaderTwo"],
+                guesses_label: "-sHackGuesses",
+            },
+        );
+        assert!(bad_key.unwrap_err().contains("not a -sName entity"));
+
+        let missing = resolve_hacking_menu_strings(
+            &SyntheticStringEnvironment,
+            HackingMenuStringNames {
+                lockout_messages: ["-sMissing", "-sHackLockTwo"],
+                header_settings: ["-sHackHeaderOne", "-sHackHeaderTwo"],
+                guesses_label: "-sHackGuesses",
+            },
+        );
+        assert!(missing.unwrap_err().contains("did not resolve"));
+    }
+
+    #[test]
+    fn creates_native_header_guesses_and_all_thirty_four_file_rows() {
+        let (mut menu, environment) = test_menu();
+        let mut rng = rng_for_test();
+        let game = test_game(&mut rng);
+        let tiles = create_hacking_menu_tiles(
+            &mut menu,
+            &environment,
+            &game,
+            text_data(),
+            HackingMenuLayout { y_start: 10, y_interval: 4 },
+            0x1234,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(tiles.header_lines.unwrap().len(), 3);
+        assert_eq!(tiles.guess_blocks.len(), game.total_attempts() as usize);
+        assert_eq!(tiles.file_rows.len(), HACKING_FILE_LINE_COUNT);
+        assert_eq!(tiles.file_text_tiles.len(), HACKING_FILE_LINE_COUNT);
+
+        let evaluated = menu.evaluated_tiles();
+        let first = &evaluated[tiles.file_text_tiles[0]];
+        assert_eq!(first.string.as_ref().unwrap().as_text().len(), 19);
+        assert!(first.string.as_ref().unwrap().as_text().starts_with("0x1234 "));
+        let second_column_first_row = &evaluated[tiles.file_rows[16]];
+        assert_eq!(second_column_first_row.traits.get("listindex").and_then(MenuValue::as_number), Some(16.0));
+        assert_eq!(second_column_first_row.traits.get("user0").and_then(MenuValue::as_number), Some(0.0));
+        let first_column_second_row = &evaluated[tiles.file_rows[17]];
+        assert_eq!(first_column_second_row.traits.get("listindex").and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(first_column_second_row.traits.get("user0").and_then(MenuValue::as_number), Some(1.0));
+
+        let guess = &evaluated[tiles.guess_blocks[0]];
+        assert_eq!(guess.traits.get("listindex").and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(guess.string.as_ref().map(MenuValue::as_text).as_deref(), Some("hacking_guess_block_1"));
+        assert_eq!(evaluated[tiles.header].traits.get("user1").and_then(MenuValue::as_number), Some(9.0 * 17.0));
+        assert_eq!(evaluated[tiles.header].traits.get("user2").and_then(MenuValue::as_number), Some(22.0));
+        assert_eq!(evaluated[tiles.intro].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[tiles.root].traits.get("user0").map(MenuValue::as_text).as_deref(), Some(">"));
+    }
+
+    #[test]
+    fn appends_log_rows_with_native_scroll_indices_and_updates_guess_text() {
+        let (mut menu, environment) = test_menu();
+        let mut rng = rng_for_test();
+        let game = test_game(&mut rng);
+        let tiles = create_hacking_menu_tiles(
+            &mut menu,
+            &environment,
+            &game,
+            text_data(),
+            HackingMenuLayout { y_start: 10, y_interval: 4 },
+            0x2345,
+            false,
+        )
+        .unwrap();
+
+        let first_batch = append_hacking_log_lines(&mut menu, &environment, &tiles, &["line one", "line two"]).unwrap();
+        let second_batch = append_hacking_log_lines(&mut menu, &environment, &tiles, &["line three"]).unwrap();
+        assert_eq!(first_batch.len(), 2);
+        assert_eq!(second_batch.len(), 1);
+        let evaluated = menu.evaluated_tiles();
+        assert_eq!(evaluated[first_batch[0]].traits.get("listindex").and_then(MenuValue::as_number), Some(2.0));
+        assert_eq!(evaluated[first_batch[1]].traits.get("listindex").and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[second_batch[0]].traits.get("listindex").and_then(MenuValue::as_number), Some(0.0));
+        update_hacking_attempts_line(&mut menu, &environment, &tiles, "guesses 3").unwrap();
+        let evaluated = menu.evaluated_tiles();
+        assert_eq!(evaluated[tiles.header_lines.unwrap()[2]].string.as_ref().unwrap().as_text(), "guesses 3");
+        assert_eq!(evaluated[tiles.header].traits.get("user1").and_then(MenuValue::as_number), Some(9.0 * 17.0));
+    }
+
+    #[test]
+    fn cursor_positions_follow_native_parent_walk_and_terminal_lockout_writes() {
+        let (mut menu, environment) = test_menu();
+        let mut rng = rng_for_test();
+        let game = test_game(&mut rng);
+        let tiles = create_hacking_menu_tiles(
+            &mut menu,
+            &environment,
+            &game,
+            text_data(),
+            HackingMenuLayout { y_start: 10, y_interval: 4 },
+            0x3456,
+            false,
+        )
+        .unwrap();
+        position_hacking_cursor_after_line(&mut menu, &environment, &tiles, tiles.file_text_tiles[0]).unwrap();
+        let cursor = &menu.evaluated_tiles()[tiles.cursor];
+        // The native TerminalIO tile is the file-template hotrect root (x/y 2/3);
+        // its parent contributes file-rect x=0/y=5. Text length is byte-count * 17.
+        assert_eq!(cursor.x.as_ref().and_then(MenuValue::as_number), Some(2.0 + 19.0 * 17.0));
+        assert_eq!(cursor.y.as_ref().and_then(MenuValue::as_number), Some(3.0 + 5.0));
+
+        menu.set_trait_index(tiles.entry, "visible", MenuValue::Number(1.0));
+        menu.set_trait_text_index(tiles.entry, "string", "AB");
+        position_hacking_cursor_after_entry(&mut menu, &environment, &tiles).unwrap();
+        let cursor = &menu.evaluated_tiles()[tiles.cursor];
+        // Entry x 3 + log rect x 1; two visible bytes add 34 pixels.
+        assert_eq!(cursor.x.as_ref().and_then(MenuValue::as_number), Some(3.0 + 1.0 + 34.0));
+
+        set_hacking_menu_locked_out(&mut menu, &environment, &tiles).unwrap();
+        assert_eq!(menu.evaluated_tiles()[tiles.root].traits.get("user2").and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(menu.evaluated_tiles()[tiles.cursor].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+    }
+    #[test]
+    fn empty_password_pool_keeps_headers_and_intro_but_skips_file_rows() {
+        let (mut menu, environment) = test_menu();
+        let mut rng = rng_for_test();
+        let game = HackingGame::new(
+            HackingDifficulty::new(4, 50.0, 5, 5, GARBAGE, OPEN, CLOSE),
+            75.0,
+            &[],
+            &mut rng,
+        );
+        let tiles = create_hacking_menu_tiles(
+            &mut menu,
+            &environment,
+            &game,
+            text_data(),
+            HackingMenuLayout { y_start: 10, y_interval: 4 },
+            0x5678,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(tiles.header_lines.unwrap().len(), 3);
+        assert_eq!(tiles.guess_blocks.len(), game.total_attempts() as usize);
+        assert!(tiles.file_rows.is_empty());
+        assert!(tiles.file_text_tiles.is_empty());
+        assert_eq!(menu.evaluated_tiles()[tiles.intro].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
+    }
+}
+
+#[cfg(test)]
+mod terminal_lockout_tests {
+    use super::*;
+    use super::tile_tests::{test_game, test_menu, text_data};
+
+    #[test]
+    fn initially_locked_terminal_does_not_create_guess_or_file_tiles() {
+        let (mut menu, environment) = test_menu();
+        let mut rng = super::tile_tests::rng_for_test();
+        let game = test_game(&mut rng);
+        let tiles = create_hacking_menu_tiles(
+            &mut menu,
+            &environment,
+            &game,
+            text_data(),
+            HackingMenuLayout { y_start: 10, y_interval: 4 },
+            0x4567,
+            true,
+        )
+        .unwrap();
+
+        let evaluated = menu.evaluated_tiles();
+        assert_eq!(tiles.header_lines, None);
+        assert!(tiles.guess_blocks.is_empty());
+        assert!(tiles.file_rows.is_empty());
+        assert_eq!(evaluated[tiles.root].traits.get("user2").and_then(MenuValue::as_number), Some(1.0));
+        assert_eq!(evaluated[tiles.cursor].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
+        assert_eq!(evaluated[tiles.root].traits.get("user0").map(MenuValue::as_text), None);
+    }
+}

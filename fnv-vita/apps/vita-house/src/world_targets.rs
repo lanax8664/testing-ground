@@ -480,3 +480,27 @@ mod door_prompt_tests {
         assert_eq!(door_prompt_text("Open", &door), "Open Goodsprings Saloon");
     }
 }
+
+/// c-314: outdoors the items and containers of every ring cell (same order as the NPC ring), with the
+/// start offset of each cell's rows. Pick rows (`<cell>.pick`, row index = sidecar row) and item
+/// chunks (`far_group` = sidecar row) are rebased by these offsets. Was: only the door-entry cell, so
+/// loot in every other outdoor cell could not be taken and streamed cells hid the wrong item chunks.
+pub(crate) struct RingLoot {
+    pub items: Vec<PlacedItem>,
+    pub containers: game::containers::ContainerTable,
+    /// (cell name, item offset, container offset) in ring order.
+    pub offsets: Vec<(String, usize, usize)>,
+}
+
+pub(crate) fn load_ring_loot(names: &[String]) -> RingLoot {
+    let mut loot = RingLoot { items: Vec::new(), containers: game::containers::ContainerTable::default(), offsets: Vec::new() };
+    for name in names {
+        let dir = cells::cell_dir(DATA_DIR, name);
+        loot.offsets.push((name.clone(), loot.items.len(), loot.containers.containers.len()));
+        loot.items.extend(parse_items_sidecar(&dir.join(format!("{name}.items"))));
+        let table = parse_container_sidecar(&dir.join(format!("{name}.containers")));
+        loot.containers.containers.extend(table.containers);
+        loot.containers.leveled_lists.extend(table.leveled_lists);
+    }
+    loot
+}

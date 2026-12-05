@@ -505,6 +505,7 @@ fn real_main() {
     let mut prev_buttons: u32 = 0;
     let mut start_held: u32 = 0; // v16: quit = hold START 1 s (PS+START is the system screenshot combo)
     let mut select_held_frames: u32 = 0; // short release = quicksave; long release keeps the old culling toggle
+    let mut square_extra: Option<Vec<(String, [f32; 3], f32)>> = None; // c-313
     let mut shot_n: u32 = 0;
     // M-16: collision world + spawn come with the cell; walk mode on by default when both loaded
     log_line(&format!("collision: {} tris, spawn={:?}", cell.world.as_ref().map_or(0, |w| w.tri_count()), cell.spawn));
@@ -1455,6 +1456,7 @@ fn real_main() {
     let mut npc_pick_cells: Vec<(String, usize)> = vec![(cell.name.clone(), 0)];
     actor_set.bind_talk_targets(&mut cell_npcs);
     let mut npc_key: Option<(i32, i32)> = None; // c-162
+    let mut loot_offsets: Vec<(String, usize, usize)> = Vec::new(); // c-314: (cell, item offset, container offset); empty = single cell
     // v7: analog sticks report nothing until analog sampling is enabled (v1–v6 never did this)
     let rc = unsafe { sceCtrlSetSamplingMode(1 /* SCE_CTRL_MODE_ANALOG */) };
     log_line(&format!("sceCtrlSetSamplingMode(ANALOG) -> {rc}"));
@@ -1678,12 +1680,18 @@ fn real_main() {
                 };
                 // Camera stores yaw/pitch; SaveExtra stores the corresponding Z/Y angles.
                 let rotation = game::host::Vec3::new(0.0, cam.pitch, cam.yaw);
+                // c-313: outdoors save the grid cell under the feet (was: the door-entry cell, so Continue
+                // after walking to the next cells loaded the wrong cell = owner's "save didn't work").
+                let save_cell_name = match ext_world(&cell.name) {
+                    Some((world, _, _)) => format!("{world}_{}_{}", (position.x / 4096.0).floor() as i32, (position.y / 4096.0).floor() as i32),
+                    None => cell.name.clone(),
+                };
                 let result = match quest_game.as_mut() {
                     Some(state) => write_quick_save(
                         state,
                         &inventory,
                         &mut save_extra,
-                        &cell.name,
+                        &save_cell_name,
                         position,
                         rotation,
                         play_time_base.saturating_add(start.elapsed().as_secs()),
@@ -1721,8 +1729,13 @@ fn real_main() {
         let mut travel: Option<(String, Option<([f32; 3], f32)>)> = None;
         if let Some(c) = auto_goto.take() { log_line(&format!("autopilot: goto {c}")); travel = Some((c, None)); }
         if pressed(SCE_CTRL_SQUARE) {
-            cell_idx = (cell_idx + 1) % CELL_CYCLE.len();
-            travel = Some((CELL_CYCLE[cell_idx].to_string(), None));
+            // c-313: Goodsprings test cells, then the first marker of each other worldspace (Freeside …)
+            let extra = square_extra.get_or_insert_with(|| creative::other_world_entries(DATA_DIR));
+            cell_idx = (cell_idx + 1) % (CELL_CYCLE.len() + extra.len());
+            travel = Some(match cell_idx.checked_sub(CELL_CYCLE.len()).and_then(|i| extra.get(i)) {
+                Some((name, pos, yaw)) => (name.clone(), Some((*pos, *yaw))),
+                None => (CELL_CYCLE[cell_idx].to_string(), None),
+            });
         }
         if let Some(request) = pending_door_travel.take() {
             travel = Some(request);
@@ -1862,7 +1875,7 @@ fn real_main() {
             npc_pick_cells.clear();
             npc_pick_cells.push((cell.name.clone(), 0));
             actor_set.bind_talk_targets(&mut cell_npcs);
-            npc_key = None; // c-162: re-evaluate the outdoor ring after a door
+            npc_key = None; loot_offsets.clear(); // c-162: re-evaluate the outdoor ring after a door (c-314: loot too)
             if let Some(i) = CELL_CYCLE.iter().position(|n| *n == cell.name) { cell_idx = i; }
             feet = match place {
                 Some((p, yaw)) => { cam.yaw = yaw; p }
@@ -2299,6 +2312,24 @@ fn real_main() {
                 } }
                 actor_set.bind_talk_targets(&mut cell_npcs);
                 log_line(&format!("npcs: {} talk targets around cell {},{}", cell_npcs.len(), here.0, here.1));
+                // c-314: items + containers of the same ring (taken/disabled/rolled state re-applied)
+                let names: Vec<String> = npc_pick_cells.iter().map(|(name, _)| name.clone()).collect();
+                let loot = load_ring_loot(&names);
+                cell_items = loot.items;
+                apply_session_picked_items(&mut cell_items, &session_picked_refs);
+                cell_containers = loot.containers;
+                cell_containers.apply_saved_rolls(&save_extra.container_rolls);
+                cell_containers.apply_saved_takes(&save_extra.container_takes);
+                if let Some(state) = quest_game.as_ref() {
+                    for item in &mut cell_items {
+                        if state.world_reference(item.form_id).is_some_and(|reference| reference.is_disabled()) { item.picked = true; }
+                    }
+                    for container in &mut cell_containers.containers {
+                        container.disabled = state.world_reference(container.ref_form_id).is_some_and(|reference| reference.is_disabled());
+                    }
+                }
+                loot_offsets = loot.offsets;
+                log_line(&format!("loot: {} items, {} containers around cell {},{}", cell_items.len(), cell_containers.containers.len(), here.0, here.1));
             }
         } else if ext_key(&cell.name).is_none() {
             npc_key = None;
@@ -2317,7 +2348,7 @@ fn real_main() {
             }
         }
         let look_target = if ui_mode == UiMode::None {
-            if let Some(error) = pick_cache.load_for_cells(Path::new(DATA_DIR), &cell.name, &npc_pick_cells) {
+            if let Some(error) = pick_cache.load_for_cells(Path::new(DATA_DIR), &cell.name, &npc_pick_cells, &loot_offsets) {
                 log_line(&error);
             }
             find_look_target(
@@ -3068,9 +3099,15 @@ fn real_main() {
         let fwd = cam.forward();
         for (slot, dc) in dcells.iter().enumerate() {
             let Some(dc) = *dc else { continue };
+            // c-314: this cell's first row in cell_items (ring outdoors); None = its items are not loaded
+            let item_base = if loot_offsets.is_empty() {
+                (dc.name == cell.name).then_some(0)
+            } else {
+                loot_offsets.iter().find(|(name, _, _)| *name == dc.name).map(|(_, offset, _)| *offset)
+            };
             for (ci, ch) in dc.chunks.iter().enumerate() {
                 if (ch.flags & CHUNK_ITEM) != 0 {
-                    if let Some(it) = cell_items.get(ch.far_group as usize) {
+                    if let Some(it) = item_base.and_then(|base| cell_items.get(base + ch.far_group as usize)) {
                         if it.picked { continue; }
                     }
                 }

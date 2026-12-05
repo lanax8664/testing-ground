@@ -34,7 +34,9 @@ mod vita_file_io {
     }
 
     fn vita_error(operation: &str, code: i64) -> io::Error {
-        Error::new(ErrorKind::Other, format!("{operation} failed ({code:#x})"))
+        // c-314: SCE_ERROR_ERRNO_ENOENT (0x80010002) is NotFound, so callers can tell "absent" from "failed".
+        let kind = if (code & 0xffff_ffff) == 0x8001_0002 { ErrorKind::NotFound } else { ErrorKind::Other };
+        Error::new(kind, format!("{operation} failed ({code:#x})"))
     }
 
     fn read_open_file(fd: c_int) -> io::Result<Vec<u8>> {
