@@ -1918,9 +1918,14 @@ fn real_main() {
         prof.mark(0);
         if let Some(scene) = physics.as_mut() {
             let static_collider = cell.world.as_ref().map(|world| world as &dyn physics::StaticCollider);
+            let phys_t0 = Instant::now();
             scene.step(dt, static_collider, &mut |m: &str| log_line(m));
+            let phys_t1 = Instant::now();
             // c-298: sleeping clutter drawn as per-material batches (opaque, non-blended materials only).
             if use_batches { scene.update_batches(&mut gl, |material| cell.materials.get(material as usize).map_or(false, |mat| mat.flags & (2 | 32) == 0)); }
+            // c-339: freeze hunt — say which half of the physics phase stalled
+            let (step_ms, batch_ms) = ((phys_t1 - phys_t0).as_secs_f32() * 1000.0, phys_t1.elapsed().as_secs_f32() * 1000.0);
+            if step_ms + batch_ms > 100.0 { log_line(&format!("SLOW PHYSICS step={step_ms:.0} ms batches={batch_ms:.0} ms static_world={}", static_collider.is_some())); }
         }
         prof.mark(1);
         if let Some(state) = quest_game.as_mut() {
@@ -3679,6 +3684,7 @@ fn real_main() {
         if max_clocks && frame % 300 == 0 && unsafe { scePowerGetArmClockFrequency() } < 444 { set_max_clocks(); } // c-219: re-assert after suspend / governor changes
         fps_frames += 1;
         let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(s) = stream.as_mut() { s.set_last_frame_ms(frame_ms); } // c-340 T4: adaptive upload budget
         if fps_timer.elapsed() >= Duration::from_secs(1) {
             last_fps = fps_frames as f32 / fps_timer.elapsed().as_secs_f32();
             fps_frames = 0;

@@ -2,6 +2,7 @@
 //! GL work goes through the `Gl` trait so PC unit tests can mock it.
 
 pub mod archive;
+pub mod store_cell; // c-340 S4
 pub mod stream;
 pub mod timing;
 use std::fs;

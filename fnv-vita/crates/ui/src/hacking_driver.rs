@@ -519,17 +519,28 @@ fn choose_native_words(
     selected
 }
 
-/// Deterministic Fisher-Yates permutation used by the pure driver.
-///
-/// This is deliberately labelled a stand-in, not the native algorithm.
-/// nv-rs translates `fn_007687b0` only as a call to `0x0083fd60` with
-/// `fn_0076b2e0`; that callback returns `RANDOM_BELOW(2) * 2 - 1`. The body of
-/// `0x0083fd60` is not present in the translated HackingMenu unit, so the exact
-/// list permutation and its random-call sequence remain unverified.
+/// c-340: the exe's list shuffle. `fn_007687b0` sorts the list with `BSSimpleList::Sort`
+/// (0x0083fd60) and the comparator `fn_0076b2e0` = `RANDOM_BELOW(2) * 2 - 1`; Sort copies the
+/// items to an array and runs `BSSimpleList_ShellSort` (0x007653f0, fnv_decomp
+/// src/bscore/bssimplelist.cpp): gaps 1, 4, 13, … while gap <= (n-1)/9, insertion per gap,
+/// one comparator call (= one RANDOM_BELOW(2)) per comparison, moving while it returns < 0.
 fn shuffle<T>(items: &mut [T], rng: &mut dyn FnMut(u32) -> u32) {
-    for index in (1..items.len()).rev() {
-        let other = random_below(rng, index as u32 + 1) as usize;
-        items.swap(index, other);
+    let count = items.len() as i32;
+    let right = count - 1;
+    let mut gap = 1;
+    while gap <= right / 9 { gap = 3 * gap + 1; }
+    while gap > 0 {
+        let mut i = gap;
+        while i <= right {
+            let mut j = i;
+            // Comparator ignores the values, so shifting the held item down equals swapping it down.
+            while j >= gap && (random_below(rng, 2) as i32) * 2 - 1 < 0 {
+                items.swap(j as usize, (j - gap) as usize);
+                j -= gap;
+            }
+            i += 1;
+        }
+        gap /= 3;
     }
 }
 
@@ -1837,7 +1848,6 @@ mod terminal_lockout_tests {
     }
 
         #[test]
-    #[ignore = "c-327: O3 own test — word pick off by one (ABCE,ABCF vs ABCD,ABCE); re-request S1"]
         fn dictionary_selection_filters_fixture_lines_and_records_range_draws() {
             let pool = ["ABCD", "ABCE", "ABCF", "TOOLONG", "abc", "123"];
             let mut draws = Vec::new();
@@ -1851,7 +1861,7 @@ mod terminal_lockout_tests {
             assert_eq!(selected, vec![String::from("ABCD"), String::from("ABCE")]);
             assert_eq!(
                 draws,
-                vec![3, 2, 3, 2, 3, 2, 3, 2, 2, 2, 2, 2]
+                vec![2; 16] // c-340: native ShellSort 0x007653f0 draws RANDOM_BELOW(2) per comparison
             );
         }
 }

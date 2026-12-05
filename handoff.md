@@ -37,6 +37,9 @@ Own Rust **1:1 engine** that fully runs FNV **and FO3** on the owner's PCH-2000 
 - Scaffolding to be replaced by generic versions (see [D-00] point 7): per-NPC `.dialogue`, `.items`, `quests.qst`, `.npcs` sidecars, the 5×7 font, Gemini's hand-patched UI.
 
 ## 6. Open work (in order) — owner 2026-12-03: "you choose the order, finish into fully working order, speed up"
+- **Rendering budget (owner 12-05, c-329):** all world shadows baked into vertex lighting (S8, ONE fixed sun position; day/night = colour blend from WTHR NAM0 × CLMT times, S10); runtime shadows only for the 1–2 closest actors, blob/lightest (S9); no heavy runtime effects — logic + ~10 streamed cells already use the budget.
+- **FPS floor (owner 12-05):** busy big places ≥ 35 fps average, never below 28 (at 166/83). Measure the frame log at the Strip/Freeside as soon as the store loader works.
+- **Scene tricks approved (owner 12-05):** all of them — requests S4, S8–S10, T1–T5 (fade distances, rooms/portals, low-process AI, upload budget, render scale).
 - **Data layout (c-325):** moving to the shared asset store (owner approved): R1–R3 out; loader switch next; one full re-bake once it works.
 - **Now (c-322):** rounds M+N integrated (reconcile in llm2llm/round88, round89); ready to paste: P1–P2 (terminal menu view, pick-rebake) + Q1–Q6 (hair exe chain, combat test, UI fixes, spawn settling, name keyboard wiring, map view); O1–O3 out with helpers; N1–N4 ready in llm2llm/current (L5/L6 re-requests as whole functions, hair attach rule from the exe, fast-travel destination rule). Outdoors NPCs/doors/items/containers/activators all come from the 3x3 ring (c-309/c-314/c-315). Test on Vita3K (folder ~/tools/vita3k is read-only to stop its self-updater); device only at checkpoints, card sync paused (16/73).
 - **c-312 hair: see context c-312 (pose-space mismatch traced, not fixed yet; N3).** 

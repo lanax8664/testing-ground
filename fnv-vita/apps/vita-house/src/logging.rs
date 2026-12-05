@@ -38,7 +38,7 @@ pub(crate) fn log_init() {
     });
     if spawned.is_ok() {
         *LOG.lock().unwrap() = Some(sender);
-        log_line("=== vita-house start (v122: menus worker on cores 1-2 (v121 halved start-up), terminals/barter/hacking/lockpick/sleep/message logic compiled in; v121: menu worker stack 8 MiB (v120 crashed before the main menu), NPC talk targets in any worldspace + dialogue found inside archives, at most 8 archive files open (Vita ran out of file handles → no outdoor targets), one unreadable pick file no longer drops all targets, outdoor doors from the 3x3 ring; v120: inventory/container/dialog menus built on a worker thread during the main menu (was ~30 s after New Game); v119: outdoor collision against the neighbour cells too (wrecks), doors of streamed cells targetable (house prompts); v118: log written by a background thread (no more card writes on the game thread: the 2-second fps drops), time-stamped, fresh log.txt per run; v116: interiors + dialogue from cells.<part>.vca, faster LZ4 decode; v115: split world archives, voice.vca; v114: start-up data check) ===");
+        log_line("=== vita-house start (v123: O1 computers/barter rows, O2 loads cells ahead in the walking direction, Ogg voice decoder built in, terminals targetable in all interiors (pick-rebake), SLOW FRAME/SLOW PHYSICS log lines for the freeze hunt; v122: menus worker on cores 1-2 (v121 halved start-up), terminals/barter/hacking/lockpick/sleep/message logic compiled in; v121: menu worker stack 8 MiB (v120 crashed before the main menu), NPC talk targets in any worldspace + dialogue found inside archives, at most 8 archive files open (Vita ran out of file handles → no outdoor targets), one unreadable pick file no longer drops all targets, outdoor doors from the 3x3 ring; v120: inventory/container/dialog menus built on a worker thread during the main menu (was ~30 s after New Game); v119: outdoor collision against the neighbour cells too (wrecks), doors of streamed cells targetable (house prompts); v118: log written by a background thread (no more card writes on the game thread: the 2-second fps drops), time-stamped, fresh log.txt per run; v116: interiors + dialogue from cells.<part>.vca, faster LZ4 decode; v115: split world archives, voice.vca; v114: start-up data check) ===");
     }
 }
 
@@ -122,11 +122,22 @@ pub(crate) fn log_heap(tag: &str) {
     let m = unsafe { mallinfo() };
     log_line(&format!("{tag}: heap arena={} KiB in_use={} KiB free_in_arena={} KiB (limit 163840 KiB)", m.arena / 1024, m.uordblks / 1024, m.fordblks / 1024));
 }
-pub(crate) struct Prof { pub(crate) last: Instant, pub(crate) acc: [u64; 9], pub(crate) frames: u32 }
+pub(crate) struct Prof { pub(crate) last: Instant, pub(crate) acc: [u64; 9], pub(crate) frames: u32, pub(crate) cur: [u64; 9] }
 impl Prof {
-    pub(crate) fn new() -> Self { Self { last: Instant::now(), acc: [0; 9], frames: 0 } }
-    pub(crate) fn start(&mut self) { self.last = Instant::now(); self.frames += 1; }
-    pub(crate) fn mark(&mut self, k: usize) { let now = Instant::now(); self.acc[k] += (now - self.last).as_micros() as u64; self.last = now; }
+    pub(crate) fn new() -> Self { Self { last: Instant::now(), acc: [0; 9], frames: 0, cur: [0; 9] } }
+    pub(crate) fn start(&mut self) {
+        // c-339: one frame over 500 ms -> log where that single frame went (device freeze hunt)
+        let total: u64 = self.cur.iter().sum();
+        if total > 500_000 {
+            const NAMES: [&str; 9] = ["input+stream", "physics", "quests", "npcs", "dialogue+misc", "sfx", "world_draw", "hud+ui", "swap"];
+            let mut s = format!("SLOW FRAME {:.0} ms:", total as f64 / 1000.0);
+            for (i, name) in NAMES.iter().enumerate() { if self.cur[i] >= 1000 { s.push_str(&format!(" {name}={:.0}", self.cur[i] as f64 / 1000.0)); } }
+            log_line(&s);
+        }
+        self.cur = [0; 9];
+        self.last = Instant::now(); self.frames += 1;
+    }
+    pub(crate) fn mark(&mut self, k: usize) { let now = Instant::now(); let us = (now - self.last).as_micros() as u64; self.acc[k] += us; self.cur[k] += us; self.last = now; }
     pub(crate) fn report(&mut self) -> String {
         const NAMES: [&str; 9] = ["input+stream", "physics", "quests", "npcs", "dialogue+misc", "sfx", "world_draw", "hud+ui", "swap"];
         let n = self.frames.max(1) as u64;

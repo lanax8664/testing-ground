@@ -1129,6 +1129,462 @@ struct BakedVert {
     nrm: [f32; 3],
     uv: [f32; 2],
     color: [u8; 4],
+    sun_visibility: u8, // c-340 S8: baked sun visibility (vertex byte 6)
+}
+const SHADOW_LEAF_TRIANGLES: usize = 8;
+const SHADOW_RAY_EPSILON: f32 = 1.0e-3;
+const SHADOW_ORIGIN_OFFSET: f32 = 2.0;
+const SHADOW_DIRECTIONAL_DISTANCE: f32 = 1_000_000.0;
+const SHADOW_INVALID_NODE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
+struct ShadowBvhTriangle {
+    vertices: [[f32; 3]; 3],
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    centroid: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ShadowBvhNode {
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    left: u32,
+    right: u32,
+    start: u32,
+    count: u32,
+}
+
+/// Static CPU acceleration structure used only by the PC baker.
+/// `order` stores triangle indices; leaf ranges are contiguous in that array.
+/// The query path uses a fixed stack and does not allocate.
+struct ShadowBvh {
+    triangles: Vec<ShadowBvhTriangle>,
+    order: Vec<u32>,
+    nodes: Vec<ShadowBvhNode>,
+}
+
+impl ShadowBvh {
+    /// Build a balanced BVH from world-space triangles. Degenerate and
+    /// non-finite triangles are ignored rather than poisoning the hierarchy.
+    fn build(input: impl IntoIterator<Item = [[f32; 3]; 3]>) -> Self {
+        let mut triangles = Vec::new();
+        for vertices in input {
+            if vertices
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+            {
+                continue;
+            }
+            let edge_a = shadow_sub(vertices[1], vertices[0]);
+            let edge_b = shadow_sub(vertices[2], vertices[0]);
+            if shadow_length_squared(shadow_cross(edge_a, edge_b)) <= 1.0e-10 {
+                continue;
+            }
+            let mut bounds_min = [f32::INFINITY; 3];
+            let mut bounds_max = [f32::NEG_INFINITY; 3];
+            for vertex in vertices {
+                for axis in 0..3 {
+                    bounds_min[axis] = bounds_min[axis].min(vertex[axis]);
+                    bounds_max[axis] = bounds_max[axis].max(vertex[axis]);
+                }
+            }
+            let centroid = [
+                (vertices[0][0] + vertices[1][0] + vertices[2][0]) / 3.0,
+                (vertices[0][1] + vertices[1][1] + vertices[2][1]) / 3.0,
+                (vertices[0][2] + vertices[1][2] + vertices[2][2]) / 3.0,
+            ];
+            triangles.push(ShadowBvhTriangle {
+                vertices,
+                bounds_min,
+                bounds_max,
+                centroid,
+            });
+        }
+
+        let mut bvh = Self {
+            order: (0..triangles.len() as u32).collect(),
+            triangles,
+            nodes: Vec::new(),
+        };
+        if !bvh.triangles.is_empty() {
+            let count = bvh.triangles.len();
+            bvh.build_node(0, count);
+        }
+        bvh
+    }
+
+    /// Split at the median centroid on the longest bounds axis. Selection is
+    /// linear on average, keeping construction near O(n log n) overall.
+    fn build_node(&mut self, start: usize, end: usize) -> u32 {
+        let mut bounds_min = [f32::INFINITY; 3];
+        let mut bounds_max = [f32::NEG_INFINITY; 3];
+        for order_index in start..end {
+            let triangle = &self.triangles[self.order[order_index] as usize];
+            for axis in 0..3 {
+                bounds_min[axis] = bounds_min[axis].min(triangle.bounds_min[axis]);
+                bounds_max[axis] = bounds_max[axis].max(triangle.bounds_max[axis]);
+            }
+        }
+
+        let node_index = self.nodes.len() as u32;
+        self.nodes.push(ShadowBvhNode {
+            bounds_min,
+            bounds_max,
+            left: SHADOW_INVALID_NODE,
+            right: SHADOW_INVALID_NODE,
+            start: start as u32,
+            count: (end - start) as u32,
+        });
+
+        if end - start <= SHADOW_LEAF_TRIANGLES {
+            return node_index;
+        }
+
+        let extent = shadow_sub(bounds_max, bounds_min);
+        let axis = if extent[0] >= extent[1] && extent[0] >= extent[2] {
+            0
+        } else if extent[1] >= extent[2] {
+            1
+        } else {
+            2
+        };
+        let middle = start + (end - start) / 2;
+        let triangles = &self.triangles;
+        self.order[start..end].select_nth_unstable_by(middle - start, |left, right| {
+            triangles[*left as usize].centroid[axis]
+                .partial_cmp(&triangles[*right as usize].centroid[axis])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let left = self.build_node(start, middle);
+        let right = self.build_node(middle, end);
+        let node = &mut self.nodes[node_index as usize];
+        node.left = left;
+        node.right = right;
+        node.start = 0;
+        node.count = 0;
+        node_index
+    }
+
+    /// Return true when the finite ray segment intersects any triangle.
+    /// `direction` need not be normalized; `max_distance` is measured in world
+    /// units after normalization. A positive infinity max distance is allowed.
+    fn occluded(&self, origin: [f32; 3], direction: [f32; 3], max_distance: f32) -> bool {
+        if self.nodes.is_empty()
+            || origin.iter().any(|value| !value.is_finite())
+            || direction.iter().any(|value| !value.is_finite())
+            || max_distance.is_nan()
+            || max_distance <= SHADOW_RAY_EPSILON
+        {
+            return false;
+        }
+        let direction_length_squared = shadow_length_squared(direction);
+        if !direction_length_squared.is_finite() || direction_length_squared <= 1.0e-12 {
+            return false;
+        }
+        let inverse_length = direction_length_squared.sqrt().recip();
+        let direction = shadow_scale(direction, inverse_length);
+        let mut stack = [0u32; 64];
+        let mut stack_len = 1usize;
+        stack[0] = 0;
+
+        while stack_len != 0 {
+            stack_len -= 1;
+            let node_index = stack[stack_len] as usize;
+            let node = self.nodes[node_index];
+            if !shadow_ray_aabb(
+                origin,
+                direction,
+                max_distance,
+                node.bounds_min,
+                node.bounds_max,
+            ) {
+                continue;
+            }
+
+            if node.count != 0 {
+                let end = node.start as usize + node.count as usize;
+                for order_index in node.start as usize..end {
+                    let triangle = &self.triangles[self.order[order_index] as usize];
+                    if shadow_ray_triangle(
+                        origin,
+                        direction,
+                        max_distance,
+                        triangle.vertices,
+                    ) {
+                        return true;
+                    }
+                }
+            } else {
+                for child in [node.left, node.right] {
+                    if child == SHADOW_INVALID_NODE {
+                        continue;
+                    }
+                    let child_node = self.nodes[child as usize];
+                    if !shadow_ray_aabb(
+                        origin,
+                        direction,
+                        max_distance,
+                        child_node.bounds_min,
+                        child_node.bounds_max,
+                    ) {
+                        continue;
+                    }
+                    // A median-split BVH is balanced; 64 entries is far above
+                    // the maximum pending depth for the supported bake sizes.
+                    if stack_len == stack.len() {
+                        return self.occluded_brute_force(origin, direction, max_distance);
+                    }
+                    stack[stack_len] = child;
+                    stack_len += 1;
+                }
+            }
+        }
+        false
+    }
+
+    fn occluded_brute_force(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+    ) -> bool {
+        self.triangles.iter().any(|triangle| {
+            shadow_ray_triangle(origin, direction, max_distance, triangle.vertices)
+        })
+    }
+}
+
+fn shadow_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn shadow_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn shadow_scale(value: [f32; 3], scale: f32) -> [f32; 3] {
+    [value[0] * scale, value[1] * scale, value[2] * scale]
+}
+
+fn shadow_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn shadow_length_squared(value: [f32; 3]) -> f32 {
+    shadow_dot(value, value)
+}
+
+fn shadow_offset_origin(position: [f32; 3], normal: [f32; 3]) -> Option<[f32; 3]> {
+    if position.iter().chain(normal.iter()).any(|value| !value.is_finite()) {
+        return None;
+    }
+    let normal_length_squared = shadow_length_squared(normal);
+    if normal_length_squared <= 1.0e-12 {
+        return None;
+    }
+    let unit_normal = shadow_scale(normal, normal_length_squared.sqrt().recip());
+    Some(shadow_sub(
+        position,
+        shadow_scale(unit_normal, -SHADOW_ORIGIN_OFFSET),
+    ))
+}
+
+/// Test a point-light ray from a surface. The origin is moved two world units
+/// along the surface normal to avoid immediately hitting the source triangle.
+fn shadowed_to_point(
+    bvh: &ShadowBvh,
+    position: [f32; 3],
+    normal: [f32; 3],
+    light_position: [f32; 3],
+) -> bool {
+    let Some(origin) = shadow_offset_origin(position, normal) else {
+        return false;
+    };
+    let direction = shadow_sub(light_position, origin);
+    let distance = shadow_length_squared(direction).sqrt();
+    if !distance.is_finite() || distance <= SHADOW_RAY_EPSILON {
+        return false;
+    }
+    bvh.occluded(origin, direction, distance)
+}
+
+/// Test a directional ray toward the sun. `direction_to_sun` points from the
+/// shaded vertex toward the sun; the large finite limit covers the baked
+/// exterior world bounds while keeping slab arithmetic finite.
+fn shadowed_toward_sun(
+    bvh: &ShadowBvh,
+    position: [f32; 3],
+    normal: [f32; 3],
+    direction_to_sun: [f32; 3],
+) -> bool {
+    let Some(origin) = shadow_offset_origin(position, normal) else {
+        return false;
+    };
+    bvh.occluded(origin, direction_to_sun, SHADOW_DIRECTIONAL_DISTANCE)
+}
+
+fn shadow_ray_aabb(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+) -> bool {
+    let mut near = 0.0f32;
+    let mut far = max_distance;
+    for axis in 0..3 {
+        if direction[axis].abs() <= 1.0e-8 {
+            if origin[axis] < bounds_min[axis] || origin[axis] > bounds_max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let inverse = direction[axis].recip();
+        let mut first = (bounds_min[axis] - origin[axis]) * inverse;
+        let mut second = (bounds_max[axis] - origin[axis]) * inverse;
+        if first > second {
+            std::mem::swap(&mut first, &mut second);
+        }
+        near = near.max(first);
+        far = far.min(second);
+        if far < near {
+            return false;
+        }
+    }
+    far >= SHADOW_RAY_EPSILON && near <= max_distance
+}
+
+fn shadow_ray_triangle(
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+    triangle: [[f32; 3]; 3],
+) -> bool {
+    let edge_a = shadow_sub(triangle[1], triangle[0]);
+    let edge_b = shadow_sub(triangle[2], triangle[0]);
+    let p = shadow_cross(direction, edge_b);
+    let determinant = shadow_dot(edge_a, p);
+    if determinant.abs() <= 1.0e-7 {
+        return false;
+    }
+    let inverse_determinant = determinant.recip();
+    let from_vertex = shadow_sub(origin, triangle[0]);
+    let u = shadow_dot(from_vertex, p) * inverse_determinant;
+    if !(-1.0e-6..=1.0 + 1.0e-6).contains(&u) {
+        return false;
+    }
+    let q = shadow_cross(from_vertex, edge_a);
+    let v = shadow_dot(direction, q) * inverse_determinant;
+    if v < -1.0e-6 || u + v > 1.0 + 1.0e-6 {
+        return false;
+    }
+    let distance = shadow_dot(edge_b, q) * inverse_determinant;
+    distance > SHADOW_RAY_EPSILON && distance < max_distance - SHADOW_RAY_EPSILON
+}
+
+#[cfg(test)]
+mod shadow_bvh_tests {
+    use super::{shadowed_to_point, ShadowBvh};
+
+    fn append_quad(
+        triangles: &mut Vec<[[f32; 3]; 3]>,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        d: [f32; 3],
+    ) {
+        triangles.push([a, b, c]);
+        triangles.push([a, c, d]);
+    }
+
+    fn box_triangles() -> Vec<[[f32; 3]; 3]> {
+        let x0 = -2.0;
+        let x1 = 2.0;
+        let y0 = -2.0;
+        let y1 = 2.0;
+        let z0 = 5.0;
+        let z1 = 10.0;
+        let mut triangles = Vec::with_capacity(12);
+        append_quad(
+            &mut triangles,
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+        );
+        append_quad(
+            &mut triangles,
+            [x0, y0, z1],
+            [x0, y1, z1],
+            [x1, y1, z1],
+            [x1, y0, z1],
+        );
+        append_quad(
+            &mut triangles,
+            [x0, y0, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y0, z0],
+        );
+        append_quad(
+            &mut triangles,
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x1, y1, z0],
+        );
+        append_quad(
+            &mut triangles,
+            [x1, y1, z0],
+            [x1, y1, z1],
+            [x0, y1, z1],
+            [x0, y1, z0],
+        );
+        append_quad(
+            &mut triangles,
+            [x0, y1, z0],
+            [x0, y1, z1],
+            [x0, y0, z1],
+            [x0, y0, z0],
+        );
+        triangles
+    }
+
+    #[test]
+    fn vertex_under_box_is_shadowed_and_box_removed_is_lit() {
+        let box_mesh = box_triangles();
+        let blocked = ShadowBvh::build(box_mesh.iter().copied());
+        let unblocked = ShadowBvh::build(std::iter::empty::<[[f32; 3]; 3]>());
+        let vertex = [0.0, 0.0, 0.0];
+        let normal = [0.0, 0.0, 1.0];
+        let light = [0.0, 0.0, 20.0];
+
+        assert!(shadowed_to_point(&blocked, vertex, normal, light));
+        assert!(!shadowed_to_point(&unblocked, vertex, normal, light));
+    }
+
+    #[test]
+    fn ignores_degenerate_and_non_finite_triangles() {
+        let invalid = [
+            [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [2.0, 0.0, 1.0]],
+            [[0.0, 0.0, f32::NAN], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
+        ];
+        let bvh = ShadowBvh::build(invalid.into_iter());
+        assert!(bvh.nodes.is_empty());
+        assert!(!shadowed_to_point(
+            &bvh,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 20.0],
+        ));
+    }
 }
 
 fn bake_lighting(
@@ -1172,6 +1628,299 @@ fn bake_lighting(
     let b = (c[2] * vcol[2]).clamp(0.0, 1.0) * 255.0;
     let a = (vcol[3].clamp(0.0, 1.0) * 255.0) as u8;
     [r as u8, g as u8, b as u8, a]
+}
+/// The exact decomp-derived 13:00 direction is not yet verified.
+/// Replace `None` with `Some([x, y, z])` only after tracing the game's
+/// 13:00 sun update and converting its result to a normalised world-space
+/// direction pointing FROM a shaded vertex TOWARD the sun.
+/// This is deliberately not a guessed vector.
+const EXTERIOR_SUN_DIRECTION_TO_SUN_1300: Option<[f32; 3]> = None;
+
+/// Bake ambient and local point lights, shadowing every local light that
+/// contributes at this vertex. Interior XCLL directional light deliberately
+/// keeps the old +Z convention. Exterior sunlight is NOT folded into RGB;
+/// its independent visibility byte is consumed with runtime sun colour.
+fn bake_lighting_with_shadows(
+    pos: [f32; 3],
+    nrm: [f32; 3],
+    vcol: [f32; 4],
+    ambient: [f32; 3],
+    directional: [f32; 3],
+    lights: &[LightInstance],
+    shadow_bvh: &ShadowBvh,
+    is_exterior: bool,
+    exterior_sun_direction_to_sun: Option<[f32; 3]>,
+) -> ([u8; 4], u8, u64) {
+    let mut c = ambient;
+    let mut shadow_rays = 0u64;
+
+    // Preserve the existing interior XCLL directional-light calculation.
+    // Exterior directional colour is weather/time dependent and belongs to
+    // the runtime; the bake stores only its visibility mask.
+    if !is_exterior && directional[0] + directional[1] + directional[2] > 0.01 {
+        let sun = [0.0f32, 0.0, 1.0];
+        let nd = (nrm[0] * sun[0] + nrm[1] * sun[1] + nrm[2] * sun[2]).max(0.0);
+        c[0] += directional[0] * nd;
+        c[1] += directional[1] * nd;
+        c[2] += directional[2] * nd;
+    }
+
+    // `lights` is the already-selected per-object list. Do not rank or
+    // reorder it here: select_object_lights preserves CELL light-list order.
+    for light in lights {
+        let dx = light.pos[0] - pos[0];
+        let dy = light.pos[1] - pos[1];
+        let dz = light.pos[2] - pos[2];
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !distance.is_finite() || distance <= 1.0e-5
+            || distance >= light.radius || light.radius < 1.0e-3
+        {
+            continue;
+        }
+
+        let inverse_distance = 1.0 / distance;
+        let light_direction = [dx * inverse_distance, dy * inverse_distance, dz * inverse_distance];
+        let ndotl = (nrm[0] * light_direction[0]
+            + nrm[1] * light_direction[1]
+            + nrm[2] * light_direction[2])
+            .max(0.0);
+        let attenuation = (1.0 - distance / light.radius)
+            .max(0.0)
+            .powf(light.falloff.max(0.01));
+        let lr = light.color[0] as f32 / 255.0;
+        let lg = light.color[1] as f32 / 255.0;
+        let lb = light.color[2] as f32 / 255.0;
+        if ndotl <= 0.0 || attenuation <= 0.0 || lr + lg + lb <= 0.0 {
+            continue;
+        }
+
+        // The helper offsets the origin two world units along the surface
+        // normal and tests only the finite segment to this point light.
+        shadow_rays += 1;
+        if shadowed_to_point(shadow_bvh, pos, nrm, light.pos) {
+            continue;
+        }
+
+        c[0] += lr * ndotl * attenuation;
+        c[1] += lg * ndotl * attenuation;
+        c[2] += lb * ndotl * attenuation;
+    }
+
+    // Visibility is deliberately binary at this stage (0 or 255). Do not
+    // multiply it into `c`: the renderer needs the original vertex RGB and
+    // the independently varying weather/time sun term.
+    let sun_visibility = if is_exterior {
+        match exterior_sun_direction_to_sun {
+            Some(direction) => {
+                shadow_rays += 1;
+                if shadowed_toward_sun(shadow_bvh, pos, nrm, direction) {
+                    0
+                } else {
+                    255
+                }
+            }
+            // Fail open until the exact direction is supplied. This is a
+            // deliberate staging state, not a claim that the sun is unshadowed.
+            None => 255,
+        }
+    } else {
+        255
+    };
+
+    let r = (c[0] * vcol[0]).clamp(0.0, 1.0) * 255.0;
+    let g = (c[1] * vcol[1]).clamp(0.0, 1.0) * 255.0;
+    let b = (c[2] * vcol[2]).clamp(0.0, 1.0) * 255.0;
+    let a = (vcol[3].clamp(0.0, 1.0) * 255.0) as u8;
+    ([r as u8, g as u8, b as u8, a], sun_visibility, shadow_rays)
+}
+
+fn collect_shadow_triangles(
+    refs: &[crate::cell::RefInstance],
+    terrain: &[crate::exterior::TerrainTri],
+    meshes_bsa: &ArchiveSet,
+    tex_bsa: &ArchiveSet,
+    euler: &str,
+    swaps: &BTreeMap<String, String>,
+    alpha_cache: &mut BTreeMap<String, crate::blend::TextureAlphaStats>,
+) -> Result<Vec<[[f32; 3]; 3]>, String> {
+    let mut triangles = Vec::new();
+    triangles.extend(terrain.iter().map(|triangle| triangle.pos));
+
+    // This cache avoids re-parsing the same Havok bodies for every placed
+    // instance of a common model in the same exterior ring.
+    let mut dynamic_cache = BTreeMap::<String, bool>::new();
+
+    for reference in refs {
+        if reference.modl.is_empty() {
+            continue;
+        }
+
+        let mut mesh_path = norm_mesh(&reference.modl);
+        match swaps.get(&mesh_path).map(|replacement| replacement.as_str()) {
+            Some("drop") => continue,
+            Some(replacement) => mesh_path = norm_mesh(replacement),
+            None => {}
+        }
+
+        if mesh_path.to_lowercase().starts_with("meshes\\effects\\")
+            && std::env::var("FNV_EFFECTS").is_err()
+        {
+            continue;
+        }
+
+        let is_dynamic = if let Some(cached) = dynamic_cache.get(&mesh_path) {
+            *cached
+        } else {
+            let dynamic = match crate::physics_scan::dynamic_body_for_model(meshes_bsa, &mesh_path) {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(error) => {
+                    // Match the ordinary bake's permissive physics scan: a
+                    // bad/missing physics block does not discard render mesh.
+                    eprintln!("SHADOW-PHYS-SCAN {mesh_path}: {error}");
+                    false
+                }
+            };
+            dynamic_cache.insert(mesh_path.clone(), dynamic);
+            dynamic
+        };
+        if is_dynamic {
+            continue;
+        }
+
+        let Some((nif_bytes, _archive_name)) = meshes_bsa.read(&mesh_path) else {
+            continue;
+        };
+        let nif = match parse_header(&nif_bytes) {
+            Ok(nif) => nif,
+            Err(error) => {
+                eprintln!("SHADOW-NIF {mesh_path}: {error:?}");
+                continue;
+            }
+        };
+        let scene = parse_scene(&nif, &nif_bytes);
+        let shapes = world_meshes(&nif, &nif_bytes, &scene);
+        let reference_transform = Transform {
+            translation: reference.pos,
+            rotation: euler_matrix(reference.rot, euler),
+            scale: reference.scale,
+        };
+
+        for (shape_index, properties, mesh) in shapes {
+            let Some(nif::scene::SceneNode::Shape(shape)) = scene.nodes.get(shape_index) else {
+                continue;
+            };
+            if shape.data < 0 || shape.skin >= 0 {
+                continue;
+            }
+
+            let mat = material(&nif, &nif_bytes, &properties);
+            let no_texture = mat.textures.get(0).map_or(true, |texture| texture.is_empty());
+            if no_texture
+                && properties.iter().any(|&property| {
+                    property >= 0
+                        && nif.blocks.get(property as usize).map_or(false, |block| {
+                            block.type_name == "BSShaderNoLightingProperty"
+                        })
+                })
+            {
+                continue;
+            }
+
+            let diffuse_name = mat.textures.get(0).cloned().unwrap_or_default();
+            let diffuse = if diffuse_name.is_empty() {
+                String::new()
+            } else {
+                norm_tex(&diffuse_name)
+            };
+            let (mut flags, _alpha_threshold) = crate::blend::blend_bits(&mat, mat.zbuf);
+            if flags & 2 != 0 && !diffuse.is_empty() {
+                let stats = *alpha_cache
+                    .entry(diffuse.clone())
+                    .or_insert_with(|| tex_alpha_stats(tex_bsa, &diffuse));
+                flags = crate::blend::apply_texture_alpha_classification(
+                    flags,
+                    stats,
+                    mat.alpha_mul,
+                );
+            }
+            // Mirror the regular bake's rule: alpha-tested blended shapes
+            // stay in the depth-writing pass; genuinely translucent shapes do not.
+            if flags & 1 != 0 {
+                flags &= !32;
+            }
+            if flags & 32 != 0 {
+                continue;
+            }
+
+            for indices in &mesh.triangles {
+                let Some(&a) = mesh.positions.get(indices[0] as usize) else { continue };
+                let Some(&b) = mesh.positions.get(indices[1] as usize) else { continue };
+                let Some(&c) = mesh.positions.get(indices[2] as usize) else { continue };
+                triangles.push([
+                    reference_transform.transform_point(a),
+                    reference_transform.transform_point(b),
+                    reference_transform.transform_point(c),
+                ]);
+            }
+        }
+    }
+
+    Ok(triangles)
+}
+
+fn build_shadow_bvh_for_bake(
+    plugin: &Plugin,
+    meshes_bsa: &ArchiveSet,
+    tex_bsa: &ArchiveSet,
+    cell: &crate::cell::CellData,
+    terrain: &[crate::exterior::TerrainTri],
+    euler: &str,
+    ext: Option<(&str, [f32; 2], i32)>,
+    swaps: &BTreeMap<String, String>,
+    alpha_cache: &mut BTreeMap<String, crate::blend::TextureAlphaStats>,
+) -> Result<(ShadowBvh, usize, u128), String> {
+    let build_started = std::time::Instant::now();
+    let triangles = match ext {
+        Some((world_edid, center_xy, radius_cells)) => {
+            // load_exterior(radius + 1) gives the requested bake region plus
+            // one complete cell ring. For a single-cell bake (radius 0), this
+            // is the cell itself and its eight immediate neighbours.
+            let shadow_radius = radius_cells
+                .checked_add(1)
+                .ok_or_else(|| "exterior shadow radius overflow".to_string())?;
+            let shadow_name = format!("{}__shadow", cell.editor_id);
+            let (shadow_cell, shadow_terrain) = crate::exterior::load_exterior(
+                plugin,
+                world_edid,
+                center_xy,
+                shadow_radius,
+                &shadow_name,
+            )?;
+            collect_shadow_triangles(
+                &shadow_cell.refs,
+                &shadow_terrain,
+                meshes_bsa,
+                tex_bsa,
+                euler,
+                swaps,
+                alpha_cache,
+            )?
+        }
+        None => collect_shadow_triangles(
+            &cell.refs,
+            terrain,
+            meshes_bsa,
+            tex_bsa,
+            euler,
+            swaps,
+            alpha_cache,
+        )?,
+    };
+
+    let triangle_count = triangles.len();
+    let bvh = ShadowBvh::build(triangles);
+    Ok((bvh, triangle_count, build_started.elapsed().as_millis()))
 }
 // Vanilla FNV has one base/ambient shader slot plus three object-local lights.
 // `bake_lighting` receives ambient/directional terms separately, so only these
@@ -1314,6 +2063,11 @@ pub fn run_bake(
     // c-046 (owner idea): per-model swap list, applied at bake. `model -> replacement` or `model -> drop` (also drops its
     // collision). Default file tools/fnv-bake/swaps.txt (override: FNV_SWAPS=<file>, FNV_SWAPS=off disables).
     let swaps = load_swaps();
+    // c-340 S8: shadow BVH over this cell (+ ring) once; query-only afterwards
+    let (shadow_bvh, shadow_triangle_count, shadow_build_ms) = build_shadow_bvh_for_bake(&plugin, &meshes_bsa, &tex_bsa, &cell, &terrain, euler, ext, &swaps, &mut alpha_cache)?;
+    eprintln!("shadow BVH: {} occluder triangles, build={} ms", shadow_triangle_count, shadow_build_ms);
+    let mut shadow_ray_count = 0u64;
+    let shadow_geometry_started = std::time::Instant::now();
     let (mut crushed_before, mut crushed_after) = (0usize, 0usize); // c-048
     let mut lod_tris = [0usize; 2]; // c-053: source tris in LOD0 / LOD1
     let (mut swap_dropped, mut swap_replaced) = (0u32, 0u32);
@@ -1640,6 +2394,7 @@ pub fn run_bake(
                     nrm: [0.0, 1.0, 0.0],
                     uv: [0.0; 2],
                     color: [255; 4],
+                    sun_visibility: 255,
                 }; 3];
                 for k in 0..3 {
                     let vi = tri[k] as usize;
@@ -1649,12 +2404,14 @@ pub fn run_bake(
                     let vc = mesh.colors.get(vi).copied().unwrap_or([1.0; 4]);
                     let wp = world.transform_point(p);
                     let wn = world.transform_normal(n);
-                    let col = bake_lighting(wp, wn, vc, ambient, directional, &geometry_lights);
+                    let (col, sun_visibility, rays) = bake_lighting_with_shadows(wp, wn, vc, ambient, directional, &geometry_lights, &shadow_bvh, ext.is_some(), EXTERIOR_SUN_DIRECTION_TO_SUN_1300);
+                    shadow_ray_count += rays;
                     bv[k] = BakedVert {
                         pos: wp,
                         nrm: wn,
                         uv,
                         color: col,
+                        sun_visibility,
                     };
                 }
                 add_density(&mut density, &diffuse, &bv);
@@ -1734,10 +2491,12 @@ pub fn run_bake(
         let terrain_lights = select_object_lights(&cell.lights, t.pos.iter().copied());
         let diffuse = if t.diffuse.is_empty() { String::new() } else { norm_tex(&t.diffuse) };
         let mat_id = mat_id_for(&mut mat_map, &mut mat_list, MatKey { diffuse: diffuse.clone(), glow: String::new(), flags: 16, alpha_ref: 0 });
-        let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
+        let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4], sun_visibility: 255 }; 3];
         for k in 0..3 {
             let vc = [t.color[k][0] as f32 / 255.0, t.color[k][1] as f32 / 255.0, t.color[k][2] as f32 / 255.0, 1.0];
-            bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color: bake_lighting(t.pos[k], t.nrm[k], vc, ambient, directional, &terrain_lights) };
+            let (color, sun_visibility, rays) = bake_lighting_with_shadows(t.pos[k], t.nrm[k], vc, ambient, directional, &terrain_lights, &shadow_bvh, true, EXTERIOR_SUN_DIRECTION_TO_SUN_1300);
+            shadow_ray_count += rays;
+            bv[k] = BakedVert { pos: t.pos[k], nrm: t.nrm[k], uv: t.uv[k], color, sun_visibility };
         }
         add_density(&mut density, &diffuse, &bv);
         all_tris.push(Tri { verts: bv, mat_id, room_id: crate::cell::UNASSIGNED_ROOM, lod: 3, class: vpak::CLASS_NONE, group: vpak::FAR_NONE, far: false, center: [0.0; 3], actor: false });
@@ -1800,12 +2559,12 @@ pub fn run_bake(
                         );
                         let mut instance_vertices = Vec::with_capacity(verts.len());
                         for tri in verts.chunks_exact(3) {
-                            let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4] }; 3];
+                            let mut bv = [BakedVert { pos: [0.0; 3], nrm: [0.0, 0.0, 1.0], uv: [0.0; 2], color: [255; 4], sun_visibility: 255 }; 3];
                             for k in 0..3 {
                                 let p = xf.transform_point(tri[k].0);
                                 let q = xf.transform_point(tri[k].1);
                                 let n = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
-                                bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &actor_lights) };
+                                bv[k] = BakedVert { pos: p, nrm: n, uv: tri[k].2, color: bake_lighting(p, n, [1.0; 4], ambient, directional, &actor_lights), sun_visibility: 255 };
                                 instance_vertices.push(crate::actor_instances::ActorVertex {
                                     position: tri[k].0,
                                     normal: tri[k].1,
@@ -2085,6 +2844,7 @@ pub fn run_bake(
     let order = |l: u8| match l { 1 => 0, 3 => 1, _ => 2 };
     for v in chunk_map.values_mut() { v.sort_by_key(|&ti| order(all_tris[ti].lod)); }
 
+    { let ms = shadow_geometry_started.elapsed().as_millis(); eprintln!("shadow bake: rays={} geometry_pass={} ms aggregate_rate={:.0} rays/s", shadow_ray_count, ms, if ms == 0 { 0.0 } else { shadow_ray_count as f64 * 1000.0 / ms as f64 }); } // c-340 S8
     let mut vert_buf = Vec::new();
     let mut idx_buf = Vec::new();
     let mut total_verts = 0u32;
@@ -2133,7 +2893,8 @@ pub fn run_bake(
                 vert_buf.extend_from_slice(&qx.to_le_bytes());
                 vert_buf.extend_from_slice(&qy.to_le_bytes());
                 vert_buf.extend_from_slice(&qz.to_le_bytes());
-                vert_buf.extend_from_slice(&0i16.to_le_bytes()); // pad
+                vert_buf.push(v.sun_visibility); // c-340 S8: byte 6 = baked sun visibility
+                vert_buf.push(0); // byte 7 pad
                 let u = f16_from_f32(v.uv[0]);
                 let vv = f16_from_f32(v.uv[1]);
                 vert_buf.extend_from_slice(&u.to_le_bytes());
@@ -2333,6 +3094,7 @@ impl Clone for BakedVert {
             nrm: self.nrm,
             uv: self.uv,
             color: self.color,
+            sun_visibility: self.sun_visibility,
         }
     }
 }
