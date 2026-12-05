@@ -693,13 +693,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "c-322: helper's own test fails — fix requested (Q2)"]
     fn switch_weapon_when_periodic_search_has_a_better_allowed_candidate() {
         let style = style();
         let mut ctx = context(&style);
         ctx.best_weapon_score = Some(8.0);
         ctx.best_weapon_kind = Some(WeaponKind::Ranged);
         let mut actor = due_actor();
+        // due_actor() suppresses unrelated weapon searches with INFINITY.
+        // This test specifically exercises the expired periodic-search path.
+        actor.weapon_search_remaining = 0.0;
         assert_eq!(
             combat_tick(&mut actor, &ctx, 0.016),
             CombatIntent::SwitchWeapon,

@@ -299,16 +299,13 @@ fn write_caps(menu: &mut MenuInstance, build: &BarterMenuBuild, caps: BarterCaps
 
 fn write_row_details(menu: &mut MenuInstance, rows: &ListRows, entries: &[BarterItemRow<'_>]) {
     for row in rows.iter() {
-        let Some(path) = menu.tile_path(row.root).map(str::to_owned) else {
-            continue;
-        };
         // update_list_rows writes `_y = entry_index * row_height` and `height`
         // on each reused pool row. Recover the full-list index after scrolling.
         let y = menu
-            .trait_value(&path, "_y")
+            .trait_value_index(row.root, "_y")
             .and_then(|value| value.as_number());
         let height = menu
-            .trait_value(&path, "height")
+            .trait_value_index(row.root, "height")
             .and_then(|value| value.as_number());
         let (Some(y), Some(height)) = (y, height) else {
             continue;
@@ -499,15 +496,13 @@ mod tests {
     }
 
     fn text_at(menu: &MenuInstance, tile: usize, trait_name: &str) -> String {
-        let path = menu.tile_path(tile).unwrap();
-        menu.trait_value(path, trait_name)
+        menu.trait_value_index(tile, trait_name)
             .map(|value| value.as_text())
             .unwrap()
     }
 
     fn number_at(menu: &MenuInstance, tile: usize, trait_name: &str) -> f64 {
-        let path = menu.tile_path(tile).unwrap();
-        menu.trait_value(path, trait_name)
+        menu.trait_value_index(tile, trait_name)
             .and_then(|value| value.as_number())
             .unwrap()
     }
@@ -527,7 +522,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "c-318: repeated row templates share a path; needs the M1 row_trait_value fix (re-request)"]
     fn updates_caps_total_affordability_selection_and_scrolled_row_traits() {
         let mut menu = fixture();
         let (build, _) = create_barter_menu(&mut menu, &EmptyMenuEnvironment).unwrap();
@@ -536,7 +530,6 @@ mod tests {
             &build,
             BarterMenuLabels { title: "Barter", trade: "Trade", exit: "Leave" },
         );
-
         let names: Vec<String> = (0..15).map(|index| format!("Player item {index}")).collect();
         let player_items: Vec<BarterItemRow<'_>> = names
             .iter()
@@ -556,7 +549,6 @@ mod tests {
             count_bartered: 0,
             is_barter_selected: false,
         }];
-
         let (player_selected, merchant_selected) = update_barter_menu(
             &mut menu,
             &build,
@@ -580,7 +572,6 @@ mod tests {
         assert_eq!(text_at(&menu, build.native_tiles[3].unwrap(), "string"), "Barter");
         assert_eq!(text_at(&menu, build.native_tiles[13].unwrap(), "string"), "Trade");
         assert_eq!(text_at(&menu, build.native_tiles[19].unwrap(), "string"), "Leave");
-
         // The last full-list entry is shown in the final row slot after scroll.
         let last_row = build.player_rows.iter().last().unwrap();
         assert_eq!(text_at(&menu, last_row.root, "_Value"), "0.5");
@@ -591,7 +582,7 @@ mod tests {
         assert_eq!(text_at(&menu, already_selected_row.root, "string"), "Player item 13 (4)");
         assert_eq!(number_at(&menu, already_selected_row.root, "_IsBarterSelected"), 1.0);
         assert!(menu
-            .trait_value(menu.tile_path(already_selected_row.root).unwrap(), "_NumBartered")
+            .trait_value_index(already_selected_row.root, "_NumBartered")
             .is_none());
         let marker = last_row.marker.unwrap();
         assert_eq!(number_at(&menu, marker, "visible"), 1.0);

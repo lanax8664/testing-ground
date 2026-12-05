@@ -525,6 +525,7 @@ fn real_main() {
     let mut move_us_acc = 0.0f32;
     // v20 (c-036): neighbour exterior cells stream in around the player; one long-lived collision scratch (0 allocs per move)
     let mut stream: Option<cells::stream::ExteriorStreamer> = None;
+    let mut stream_prev_feet: Option<[f32; 3]> = None; // c-327 O2 heading
     let mut move_scratch: Vec<collide::Scratch> = Vec::new(); // c-306: one per collided world
     let (mut near_doors, mut near_doors_key): (Vec<cells::Door>, Vec<u32>) = (Vec::new(), Vec::new()); // c-306
     let mut translucent = translucent::TranslucentList::with_capacity_at_cell_load(1024); // v22: grows only at cell loads
@@ -2926,6 +2927,10 @@ fn real_main() {
         voice.set_listener(cam.pos, cam.yaw);
         // c-217 (61B2, lost when 64C was applied over it): streamed cells load their ACT1 actors too
         let stream_upload_elapsed = if let Some(s) = stream.as_mut() {
+            // c-327 (O2): feed the walking velocity so cells ahead are loaded first (1–2 cells lookahead).
+            let velocity = stream_prev_feet.map_or([0.0, 0.0], |p: [f32; 3]| [(feet[0] - p[0]) / dt, (feet[1] - p[1]) / dt]);
+            stream_prev_feet = Some(feet);
+            s.set_heading(velocity);
             s.update(&mut gl, feet, cells::stream::StreamBudget { max_chunks: 8, max_textures: 4 }, &mut |m: &str| log_line(m))
         } else { Duration::ZERO };
         let actor_cells_changed = actor_set.sync_cells(&mut gl, &cell, stream.as_mut(), DATA_DIR);

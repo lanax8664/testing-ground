@@ -446,131 +446,153 @@ mod tests {
         .unwrap()
     }
 
-    fn number(tiles: &[EvaluatedTile], index: usize, name: &str) -> f64 {
-        tiles[index].traits.get(name).and_then(MenuValue::as_number).unwrap()
-    }
+fn number(tiles: &[EvaluatedTile], index: usize, name: &str) -> f64 {
+    tiles
+        .get(index)
+        .and_then(|tile| {
+            tile.traits
+                .iter()
+                .find(|(trait_name, _)| trait_name.eq_ignore_ascii_case(name))
+                .and_then(|(_, value)| value.as_number())
+        })
+        .unwrap_or_else(|| panic!("evaluated tile {index} is missing numeric trait {name:?}"))
+}
 
-    fn text(tiles: &[EvaluatedTile], index: usize, name: &str) -> String {
-        tiles[index].traits.get(name).map(MenuValue::as_text).unwrap()
-    }
+fn text(tiles: &[EvaluatedTile], index: usize, name: &str) -> String {
+    tiles
+        .get(index)
+        .and_then(|tile| {
+            tile.traits
+                .iter()
+                .find(|(trait_name, _)| trait_name.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_text())
+        })
+        .unwrap_or_else(|| panic!("evaluated tile {index} is missing text trait {name:?}"))
+}
 
-    #[test]
-    #[ignore = "c-322: helper's own test fails — fix requested (Q3)"]
-    fn world_map_fixture_binds_texture_markers_player_cursor_and_travel_prompt() {
-        let mut menu = fixture_menu();
-        let markers = [
-            MapMarkerInput {
-                reference_id: 0x100,
-                world_xy: [20.0, 40.0],
-                name: "Goodsprings",
-                display_name: "Goodsprings",
-                icon_type: 0,
-                visible: true,
-                can_travel: true,
-            },
-            MapMarkerInput {
-                reference_id: 0x200,
-                world_xy: [80.0, 60.0],
-                name: "Camp McCarran",
-                display_name: "Camp McCarran",
-                icon_type: 1,
-                visible: true,
-                can_travel: false,
-            },
-        ];
-        let icons = ["Interface\\Map\\settlement.dds", "Interface\\Map\\camp.dds"];
-        let inputs = MapPageInputs {
-            texture_path: "Interface\\WorldMap\\Wasteland.dds",
-            magnification: 1.25,
-            scroll_xy: [0.125, -0.25],
-            player: Some(MapPlayerInput {
-                world_xy: [50.0, 25.0],
-                heading: 90.0,
-                heading_trait: "_heading",
-                icon_path: "Interface\\Map\\PlayerArrow.dds",
-            }),
-            player_marker: Some(MapPlayerMarkerInput {
-                world_xy: [75.0, 50.0],
-                icon_path: "Interface\\Map\\PlayerMarker.dds",
-            }),
-            markers: &markers,
-            marker_icons: &icons,
-            undiscovered_icon_path: "Interface\\Map\\Undiscovered.dds",
-            cursor_xy: Some([120.0, 180.0]),
-            selected_marker_ref: Some(0x100),
-        };
-        let project = |_info: &(), xy: [f32; 2]| [xy[0] / 100.0, xy[1] / 100.0];
-        let (mut bindings, warnings) = create_map_page(
-            &mut menu,
-            &TravelEnvironment,
-            &(),
-            &inputs,
-            &project,
-        )
-        .unwrap();
-        assert!(warnings.is_empty());
-        let evaluated = menu.evaluate(&TravelEnvironment).to_vec();
+#[test]
+fn world_map_fixture_binds_texture_markers_player_cursor_and_travel_prompt() {
+    let mut menu = fixture_menu();
+    let markers = [
+        MapMarkerInput {
+            reference_id: 0x100,
+            world_xy: [20.0, 40.0],
+            name: "Goodsprings",
+            display_name: "Goodsprings",
+            icon_type: 0,
+            visible: true,
+            can_travel: true,
+        },
+        MapMarkerInput {
+            reference_id: 0x200,
+            world_xy: [80.0, 60.0],
+            name: "Camp McCarran",
+            display_name: "Camp McCarran",
+            icon_type: 1,
+            visible: true,
+            can_travel: false,
+        },
+    ];
+    let icons = ["Interface\\Map\\settlement.dds", "Interface\\Map\\camp.dds"];
+    let inputs = MapPageInputs {
+        texture_path: "Interface\\WorldMap\\Wasteland.dds",
+        magnification: 1.25,
+        scroll_xy: [0.125, -0.25],
+        player: Some(MapPlayerInput {
+            world_xy: [50.0, 25.0],
+            heading: 90.0,
+            heading_trait: "_heading",
+            icon_path: "Interface\\Map\\PlayerArrow.dds",
+        }),
+        player_marker: Some(MapPlayerMarkerInput {
+            world_xy: [75.0, 50.0],
+            icon_path: "Interface\\Map\\PlayerMarker.dds",
+        }),
+        markers: &markers,
+        marker_icons: &icons,
+        undiscovered_icon_path: "Interface\\Map\\Undiscovered.dds",
+        cursor_xy: Some([120.0, 180.0]),
+        selected_marker_ref: Some(0x100),
+    };
+    let project = |_info: &(), xy: [f32; 2]| [xy[0] / 100.0, xy[1] / 100.0];
+    let (mut bindings, warnings) = create_map_page(
+        &mut menu,
+        &TravelEnvironment,
+        &(),
+        &inputs,
+        &project,
+    )
+    .unwrap();
+    assert!(warnings.is_empty());
 
-        assert_eq!(text(&evaluated, bindings.map_canvas, "filename"), inputs.texture_path);
-        assert_eq!(number(&evaluated, bindings.map_canvas, "_Magnification"), 1.25);
-        assert_eq!(number(&evaluated, bindings.map_canvas, "_x"), 0.125);
-        assert_eq!(number(&evaluated, bindings.map_canvas, "_y"), -0.25);
+    let evaluated = menu.evaluate(&TravelEnvironment).to_vec();
+    assert_eq!(text(&evaluated, bindings.map_canvas, "filename"), inputs.texture_path);
+    assert!((number(&evaluated, bindings.map_canvas, "_Magnification") - 1.25).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.map_canvas, "_x") - 0.125).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.map_canvas, "_y") - -0.25).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.player_anchor, "id") - 5.0).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.player_anchor, "_x") - 0.5).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.player_anchor, "_y") - 0.25).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.player_anchor, "_heading") - 90.0).abs() < 1e-5);
+    assert_eq!(
+        text(&evaluated, bindings.player_anchor, "filename"),
+        "Interface\\Map\\PlayerArrow.dds"
+    );
 
-        assert_eq!(number(&evaluated, bindings.player_anchor, "id"), 5.0);
-        assert_eq!(number(&evaluated, bindings.player_anchor, "_x"), 0.5);
-        assert_eq!(number(&evaluated, bindings.player_anchor, "_y"), 0.25);
-        assert_eq!(number(&evaluated, bindings.player_anchor, "_heading"), 90.0);
-        assert_eq!(
-            text(&evaluated, bindings.player_anchor, "filename"),
-            "Interface\\Map\\PlayerArrow.dds"
-        );
+    let player_marker = bindings.player_marker.unwrap();
+    assert_eq!(number(&evaluated, player_marker, "id"), PLAYER_MARKER_TILE_KIND);
+    assert!((number(&evaluated, player_marker, "_x") - 0.75).abs() < 1e-5);
+    assert!((number(&evaluated, player_marker, "_y") - 0.5).abs() < 1e-5);
+    assert_eq!(
+        text(&evaluated, player_marker, "filename"),
+        "Interface\\Map\\PlayerMarker.dds"
+    );
 
-        let player_marker = bindings.player_marker.unwrap();
-        assert_eq!(number(&evaluated, player_marker, "id"), PLAYER_MARKER_TILE_KIND);
-        assert_eq!(number(&evaluated, player_marker, "_x"), 0.75);
-        assert_eq!(number(&evaluated, player_marker, "_y"), 0.5);
-        assert_eq!(
-            text(&evaluated, player_marker, "filename"),
-            "Interface\\Map\\PlayerMarker.dds"
-        );
+    let discovered = bindings.marker_tiles[0].tile;
+    assert_eq!(number(&evaluated, discovered, "id"), MAP_MARKER_TILE_KIND);
+    assert!((number(&evaluated, discovered, "_x") - 0.2).abs() < 1e-6); // c-327: f32 trait storage
+    assert!((number(&evaluated, discovered, "_y") - 0.4).abs() < 1e-5);
+    assert!((number(&evaluated, discovered, "user4") - 1.0).abs() < 1e-5);
+    assert!((number(&evaluated, discovered, "_selected") - 1.0).abs() < 1e-5);
+    assert_eq!(text(&evaluated, discovered, "filename"), icons[0]);
+    assert_eq!(text(&evaluated, discovered, "_LocationName"), "Goodsprings");
 
-        let discovered = bindings.marker_tiles[0].tile;
-        assert_eq!(number(&evaluated, discovered, "id"), MAP_MARKER_TILE_KIND);
-        assert_eq!(number(&evaluated, discovered, "_x"), 0.2);
-        assert_eq!(number(&evaluated, discovered, "_y"), 0.4);
-        assert_eq!(number(&evaluated, discovered, "user4"), 1.0);
-        assert_eq!(number(&evaluated, discovered, "_selected"), 1.0);
-        assert_eq!(text(&evaluated, discovered, "filename"), icons[0]);
-        assert_eq!(text(&evaluated, discovered, "_LocationName"), "Goodsprings");
+    let camp = bindings.marker_tiles[1].tile;
+    assert!((number(&evaluated, camp, "visible") - 1.0).abs() < 1e-5);
+    assert_eq!(text(&evaluated, camp, "filename"), inputs.undiscovered_icon_path);
+    assert!((number(&evaluated, camp, "user4") - 0.0).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.cursor, "_x") - 120.0).abs() < 1e-5);
+    assert!((number(&evaluated, bindings.cursor, "_y") - 180.0).abs() < 1e-5);
+    assert_eq!(text(&evaluated, bindings.cursor, "_Title"), "Goodsprings");
+    assert!((number(&evaluated, bindings.selected_marker_value, "_Value") - 1.0).abs() < 1e-5);
+    assert_eq!(bindings.selected_marker_name.as_deref(), Some("Goodsprings"));
+    assert_eq!(
+        bindings.fast_travel_prompt.as_deref(),
+        Some("Do you want to travel to Goodsprings?")
+    );
 
-        let camp = bindings.marker_tiles[1].tile;
-        assert_eq!(number(&evaluated, camp, "visible"), 1.0);
-        assert_eq!(text(&evaluated, camp, "filename"), inputs.undiscovered_icon_path);
-        assert_eq!(number(&evaluated, camp, "user4"), 0.0);
-
-        assert_eq!(number(&evaluated, bindings.cursor, "_x"), 120.0);
-        assert_eq!(number(&evaluated, bindings.cursor, "_y"), 180.0);
-        assert_eq!(text(&evaluated, bindings.cursor, "_Title"), "Goodsprings");
-        assert_eq!(number(&evaluated, bindings.selected_marker_value, "_Value"), 1.0);
-        assert_eq!(bindings.selected_marker_name.as_deref(), Some("Goodsprings"));
-        assert_eq!(
-            bindings.fast_travel_prompt.as_deref(),
-            Some("Do you want to travel to Goodsprings?")
-        );
-        let no_travel_inputs = MapPageInputs { selected_marker_ref: Some(0x200), ..inputs };
-        assert!(update_map_page(
-            &mut menu,
-            &TravelEnvironment,
-            &mut bindings,
-            &(),
-            &no_travel_inputs,
-            &project,
-        ).unwrap().is_empty());
-        let no_travel_evaluated = menu.evaluate(&TravelEnvironment).to_vec();
-        assert_eq!(text(&no_travel_evaluated, bindings.cursor, "_Title"), "Camp McCarran");
-        assert_eq!(number(&no_travel_evaluated, bindings.selected_marker_value, "_Value"), 0.0);
-        assert!(bindings.fast_travel_prompt.is_none());
-    }
+    let no_travel_inputs = MapPageInputs {
+        selected_marker_ref: Some(0x200),
+        ..inputs
+    };
+    assert!(update_map_page(
+        &mut menu,
+        &TravelEnvironment,
+        &mut bindings,
+        &(),
+        &no_travel_inputs,
+        &project,
+    )
+    .unwrap()
+    .is_empty());
+    let no_travel_evaluated = menu.evaluate(&TravelEnvironment).to_vec();
+    assert_eq!(
+        text(&no_travel_evaluated, bindings.cursor, "_Title"),
+        "Camp McCarran"
+    );
+    assert!((number(&no_travel_evaluated, bindings.selected_marker_value, "_Value") - 0.0).abs() < 1e-5);
+    assert!(bindings.fast_travel_prompt.is_none());
+}
 
     #[test]
     fn update_rejects_marker_reordering_without_rebuilding_templates() {

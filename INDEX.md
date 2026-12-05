@@ -119,7 +119,7 @@
 
 ## Reference (read-only, not in git)
 - nv-rs (GPL-3, docs + esm/bsa crates used by PC tools) → ref/nv-rs/crates/esm/src/lib.rs :: pub use
-- fnv_decomp (CC0 contributors' work) → ref/fnv_decomp/README.md
+- fnv_decomp (CC0, https://github.com/momusdigital/fnv_decomp, commit 2b07cb3): byte-matched decompilation of FalloutNV.exe (README: every function compiles back to the exe bytes) with Xbox 360 dev-build PDB names: **primary behaviour source next to the exe itself**. Each function carries `// @fnv 0xADDR` + a `src:`/`pdb:` line: trust names marked XBOX_PDB / high; treat `GUESS` / low-confidence names as hints (the code itself still matches the exe). Used for: hair/head-part attach (c-321), fast-travel landing (c-322). → ref/fnv_decomp/src/fallout_shared/tesnpc.cpp
 - fnv_decomp_psvita_port (CC0, another FNV Vita project: clean-room C++ "3D data viewer", ~15k lines, raw sceGxm renderer, not in git; c-319). Use only for Vita-side technique (GXM shader patcher, BSA/DDS on Vita, cpu_workers); NOT a behaviour source ([D-00]: its game logic is hand-made). Its PDB_NAMES.md = ref/fnv_decomp (same file). Never use its world/ or assets/ files (extracted game data); never run its Python tools → ref/fnv_decomp_psvita_port/src/renderer/gxm_renderer.cpp
 - Game data → <steam-library>/Fallout New Vegas/Data/FalloutNV.esm
 - [WORKFLOW.md](WORKFLOW.md) — general workflow & code rules (helpers, verification, snapshots, performance-minded code); template for new projects

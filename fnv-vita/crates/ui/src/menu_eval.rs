@@ -478,6 +478,24 @@ impl MenuInstance {
         self.runtime_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned()
             .or_else(|| self.base_values.get(index).and_then(|map| trait_map_value(map, trait_name)).cloned())
     }
+
+        /// Read a raw seed/runtime trait value by flattened tile index.
+        /// Unlike `trait_value`, this distinguishes repeated XML template instances.
+        pub fn trait_value_index(&self, index: usize, trait_name: &str) -> Option<MenuValue> {
+            if index >= self.main_tile_count {
+                return None;
+            }
+            self.runtime_values
+                .get(index)
+                .and_then(|map| trait_map_value(map, trait_name))
+                .cloned()
+                .or_else(|| {
+                    self.base_values
+                        .get(index)
+                        .and_then(|map| trait_map_value(map, trait_name))
+                        .cloned()
+                })
+        }
     /// Names of XML template definitions retained from the expanded menu and
     /// its globals include. Names are canonical lower-case map keys.
     pub fn template_names(&self) -> impl Iterator<Item = &str> {

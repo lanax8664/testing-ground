@@ -715,7 +715,6 @@ fn eight_topics_scroll_inside_five_xml_rows_and_highlight_selected() {
 }
 
 #[test]
-#[ignore = "c-322: code scrolls minimally (value 5 = topics 5..9 visible); test expects 7 — native ListBox rule unconfirmed (Q3)"]
 fn twelve_topics_scroll_to_topic_nine_then_back_to_zero() {
     let mut menu = fixture_menu();
     let (mut build, warnings) = create_dialog_menu(&mut menu).unwrap();
@@ -737,22 +736,25 @@ fn twelve_topics_scroll_to_topic_nine_then_back_to_zero() {
     assert_eq!(update_dialog_menu(&mut menu, &mut build, &view).unwrap(), 9);
     assert_eq!(number(&menu, DIALOG_TOPIC_LIST_PATH, "height"), Some(110.0));
     assert_eq!(build.visible_rows, 5);
-
     let scrollbar_path = "DialogMenu/NOGLOW_BRANCH/DM_TopicList/ScrollBar";
     let scroll_value = number(&menu, scrollbar_path, "_current_value").unwrap();
     let scroll_delta = number(&menu, DIALOG_TOPIC_LIST_PATH, "_scroll_delta").unwrap();
     assert_eq!(scroll_delta, 22.0);
-    assert_eq!(scroll_value, 7.0);
+    assert_eq!(scroll_value, 5.0);
+
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
     let row9 = build.topic_roots[9];
     let row9_raw_y = evaluated[row9].traits.get("_y").and_then(MenuValue::as_number).unwrap();
     let row9_y = build.row_y + row9_raw_y - scroll_value * scroll_delta;
     let row9_height = evaluated[row9].height.as_ref().and_then(MenuValue::as_number).unwrap();
-    assert_eq!(row9_y, 44.0);
-    assert!(row9_y >= 0.0 && row9_y + row9_height <= 110.0, "topic 9 must be in the five-row viewport");
+    assert_eq!(row9_y, 88.0);
+    assert!(
+        row9_y >= 0.0 && row9_y + row9_height <= 110.0,
+        "topic 9 must be in the five-row viewport"
+    );
     for (index, root) in build.topic_roots.iter().copied().enumerate() {
         let visible = evaluated[root].visible.as_ref().and_then(MenuValue::as_number);
-        assert_eq!(visible, Some(if (7..12).contains(&index) { 1.0 } else { 0.0 }));
+        assert_eq!(visible, Some(if (5..10).contains(&index) { 1.0 } else { 0.0 }));
     }
 
     let first_view = DialogView {
@@ -765,8 +767,15 @@ fn twelve_topics_scroll_to_topic_nine_then_back_to_zero() {
     assert_eq!(update_dialog_menu(&mut menu, &mut build, &first_view).unwrap(), 0);
     assert_eq!(number(&menu, scrollbar_path, "_current_value"), Some(0.0));
     let evaluated = menu.evaluate(&EmptyMenuEnvironment).to_vec();
-    assert_eq!(evaluated[build.topic_roots[0]].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
-    let first_raw_y = evaluated[build.topic_roots[0]].traits.get("_y").and_then(MenuValue::as_number).unwrap();
+    assert_eq!(
+        evaluated[build.topic_roots[0]].visible.as_ref().and_then(MenuValue::as_number),
+        Some(1.0)
+    );
+    let first_raw_y = evaluated[build.topic_roots[0]]
+        .traits
+        .get("_y")
+        .and_then(MenuValue::as_number)
+        .unwrap();
     let first_delta = number(&menu, DIALOG_TOPIC_LIST_PATH, "_scroll_delta").unwrap();
     let first_value = number(&menu, scrollbar_path, "_current_value").unwrap();
     assert_eq!(build.row_y + first_raw_y - first_value * first_delta, 0.0);

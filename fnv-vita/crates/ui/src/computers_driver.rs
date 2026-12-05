@@ -35,8 +35,18 @@ const MENU_ROOT: &str = "ComputersMenu";
 const LIST_PATH: &str = "ComputersMenu/computers_depth_rect/computers_file_directory";
 const ROW_TEMPLATE: &str = "computers_file_template";
 const PROMPT: &str = "> ";
-const MENU_CHARACTERS_PER_SECOND: f64 = 150.0;
-const NOTE_CHARACTERS_PER_SECOND: f64 = 150.0;
+// Native `rate_of` computes `1000 / setting` integer milliseconds per
+// character. GECK lists both computer display settings at 150 by default;
+// integer division therefore gives 6 ms/character (about 166.67 characters
+// per second), rather than a continuous 150 characters/second. The native
+// Setting-pointer-to-GMST mapping is not confirmed in nv-rs. The numeric
+// settings are not exposed by MenuEnvironment, so INI/mod overrides cannot
+// be reflected by this renderer-free driver.
+const DEFAULT_COMPUTER_CHARACTER_DELAY_MS: u32 = 1000 / 150;
+const MENU_CHARACTERS_PER_SECOND: f64 =
+    1000.0 / (DEFAULT_COMPUTER_CHARACTER_DELAY_MS as f64);
+const NOTE_CHARACTERS_PER_SECOND: f64 =
+    1000.0 / (DEFAULT_COMPUTER_CHARACTER_DELAY_MS as f64);
 const INTRO_SLOW_CHARACTERS_PER_SECOND: f64 = 20.0;
 const INTRO_NEXT_LINE_DELAY_SECONDS: f32 = 0.5;
 const INTRO_FINISH_DELAY_SECONDS: f32 = 2.5;
@@ -109,8 +119,7 @@ fn enqueue_text(
 }
 
 fn row_entry_index(menu: &MenuInstance, root: usize, row_height: f64) -> Option<usize> {
-    let path = menu.tile_path(root)?;
-    let y = menu.trait_value(path, "_y")?.as_number()?;
+    let y = menu.trait_value_index(root, "_y")?.as_number()?;
     if !y.is_finite() || !row_height.is_finite() || row_height <= 0.0 {
         return None;
     }
@@ -118,8 +127,7 @@ fn row_entry_index(menu: &MenuInstance, root: usize, row_height: f64) -> Option<
 }
 
 fn row_is_visible(menu: &MenuInstance, root: usize) -> bool {
-    menu.tile_path(root)
-        .and_then(|path| menu.trait_value(path, "visible"))
+    menu.trait_value_index(root, "visible")
         .and_then(|value| value.as_number())
         .map_or(false, |value| value != 0.0)
 }
@@ -529,7 +537,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "c-308: fails (0 rows carry _highlighted); back to the helper"]
     fn highlight_scrolls_reused_rows_and_sets_the_xml_highlight_trait() {
         let env = EmptyMenuEnvironment;
         let mut menu = fixture(&env);
@@ -538,8 +545,7 @@ mod tests {
         assert!(set_highlight(&mut menu, &mut bindings, 4));
         assert_eq!(highlighted_row(&bindings), Some(4));
         let highlighted = bindings.rows.row_roots.iter().filter(|root| {
-            menu.tile_path(**root)
-                .and_then(|path| menu.trait_value(path, "_highlighted"))
+            menu.trait_value_index(**root, "_highlighted")
                 .and_then(|value| value.as_number()) == Some(1.0)
         }).count();
         assert_eq!(highlighted, 1);
@@ -562,7 +568,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "c-308: reveal count off by one at 0.06 s (8 vs 9 chars); back to the helper"]
     fn note_page_uses_the_display_zone_without_showing_the_result_panel() {
         let env = EmptyMenuEnvironment;
         let mut menu = fixture(&env);

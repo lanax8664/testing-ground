@@ -12,6 +12,9 @@ use crate::{Cell, Door, Gl, GpuChunk, GC_FRAMES};
 use crate::timing::{CellLoadTimings, StepTimer};
 
 const MAX_WANTED_CELLS: usize = 4;
+const MAX_HEADING_CANDIDATES: usize = 9 + 2; // c-327 O2
+const HEADING_SPEED_THRESHOLD: f32 = 64.0;
+const HEADING_LOOKAHEAD_SECONDS: f32 = 4.0;
 const MAX_CELLS: usize = MAX_WANTED_CELLS + 1;
 const MISSING_CACHE: usize = 64;
 const CELL_UNITS: f32 = 4096.0;
@@ -313,12 +316,11 @@ fn ranked_pack_keys(
     p: [f32; 3],
     exclude: Option<Key>,
     packs: &HashSet<Key>,
-) -> ([Option<Key>; 9], usize) {
+) -> ([Option<Key>; MAX_HEADING_CANDIDATES], usize) {
     let cx = (p[0] / CELL_UNITS).floor() as i32;
     let cy = (p[1] / CELL_UNITS).floor() as i32;
     let mut candidates = [(f32::MAX, Key { gx: 0, gy: 0 }); 9];
     let mut count = 0usize;
-
     for dy in -1..=1 {
         for dx in -1..=1 {
             let key = Key { gx: cx + dx, gy: cy + dy };
@@ -329,7 +331,6 @@ fn ranked_pack_keys(
             count += 1;
         }
     }
-
     // Stable insertion sort: equal-distance cells retain deterministic ring order.
     for i in 1..count {
         let candidate = candidates[i];
@@ -341,7 +342,7 @@ fn ranked_pack_keys(
         candidates[j] = candidate;
     }
 
-    let mut ranked = [None; 9];
+    let mut ranked = [None; MAX_HEADING_CANDIDATES];
     for i in 0..count {
         ranked[i] = Some(candidates[i].1);
     }
@@ -364,9 +365,126 @@ fn prefetch_wanted(
     wanted
 }
 
+fn heading_is_active(velocity_xy: [f32; 2]) -> bool {
+    if !velocity_xy[0].is_finite() || !velocity_xy[1].is_finite() {
+        return false;
+    }
+    let speed_sq = velocity_xy[0] * velocity_xy[0]
+        + velocity_xy[1] * velocity_xy[1];
+    speed_sq.is_finite()
+        && speed_sq > HEADING_SPEED_THRESHOLD * HEADING_SPEED_THRESHOLD
+}
+
+/// Rank the player's 3x3 ring plus up to two cells along the current heading.
+/// The order is measured from the predicted player position. Candidate storage
+/// is fixed-size; no allocation occurs in the frame update.
+fn ranked_pack_keys_with_heading(
+    p: [f32; 3],
+    velocity_xy: [f32; 2],
+    exclude: Option<Key>,
+    packs: &HashSet<Key>,
+) -> ([Option<Key>; MAX_HEADING_CANDIDATES], usize) {
+    if !heading_is_active(velocity_xy) {
+        return ranked_pack_keys(p, exclude, packs);
+    }
+
+    let speed = (velocity_xy[0] * velocity_xy[0]
+        + velocity_xy[1] * velocity_xy[1]).sqrt();
+    let dir_x = velocity_xy[0] / speed;
+    let dir_y = velocity_xy[1] / speed;
+    // Advance one grid cell along the dominant axis per sample. For a diagonal
+    // heading this advances one diagonal cell, rather than sampling the same
+    // diagonal cell twice with a 4096-unit Euclidean step.
+    let dominant = dir_x.abs().max(dir_y.abs());
+    let cell_step = CELL_UNITS / dominant;
+    let predicted = [
+        p[0] + velocity_xy[0] * HEADING_LOOKAHEAD_SECONDS,
+        p[1] + velocity_xy[1] * HEADING_LOOKAHEAD_SECONDS,
+        p[2],
+    ];
+
+    let cx = (p[0] / CELL_UNITS).floor() as i32;
+    let cy = (p[1] / CELL_UNITS).floor() as i32;
+    let mut candidates = [(f32::MAX, Key { gx: 0, gy: 0 }); MAX_HEADING_CANDIDATES];
+    let mut count = 0usize;
+
+    // Preserve the original 3x3 candidate ring and its deterministic order.
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let key = Key { gx: cx + dx, gy: cy + dy };
+            if Some(key) == exclude || !packs.contains(&key) {
+                continue;
+            }
+            candidates[count] = (0.0, key);
+            count += 1;
+        }
+    }
+
+    // Add the next one and two grid cells along the heading. The first is
+    // commonly already in the 3x3 ring; the duplicate check keeps it once.
+    for step in 1..=2 {
+        let distance = cell_step * step as f32;
+        let sample_x = p[0] + dir_x * distance;
+        let sample_y = p[1] + dir_y * distance;
+        let key = Key {
+            gx: (sample_x / CELL_UNITS).floor() as i32,
+            gy: (sample_y / CELL_UNITS).floor() as i32,
+        };
+        if Some(key) == exclude || !packs.contains(&key)
+            || candidates[..count].iter().any(|(_, existing)| *existing == key)
+        {
+            continue;
+        }
+        candidates[count] = (0.0, key);
+        count += 1;
+    }
+
+    // Rank the whole union by distance to player + velocity * lookahead.
+    for candidate in candidates[..count].iter_mut() {
+        candidate.0 = cell_distance_sq(predicted, candidate.1);
+    }
+    // Stable insertion sort: ties retain ring order, then forward-sample order.
+    for i in 1..count {
+        let candidate = candidates[i];
+        let mut j = i;
+        while j > 0 && candidate.0 < candidates[j - 1].0 {
+            candidates[j] = candidates[j - 1];
+            j -= 1;
+        }
+        candidates[j] = candidate;
+    }
+
+    let mut ranked = [None; MAX_HEADING_CANDIDATES];
+    for i in 0..count {
+        ranked[i] = Some(candidates[i].1);
+    }
+    (ranked, count)
+}
+
+/// Select at most `max_cells` existing packs, using the old ring order while
+/// stationary and the predicted-position order while moving quickly.
+fn prefetch_wanted_with_heading(
+    p: [f32; 3],
+    velocity_xy: [f32; 2],
+    exclude: Option<Key>,
+    max_cells: usize,
+    packs: &HashSet<Key>,
+) -> [Option<Key>; MAX_WANTED_CELLS] {
+    if !heading_is_active(velocity_xy) {
+        return prefetch_wanted(p, exclude, max_cells, packs);
+    }
+    let (ranked, count) = ranked_pack_keys_with_heading(p, velocity_xy, exclude, packs);
+    let limit = count.min(max_cells.max(1).min(MAX_WANTED_CELLS));
+    let mut wanted = [None; MAX_WANTED_CELLS];
+    for i in 0..limit {
+        wanted[i] = ranked[i];
+    }
+    wanted
+}
+
 fn keep_for_hysteresis(
     key: Key,
-    ranked: &[Option<Key>; 9],
+    ranked: &[Option<Key>; MAX_HEADING_CANDIDATES],
     count: usize,
     max_cells: usize,
 ) -> bool {
@@ -379,6 +497,7 @@ pub struct ExteriorStreamer {
     max_cells: usize,
     slots: [Slot; MAX_CELLS],
     wanted: [Option<Key>; MAX_WANTED_CELLS],
+    heading_velocity_xy: [f32; 2], // c-327 O2
     packs: HashSet<Key>,
     missing: [Option<Key>; MISSING_CACHE],
     missing_next: usize,
@@ -389,23 +508,38 @@ pub struct ExteriorStreamer {
 impl ExteriorStreamer {
     /// c-276: the worldspace this streamer serves (e.g. WastelandNV, FreesideWorld).
     pub fn world_name(&self) -> &str { &self.world }
-    pub fn new(dir: &str, world: &str, max_cells: usize,
-               decoder: Box<dyn PackDecoder>) -> Self {
-        let dir = dir.to_owned();
-        let world = world.to_owned();
-        let packs = scan_pack_index(&dir, &world);
-        Self {
-            worker: Worker::start(dir.clone(), world.clone(), decoder),
-            world, max_cells: max_cells.max(1).min(MAX_WANTED_CELLS),
-            slots: std::array::from_fn(|_| Slot::empty()),
-            wanted: [None; MAX_WANTED_CELLS], packs,
-            missing: [None; MISSING_CACHE],
-            missing_next: 0, exclude: None, frame: 0,
-        }
+pub fn new(dir: &str, world: &str, max_cells: usize,
+           decoder: Box<dyn PackDecoder>) -> Self {
+    let dir = dir.to_owned();
+    let world = world.to_owned();
+    let packs = scan_pack_index(&dir, &world);
+    Self {
+        worker: Worker::start(dir.clone(), world.clone(), decoder),
+        world, max_cells: max_cells.max(1).min(MAX_WANTED_CELLS),
+        slots: std::array::from_fn(|_| Slot::empty()),
+        wanted: [None; MAX_WANTED_CELLS],
+        heading_velocity_xy: [0.0; 2],
+        packs,
+        missing: [None; MISSING_CACHE],
+        missing_next: 0, exclude: None, frame: 0,
     }
+}
 
-    fn make_wanted(&mut self, p: [f32; 3]) {
-        self.wanted = prefetch_wanted(p, self.exclude, self.max_cells, &self.packs);
+fn make_wanted(&mut self, p: [f32; 3]) {
+    self.wanted = prefetch_wanted_with_heading(
+        p, self.heading_velocity_xy, self.exclude, self.max_cells, &self.packs,
+    );
+}
+
+    /// Set the player's world-unit-per-second XY velocity. Call before `update` or
+    /// `update_profiled` each frame. At or below the speed threshold, the original
+    /// stationary 3x3-ring selection is used unchanged.
+    pub fn set_heading(&mut self, velocity_xy: [f32; 2]) {
+        self.heading_velocity_xy = if velocity_xy[0].is_finite() && velocity_xy[1].is_finite() {
+            velocity_xy
+        } else {
+            [0.0; 2]
+        };
     }
     #[allow(dead_code)]
     fn wanted(&self, key: Key) -> bool {
@@ -491,20 +625,22 @@ impl ExteriorStreamer {
             return;
         }
     }
-    fn retire_unwanted(&mut self, player: [f32; 3]) {
-        let (ranked, count) = ranked_pack_keys(player, self.exclude, &self.packs);
-        for s in &mut self.slots {
-            if let Some(k) = s.key {
-                let keep = Some(k) != self.exclude
-                    && keep_for_hysteresis(k, &ranked, count, self.max_cells);
-                if !keep && s.retire_at.is_none() {
-                    s.retire_at = Some(self.frame + GC_FRAMES as u32);
-                } else if keep {
-                    s.retire_at = None;
-                }
+fn retire_unwanted(&mut self, player: [f32; 3]) {
+    let (ranked, count) = ranked_pack_keys_with_heading(
+        player, self.heading_velocity_xy, self.exclude, &self.packs,
+    );
+    for s in &mut self.slots {
+        if let Some(k) = s.key {
+            let keep = Some(k) != self.exclude
+                && keep_for_hysteresis(k, &ranked, count, self.max_cells);
+            if !keep && s.retire_at.is_none() {
+                s.retire_at = Some(self.frame + GC_FRAMES as u32);
+            } else if keep {
+                s.retire_at = None;
             }
         }
     }
+}
     fn collect_retired(&mut self, gl: &mut dyn Gl) {
         for s in &mut self.slots {
             if s.retire_at.map_or(false, |at| self.frame >= at) {
@@ -889,5 +1025,88 @@ mod tests_prefetch {
         let retired = ranked[max_cells + 1].unwrap();
         assert!(keep_for_hysteresis(retained, &ranked, count, max_cells));
         assert!(!keep_for_hysteresis(retired, &ranked, count, max_cells));
+    }
+
+    #[test]
+    fn heading_at_threshold_preserves_stationary_ring_order() {
+        let packs = pack_set(&[
+            (-1, -1), (0, -1), (1, -1),
+            (-1, 0),  (0, 0),  (1, 0),
+            (-1, 1),  (0, 1),  (1, 1),
+            (2, 0),
+        ]);
+        let player = [CELL_UNITS * 0.5, CELL_UNITS * 0.5, 0.0];
+        let (normal, normal_count) = ranked_pack_keys(player, None, &packs);
+        let (at_threshold, threshold_count) = ranked_pack_keys_with_heading(
+            player,
+            [HEADING_SPEED_THRESHOLD, 0.0],
+            None,
+            &packs,
+        );
+        assert_eq!(threshold_count, normal_count);
+        assert_eq!(&at_threshold[..threshold_count], &normal[..normal_count]);
+    }
+
+    #[test]
+    fn heading_selection_respects_max_cells() {
+        let packs = pack_set(&[
+            (-1, -1), (0, -1), (1, -1),
+            (-1, 0),  (0, 0),  (1, 0),
+            (-1, 1),  (0, 1),  (1, 1),
+            (2, 0),
+        ]);
+        let wanted = prefetch_wanted_with_heading(
+            [CELL_UNITS - 196.0, CELL_UNITS * 0.5, 0.0],
+            [300.0, 0.0],
+            None,
+            2,
+            &packs,
+        );
+        assert_eq!(wanted.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn heading_rank_advances_one_diagonal_grid_cell_per_sample() {
+        let packs = pack_set(&[
+            (-1, -1), (0, -1), (1, -1),
+            (-1, 0),  (0, 0),  (1, 0),
+            (-1, 1),  (0, 1),  (1, 1),
+            (2, 2),
+        ]);
+        let player = [CELL_UNITS * 0.5, CELL_UNITS * 0.5, 0.0];
+        let (ranked, count) = ranked_pack_keys_with_heading(player, [200.0, 200.0], None, &packs);
+    
+        assert_eq!(count, 10);
+        assert!(ranked[..count].contains(&Some(Key { gx: 1, gy: 1 })));
+        assert!(ranked[..count].contains(&Some(Key { gx: 2, gy: 2 })));
+    }
+
+    #[test]
+    fn heading_rank_adds_forward_cells_and_sorts_toward_prediction() {
+        let packs = pack_set(&[
+            (-1, -1), (0, -1), (1, -1),
+            (-1, 0),  (0, 0),  (1, 0),
+            (-1, 1),  (0, 1),  (1, 1),
+            (2, 0),
+        ]);
+        let player = [CELL_UNITS - 196.0, CELL_UNITS * 0.5, 0.0];
+        let velocity = [300.0, 0.0];
+        let (ranked, count) = ranked_pack_keys_with_heading(player, velocity, None, &packs);
+    
+        // The first forward cell is already in the original ring; the second is added.
+        assert_eq!(count, 10);
+        assert_eq!(ranked[0], Some(Key { gx: 1, gy: 0 }));
+        assert!(ranked[..count].contains(&Some(Key { gx: 2, gy: 0 })));
+    
+        let predicted = [
+            player[0] + velocity[0] * HEADING_LOOKAHEAD_SECONDS,
+            player[1] + velocity[1] * HEADING_LOOKAHEAD_SECONDS,
+            player[2],
+        ];
+        assert!(ranked[..count].windows(2).all(|pair| {
+            let a = cell_distance_sq(predicted, pair[0].unwrap());
+            let b = cell_distance_sq(predicted, pair[1].unwrap());
+            a <= b
+        }));
     }
 }

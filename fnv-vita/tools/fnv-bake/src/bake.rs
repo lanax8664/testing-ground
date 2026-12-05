@@ -81,6 +81,432 @@ fn write_pick_cell_sidecar(
     Ok(())
 }
 
+fn grid_pick_bounds(grid_x: i32, grid_y: i32) -> ([f32; 2], [f32; 2]) {
+    const CELL_SIZE: f32 = 4096.0;
+    let min = [grid_x as f32 * CELL_SIZE, grid_y as f32 * CELL_SIZE];
+    let max = [min[0] + CELL_SIZE, min[1] + CELL_SIZE];
+    (min, max)
+}
+
+fn exterior_region_radius(
+    bounds: ([f32; 2], [f32; 2]),
+) -> Result<i32, String> {
+    const CELL_SIZE: f32 = 4096.0;
+    let (min, max) = bounds;
+    if min.iter().chain(max.iter()).any(|value| !value.is_finite()) {
+        return Err("non-finite exterior pick bounds".into());
+    }
+    let span_x = (max[0] - min[0]) / CELL_SIZE;
+    let span_y = (max[1] - min[1]) / CELL_SIZE;
+    if !span_x.is_finite() || !span_y.is_finite() || span_x < 1.0 || span_y < 1.0 {
+        return Err(format!("invalid exterior pick bounds {min:?}..{max:?}"));
+    }
+    let cells_x = span_x.round();
+    let cells_y = span_y.round();
+    if (span_x - cells_x).abs() > 0.001
+        || (span_y - cells_y).abs() > 0.001
+        || (cells_x - cells_y).abs() > 0.001
+        || cells_x > i32::MAX as f32
+    {
+        return Err(format!(
+            "exterior pick bounds must cover a square integer number of 4096-unit cells: {min:?}..{max:?}"
+        ));
+    }
+    Ok(cells_x as i32 - 1)
+}
+
+fn write_pick_outputs(
+    out: &Path,
+    editor_id: &str,
+    activators: &str,
+    terminals: &str,
+    pick_boxes: &[crate::pick::PickBox],
+) -> Result<(), String> {
+    let activator_path = out.join(format!("{editor_id}.acti"));
+    fs::write(&activator_path, activators)
+        .map_err(|error| format!("writing {}: {error}", activator_path.display()))?;
+
+    let terminal_path = out.join(format!("{editor_id}.term"));
+    fs::write(&terminal_path, terminals)
+        .map_err(|error| format!("writing {}: {error}", terminal_path.display()))?;
+
+    // c-327: talkable-actor boxes (kind 3) come from the actor bake, which a picks-only
+    // rebake does not run. Carry them over from the cell's existing PCK1 file unchanged
+    // (each box carries its own `.npcs` row index, so order does not matter).
+    const HEADER: usize = 12;
+    const RECORD: usize = 53;
+    const ACTOR_KIND: u8 = 3;
+    let pick_path = out.join(format!("{editor_id}.pick"));
+    let old = fs::read(&pick_path).ok();
+    let (old_header, actor_records): (Vec<u8>, Vec<u8>) = match old.as_deref() {
+        Some(bytes) if bytes.len() >= HEADER => {
+            let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let mut kept = Vec::new();
+            for row in 0..count {
+                let at = HEADER + row * RECORD;
+                if let Some(record) = bytes.get(at..at + RECORD) {
+                    if record[0] == ACTOR_KIND { kept.extend_from_slice(record); }
+                }
+            }
+            (bytes[..HEADER].to_vec(), kept)
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    write_pick_cell_sidecar(out, editor_id, pick_boxes)?;
+    if actor_records.is_empty() { return Ok(()); }
+    let mut bytes = fs::read(&pick_path).unwrap_or_else(|_| {
+        let mut header = old_header.clone();
+        header[8..12].copy_from_slice(&0u32.to_le_bytes());
+        header
+    });
+    let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) + (actor_records.len() / RECORD) as u32;
+    bytes[8..12].copy_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&actor_records);
+    fs::write(&pick_path, &bytes).map_err(|error| format!("writing {}: {error}", pick_path.display()))
+}
+
+pub fn write_cell_picks(
+    plugin: &Plugin,
+    archives: &ArchiveSet,
+    euler: &str,
+    cell_form_id: esm::FormId,
+    editor_id: &str,
+    bounds: Option<([f32; 2], [f32; 2])>,
+    out: &Path,
+) -> Result<crate::pick_bake::PickStats, String> {
+    fs::create_dir_all(out).map_err(|error| {
+        format!("creating pick output directory {}: {error}", out.display())
+    })?;
+
+    // Interior: CELL-owned refs only. Exterior: reproduce load_exterior's
+    // selected grid rectangle, including persistent-cell refs in that box.
+    let cell = if let Some((min, max)) = bounds {
+        let cell_entry = plugin
+            .get(cell_form_id)
+            .ok_or_else(|| format!("exterior CELL {cell_form_id} not found"))?;
+        if cell_entry.header.kind != esm::sig::CELL {
+            return Err(format!("form {cell_form_id} is not a CELL"));
+        }
+        let world_id = cell_entry
+            .world
+            .ok_or_else(|| format!("CELL {cell_form_id} has no parent WRLD"))?;
+        let world_entry = plugin
+            .get(world_id)
+            .ok_or_else(|| format!("parent WRLD {world_id} for CELL {cell_form_id} not found"))?;
+        let world_record = plugin
+            .record(world_entry)
+            .map_err(|error| format!("reading parent WRLD {world_id}: {error}"))?;
+        let world_editor_id = world_record.editor_id().unwrap_or_default().to_string();
+        if world_editor_id.is_empty() {
+            return Err(format!("parent WRLD {world_id} has no EDID"));
+        }
+        let radius_cells = exterior_region_radius((min, max))?;
+        let center_xy = [min[0] + 2048.0, min[1] + 2048.0];
+        let (cell, _terrain) = crate::exterior::load_exterior(
+            plugin,
+            &world_editor_id,
+            center_xy,
+            radius_cells,
+            editor_id,
+        )?;
+        if cell.form_id != cell_form_id {
+            return Err(format!(
+                "exterior bounds {min:?}..{max:?} resolve to CELL {}, expected {}",
+                cell.form_id, cell_form_id
+            ));
+        }
+        cell
+    } else {
+        let cell = load_cell(plugin, editor_id)?;
+        if cell.form_id != cell_form_id {
+            return Err(format!(
+                "interior EDID {editor_id} resolves to CELL {}, expected {}",
+                cell.form_id, cell_form_id
+            ));
+        }
+        cell
+    };
+
+    let mut pick_builder = crate::pick_bake::PickBuilder::new(archives, euler);
+    pick_builder.append_cell_rows(plugin, &cell, editor_id)?;
+
+    // Preserve the full bake's FNV_ACTORS switch and actor ordering. Actor
+    // pick indices are filtered against the already-written <base EDID>.dialogue
+    // files by PickBuilder::append_talkable_actors.
+    if std::env::var("FNV_ACTORS").as_deref() != Ok("0") {
+        let found = if let Some((min, max)) = bounds {
+            crate::actors::bake_actors_where(plugin, archives, &|entry, position| {
+                entry.top_group == esm::sig::WRLD
+                    && position[0] >= min[0]
+                    && position[0] < max[0]
+                    && position[1] >= min[1]
+                    && position[1] < max[1]
+            })
+        } else {
+            crate::actors::bake_actors(plugin, cell_form_id, archives)
+        };
+        match found {
+            Ok(actors) => pick_builder.append_talkable_actors(&actors, out),
+            Err(error) => eprintln!("actors: skipped ({error})"),
+        }
+    }
+
+    match bounds {
+        Some((min, max)) => {
+            pick_builder.append_doors(plugin, &|entry, position| {
+                entry.world.is_some()
+                    && position[0] >= min[0]
+                    && position[0] <= max[0]
+                    && position[1] >= min[1]
+                    && position[1] <= max[1]
+            });
+        }
+        None => {
+            pick_builder.append_doors(plugin, &|entry, _position| {
+                entry.cell == Some(cell_form_id)
+            });
+        }
+    }
+
+    let activators = match bounds {
+        Some((min, max)) => pick_builder.append_activators(plugin, &|entry, position| {
+            entry.world.is_some()
+                && position[0] >= min[0]
+                && position[0] <= max[0]
+                && position[1] >= min[1]
+                && position[1] <= max[1]
+        }),
+        None => pick_builder.append_activators(plugin, &|entry, _position| {
+            entry.cell == Some(cell_form_id)
+        }),
+    };
+
+    let terminals = match bounds {
+        Some((min, max)) => pick_builder.append_terminals(plugin, &|entry, position| {
+            entry.world.is_some()
+                && position[0] >= min[0]
+                && position[0] <= max[0]
+                && position[1] >= min[1]
+                && position[1] <= max[1]
+        }),
+        None => pick_builder.append_terminals(plugin, &|entry, _position| {
+            entry.cell == Some(cell_form_id)
+        }),
+    };
+
+    let (pick_boxes, pick_stats) = pick_builder.finish();
+    write_pick_outputs(out, editor_id, &activators, &terminals, &pick_boxes)?;
+    Ok(pick_stats)
+}
+
+fn resolve_pick_cell_target(
+    plugin: &Plugin,
+    requested_editor_id: &str,
+) -> Result<(String, esm::FormId, Option<([f32; 2], [f32; 2])>), String> {
+    let entry = plugin
+        .find_by_editor_id(requested_editor_id, Some(esm::sig::CELL))
+        .map_err(|error| format!("find CELL {requested_editor_id}: {error}"))?
+        .ok_or_else(|| format!("CELL {requested_editor_id} not found"))?;
+
+    let Some(world_id) = entry.world else {
+        return Ok((
+            requested_editor_id.to_string(),
+            entry.header.form_id,
+            None,
+        ));
+    };
+
+    let record = plugin
+        .record(entry)
+        .map_err(|error| format!("reading CELL {requested_editor_id}: {error}"))?;
+    let xclc = record
+        .get(esm::FourCC::new(b"XCLC"))
+        .ok_or_else(|| format!("exterior CELL {requested_editor_id} has no XCLC"))?;
+    if xclc.data.len() < 8 {
+        return Err(format!(
+            "exterior CELL {requested_editor_id} has truncated XCLC ({} bytes)",
+            xclc.data.len()
+        ));
+    }
+    let grid_x = i32::from_le_bytes(xclc.data[0..4].try_into().unwrap());
+    let grid_y = i32::from_le_bytes(xclc.data[4..8].try_into().unwrap());
+    let world_entry = plugin
+        .get(world_id)
+        .ok_or_else(|| format!("parent WRLD {world_id} for {requested_editor_id} not found"))?;
+    let world_record = plugin
+        .record(world_entry)
+        .map_err(|error| format!("reading parent WRLD {world_id}: {error}"))?;
+    let world_editor_id = world_record.editor_id().unwrap_or_default();
+    if world_editor_id.is_empty() {
+        return Err(format!("parent WRLD {world_id} has no EDID"));
+    }
+
+    Ok((
+        format!("{world_editor_id}_{grid_x}_{grid_y}"),
+        entry.header.form_id,
+        Some(grid_pick_bounds(grid_x, grid_y)),
+    ))
+}
+
+fn add_pick_stats(
+    total: &mut crate::pick_bake::PickStats,
+    next: crate::pick_bake::PickStats,
+) {
+    total.item_rows += next.item_rows;
+    total.container_rows += next.container_rows;
+    total.actor_rows += next.actor_rows;
+    total.door_rows += next.door_rows;
+    total.activator_rows += next.activator_rows;
+    total.terminal_rows += next.terminal_rows;
+    total.boxes_written += next.boxes_written;
+    total.missing_bounds += next.missing_bounds;
+}
+
+pub fn run_pick_rebake(
+    data: &Path,
+    out: &Path,
+    euler: &str,
+    args: &[String],
+) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: pick-rebake <CELL EDID...> | --interiors | --world <WorldEDID>".into());
+    }
+
+    let plugin = Plugin::open(crate::esm_path(data)).map_err(|error| error.to_string())?;
+    let archives = ArchiveSet::open(
+        data,
+        &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"],
+    )?;
+    fs::create_dir_all(out).map_err(|error| error.to_string())?;
+
+    let mut targets: Vec<(
+        String,
+        esm::FormId,
+        Option<([f32; 2], [f32; 2])>,
+    )> = Vec::new();
+
+    match args[0].as_str() {
+        "--interiors" => {
+            if args.len() != 1 {
+                return Err("pick-rebake --interiors takes no additional arguments".into());
+            }
+            for entry in plugin.records().iter().filter(|entry| {
+                entry.header.kind == esm::sig::CELL && entry.world.is_none()
+            }) {
+                let record = plugin
+                    .record(entry)
+                    .map_err(|error| format!("reading interior CELL {}: {error}", entry.header.form_id))?;
+                let is_interior = record
+                    .get(esm::FourCC::new(b"DATA"))
+                    .and_then(|subrecord| subrecord.data.first().copied())
+                    .is_some_and(|flags| flags & 1 != 0);
+                if !is_interior {
+                    continue;
+                }
+                let Some(editor_id) = record.editor_id().filter(|value| !value.is_empty()) else {
+                    continue;
+                };
+                targets.push((
+                    editor_id.to_string(),
+                    entry.header.form_id,
+                    None,
+                ));
+            }
+        }
+        "--world" => {
+            if args.len() != 2 || args[1].is_empty() {
+                return Err("usage: pick-rebake --world <WorldEDID>".into());
+            }
+            let world_editor_id = args[1].as_str();
+            for cell in crate::world::enumerate_world_cells(&plugin, world_editor_id)? {
+                let editor_id = format!(
+                    "{}_{}_{}",
+                    world_editor_id,
+                    cell.grid_x,
+                    cell.grid_y
+                );
+                targets.push((
+                    editor_id,
+                    cell.form_id,
+                    Some(grid_pick_bounds(cell.grid_x, cell.grid_y)),
+                ));
+            }
+        }
+        _ => {
+            if args.iter().any(|argument| argument.starts_with("--")) {
+                return Err("use either CELL EditorIDs, --interiors, or --world <WorldEDID>".into());
+            }
+            for editor_id in args {
+                targets.push(resolve_pick_cell_target(&plugin, editor_id)?);
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return Err("pick-rebake selected no cells".into());
+    }
+
+    let mut total = crate::pick_bake::PickStats::default();
+    let mut completed = 0usize;
+    let mut failures = Vec::new();
+    for (editor_id, cell_form_id, bounds) in &targets {
+        match write_cell_picks(
+            &plugin,
+            &archives,
+            euler,
+            *cell_form_id,
+            editor_id,
+            *bounds,
+            out,
+        ) {
+            Ok(stats) => {
+                completed += 1;
+                add_pick_stats(&mut total, stats);
+                println!(
+                    "{editor_id}: boxes={} item={} container={} actor={} door={} activator={} terminal={} missing={}",
+                    stats.boxes_written,
+                    stats.item_rows,
+                    stats.container_rows,
+                    stats.actor_rows,
+                    stats.door_rows,
+                    stats.activator_rows,
+                    stats.terminal_rows,
+                    stats.missing_bounds,
+                );
+            }
+            Err(error) => {
+                eprintln!("{editor_id}: FAILED: {error}");
+                failures.push(format!("{editor_id}: {error}"));
+            }
+        }
+    }
+
+    println!(
+        "pick-rebake total: cells={} completed={} failed={} boxes={} item={} container={} actor={} door={} activator={} terminal={} missing={}",
+        targets.len(),
+        completed,
+        failures.len(),
+        total.boxes_written,
+        total.item_rows,
+        total.container_rows,
+        total.actor_rows,
+        total.door_rows,
+        total.activator_rows,
+        total.terminal_rows,
+        total.missing_bounds,
+    );
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "pick-rebake failed for {} cell(s): {}",
+            failures.len(),
+            failures.join("; ")
+        ))
+    }
+}
+
 fn mat3_to_quat(m: [[f32; 3]; 3]) -> [f32; 4] {
     let trace = m[0][0] + m[1][1] + m[2][2];
     let (x, y, z, w);

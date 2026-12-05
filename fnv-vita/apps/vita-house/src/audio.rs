@@ -22,6 +22,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::fmt::Write as FmtWrite;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::io::Cursor; // c-327 R3
+use std::sync::atomic::{AtomicU32, Ordering};
 #[cfg(target_os = "vita")]
 use std::os::raw::{c_int, c_void};
 
@@ -56,6 +58,29 @@ enum MusicMessage {
 enum MusicCommand {
     Play { path: String, looping: bool, blocks: SyncSender<MusicMessage> },
     Stop,
+}
+
+// c-327 R3: background Ogg voice decoding
+enum VoiceCommand {
+    Decode {
+        generation: u32,
+        path: String,
+        ogg: Vec<u8>,
+        expected_rate: u32,
+        expected_frames: usize,
+    },
+}
+
+enum VoiceMessage {
+    Ready {
+        generation: u32,
+        path: String,
+        clip: Clip,
+    },
+    Failed {
+        generation: u32,
+        path: String,
+    },
 }
 
 struct MusicStream {
@@ -578,8 +603,218 @@ pub fn mix_grain(state: &mut MixerState, out: &mut [i16]) {
 pub struct Audio {
     shared: Arc<Mutex<MixerState>>,
     music_readers: [mpsc::Sender<MusicCommand>; MUSIC_LAYERS],
+    voice_reader: mpsc::Sender<VoiceCommand>, // c-327 R3
+    voice_generation: Arc<AtomicU32>,
     ok: bool,
 }
+
+// c-327 R3: Ogg voice decoding helpers
+fn ogg_path_for_voice(path: &str) -> Option<String> {
+    let source = std::path::Path::new(path);
+    let extension = source.extension()?.to_str()?;
+    if !extension.eq_ignore_ascii_case("pcm") {
+        return None;
+    }
+    let mut ogg = source.to_path_buf();
+    ogg.set_extension("ogg");
+    ogg.to_str().map(|value| value.to_owned())
+}
+
+
+/// Return (sample rate, decoded frames) from a single-stream Vorbis Ogg file.
+/// The final page granule position is the exact PCM sample count per channel.
+fn ogg_vorbis_info(bytes: &[u8]) -> Option<(u32, usize)> {
+    let mut offset = 0usize;
+    let mut stream_serial = None;
+    let mut identification_packet = Vec::with_capacity(30);
+    let mut sample_rate = None;
+    let mut final_granule = None;
+
+    while offset < bytes.len() {
+        let header_end = offset.checked_add(27)?;
+        let header = bytes.get(offset..header_end)?;
+        if &header[..4] != b"OggS" || header[4] != 0 {
+            return None;
+        }
+
+        let page_serial = u32::from_le_bytes(header[14..18].try_into().ok()?);
+        let selected_serial = *stream_serial.get_or_insert(page_serial);
+        let segment_count = header[26] as usize;
+        let table_end = header_end.checked_add(segment_count)?;
+        let lacing = bytes.get(header_end..table_end)?;
+        let mut payload_at = table_end;
+
+        for &segment_len in lacing {
+            let segment_end = payload_at.checked_add(segment_len as usize)?;
+            let segment = bytes.get(payload_at..segment_end)?;
+            if page_serial == selected_serial && sample_rate.is_none() {
+                identification_packet.extend_from_slice(segment);
+                if segment_len < 255 {
+                    if !identification_packet.starts_with(b"\x01vorbis") {
+                        return None;
+                    }
+                    let channels = *identification_packet.get(11)?;
+                    let rate = u32::from_le_bytes(
+                        identification_packet.get(12..16)?.try_into().ok()?,
+                    );
+                    if channels == 0 || rate == 0 {
+                        return None;
+                    }
+                    sample_rate = Some(rate);
+                }
+            }
+            payload_at = segment_end;
+        }
+
+        let granule = u64::from_le_bytes(header[6..14].try_into().ok()?);
+        if page_serial == selected_serial && granule != u64::MAX {
+            final_granule = Some(granule);
+        }
+        offset = payload_at;
+    }
+
+    if offset != bytes.len() {
+        return None;
+    }
+    let rate = sample_rate?;
+    let frames = usize::try_from(final_granule?).ok()?;
+    if frames == 0 || frames > MAX_CLIP_FRAMES {
+        return None;
+    }
+    Some((rate, frames))
+}
+
+
+/// Decode Ogg Vorbis to the same VPC1 shape as the old baker: first channel only.
+fn decode_ogg_clip(bytes: &[u8]) -> Option<Clip> {
+    let mut reader = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes)).ok()?;
+    let rate = reader.ident_hdr.audio_sample_rate;
+    let channels = reader.ident_hdr.audio_channels.max(1) as usize;
+    if rate == 0 {
+        return None;
+    }
+
+    let mut pcm = Vec::new();
+    while let Some(packet) = reader.read_dec_packet_itl().ok()? {
+        for sample in packet.iter().step_by(channels) {
+            if pcm.len() == MAX_CLIP_FRAMES {
+                return None;
+            }
+            pcm.push(*sample);
+        }
+    }
+    let frames = pcm.len();
+    Clip::new(pcm, frames, rate, false)
+}
+
+
+/// One background worker decodes voice Ogg data and falls back to the matching VPC1 file.
+fn spawn_voice_reader() -> (mpsc::Sender<VoiceCommand>, Receiver<VoiceMessage>) {
+    let (commands_tx, commands_rx) = mpsc::channel();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(command) = commands_rx.recv() {
+            match command {
+                VoiceCommand::Decode {
+                    generation,
+                    path,
+                    ogg,
+                    expected_rate,
+                    expected_frames,
+                } => {
+                    let decoded = decode_ogg_clip(&ogg).filter(|clip| {
+                        clip.rate == expected_rate && clip.frames == expected_frames
+                    });
+                    let clip = decoded.or_else(|| {
+                        load_clip(&path).filter(|clip| {
+                            clip.rate == expected_rate && clip.frames == expected_frames
+                        })
+                    });
+                    let message = match clip {
+                        Some(clip) => VoiceMessage::Ready {
+                            generation,
+                            path,
+                            clip,
+                        },
+                        None => VoiceMessage::Failed { generation, path },
+                    };
+                    if ready_tx.send(message).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    (commands_tx, ready_rx)
+}
+
+
+/// Install a fully decoded voice clip and emit the same start/end events as VPC1 playback.
+fn install_voice_clip(shared: &Arc<Mutex<MixerState>>, path: &str, clip: Clip) {
+    let duration = clip.frames as f32 / clip.rate as f32;
+    let mut state = shared.lock().unwrap();
+    let age = state.next_age();
+    let replaced_voice = state.channels[0].asset_path_len != 0;
+    state.channels[0].set_clip(clip, 1.0, false, age);
+    state.channels[0].spatial = false;
+    state.channels[0].set_asset_path(path);
+    drop(state);
+
+    if replaced_voice {
+        crate::debug_snapshot::record(
+            crate::debug_snapshot::Category::Dialogue,
+            crate::debug_snapshot::Code::DialogueLineEnd,
+            0,
+            0,
+        );
+    }
+    crate::debug_snapshot::record(
+        crate::debug_snapshot::Category::Audio,
+        crate::debug_snapshot::Code::SoundStart,
+        crate::debug_snapshot::hash32(path),
+        0,
+    );
+    crate::debug_snapshot::record(
+        crate::debug_snapshot::Category::Dialogue,
+        crate::debug_snapshot::Code::DialogueLineStart,
+        crate::debug_snapshot::hash32(path),
+        (duration * 1000.0).max(0.0) as u32,
+    );
+}
+
+
+/// Called by the feeder thread between grains; never waits for the decoder worker.
+fn poll_voice_messages(
+    shared: &Arc<Mutex<MixerState>>,
+    ready: &Receiver<VoiceMessage>,
+    latest_generation: &AtomicU32,
+) {
+    loop {
+        match ready.try_recv() {
+            Ok(VoiceMessage::Ready {
+                generation,
+                path,
+                clip,
+            }) => {
+                if generation == latest_generation.load(Ordering::Acquire) {
+                    install_voice_clip(shared, &path, clip);
+                }
+            }
+            Ok(VoiceMessage::Failed { generation, path }) => {
+                if generation == latest_generation.load(Ordering::Acquire) {
+                    crate::debug_snapshot::record(
+                        crate::debug_snapshot::Category::Audio,
+                        crate::debug_snapshot::Code::SoundMissing,
+                        crate::debug_snapshot::hash32(&path),
+                        0,
+                    );
+                }
+            }
+            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+        }
+    }
+}
+
 
 impl Audio {
     /// Opens the MAIN port (48 kHz stereo) and starts the feeder thread.
@@ -589,6 +824,9 @@ impl Audio {
         let shared = Arc::new(Mutex::new(MixerState::new()));
         let music_readers: [mpsc::Sender<MusicCommand>; MUSIC_LAYERS] =
             std::array::from_fn(|_| spawn_music_reader());
+        let (voice_reader, voice_ready) = spawn_voice_reader();
+        let voice_generation = Arc::new(AtomicU32::new(0));
+
         #[cfg(target_os = "vita")]
         {
             let port = unsafe {
@@ -600,29 +838,63 @@ impl Audio {
                 )
             };
             if port < 0 {
-                return (Audio { shared, music_readers, ok: false }, format!("audio: open MAIN port failed {port:#x}"));
+                return (
+                    Audio {
+                        shared,
+                        music_readers,
+                        voice_reader,
+                        voice_generation,
+                        ok: false,
+                    },
+                    format!("audio: open MAIN port failed {port:#x}"),
+                );
             }
             let v = 32768; // c-088: port at 0 dB; loudness is set once, by the mix master
             let mut vols = [v, v];
-            let rc = unsafe { vita::sceAudioOutSetVolume(port, vita::VOLUME_FLAGS, vols.as_mut_ptr()) };
-            let t = shared.clone();
+            let rc = unsafe {
+                vita::sceAudioOutSetVolume(port, vita::VOLUME_FLAGS, vols.as_mut_ptr())
+            };
+            let feeder_state = shared.clone();
+            let feeder_generation = voice_generation.clone();
             std::thread::spawn(move || {
                 let mut buf = [0i16; GRAIN_FRAMES * 2];
                 loop {
+                    poll_voice_messages(&feeder_state, &voice_ready, &feeder_generation);
                     {
-                        let mut st = t.lock().unwrap();
-                        mix_grain(&mut st, &mut buf);
+                        let mut state = feeder_state.lock().unwrap();
+                        mix_grain(&mut state, &mut buf);
                     }
-                    // Blocks one grain → paces the loop. Safe with the one buffer:
+                    // Blocks one grain -> paces the loop. Safe with the one buffer:
                     // the call does not return until the grain is consumed.
-                    unsafe { vita::sceAudioOutOutput(port, buf.as_ptr() as *const c_void); }
+                    unsafe {
+                        vita::sceAudioOutOutput(port, buf.as_ptr() as *const c_void);
+                    }
                 }
             });
-            (Audio { shared, music_readers, ok: true }, format!("audio: MAIN port {port} 48 kHz stereo, volume rc {rc}"))
+            (
+                Audio {
+                    shared,
+                    music_readers,
+                    voice_reader,
+                    voice_generation,
+                    ok: true,
+                },
+                format!("audio: MAIN port {port} 48 kHz stereo, volume rc {rc}"),
+            )
         }
         #[cfg(not(target_os = "vita"))]
         {
-            (Audio { shared, music_readers, ok: false }, "audio: stub (not on Vita)".to_string())
+            drop(voice_ready);
+            (
+                Audio {
+                    shared,
+                    music_readers,
+                    voice_reader,
+                    voice_generation,
+                    ok: false,
+                },
+                "audio: stub (not on Vita)".to_string(),
+            )
         }
     }
 
@@ -645,7 +917,49 @@ impl Audio {
     }
 
     /// Play a voice line on the dedicated voice channel. Returns duration (s).
+    /// Ogg page metadata supplies the exact decoded duration immediately; Lewton
+    /// performs the actual decode on the voice reader thread.
     pub fn play_voice(&self, path: &str) -> Option<f32> {
+        let generation = self
+            .voice_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+
+        if let Some(ogg_path) = ogg_path_for_voice(path) {
+            if let Ok(ogg) = cells::read_file(std::path::Path::new(&ogg_path)) {
+                if let Some((rate, frames)) = ogg_vorbis_info(&ogg) {
+                    let duration = frames as f32 / rate as f32;
+                    let replaced_voice = {
+                        let mut state = self.shared.lock().unwrap();
+                        let replaced = state.channels[0].asset_path_len != 0;
+                        state.channels[0].stop();
+                        replaced
+                    };
+                    if replaced_voice {
+                        crate::debug_snapshot::record(
+                            crate::debug_snapshot::Category::Dialogue,
+                            crate::debug_snapshot::Code::DialogueLineEnd,
+                            0,
+                            0,
+                        );
+                    }
+
+                    let command = VoiceCommand::Decode {
+                        generation,
+                        path: path.to_owned(),
+                        ogg,
+                        expected_rate: rate,
+                        expected_frames: frames,
+                    };
+                    if self.voice_reader.send(command).is_ok() {
+                        return Some(duration);
+                    }
+                }
+            }
+        }
+
+        // Older bakes remain playable; this is also the fallback when the Ogg
+        // header is malformed or the voice worker is no longer available.
         let Some(clip) = load_clip(path) else {
             crate::debug_snapshot::record(
                 crate::debug_snapshot::Category::Audio,
@@ -655,37 +969,12 @@ impl Audio {
             );
             return None;
         };
-        let dur = clip.frames as f32 / clip.rate as f32;
-        let mut st = self.shared.lock().unwrap();
-        let age = st.next_age();
-        let replaced_voice = st.channels[0].asset_path_len != 0;
-        st.channels[0].set_clip(clip, 1.0, false, age);
-        st.channels[0].spatial = false;
-        st.channels[0].set_asset_path(path);
-        drop(st);
-        if replaced_voice {
-            crate::debug_snapshot::record(
-                crate::debug_snapshot::Category::Dialogue,
-                crate::debug_snapshot::Code::DialogueLineEnd,
-                0,
-                0,
-            );
-        }
-        crate::debug_snapshot::record(
-            crate::debug_snapshot::Category::Audio,
-            crate::debug_snapshot::Code::SoundStart,
-            crate::debug_snapshot::hash32(path),
-            0,
-        );
-        crate::debug_snapshot::record(
-            crate::debug_snapshot::Category::Dialogue,
-            crate::debug_snapshot::Code::DialogueLineStart,
-            crate::debug_snapshot::hash32(path),
-            (dur * 1000.0).max(0.0) as u32,
-        );
-        Some(dur)
+        let duration = clip.frames as f32 / clip.rate as f32;
+        install_voice_clip(&self.shared, path, clip);
+        Some(duration)
     }
     pub fn stop_voice(&self) {
+        self.voice_generation.fetch_add(1, Ordering::AcqRel);
         let mut state = self.shared.lock().unwrap();
         let was_active = state.channels[0].asset_path_len != 0;
         state.channels[0].stop();
@@ -829,9 +1118,12 @@ impl Audio {
     }
 
     pub fn stop_all(&self) {
+        self.voice_generation.fetch_add(1, Ordering::AcqRel);
         {
-            let mut st = self.shared.lock().unwrap();
-            for ch in st.channels.iter_mut() { ch.stop(); }
+            let mut state = self.shared.lock().unwrap();
+            for channel in state.channels.iter_mut() {
+                channel.stop();
+            }
         }
         for reader in &self.music_readers {
             let _ = reader.send(MusicCommand::Stop);
@@ -846,6 +1138,81 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const OGG_TEST_FIXTURE_B64: &str = concat!(
+        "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",
+        "2XRd2XZlV7dVWdZt0XV9XZVl4Tdl2fdlW9d9WbeVYXRd21dlWfdNWRZ+2ZaF3dV1X5hEUVU9VZVdUVVd13RdW1dd17Y11ZRd03Vt",
+        "2VRdWVZlWfddV9Z1TVVl2ZRl2zZdV5ZVWfZ1V5Z1W3RdXTdlWfhVV9Z1V7eNY7ZtXxhdV/dNWdZ9VZZ1X9Z1YZh129c1VdV9U3Z9",
+        "4XRlXdh93xhmXReOz3V9X5Vt4Vhl2fh14ReWW9eF33NdX1dt2RhW2TaG3feNYfZ941h12xhmWze6uk4YfmE4bt84qrYtdHVbWF7d",
+        "NurGT7iN36ipqq+brmv8piz7uqzbwnD7vnJ8ruv7qiwbvyrbwm/runLsvk/5XNcXVlkWhtWWhWHWdWHZhWGp2royvLpvHK+tK8Pt",
+        "C43fV4aqbRvLq9vCMPu28NvCbxy7sTMGAAAMOAAABJhQBgoNWREAxAkAWCTJ8yzLEkXLskRRNEVVFUVRVS1NM01N80xT0zzTNE1T",
+        "dUXTVF1L00xT8zTT1DzNNE3VdFXTNGVTNE3XNVXTdkVVlWXVlWVZdV1dFk3TlUXVdGXTVF1ZdV1XVl1XliVNM03N80xT8zzTNFXT",
+        "lU1TdV3L81RT80TT9URRVVVTVV1TVWVX8zxT9URPNT1RVFXTNWXVVFVZNlXTlk1TlWXTVW3ZVWVXll3Ztk1VlWVTNV3ZdF3Xdl3X",
+        "dl3ZFXZJ00xT8zzT1DxPNU1TdV1TVV3Z8jzV9ERRVTVPNFVVVV3XNFVXtjzPVD1RVFVN1FTTdF1ZVlVTVkXVtGVVVXXZNFVZdmXZ",
+        "tl3VdWVTVV3ZVF1ZNlVTdl1XtrmyKqueacqyqaq2bKqq7Mq2beuu6+q2qJqya5qqbKuqqruya+u+LMu2LKqq65quKsumqsq2LMu6",
+        "Lsu2sKuua9um6sq6K8t0WbVd3/Ztuuq6tq/Krq+7smzrru3qsm7bvu+ZpiybqinbpqrKsiy7tm3Lsi+Mpunapqvasqm6su26rq7L",
+        "smzbomnKsqm6rm2qpizLsmz7sizbturKuuzasu27rizbsm0Lu+wKs6+6sq27sm0Lq6vatuzbPltXdVUAAMCAAwBAgAlloNCQlQBA",
+        "FAAAYAxjjEFolHLOOQiNUs45ByFzDkIIqWTOQQihpMw5CKWklDkHoZSUQgilpNRaCKGUlForAACgwAEAIMAGTYnFAQoNWQkApAIA",
+        "GBxH00zTdWXZGBbLEkVVlWXbNobFskRRVWXZtoVjE0VVlWXb1nU0UVRVWbZt3VeOU1Vl2bZ9XTgyVVWWbVvXfSNVlm1b14WhkirL",
+        "tm3rvlFJtm1dN4bjqCTbtu77vnEs8YWhsCyV8JVfOCqBAADwBAcAoAIbVkc4KRoLLDRkJQCQAQAAGKSUUUopo5RSSinGlFKMCQAA",
+        "GHAAAAgwoQwUGrIiAIgCAACcc84555xzzjnnnHPOOeecc8455xhjjDHGGGOMMcYYY4wxxhhjjDHGGGOMMcYYY4wxxgQA7EQ4AOxE",
+        "WAiFhqwEAMIBAACEFIKSUimllBI556SUUkoppZTIQQillFJKKaVE0kkppZRSSimlcVBKKaWUUkopoZRSSimllFJKCaWUUkoppZRS",
+        "SimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRS",
+        "SgEAJg8OAFAJNs6wknRWOBpcaMhKACA3AABQijnGJJSQSkglhBBK5RiEzkkJKbVWQgqthAo6aJ2jkFJLrZWUSkmZhBBCKKGEUlop",
+        "JbVSMgihhFBKCCGlUkoJoWVQQgollJRSSS20VErJIIRQWgmpldRaCiWVlEEpqYSSUiqttZRKSq2D0lIprbXWSkohlZZSB6WkllIp",
+        "pbUWSmuttU5SKS2k1lJrrZVWSimdpZRKSa21llprKaVWQimttNJaKSW11lJrLZXUWkutpdZSa62l1kopJaWWWmuttZZaKim1lEIp",
+        "pZWSQmqppdZKKi2E0FJJpZVWWmsppZRKKCWVlFoqqbWWUmilhdJKSSWllkoqKaXUUiqhlBJSKqGV1FJrqaWWSiottdRSK6mUlkpK",
+        "qRQAAHTgAAAQYESlhdhpxpVH4IhChgkoAAAQBAAYiJCZQKAACgxkAMABQoIUAFBYYChd6IIQIkgXQRYPXDhx44kbTujQBgAYiJCZ",
+        "AKEYIiRkA8AERYV0ALC4wChd6IIQIkgXQRYPXDhx44kbTujQAgEAAAAAwAEAHwAABwYQEdFchsYGR4fHB0iICAAAAAAAAAAAAAAA",
+        "gE9nZ1MABLAEAAAAAAAAxomELgIAAADcPA8OBBkUHTUyWe7o1QGUR+AIQP8sAQAARN7tzbrcmykASl/JngaAgQQ4Auj1LwAAAIA5",
+        "CwBCX+7SYYZCuRz5RwDrnzuAAEDTzJpk/T0BMLivAw5Jbe/bTwU0cAywvloalAQDLK5+3uz+j3UJLbjcrtl+76K3StGbLD/e4nmz",
+        "Js2aQLvyChMA",
+    );
+    
+    fn decode_base64_fixture(input: &str) -> Vec<u8> {
+        let mut output = Vec::with_capacity(input.len() * 3 / 4);
+        let mut accumulator = 0u32;
+        let mut bits = 0u8;
+        for byte in input.bytes() {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' => break,
+                _ => continue,
+            };
+            accumulator = (accumulator << 6) | value as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                output.push((accumulator >> bits) as u8);
+                accumulator &= (1u32 << bits) - 1;
+            }
+        }
+        output
+    }
 
     fn clip_mono(samples: &[i16], rate: u32) -> Clip {
         Clip::new(samples.to_vec(), samples.len(), rate, false).unwrap()
@@ -1069,4 +1436,18 @@ mod tests {
         b.extend_from_slice(&[0u8; 10]); // far too short
         assert!(parse_clip(&b).is_none());
     }
+
+        #[test]
+        fn lewton_ogg_fixture_decodes_to_the_exact_granule_sample_count() {
+            let ogg = decode_base64_fixture(OGG_TEST_FIXTURE_B64);
+            assert!(ogg.starts_with(b"OggS"));
+            assert_eq!(ogg_vorbis_info(&ogg), Some((24_000, 1_200)));
+    
+            let clip = decode_ogg_clip(&ogg).expect("the embedded Vorbis fixture must decode");
+            assert_eq!(clip.rate, 24_000);
+            assert_eq!(clip.frames, 1_200);
+            assert_eq!(clip.pcm.len(), 1_200);
+            assert!(!clip.stereo);
+        }
+    
 }

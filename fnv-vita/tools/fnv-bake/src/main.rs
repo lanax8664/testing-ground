@@ -77,6 +77,7 @@ fn main() {
     let mut arg4 = String::new();
     let mut arg5 = String::new();
     let mut arg6 = String::new();
+    let mut pick_args: Vec<String> = Vec::new(); // c-327 P2
     let mut w = 960u32;
     let mut h = 544u32;
     let mut detail = false;
@@ -103,9 +104,12 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "nif-strings" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "nif-strings" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" | "pick-rebake" => {
                 cmd = a;
-                if cmd == "music-markers" {
+                if cmd == "pick-rebake" { // c-327 P2
+                    pick_args.extend(args.by_ref());
+                    break;
+                } else if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
                     arg1 = args.next().unwrap_or_default();
                     arg2 = args.next().unwrap_or_default();
@@ -449,6 +453,7 @@ fn main() {
             let specs = assetbake::parse_cell_specs(selection, cap)?;
             assetbake::run_asset_store(&data, &out, &specs)
         })(),
+        "pick-rebake" => bake::run_pick_rebake(&data, &out, &euler, &pick_args),
         "asset-bake" => bake::run_asset_bake(&out),
         "asset-inspect" => {
             let requested = if arg1.is_empty() { PathBuf::from("assets.vast") } else { PathBuf::from(&arg1) };
@@ -557,6 +562,14 @@ fn main() {
             }
             let (bytes, found) = arch.read(&arg1).ok_or_else(|| format!("{arg1}: not in the archives"))?;
             println!("{found} ({} bytes)", bytes.len());
+            if let Ok(filter) = std::env::var("FNV_NODES") { // c-327: world transforms of nodes whose name contains FNV_NODES
+                let header = nif::parse_header(&bytes).map_err(|e| format!("{e:?}"))?;
+                let scene = nif::scene::parse_scene(&header, &bytes);
+                let mut rows: Vec<_> = nif::scene::node_world_transforms(&scene).into_iter().filter(|(name, _)| name.contains(&filter)).collect();
+                rows.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, t) in rows { println!("  NODE {name}: t={:?} r={:?} s={}", t.translation, t.rotation, t.scale); }
+                return Ok(());
+            }
             let mut run = String::new();
             for &b in &bytes { if (0x20..0x7f).contains(&b) { run.push(b as char); } else { if run.len() >= 3 { println!("  {run}"); } run.clear(); } }
             Ok(())

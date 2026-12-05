@@ -867,3 +867,4 @@ pub fn cell_dir(dir: &str, name: &str) -> std::path::PathBuf {
     };
     if has { base.join(world) } else { base }
 }
+pub mod asset_cache; // c-327 R1 shared ASIX store reader

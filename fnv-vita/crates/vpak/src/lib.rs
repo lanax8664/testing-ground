@@ -3,6 +3,7 @@
 
 pub mod assets; // c-135 (45-A) VAST v1: texture-only store (asset-bake)
 pub mod store; // c-137 (45-A1) ASIX: shared mesh + texture store, 512 MiB shards (world format step 1)
+pub mod placement; // c-327 R2 PLC1 per-cell asset placements
 
 use std::fmt;
 

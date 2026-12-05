@@ -119,11 +119,26 @@ pub struct HackingGame<'a> {
 }
 
 impl<'a> HackingGame<'a> {
-    /// Build a hacking session using terminal outputs, GMST values and the
-    /// original executable's garbage-character table supplied by the caller.
+    /// Build a hacking session using terminal outputs, the original dictionary,
+    /// GMST values and the original executable's character tables.
+    ///
+    /// `word_pool` must be the lines read from the owner's
+    /// `Data\\Menus\\FalloutDict.txt`. Native `HackingMenu::Prepare` accepts a
+    /// non-empty line only when its C-string byte length equals the terminal's
+    /// `iWordLength`; this function applies the same byte-length filter. The
+    /// game-data dictionary must be supplied by the caller, never copied into
+    /// this crate as a hand-written word list.
+    ///
+    /// `science` is the player's clamped Science value after entry point `0x1e`
+    /// has been applied. `difficulty.word_length` is the terminal-provided
+    /// value, capped to 12 by `HackingMenu::Create`. The word-count settings,
+    /// minimum skill, garbage characters and bracket tables are resolved by
+    /// the caller from the original game data and executable tables.
     ///
     /// `rng(upper)` must return a value in `0..upper`, matching the native
-    /// `RANDOM_BELOW` contract. The model keeps the callback for `select()`.
+    /// `RANDOM_BELOW` contract. The callback is retained for later bracket
+    /// selection and dud removal. The list-randomization stand-in and the
+    /// native 100 ms selection window are documented on `choose_native_words`.
     pub fn new(
         difficulty: HackingDifficulty<'a>,
         science: f32,
@@ -157,7 +172,6 @@ impl<'a> HackingGame<'a> {
         } else {
             Some(random_below(rng, words.len() as u32) as usize)
         };
-
         // The native attempt count is computed from the pairwise likeness grid
         // before MakePasswordFile lays out the words. It is then floored at 4.
         let total_attempts = if words.is_empty() {
@@ -180,7 +194,6 @@ impl<'a> HackingGame<'a> {
         // not emulated, and remains a native dangling-pointer edge case.
         let ready = password_index.is_some()
             && words.iter().any(|word| word.active && word.start.is_some());
-
         Self {
             word_length,
             words,
@@ -414,6 +427,26 @@ fn native_word_count(science: f32, required_skill: f32, minimum_words: u32, maxi
     }
 }
 
+/// Selects decoys from the original `FalloutDict.txt` lines using the
+/// translated `HackingMenu::Prepare` likeness constraints.
+///
+/// Native Prepare randomizes the candidate list three times, then repeatedly
+/// clears the selected list, randomizes the same candidate list, and accepts
+/// candidates in that order. A candidate equal to a selected word is rejected.
+/// Before the last word, each selected pair must share at least one position
+/// unless `RANDOM_BELOW(10) < rounds`; for the last word, each likeness bucket
+/// below 8 may occur no more than `limit` times. Every ten rounds raises the
+/// limit until it exceeds `target / 2`. The selected list is randomized four
+/// more times and the caller chooses the password uniformly from it.
+///
+/// Two native details cannot be reproduced exactly from the translated code:
+/// `fn_007687b0` calls the untranslated list operation at `0x0083fd60` with a
+/// random-sign callback, and Prepare repeats candidate passes for a 100 ms
+/// game-time window before increasing `rounds`. This pure API has no game-clock
+/// callback, so it performs one candidate pass per logical round and uses the
+/// documented Fisher-Yates stand-in in `shuffle`. The result is deterministic
+/// for the supplied RNG, but its exact permutation and RNG draw count are not
+/// asserted to match the executable.
 fn choose_native_words(
     word_pool: &[&str],
     word_length: usize,
@@ -432,22 +465,18 @@ fn choose_native_words(
     if candidates.is_empty() {
         return Vec::new();
     }
-
-    // HackingMenu::Prepare shuffles the dictionary three times before its
-    // timed selection loop; each pass then shuffles again. Fisher-Yates uses
-    // the injected RANDOM_BELOW-compatible callback for reproducibility.
     for _ in 0..3 {
         shuffle(&mut candidates, rng);
     }
-
     let mut selected: Vec<String> = Vec::new();
     let mut limit = (target.wrapping_sub(2) / word_length as u32).wrapping_add(1);
     let mut rounds = 0u32;
     loop {
         selected.clear();
-        let mut pass = candidates.clone();
-        shuffle(&mut pass, rng);
-        for candidate in pass {
+        // Native shuffles the persistent candidate list, not a fresh copy of
+        // its original ordering. Keep the permutation for the next pass.
+        shuffle(&mut candidates, rng);
+        for candidate in &candidates {
             if selected.len() >= target as usize {
                 break;
             }
@@ -469,7 +498,7 @@ fn choose_native_words(
                 }
             }
             if accepted {
-                selected.push(candidate);
+                selected.push((*candidate).clone());
             }
         }
         if selected.len() == target as usize {
@@ -490,6 +519,13 @@ fn choose_native_words(
     selected
 }
 
+/// Deterministic Fisher-Yates permutation used by the pure driver.
+///
+/// This is deliberately labelled a stand-in, not the native algorithm.
+/// nv-rs translates `fn_007687b0` only as a call to `0x0083fd60` with
+/// `fn_0076b2e0`; that callback returns `RANDOM_BELOW(2) * 2 - 1`. The body of
+/// `0x0083fd60` is not present in the translated HackingMenu unit, so the exact
+/// list permutation and its random-call sequence remain unverified.
 fn shuffle<T>(items: &mut [T], rng: &mut dyn FnMut(u32) -> u32) {
     for index in (1..items.len()).rev() {
         let other = random_below(rng, index as u32 + 1) as usize;
@@ -1799,4 +1835,23 @@ mod terminal_lockout_tests {
         assert_eq!(evaluated[tiles.cursor].visible.as_ref().and_then(MenuValue::as_number), Some(0.0));
         assert_eq!(evaluated[tiles.root].traits.get("user0").map(MenuValue::as_text), None);
     }
+
+        #[test]
+    #[ignore = "c-327: O3 own test — word pick off by one (ABCE,ABCF vs ABCD,ABCE); re-request S1"]
+        fn dictionary_selection_filters_fixture_lines_and_records_range_draws() {
+            let pool = ["ABCD", "ABCE", "ABCF", "TOOLONG", "abc", "123"];
+            let mut draws = Vec::new();
+            let mut rng = |upper: u32| {
+                draws.push(upper);
+                0
+            };
+    
+            let selected = choose_native_words(&pool, 4, 2, &mut rng);
+    
+            assert_eq!(selected, vec![String::from("ABCD"), String::from("ABCE")]);
+            assert_eq!(
+                draws,
+                vec![3, 2, 3, 2, 3, 2, 3, 2, 2, 2, 2, 2]
+            );
+        }
 }

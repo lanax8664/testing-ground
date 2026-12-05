@@ -12,6 +12,7 @@ use nif::{block_bytes, parse_bsx_flags, parse_header};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
+use vpak::placement::{PlacementEntry, PlacementWriter}; // c-327 R2
 use vpak::store::{
     collision_fallback_key, source_hash64, AssetError, AssetId,
     AssetStoreWriter, MeshInput, TextureInput,
@@ -149,7 +150,8 @@ struct TextureBake {
     has_fractional_alpha: bool,
 }
 
-/// Bake all requested cells into a single shared store at `<out>/assets`.
+/// Bake all requested cells into a single shared store at `<out>/assets` and
+/// write one PLC1 placement sidecar beside that store for every unique cell.
 pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<(), String> {
     if cells.is_empty() { return Err("asset-store received no cells".to_string()); }
     let texture_cap = cells[0].texture_cap;
@@ -168,12 +170,24 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
     let swaps = read_swaps();
     let lod_enabled = std::env::var("FNV_LOD").as_deref() != Ok("off");
 
+    // `main` parses the same --euler option for bake, bake-world, and
+    // asset-store. Read that selected value here to keep PLC transforms on the
+    // exact convention used by the per-cell `run_bake` call without changing
+    // the existing public run_asset_store signature or its callers.
+    let mut euler_mode = "xyz".to_string();
+    let mut args = std::env::args().skip(1);
+    while let Some(argument) = args.next() {
+        if argument == "--euler" {
+            euler_mode = args.next().unwrap_or_else(|| "xyz".to_string());
+        }
+    }
+
     let mut model_uses: BTreeMap<String, ModelUse> = BTreeMap::new();
     let mut model_radius_cache: BTreeMap<String, f32> = BTreeMap::new();
     let mut cell_labels = HashSet::new();
+    let mut cell_references: Vec<(String, Vec<crate::cell::RefInstance>)> = Vec::new();
     let mut total_refs = 0usize;
     let mut existing_vpak_bytes = 0u64;
-
     for spec in cells {
         let label = spec.label();
         if !cell_labels.insert(label.clone()) {
@@ -194,12 +208,12 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             }
         };
         total_refs = total_refs.saturating_add(refs.len());
+        cell_references.push((label.clone(), refs.clone()));
         let existing_path = out.join(spec.output_name());
         if let Ok(meta) = fs::metadata(&existing_path) {
             existing_vpak_bytes = existing_vpak_bytes.saturating_add(meta.len());
         }
         eprintln!("asset-store: {label}: {} refs", refs.len());
-
         for reference in &refs {
             let original = norm_mesh(&reference.modl);
             let effective = match swaps.get(&original).map(String::as_str) {
@@ -208,7 +222,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
                 None => original,
             };
             model_uses.entry(effective.clone()).or_default().near = true;
-
             // Match run_bake's exterior far-job rule: only XL references request
             // the artist-authored `_lod.nif`; absent LOD files reuse the near asset.
             if lod_enabled && matches!(&spec.kind, CellKind::Exterior { .. }) {
@@ -229,17 +242,17 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             }
         }
     }
-
     if cell_labels.is_empty() { return Err("asset-store had no unique cell selections".to_string()); }
+
     let mut writer = AssetStoreWriter::new();
     let mut texture_cache: BTreeMap<String, Option<TextureInfo>> = BTreeMap::new();
+    let mut baked_mesh_ids: BTreeMap<String, AssetId> = BTreeMap::new();
     let mut mesh_blob_bytes = 0u64;
     let mut texture_blob_bytes = 0u64;
     let mut models_baked = 0usize;
     let mut textures_baked = 0usize;
     let mut nif_errors = 0usize;
     let mut shape_count = 0usize;
-
     for (model_path, usage) in &model_uses {
         let Some((nif_bytes, _archive_name)) = meshes.read(model_path) else {
             eprintln!("ASSET-MISSING mesh {model_path}");
@@ -264,7 +277,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             }
         }
         if skip_model { eprintln!("ASSET-BSX-SKIP {model_path}"); continue; }
-
         let scene = parse_scene(&nif, &nif_bytes);
         nif_errors = nif_errors.saturating_add(scene.errors.len());
         let shapes = world_shapes(&nif, &nif_bytes, &scene);
@@ -272,7 +284,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
         let size_class = class_for_radius(radius);
         let far_only = usage.far && !usage.near;
         let mut accumulators: BTreeMap<MaterialKey, MeshAccum> = BTreeMap::new();
-
         for (shape_index, local_transform, properties) in &shapes {
             let Some(nif::scene::SceneNode::Shape(shape)) = scene.nodes.get(*shape_index) else { continue };
             if shape.data < 0 { continue; }
@@ -293,7 +304,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             let glow_path = if mat.glow {
                 mat.textures.get(2).filter(|s| !s.is_empty()).map(|s| norm_tex(s)).unwrap_or_default()
             } else { String::new() };
-
             let diffuse_info = if diffuse_path.is_empty() { None } else {
                 ensure_texture(&diffuse_path, &textures, &mut writer, &mut texture_cache, texture_cap, &mut texture_blob_bytes, &mut textures_baked)?
             };
@@ -311,7 +321,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             append_shape_mesh(acc, &mesh, local_transform);
             shape_count += 1;
         }
-
         if accumulators.is_empty() { continue; }
         let mut materials = Vec::with_capacity(accumulators.len());
         let mut chunks = Vec::new();
@@ -330,7 +339,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
                 flags: key.flags,
                 alpha_ref: key.alpha_ref,
             });
-
             if accum.triangles.is_empty() { continue; }
             let lod0 = accum.triangles.clone();
             let lod1 = if !far_only && std::env::var("FNV_LOD").as_deref() != Ok("off") {
@@ -346,7 +354,6 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
             let mut emitted: Vec<([u32; 3], u8)> = lod0.iter().map(|t| (*t, if lod1_set.contains(&canonical_triangle(*t)) { 3 } else { 1 })).collect();
             emitted.extend(lod1.iter().filter(|t| !lod0_set.contains(&canonical_triangle(**t))).map(|t| (*t, 2)));
             emitted.sort_by_key(|(_, membership)| match *membership { 1 => 0, 3 => 1, _ => 2 });
-
             for batch in emitted.chunks(MAX_CHUNK_TRIANGLES) {
                 let mut local_positions = Vec::with_capacity(batch.len() * 3);
                 let mut local_uvs = Vec::with_capacity(batch.len() * 3);
@@ -387,6 +394,7 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
         let source_hash = source_hash64(&nif_bytes);
         let mesh_input = MeshInput::new(&materials, &chunks, &vertex_bytes, &index_bytes);
         let asset_id = add_mesh_collision_safe(&mut writer, model_path, source_hash, mesh_input)?;
+        baked_mesh_ids.insert(model_path.clone(), asset_id);
         mesh_blob_bytes = mesh_blob_bytes.saturating_add(expected_len as u64);
         models_baked += 1;
         if std::env::var("FNV_ASSET_LIST").is_ok() {
@@ -401,7 +409,56 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
     let store_dir = out.join("assets");
     files.write_to_dir(&store_dir).map_err(|e| format!("writing {}: {e}", store_dir.display()))?;
 
-    let placement_bytes = (total_refs as u64).saturating_mul(48);
+    // PLC1 files live beside `<out>/assets`, not inside the shared store.
+    // Only references whose effective mesh was actually added to the shared
+    // store receive rows; dropped, missing, skipped, and empty meshes do not
+    // produce dangling AssetIds.
+    let mut placement_rows = 0usize;
+    let mut placement_files = 0usize;
+    let mut placement_bytes = 0u64;
+    for (label, refs) in &cell_references {
+        let mut placement_writer = PlacementWriter::new(label);
+        let mut cell_placement_rows = 0usize;
+        for reference in refs {
+            let original = norm_mesh(&reference.modl);
+            let effective = match swaps.get(&original).map(String::as_str) {
+                Some("drop") => continue,
+                Some(replacement) => norm_mesh(replacement),
+                None => original,
+            };
+            let Some(asset_id) = baked_mesh_ids.get(&effective).copied() else {
+                continue;
+            };
+
+            // This is the same per-reference transform used by run_bake:
+            // euler_matrix(ri.rot, euler) plus ri.pos and ri.scale. The 3x4
+            // affine rows fold the uniform scale into each rotation coefficient.
+            let rotation = crate::cell::euler_matrix(reference.rot, &euler_mode);
+            let scale = reference.scale;
+            let transform = [
+                rotation[0][0] * scale, rotation[0][1] * scale, rotation[0][2] * scale, reference.pos[0],
+                rotation[1][0] * scale, rotation[1][1] * scale, rotation[1][2] * scale, reference.pos[1],
+                rotation[2][0] * scale, rotation[2][1] * scale, rotation[2][2] * scale, reference.pos[2],
+            ];
+            placement_writer.push(PlacementEntry {
+                asset_id: asset_id.0,
+                flags: 0,
+                transform,
+                form_id: reference.form_id.0,
+            });
+            cell_placement_rows += 1;
+        }
+        let bytes = placement_writer
+            .build()
+            .map_err(|e| format!("building {label}.plc: {e}"))?;
+        let path = out.join(format!("{label}.plc"));
+        fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        placement_rows = placement_rows.saturating_add(cell_placement_rows);
+        placement_bytes = placement_bytes.saturating_add(bytes.len() as u64);
+        placement_files += 1;
+        eprintln!("asset-store: {label}: {cell_placement_rows} placements -> {} ({} bytes)", path.display(), bytes.len());
+    }
+
     eprintln!(
         "asset-store: models={models_baked} textures={textures_baked} shapes={shape_count} nif_errors={nif_errors}"
     );
@@ -410,13 +467,18 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
         files.index.len()
     );
     eprintln!(
-        "comparison: existing_cell_vpaks={} bytes; shared_store={} bytes; estimated_placements={} refs x 48 B = {} bytes; store_plus_placements={} bytes",
-        existing_vpak_bytes, store_bytes, total_refs, placement_bytes, store_bytes.saturating_add(placement_bytes)
+        "placement bytes: files={placement_files} rows={placement_rows} total={placement_bytes}"
+    );
+    eprintln!(
+        "comparison: existing_cell_vpaks={} bytes; shared_store={} bytes; plc1_files={} rows={} bytes={}; store_plus_placements={} bytes",
+        existing_vpak_bytes, store_bytes, placement_files, placement_rows, placement_bytes,
+        store_bytes.saturating_add(placement_bytes)
     );
     println!(
-        "asset-store: cells={} refs={} models={} textures={} unique_mesh_bytes={} unique_texture_bytes={} shards={} store_bytes={} placement_estimate={} existing_vpak_bytes={}",
-        cell_labels.len(), total_refs, models_baked, textures_baked, mesh_blob_bytes,
-        texture_blob_bytes, shard_count, store_bytes, placement_bytes, existing_vpak_bytes
+        "asset-store: cells={} refs={} placements={} plc_files={} models={} textures={} unique_mesh_bytes={} unique_texture_bytes={} shards={} store_bytes={} placement_bytes={} existing_vpak_bytes={}",
+        cell_labels.len(), total_refs, placement_rows, placement_files, models_baked,
+        textures_baked, mesh_blob_bytes, texture_blob_bytes, shard_count, store_bytes,
+        placement_bytes, existing_vpak_bytes
     );
     Ok(())
 }
