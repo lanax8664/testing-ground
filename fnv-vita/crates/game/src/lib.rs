@@ -33,6 +33,8 @@ pub mod leveling;
 pub mod fast_travel; // c-318 M5
 pub mod combat_ai; // c-322 round N
 pub mod game_time; // c-322 round N
+pub mod process_level; // c-342 T3 part 1
+pub mod far_process; // c-342 T3 part 2
 pub mod sky_colors; // c-340 S10 (provisional blend; exact FillColorBlend = S10b)
 pub mod respawn; // c-322 round N
 pub mod weapon_fire; // c-322 round N
