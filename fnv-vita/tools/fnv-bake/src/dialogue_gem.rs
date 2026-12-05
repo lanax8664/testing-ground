@@ -214,9 +214,13 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
 }
 
 pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBake, String> {
-    let npc_fid: FormId = plugin
+    // c-276: "_generic_" = the shared GREETING lines not tied to one NPC (no
+    // GetIsID == condition): generic settlers, guards, … speak these, chosen at
+    // runtime by their other conditions (voice type, faction, location, …).
+    let generic = npc_eid == GENERIC_DIALOGUE;
+    let npc_fid: FormId = if generic { FormId(0) } else { plugin
         .find_by_editor_id(npc_eid, Some(sig::NPC_)).map_err(|e| e.to_string())?
-        .map(|e| e.header.form_id).ok_or_else(|| format!("NPC {} not found", npc_eid))?;
+        .map(|e| e.header.form_id).ok_or_else(|| format!("NPC {} not found", npc_eid))? };
 
 
     let mut topics: Vec<TopicData> = Vec::new();
@@ -264,7 +268,10 @@ pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBak
                 let p1 = u32::from_le_bytes([c[12], c[13], c[14], c[15]]);
                 func == 72 && p1 == npc_fid.0
             });
-            if matches_npc {
+            let generic_match = generic
+                && topics[t_idx].form_id == GREETING_TOPIC
+                && !info.conditions.iter().any(|c| u16::from_le_bytes([c[8], c[9]]) == 72 && c[0] >> 5 == 0);
+            if (!generic && matches_npc) || generic_match {
                 topics[t_idx].infos.push(info);
             }
         } else if entry.top_group != SIG_DIAL {
@@ -380,6 +387,23 @@ pub fn serialize_dialogue(bake: &DialogueBake) -> Vec<u8> {
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&body);
     out
+}
+
+/// c-276: editor-id placeholder for the shared generic greeting table.
+pub const GENERIC_DIALOGUE: &str = "_generic_";
+/// FalloutNV.esm DIAL GREETING.
+pub const GREETING_TOPIC: u32 = 0x0000_00C8;
+
+/// c-276: condition-function histogram of the generic greeting lines.
+pub fn generic_condition_histogram(plugin: &Plugin) -> Result<Vec<(u16, usize)>, String> {
+    let bake = build_dialogue_data(plugin, GENERIC_DIALOGUE)?;
+    let mut counts = std::collections::BTreeMap::new();
+    for info in bake.topics.iter().flat_map(|t| &t.infos) {
+        for c in &info.conditions { *counts.entry(u16::from_le_bytes([c[8], c[9]])).or_insert(0usize) += 1; }
+    }
+    let mut out: Vec<(u16, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(out)
 }
 
 pub fn bake_dialogue(plugin: &Plugin, npc_eid: &str) -> Result<Vec<u8>, String> {

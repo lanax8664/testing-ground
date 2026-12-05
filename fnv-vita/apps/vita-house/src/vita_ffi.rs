@@ -78,6 +78,7 @@ extern "C" {
     pub(crate) fn glUniform4f(location: c_int, v0: c_float, v1: c_float, v2: c_float, v3: c_float);
     pub(crate) fn glGetAttribLocation(program: c_uint, name: *const c_char) -> c_int;
     pub(crate) fn glEnableVertexAttribArray(index: c_uint);
+    pub(crate) fn glDisableVertexAttribArray(index: c_uint); // c-269 (I4)
     pub(crate) fn glVertexAttribPointer(
         index: c_uint,
         size: c_int,

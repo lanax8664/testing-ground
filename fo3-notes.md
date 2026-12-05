@@ -49,3 +49,4 @@ Scope: subrecords consumed by the current pinned readers, plus the script-comman
 2. Run the script scanner and preserve raw bytes for representative `SCPT.SCHR`/`SCDA`/`SCRO` cases, including empty locals, multiple `SCRO`s, and scripts with REF operands; do not reuse the FNV `0x1C` rule until it passes.
 3. Extract Fallout3.exe's command table separately; compare commands by name and parameter type, not opcode number. Keep an explicit FO3-only/NV-only/common classification.
 4. Open one FO3 NPC with a template, multiple head parts, hair/eyes, outfit, and facegen data; one region with sound+music; one leveled container with lock data; and load screens with both CELL and WRLD targets. Compare raw subrecords before updating a parser.
+- FO3 demo (c-278): MegatonPlayerHouse baked and booted with FO3 UI via scripts/vita_fo3.sh; cmdtable/QPK not yet baked from Fallout3.exe/esm (quests off in the demo).

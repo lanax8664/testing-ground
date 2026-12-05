@@ -19,7 +19,8 @@ mod nav;
 mod skinning;
 mod pick;
 mod combat;
-mod npc_gpu_skin; // H0b part 1: palettes + shader source (not wired yet)
+mod npc_gpu_skin; // H0b part 1 + c-269 (I4): GPU skinning wired (nif::gpu_skin)
+mod creative; // c-276: creative mode (caps, fast travel) — owner test aid
 mod autopilot; // G5: input-driven Goodsprings acceptance runner
 mod debug_snapshot; // G6: scene snapshot + event ring
 mod vita_ffi; use vita_ffi::*; // c-267 cleanup
@@ -28,6 +29,7 @@ mod logging; use logging::*; // c-267 cleanup
 mod save_io; use save_io::*; // c-267 cleanup
 mod cell_loading; use cell_loading::*; // c-267 cleanup
 mod camera_dialogue; use camera_dialogue::*; // c-267 cleanup
+mod say_runtime; // c-294 SayTo lines
 mod world_targets; use world_targets::*; // c-267 cleanup
 mod render_lod; use render_lod::*; // c-267 cleanup
 use std::ffi::CString;
@@ -89,7 +91,7 @@ pub(crate) fn frame_gl_counts() -> (u32, u32) {
 // ---------------------------------------------------------------------------
 // c-219: vita-elf-create needs ~3.5 KiB free between the text and data segments ("Cannot allocate N bytes for SCE data ... segment 1 overlaps"). If it fails again, change this size so the text end lands just past a 4 KiB boundary.
 #[used]
-static ELF_GAP_PAD: [u8; 6704] = [0; 6704];
+static ELF_GAP_PAD: [u8; 10088] = [0; 10088];
 // c-220: the export attribute must stay directly on HEAP_SIZE (v74 first build exported the pad array instead → heap 0 → abort before main)
 #[used]
 #[export_name = "_newlib_heap_size_user"]
@@ -140,6 +142,103 @@ extern "C" { fn mallinfo() -> Mallinfo; }
 /// Interleaved vertex in the VBO: pos f32x3 @0, uv f32x2 @12, color u8x4 @20 → 24 bytes (built by cells).
 const VSTRIDE: c_int = 24;
 const DATA_DIR: &str = "ux0:data/fnvhouse";
+/// c-269 (I4): per-program uniform/attribute locations used by the world draw closure.
+#[derive(Clone, Copy)]
+struct ProgLocs { u_resist: c_int, u_alpha_test: c_int, u_alpha_ref: c_int, a_pos: c_int, a_uv: c_int, a_col: c_int }
+/// c-298: last GL state issued by the world `draw` closure, so redundant calls are skipped
+/// (vitaGL validates every call on the CPU; most consecutive draws share all of it).
+/// Output is identical: a call is skipped only when the same value is already set.
+/// `invalidate()` after any code outside `draw` touches buffers, attribs or programs.
+#[derive(Default)]
+struct DrawCache {
+    locs: std::cell::Cell<usize>,              // &ProgLocs address the uniforms/attribs belong to
+    depth_test: std::cell::Cell<Option<bool>>,
+    resist: std::cell::Cell<Option<u32>>,      // f32 bits
+    alpha_test: std::cell::Cell<Option<bool>>,
+    alpha_ref: std::cell::Cell<Option<u32>>,
+    blend: std::cell::Cell<Option<(bool, c_uint, c_uint)>>,
+    depth_mask: std::cell::Cell<Option<bool>>,
+    buffers: std::cell::Cell<Option<(c_uint, c_uint)>>,
+}
+impl DrawCache {
+    fn invalidate(&self) {
+        self.locs.set(0);
+        self.depth_test.set(None);
+        self.resist.set(None);
+        self.alpha_test.set(None);
+        self.alpha_ref.set(None);
+        self.blend.set(None);
+        self.depth_mask.set(None);
+        self.buffers.set(None);
+    }
+    /// Uniform and attribute state belongs to one program: drop it when `locs` changes.
+    fn use_locs(&self, locs: &ProgLocs) -> bool {
+        let key = locs as *const ProgLocs as usize;
+        if self.locs.get() == key { return false; }
+        self.locs.set(key);
+        self.resist.set(None);
+        self.alpha_test.set(None);
+        self.alpha_ref.set(None);
+        self.buffers.set(None);
+        true
+    }
+}
+/// c-269 (I4): the GPU-skinned NPC program.
+struct SkinProg {
+    program: c_uint,
+    locs: ProgLocs,
+    u_mvp: c_int, u_tex: c_int, u_cam: c_int, u_fog: c_int, u_fog_col: c_int, u_bones: c_int,
+    a_bone_indices: c_int, a_bone_weights: c_int,
+}
+/// Compile + link a program, or load it from the program-binary cache
+/// (ux0:data/fnvhouse/shaders/prog_<hash>.bin). Returns (program, link status).
+/// c-269: factored out of real_main so the GPU-skin program shares the cache.
+unsafe fn build_program(vs_src: &CString, fs_src: &CString) -> (c_uint, c_int) {
+    // v33: program-binary cache (v31's per-shader GXP dump crashed in vglGetShaderBinary on device).
+    // First launch compiles + links, then glGetProgramBinary → ux0:data/fnvhouse/shaders/prog_<hash>.bin;
+    // later launches glProgramBinary it (vitaGL restores attribs, both shaders, relinks) — no runtime compiler.
+    let key = [&vs_src, &fs_src].iter().flat_map(|s| s.as_bytes().iter()).fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let path = format!("ux0:data/fnvhouse/shaders/prog_{key:016x}.bin");
+    let mut status = 0;
+    let prog = glCreateProgram();
+    let cached = match fs::read(&path) {
+        Ok(b) if b.len() > 64 => {
+            glProgramBinary(prog, 0, b.as_ptr() as *const c_void, b.len() as c_int);
+            glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
+            log_line(&format!("shaders: program binary loaded ({} bytes) link status={status}", b.len()));
+            status == 1
+        }
+        _ => false,
+    };
+    if !cached {
+        let vs = glCreateShader(GL_VERTEX_SHADER);
+        let fs = glCreateShader(GL_FRAGMENT_SHADER);
+        let vs_ptr = vs_src.as_ptr();
+        let fs_ptr = fs_src.as_ptr();
+        glShaderSource(vs, 1, &vs_ptr, ptr::null());
+        glCompileShader(vs);
+        glGetShaderiv(vs, GL_COMPILE_STATUS, &mut status);
+        log_line(&format!("VS compile status={status}"));
+        glShaderSource(fs, 1, &fs_ptr, ptr::null());
+        glCompileShader(fs);
+        glGetShaderiv(fs, GL_COMPILE_STATUS, &mut status);
+        log_line(&format!("FS compile status={status}"));
+        glAttachShader(prog, vs);
+        glAttachShader(prog, fs);
+        glLinkProgram(prog);
+        glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
+        log_line(&format!("link status={status}"));
+        if status == 1 {
+            let mut buf = vec![0u8; 512 * 1024];
+            let (mut len, mut fmt): (c_int, c_uint) = (0, 0);
+            glGetProgramBinary(prog, buf.len() as c_int, &mut len, &mut fmt, buf.as_mut_ptr() as *mut c_void);
+            let _ = fs::create_dir_all("ux0:data/fnvhouse/shaders");
+            let ok = len > 64 && (len as usize) <= buf.len() && fs::write(&path, &buf[..len as usize]).is_ok();
+            log_line(&format!("shaders: program binary saved {path} len={len} ok={ok}"));
+        }
+    }
+    (prog, status)
+}
 fn write_scene_snapshot(
     cell_name: &str,
     camera: &Camera,
@@ -172,6 +271,7 @@ enum UiMode {
     Dialogue,
     Inventory,
     Container,
+    FastTravel, // c-276 creative fast travel list (Pip-Boy, Triangle)
 }
 // ---------------------------------------------------------------------------
 // Main (runs on a large-stack thread)
@@ -187,6 +287,10 @@ fn real_main() {
     // c-219: the owner tests at the lowest profile 166/83/83/83 on purpose (c-042 target); full clocks only when ux0:data/fnvhouse/maxclocks exists
     let max_clocks = std::path::Path::new("ux0:data/fnvhouse/maxclocks").exists();
     if max_clocks { set_max_clocks(); } else { log_line(&format!("clocks: left as set by the system ({}); create ux0:data/fnvhouse/maxclocks for 444/222", clocks())); }
+    // v113: the c-299 GL state cache and clutter batching run only with their flag files (device-unverified; v112 black screen).
+    let use_draw_cache = std::path::Path::new("ux0:data/fnvhouse/drawcache").exists();
+    let use_batches = std::path::Path::new("ux0:data/fnvhouse/batches").exists();
+    log_line(&format!("v113 flags: drawcache={use_draw_cache} batches={use_batches}"));
     let render = fs::read_to_string("ux0:data/fnvhouse/resolution.txt")
         .map(|contents| parse_render_size(&contents))
         .unwrap_or(DEFAULT_RENDER_SIZE);
@@ -220,12 +324,13 @@ fn real_main() {
     let mut gl = VitaGl;
     let mut cell_idx = 0usize;
     debug_snapshot::record(debug_snapshot::Category::Load, debug_snapshot::Code::CellLoadStart, debug_snapshot::hash32(CELL_CYCLE[cell_idx]), 0);
-    let Some(mut cell) = load(&mut gl, CELL_CYCLE[cell_idx]) else { return };
-    debug_snapshot::record(debug_snapshot::Category::Load, debug_snapshot::Code::CellLoadEnd, debug_snapshot::hash32(&cell.name), 0);
-    let mut physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |m| log_line(m)) {
-        Ok(scene) => scene,
-        Err(error) => { log_line(&format!("physics load failed: {error}")); None }
+    // c-279: the menu comes up first; the start or saved cell loads after the
+    // title menu behind the loading screen (owner: fast into the menu).
+    let mut cell = cells::Cell {
+        name: "<menu>".to_owned(), textures: Vec::new(), materials: Vec::new(), actor_data: Vec::new(),
+        chunks: Vec::new(), world: None, spawn: None, doors: Vec::new(), aabb: ([0.0; 3], [0.0; 3]),
     };
+    let mut physics = None;
     set_clear_for(&cell.name);
     let (amin, amax) = cell.aabb;
     let center = [(amin[0] + amax[0]) * 0.5, (amin[1] + amax[1]) * 0.5, (amin[2] + amax[2]) * 0.5];
@@ -278,52 +383,7 @@ fn real_main() {
     )
     .unwrap();
 
-    let program = unsafe {
-        // v33: program-binary cache (v31's per-shader GXP dump crashed in vglGetShaderBinary on device).
-        // First launch compiles + links, then glGetProgramBinary → ux0:data/fnvhouse/shaders/prog_<hash>.bin;
-        // later launches glProgramBinary it (vitaGL restores attribs, both shaders, relinks) — no runtime compiler.
-        let key = [&vs_src, &fs_src].iter().flat_map(|s| s.as_bytes().iter()).fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-        let path = format!("ux0:data/fnvhouse/shaders/prog_{key:016x}.bin");
-        let mut status = 0;
-        let prog = glCreateProgram();
-        let cached = match fs::read(&path) {
-            Ok(b) if b.len() > 64 => {
-                glProgramBinary(prog, 0, b.as_ptr() as *const c_void, b.len() as c_int);
-                glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
-                log_line(&format!("shaders: program binary loaded ({} bytes) link status={status}", b.len()));
-                status == 1
-            }
-            _ => false,
-        };
-        if !cached {
-            let vs = glCreateShader(GL_VERTEX_SHADER);
-            let fs = glCreateShader(GL_FRAGMENT_SHADER);
-            let vs_ptr = vs_src.as_ptr();
-            let fs_ptr = fs_src.as_ptr();
-            glShaderSource(vs, 1, &vs_ptr, ptr::null());
-            glCompileShader(vs);
-            glGetShaderiv(vs, GL_COMPILE_STATUS, &mut status);
-            log_line(&format!("VS compile status={status}"));
-            glShaderSource(fs, 1, &fs_ptr, ptr::null());
-            glCompileShader(fs);
-            glGetShaderiv(fs, GL_COMPILE_STATUS, &mut status);
-            log_line(&format!("FS compile status={status}"));
-            glAttachShader(prog, vs);
-            glAttachShader(prog, fs);
-            glLinkProgram(prog);
-            glGetProgramiv(prog, GL_LINK_STATUS, &mut status);
-            log_line(&format!("link status={status}"));
-            if status == 1 {
-                let mut buf = vec![0u8; 512 * 1024];
-                let (mut len, mut fmt): (c_int, c_uint) = (0, 0);
-                glGetProgramBinary(prog, buf.len() as c_int, &mut len, &mut fmt, buf.as_mut_ptr() as *mut c_void);
-                let _ = fs::create_dir_all("ux0:data/fnvhouse/shaders");
-                let ok = len > 64 && (len as usize) <= buf.len() && fs::write(&path, &buf[..len as usize]).is_ok();
-                log_line(&format!("shaders: program binary saved {path} len={len} ok={ok}"));
-            }
-        }
-        prog
-    };
+    let program = unsafe { build_program(&vs_src, &fs_src).0 };
     let u_mvp = unsafe {
         glGetUniformLocation(program, CString::new("u_mvp").unwrap().as_ptr())
     };
@@ -352,6 +412,36 @@ fn real_main() {
     log_line(&format!(
         "attribs pos={a_pos} uv={a_uv} col={a_col} uniforms mvp={u_mvp}"
     ));
+    // c-269 (I4): GPU-skinned NPC program (nif::gpu_skin vertex shader + the world fragment shader).
+    let main_locs = ProgLocs { u_resist, u_alpha_test, u_alpha_ref, a_pos, a_uv, a_col };
+    let skin_prog = unsafe {
+        let skin_vs = CString::new(npc_gpu_skin::NPC_GPU_SKIN_VERTEX_SHADER).unwrap();
+        let (prog, status) = build_program(&skin_vs, &fs_src);
+        let sloc = |n: &str| glGetUniformLocation(prog, CString::new(n).unwrap().as_ptr());
+        let aloc = |n: &str| glGetAttribLocation(prog, CString::new(n).unwrap().as_ptr());
+        let skin = SkinProg {
+            program: prog,
+            locs: ProgLocs {
+                u_resist: sloc("u_resist"), u_alpha_test: sloc("u_alpha_test"), u_alpha_ref: sloc("u_alpha_ref"),
+                a_pos: aloc("a_pos"), a_uv: aloc("a_uv"), a_col: aloc("a_col"),
+            },
+            u_mvp: sloc("u_mvp"), u_tex: sloc("u_tex"), u_cam: sloc("u_cam"), u_fog: sloc("u_fog"),
+            u_fog_col: sloc("u_fog_col"), u_bones: sloc("bones[0]").max(sloc("bones")),
+            a_bone_indices: aloc("a_bone_indices"), a_bone_weights: aloc("a_bone_weights"),
+        };
+        // Owner A/B switch: ux0:data/fnvhouse/cpuskin forces the CPU skinning path.
+        let forced_cpu = Path::new(DATA_DIR).join("cpuskin").exists();
+        let ok = !forced_cpu && status == 1 && skin.u_bones >= 0 && skin.u_mvp >= 0 && skin.locs.a_pos >= 0
+            && skin.a_bone_indices >= 0 && skin.a_bone_weights >= 0;
+        log_line(&format!(
+            "npc gpu skin: program link={status} cpuskin_file={forced_cpu} bones={} pos={} idx={} w={} -> {}",
+            skin.u_bones, skin.locs.a_pos, skin.a_bone_indices, skin.a_bone_weights,
+            if ok { "enabled" } else { "disabled (CPU skinning)" },
+        ));
+        npc_runtime::set_gpu_skin_enabled(ok);
+        ok.then_some(skin)
+    };
+    let mut palette_scratch: Vec<f32> = Vec::with_capacity(npc_gpu_skin::MAX_PALETTE_BONES * 16);
     let game_ini = fs::read_to_string(Path::new(DATA_DIR).join("Fallout.ini"))
         .or_else(|_| fs::read_to_string(Path::new(DATA_DIR).join("fallout.ini")))
         .unwrap_or_default();
@@ -425,6 +515,165 @@ fn real_main() {
     let mut quests = QuestLog::new();
     // Keep the parsed QPK/CT1 byte buffers alive: Qpack and CommandTable are
     // zero-copy views, and the installed quest-script runner borrows their data.
+    let ui_dir = format!("{DATA_DIR}/ui");
+    let mut hud = match hud::Hud::load_with_vuis(
+        &ui_dir,
+        &["start_menu.vui", "hud_main_menu.vui"],
+    ) {
+        Ok(renderer) => {
+            log_line("HUD: StartMenu + gameplay VUI1 bundles loaded");
+            Some(renderer)
+        }
+        Err(error) => {
+            log_line(&format!("StartMenu VUI load failed: {error}; trying gameplay HUD VUI1 only"));
+            match hud::Hud::load(&ui_dir) {
+                Ok(renderer) => Some(renderer),
+                Err(fallback_error) => {
+                    log_line(&format!("HUD renderer unavailable: {fallback_error}"));
+                    None
+                }
+            }
+        }
+    };
+    let mut title_view = match hud.as_ref() {
+        Some(renderer) => match main_menu::TitleMenuView::load(DATA_DIR, renderer) {
+            Ok((view, warnings)) => {
+                for warning in warnings {
+                    log_line(&format!("StartMenu: {warning}"));
+                }
+                log_line("StartMenu: loaded menus/options/start_menu.xml");
+                view
+            }
+            Err(error) => {
+                log_line(&format!("StartMenu XML unavailable: {error}; menu artwork omitted"));
+                main_menu::TitleMenuView::empty()
+            }
+        },
+        None => main_menu::TitleMenuView::empty(),
+    };
+    let loadscreen_runtime = match loadscreen::LoadScreenRuntime::load(&Path::new(DATA_DIR).join("ui")) {
+        Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
+        Err(error) => { log_line(&format!("loadscreen: {error} (StartMenu/door loading images disabled)")); None }
+    };
+    let loading_spinner_image = match loadscreen_runtime.as_ref() {
+        Some(runtime) => match runtime.prepare_texture_path(LOADING_SPINNER_TEXTURE_PATH) {
+            Ok(Some(image)) => {
+                log_line(&format!("loadscreen spinner: found {LOADING_SPINNER_TEXTURE_PATH} ({}x{})", image.width, image.height));
+                Some(image)
+            }
+            Ok(None) => {
+                log_line(&format!("loadscreen spinner: missing {LOADING_SPINNER_TEXTURE_PATH} in ui/loadscreen_textures.bin"));
+                None
+            }
+            Err(error) => {
+                log_line(&format!("loadscreen spinner: lookup failed: {error}"));
+                None
+            }
+        },
+        None => {
+            log_line(&format!("loadscreen spinner: missing {LOADING_SPINNER_TEXTURE_PATH}; LST1 runtime unavailable"));
+            None
+        }
+    };
+    let main_menu_background_path = main_menu_background_settings.main_menu_background_path();
+    if let Some(path) = main_menu_background_path.as_deref() {
+        log_line(&format!("StartMenu: looking up background {path} in LST1"));
+    }
+    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_path) {
+        (Some(runtime), Some(path)) => match runtime.prepare_texture_path(&path) {
+            Ok(Some(screen)) => {
+                log_line(&format!("StartMenu: selected LoadingMenu image {path} ({}x{})", screen.width, screen.height));
+                Some(screen)
+            }
+            Ok(None) => { log_line(&format!("StartMenu: {path} is absent from ui/loadscreen_textures.bin; run fnv-bake loadscreen-textures")); None }
+            Err(error) => { log_line(&format!("StartMenu background: {error}")); None }
+        },
+        (_, None) => { log_line("StartMenu: no configured LoadingMenu main-menu background"); None }
+        (None, Some(path)) => {
+            log_line(&format!("StartMenu: cannot look up {path}: LST1 runtime unavailable"));
+            None
+        },
+    };
+    // Keep the LSCR/menu image and roulette wheel in distinct reusable slots.
+    let (loadscreen_texture, spinner_texture_index) = if let Some(renderer) = hud.as_mut() {
+        let loadscreen_texture = match renderer.reserve_dynamic_textures::<1>() {
+            Ok(indices) => Some(indices[0]),
+            Err(error) => { log_line(&format!("loadscreen dynamic texture: {error}")); None }
+        };
+        let spinner_texture_index = if loading_spinner_image.is_some() {
+            match renderer.reserve_dynamic_textures::<1>() {
+                Ok(indices) => Some(indices[0]),
+                Err(error) => { log_line(&format!("loadscreen spinner dynamic texture: {error}")); None }
+            }
+        } else {
+            None
+        };
+        (loadscreen_texture, spinner_texture_index)
+    } else {
+        (None, None)
+    };
+    let mut loading_spinner = LoadingSpinner {
+        texture_index: spinner_texture_index,
+        width: 0.0,
+        height: 0.0,
+        ready: false,
+        draw_logged: false,
+    };
+    if let Some(image) = loading_spinner_image.as_ref() {
+        loading_spinner.width = image.width as f32;
+        loading_spinner.height = image.height as f32;
+        match (hud.as_mut(), spinner_texture_index) {
+            (Some(renderer), Some(texture)) => {
+                match renderer.update_dynamic_texture(texture, image.width, image.height, &image.rgba) {
+                    Ok(()) => {
+                        loading_spinner.ready = true;
+                        log_line(&format!("loadscreen spinner: uploaded {LOADING_SPINNER_TEXTURE_PATH} into texture slot {texture}"));
+                    }
+                    Err(error) => log_line(&format!("loadscreen spinner upload: {error}")),
+                }
+            }
+            _ => log_line("loadscreen spinner: texture found but no HUD dynamic slot is available"),
+        }
+    }
+    drop(loading_spinner_image);
+    let mut main_menu_background_upload_attempted = false;
+    let mut main_menu_background_image_ready = false;
+    // Start audio once here and retain the same handle for gameplay.
+    let (voice, voice_msg) = audio::Audio::start();
+    log_line(&voice_msg);
+    let ui_sounds = match ui_sounds::UiSounds::load(Path::new(DATA_DIR).join("ui_sounds")) {
+        Some(sounds) => {
+            log_line("ui sounds: loaded ui_sounds/index.bin");
+            Some(sounds)
+        }
+        None => {
+            log_line("ui sounds: index unavailable; pickup and Pip-Boy sounds disabled");
+            None
+        }
+    };
+    voice.set_listener(cam.pos, cam.yaw);
+    let title_music_path = format!("{DATA_DIR}/music/title.pcm");
+    if voice.play_music(&title_music_path, true) {
+        log_line("title music: looping music/title.pcm");
+    } else {
+        log_line("title music: music/title.pcm missing; run fnv-bake title-music");
+    }
+    // c-279: show the main-menu background right away (the rest of start-up —
+    // quest pack, command table, … — runs behind it instead of a black screen).
+    if let (Some(renderer), Some(texture), Some(screen)) = (hud.as_mut(), loadscreen_texture, main_menu_background.as_ref()) {
+        if screen.width != 0 && screen.height != 0 && !screen.rgba.is_empty()
+            && renderer.update_dynamic_texture(texture, screen.width, screen.height, &screen.rgba).is_ok()
+        {
+            main_menu_background_upload_attempted = true;
+            main_menu_background_image_ready = true;
+            unsafe { glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); }
+            renderer.begin();
+            queue_main_menu_background(renderer, loadscreen_texture, main_menu_background.as_ref(), true);
+            renderer.flush(960.0, 544.0);
+            unsafe { vglSwapBuffers(0); }
+            log_line("start-up: main-menu background shown before the quest runtime loads");
+        }
+    }
     let quest_dir = Path::new(DATA_DIR);
     let quest_qpk_bytes = match fs::read(quest_dir.join("quests.qpk")) {
         Ok(bytes) => Some(bytes),
@@ -576,6 +825,12 @@ fn real_main() {
     } else if player_actor_values.is_some() {
         log_line("player actor values: quest runtime unavailable; HUD will use baked Player bases");
     }
+    if let Some(state) = quest_game.as_mut() {
+        if Path::new(DATA_DIR).join("questprof").exists() {
+            state.quest_script_profile = Some(Vec::with_capacity(256));
+            log_line("quest-runtime: per-quest script profiling on (questprof)");
+        }
+    }
     let mut quest_first_tick_logged = false;
     let mut quest_tick_slow_log = Instant::now();
     let quicksave_path = quicksave_file_path(quest_dir);
@@ -583,152 +838,13 @@ fn real_main() {
     let has_quicksave = quest_game.is_some()
         && (quicksave_path.is_file() || legacy_quicksave_path.is_file());
     // Share one HUD renderer between StartMenu and gameplay menus.
-    let ui_dir = format!("{DATA_DIR}/ui");
-    let mut hud = match hud::Hud::load_with_vuis(
-        &ui_dir,
-        &["start_menu.vui", "hud_main_menu.vui"],
-    ) {
-        Ok(renderer) => {
-            log_line("HUD: StartMenu + gameplay VUI1 bundles loaded");
-            Some(renderer)
-        }
-        Err(error) => {
-            log_line(&format!("StartMenu VUI load failed: {error}; trying gameplay HUD VUI1 only"));
-            match hud::Hud::load(&ui_dir) {
-                Ok(renderer) => Some(renderer),
-                Err(fallback_error) => {
-                    log_line(&format!("HUD renderer unavailable: {fallback_error}"));
-                    None
-                }
-            }
-        }
-    };
-    let title_view = match hud.as_ref() {
-        Some(renderer) => match main_menu::TitleMenuView::load(DATA_DIR, renderer) {
-            Ok((view, warnings)) => {
-                for warning in warnings {
-                    log_line(&format!("StartMenu: {warning}"));
-                }
-                log_line("StartMenu: loaded menus/options/start_menu.xml");
-                view
-            }
-            Err(error) => {
-                log_line(&format!("StartMenu XML unavailable: {error}; menu artwork omitted"));
-                main_menu::TitleMenuView::empty()
-            }
-        },
-        None => main_menu::TitleMenuView::empty(),
-    };
-    let loadscreen_runtime = match loadscreen::LoadScreenRuntime::load(&Path::new(DATA_DIR).join("ui")) {
-        Ok(runtime) => { log_line("loadscreen: LSC1 and LST1 indexes loaded"); Some(runtime) }
-        Err(error) => { log_line(&format!("loadscreen: {error} (StartMenu/door loading images disabled)")); None }
-    };
-    let loading_spinner_image = match loadscreen_runtime.as_ref() {
-        Some(runtime) => match runtime.prepare_texture_path(LOADING_SPINNER_TEXTURE_PATH) {
-            Ok(Some(image)) => {
-                log_line(&format!("loadscreen spinner: found {LOADING_SPINNER_TEXTURE_PATH} ({}x{})", image.width, image.height));
-                Some(image)
-            }
-            Ok(None) => {
-                log_line(&format!("loadscreen spinner: missing {LOADING_SPINNER_TEXTURE_PATH} in ui/loadscreen_textures.bin"));
-                None
-            }
-            Err(error) => {
-                log_line(&format!("loadscreen spinner: lookup failed: {error}"));
-                None
-            }
-        },
-        None => {
-            log_line(&format!("loadscreen spinner: missing {LOADING_SPINNER_TEXTURE_PATH}; LST1 runtime unavailable"));
-            None
-        }
-    };
-    let main_menu_background_path = main_menu_background_settings.main_menu_background_path();
-    if let Some(path) = main_menu_background_path.as_deref() {
-        log_line(&format!("StartMenu: looking up background {path} in LST1"));
-    }
-    let main_menu_background = match (loadscreen_runtime.as_ref(), main_menu_background_path) {
-        (Some(runtime), Some(path)) => match runtime.prepare_texture_path(&path) {
-            Ok(Some(screen)) => {
-                log_line(&format!("StartMenu: selected LoadingMenu image {path} ({}x{})", screen.width, screen.height));
-                Some(screen)
-            }
-            Ok(None) => { log_line(&format!("StartMenu: {path} is absent from ui/loadscreen_textures.bin; run fnv-bake loadscreen-textures")); None }
-            Err(error) => { log_line(&format!("StartMenu background: {error}")); None }
-        },
-        (_, None) => { log_line("StartMenu: no configured LoadingMenu main-menu background"); None }
-        (None, Some(path)) => {
-            log_line(&format!("StartMenu: cannot look up {path}: LST1 runtime unavailable"));
-            None
-        },
-    };
-    // Keep the LSCR/menu image and roulette wheel in distinct reusable slots.
-    let (loadscreen_texture, spinner_texture_index) = if let Some(renderer) = hud.as_mut() {
-        let loadscreen_texture = match renderer.reserve_dynamic_textures::<1>() {
-            Ok(indices) => Some(indices[0]),
-            Err(error) => { log_line(&format!("loadscreen dynamic texture: {error}")); None }
-        };
-        let spinner_texture_index = if loading_spinner_image.is_some() {
-            match renderer.reserve_dynamic_textures::<1>() {
-                Ok(indices) => Some(indices[0]),
-                Err(error) => { log_line(&format!("loadscreen spinner dynamic texture: {error}")); None }
-            }
-        } else {
-            None
-        };
-        (loadscreen_texture, spinner_texture_index)
-    } else {
-        (None, None)
-    };
-    let mut loading_spinner = LoadingSpinner {
-        texture_index: spinner_texture_index,
-        width: 0.0,
-        height: 0.0,
-        ready: false,
-        draw_logged: false,
-    };
-    if let Some(image) = loading_spinner_image.as_ref() {
-        loading_spinner.width = image.width as f32;
-        loading_spinner.height = image.height as f32;
-        match (hud.as_mut(), spinner_texture_index) {
-            (Some(renderer), Some(texture)) => {
-                match renderer.update_dynamic_texture(texture, image.width, image.height, &image.rgba) {
-                    Ok(()) => {
-                        loading_spinner.ready = true;
-                        log_line(&format!("loadscreen spinner: uploaded {LOADING_SPINNER_TEXTURE_PATH} into texture slot {texture}"));
-                    }
-                    Err(error) => log_line(&format!("loadscreen spinner upload: {error}")),
-                }
-            }
-            _ => log_line("loadscreen spinner: texture found but no HUD dynamic slot is available"),
-        }
-    }
-    drop(loading_spinner_image);
-    let mut main_menu_background_upload_attempted = false;
-    let mut main_menu_background_image_ready = false;
-    // Start audio once here and retain the same handle for gameplay.
-    let (voice, voice_msg) = audio::Audio::start();
-    log_line(&voice_msg);
-    let ui_sounds = match ui_sounds::UiSounds::load(Path::new(DATA_DIR).join("ui_sounds")) {
-        Some(sounds) => {
-            log_line("ui sounds: loaded ui_sounds/index.bin");
-            Some(sounds)
-        }
-        None => {
-            log_line("ui sounds: index unavailable; pickup and Pip-Boy sounds disabled");
-            None
-        }
-    };
-    voice.set_listener(cam.pos, cam.yaw);
-    let title_music_path = format!("{DATA_DIR}/music/title.pcm");
-    if voice.play_music(&title_music_path, true) {
-        log_line("title music: looping music/title.pcm");
-    } else {
-        log_line("title music: music/title.pcm missing; run fnv-bake title-music");
-    }
     let mut title_state = main_menu::MainMenuState::new(has_quicksave);
+    // c-287: ux0:data/fnvhouse/menubench = step the highlight 8 times at start-up (logs "highlight row N (us)").
+    let mut menu_bench_moves = if Path::new("ux0:data/fnvhouse/menubench").is_file() { 8u32 } else { 0 };
     let mut title_prev_buttons = 0u32;
     let autopilot_requested = Path::new("ux0:data/fnvhouse/autopilot.txt").is_file();
+    // c-298: autosteps.txt (unattended EMU runs) also picks New Game at the title, like the slice runner.
+    let autosteps_requested = Path::new("ux0:data/fnvhouse/autosteps.txt").is_file();
     let mut title_autopilot_started = false;
     let title_action = loop {
         let mut pad = SceCtrlData {
@@ -743,23 +859,28 @@ fn real_main() {
         unsafe {
             sceCtrlPeekBufferPositive(0, &mut pad, 1);
         }
-        if autopilot_requested && !title_autopilot_started {
+        if (autopilot_requested || autosteps_requested) && !title_autopilot_started {
             if title_state.can_continue() { title_state.move_down(); }
             pad.buttons |= SCE_CTRL_CROSS;
             title_autopilot_started = true;
         }
+        if menu_bench_moves > 0 { menu_bench_moves -= 1; title_state.move_down(); }
         let buttons = pad.buttons;
         let pressed_up = buttons & SCE_CTRL_UP != 0 && title_prev_buttons & SCE_CTRL_UP == 0;
         let pressed_down = buttons & SCE_CTRL_DOWN != 0 && title_prev_buttons & SCE_CTRL_DOWN == 0;
         let pressed_cross = buttons & SCE_CTRL_CROSS != 0 && title_prev_buttons & SCE_CTRL_CROSS == 0;
+        // c-279: the menu XML's mouseoversound / clicksound (UIMenuFocus / UIMenuOK).
         if pressed_up {
             title_state.move_up();
+            let _ = play_ui_sfx(&voice, ui_sounds.as_ref().and_then(|s| s.menu("UIMenuFocus")));
         }
         if pressed_down {
             title_state.move_down();
+            let _ = play_ui_sfx(&voice, ui_sounds.as_ref().and_then(|s| s.menu("UIMenuFocus")));
         }
         if pressed_cross {
             if let Some(action) = title_state.activate() {
+                let _ = play_ui_sfx(&voice, ui_sounds.as_ref().and_then(|s| s.menu("UIMenuOK")));
                 break action;
             }
         }
@@ -808,6 +929,29 @@ fn real_main() {
         return;
     }
 
+    // c-292: New Game starts the chargen quest like StartMenu::ConfirmNewGame (exe 007d32b0):
+    // the hex form id of [General] sCharGenQuest (Fallout_default.ini, baked into ui/loading_defaults.ini).
+    if title_action == main_menu::MenuAction::New {
+        let ini = fs::read_to_string(format!("{DATA_DIR}/ui/loading_defaults.ini")).unwrap_or_default();
+        let chargen = ini.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case("sCharGenQuest")).map(|(_, v)| v.trim().to_owned()));
+        match (chargen.as_deref().and_then(|hex| u32::from_str_radix(hex, 16).ok()), quest_game.as_mut()) {
+            (Some(quest), Some(state)) => {
+                log_line(&format!("new game: start chargen quest {quest:08X} -> {}", state.start_quest(quest)));
+                // The loading menu is up after ConfirmNewGame: quest scripts run their MenuMode
+                // blocks (VCG00: "if starting at VCG00 ... setstage VCG00 0").
+                state.set_menu_mode_open(true);
+                // A started quest runs after its processing delay; the original's loading screen spans it.
+                let delay = state.quest_script_timing(quest).map_or(0.0, |(_, delay)| delay);
+                if let Err(error) = state.tick(delay) { log_line(&format!("new game: menu-mode tick failed: {error:?}")); }
+                // One tick runs at most 24 scripts (frame spreading); the loading screen lasts long
+                // enough in the original for every due quest to run once.
+                for _ in 0..64 { let _ = state.tick(0.0); }
+                for (quest, stage) in state.take_stage_changes() { log_line(&format!("quest stage {quest:08X} -> {stage}")); }
+                state.set_menu_mode_open(false);
+            }
+            _ => log_line("QUESTS: Unable to find character generation quest"),
+        }
+    }
     let mut save_extra = game::save::SaveExtra {
         game_hours: 8.0,
         ..game::save::SaveExtra::default()
@@ -850,6 +994,32 @@ fn real_main() {
         }
     } else {
         log_line("main menu: New selected; keeping the baked Doc Mitchell starting state");
+        // c-279: the start cell loads now, behind its loading screen.
+        let start = CELL_CYCLE[cell_idx].to_owned();
+        let mut screen = CellLoadingScreen::for_cell(loadscreen_runtime.as_ref(), &start, 0, &loadscreen_settings);
+        let mut present_loading_screen = || {
+            screen.present(loadscreen_runtime.as_ref(), &mut hud, loadscreen_texture, &mut loading_spinner);
+        };
+        let loaded = switch_with_loading_screen(&mut gl, cell, &start, &mut present_loading_screen)
+            .map(|(loaded, timings, unload, show)| {
+                log_line(&format!("load timing {start}: unload={unload:?} show={show:?} {timings:?}"));
+                loaded
+            });
+        drop(present_loading_screen);
+        let Some(loaded) = loaded else {
+            log_line(&format!("FATAL: start cell {start} could not be loaded"));
+            return;
+        };
+        cell = loaded;
+        physics = match phys::load(&mut gl, DATA_DIR, &cell, &mut |m| log_line(m)) {
+            Ok(scene) => scene,
+            Err(error) => { log_line(&format!("physics load failed: {error}")); None }
+        };
+        set_clear_for(&cell.name);
+        sync_stream(&mut gl, &mut stream, &cell.name);
+        walk = cell.world.is_some() && cell.spawn.is_some();
+        if let Some(spawn) = cell.spawn { feet = spawn; }
+        if walk { cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT]; }
     }
     // Load the saved scene only after the QPK runtime and its authored world
     // ledger exist. A bad/missing cell pack leaves the current scene intact.
@@ -973,6 +1143,17 @@ fn real_main() {
         Err(e) => { log_line(&format!("items.it1 unavailable: {e}")); None }
     };
     let mut inventory = Inventory::new();
+    // c-276: actor base data for dialogue/package conditions (fnv-bake actor-base).
+    let actor_bases = fs::read(Path::new(DATA_DIR).join("actor_base.abt1")).ok()
+        .and_then(|bytes| game::actor_base::ActorBaseTable::parse(&bytes).ok());
+    log_line(&format!("actor base: {} actors", actor_bases.as_ref().map_or(0, |b| b.actors.len())));
+    let creative_mode = creative::enabled(DATA_DIR);
+    if creative_mode {
+        inventory.add_item(creative::CAPS_FORM_ID, creative::CREATIVE_CAPS, 0.0, 1);
+    }
+    // The fast-travel list is built on first use (Triangle in the Pip-Boy), not at start.
+    let mut fast_travel: Option<creative::FastTravel> = None;
+    log_line(&format!("creative mode: {creative_mode}"));
     if let Some(state) = quest_game.as_ref() {
         if let Some(saved_inventory) = state.player_inventory() {
             copy_inventory(&mut inventory, saved_inventory);
@@ -993,7 +1174,7 @@ fn real_main() {
             log_line(&format!("physics: removed {removed} previously picked references"));
         }
     }
-    let mut cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+    let mut cell_items = parse_items_sidecar(&cells::cell_dir(DATA_DIR, &cell.name).join(format!("{}.items", cell.name)));
     apply_session_picked_items(&mut cell_items, &session_picked_refs);
     if let Some(state) = quest_game.as_ref() {
         for item in &mut cell_items {
@@ -1012,7 +1193,7 @@ fn real_main() {
             picked_rows,
         ));
     }
-    let mut cell_containers = parse_container_sidecar(&Path::new(DATA_DIR).join(format!("{}.containers", cell.name)));
+    let mut cell_containers = parse_container_sidecar(&cells::cell_dir(DATA_DIR, &cell.name).join(format!("{}.containers", cell.name)));
     cell_containers.apply_saved_rolls(&save_extra.container_rolls);
     cell_containers.apply_saved_takes(&save_extra.container_takes);
     if quicksave_loaded {
@@ -1099,7 +1280,10 @@ fn real_main() {
     };
     let mut hud_menu_reported = false;
     // c-208 (58-A3b): the original Pip-Boy inventory menu
-    let mut inventory_menu_view = match hud_menu::InventoryMenuView::load(DATA_DIR) {
+    // c-281: Pip-Boy pages STATS(0) ITEMS(1) DATA(2), L/R cycles; page views load on first use.
+    let mut pipboy_page: usize = 1;
+    let mut pipboy_pages: [Option<hud_menu::PipboyPageView>; 3] = [None, None, None];
+    let mut inventory_menu_view = match hud_menu::InventoryMenuView::load(DATA_DIR, hud.as_ref().map(|hud| hud as &dyn ::ui::text_layout::TextMeasure)) {
         Ok((menu, warnings)) => {
             for warning in warnings {
                 log_line(&format!("inventory menu: {warning}"));
@@ -1212,6 +1396,19 @@ fn real_main() {
     }
     sfx_runtime.end_frame(&voice);
     let mut voice_key: (Option<usize>, usize) = (None, 0);
+    let mut say_runtime = say_runtime::SayRuntime::new(dialog_speech_delay_seconds, notice_text_time_per_character);
+    let mut say_subtitle = String::new();
+    let mut stand_in_menu: Option<(u32, f32)> = None; // c-294 chargen menu stand-in (type, seconds left)
+    let mut love_tester: Option<(::ui::love_tester_driver::LoveTester, [i32; 7])> = None; // c-300
+    // c-296 trigger volumes (logs/bake/triggers.txt on the card) + reference scripts
+    let mut triggers = game::triggers::TriggerSet::parse(&fs::read_to_string(format!("{DATA_DIR}/triggers.txt")).unwrap_or_default());
+    log_line(&format!("triggers: {} volumes loaded", triggers.len()));
+    let mut trigger_cells: Vec<String> = Vec::new();
+    let mut trigger_actors: Vec<(u32, [f32; 3], f32)> = Vec::new();
+    let mut trigger_events: Vec<game::triggers::TriggerEvent> = Vec::new();
+    let mut trigger_errors: Vec<String> = Vec::new();
+    let mut ref_scripts = game::object_scripts::ReferenceScripts::new();
+    let mut trigger_walk: Option<[f32; 3]> = fs::read_to_string(format!("{DATA_DIR}/trigger_walk.txt")).ok().and_then(|t| { let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect(); (v.len() == 3).then(|| [v[0], v[1], v[2]]) });
     let mut line_timer = DialogueLineTimer::new(
         dialog_speech_delay_seconds, notice_text_time_per_character,
     );
@@ -1224,7 +1421,7 @@ fn real_main() {
     log_line(&format!("sceCtrlSetSamplingMode(ANALOG) -> {rc}"));
     log_line("entering main loop");
     // c-063 autopilot (unattended tests): ux0:data/fnvhouse/autopilot.txt, timed from here; deleted-file = normal play
-    let mut auto = if autopilot_requested { Vec::new() } else { load_autopilot() };
+    let mut auto = load_autopilot(); // c-297: autosteps.txt, independent of the slice runner
     let auto_t0 = Instant::now();
     let mut slice = autopilot_requested.then(autopilot::Autopilot::new);
     let start = Instant::now();
@@ -1259,12 +1456,14 @@ fn real_main() {
         let auto_t = auto_t0.elapsed().as_secs_f32();
         let mut auto_goto: Option<String> = None;
         let mut auto_quit = false;
+        let mut auto_shot = false;
         for a in auto.iter_mut() {
             if auto_t < a.start || (a.done && a.end <= a.start) { continue; }
             match &a.act {
                 AutoAct::Stick(l) if auto_t < a.end => { pad.lx = l[0]; pad.ly = l[1]; pad.rx = l[2]; pad.ry = l[3]; }
                 AutoAct::Goto(c) if !a.done => { auto_goto = Some(c.clone()); a.done = true; }
                 AutoAct::Quit if !a.done => { auto_quit = true; a.done = true; }
+                AutoAct::Shot if !a.done => { auto_shot = true; a.done = true; }
                 _ => {}
             }
         }
@@ -1318,7 +1517,26 @@ fn real_main() {
             log_line("autopilot: quit");
             break;
         }
-        let buttons = pad.buttons;
+        let raw_buttons = pad.buttons;
+        // c-300: LoveTesterMenu input (DoClick ids: RIGHT 0 next, LEFT 1 back, UP/DOWN raise/lower via
+        // DoKey rules, X 4 finish); while it is open the game sees no buttons.
+        if let Some((machine, special)) = love_tester.as_mut() {
+            let edge = |mask: u32| raw_buttons & mask != 0 && prev_buttons & mask == 0;
+            use ::ui::love_tester_driver::LoveTesterEvent;
+            let event = if edge(SCE_CTRL_RIGHT) { machine.click(0, special, true) }
+                else if edge(SCE_CTRL_LEFT) { machine.click(1, special, true) }
+                else if edge(SCE_CTRL_UP) { machine.raise(special) }
+                else if edge(SCE_CTRL_DOWN) { machine.lower(special) }
+                else if edge(SCE_CTRL_CROSS) { machine.click(4, special, true) }
+                else { LoveTesterEvent::Nothing };
+            if event != LoveTesterEvent::Nothing {
+                log_line(&format!("love-tester {event:?} state={} special={special:?} left={}", machine.state, machine.points_left(special)));
+                if matches!(event, LoveTesterEvent::ValueUp | LoveTesterEvent::ValueDown) {
+                    if let Some(state) = quest_game.as_mut() { state.set_player_special_base(special); }
+                }
+            }
+        }
+        let buttons = if love_tester.is_some() { 0 } else { raw_buttons };
         let snapshot_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
         let snapshot_active = buttons & snapshot_chord == snapshot_chord;
         if snapshot_active
@@ -1378,8 +1596,32 @@ fn real_main() {
             break;
         }
         // v16: R (walk mode) = screenshot to ux0:data/fnvhouse/shots/ + camera line in the log (PC can re-render the view)
-        let shot_req = walk && !snapshot_active && pressed(SCE_CTRL_RTRIGGER);
-        if pressed(SCE_CTRL_TRIANGLE) && ui_mode != UiMode::Container {
+        let shot_req = auto_shot || (walk && !snapshot_active && pressed(SCE_CTRL_RTRIGGER));
+        if pressed(SCE_CTRL_TRIANGLE) && ui_mode == UiMode::Inventory && creative_mode {
+            if fast_travel.is_none() {
+                let started = Instant::now();
+                let list = creative::FastTravel::load(DATA_DIR);
+                log_line(&format!("fast travel: {} markers with baked cells ({} ms)", list.markers.len(), started.elapsed().as_millis()));
+                fast_travel = Some(list);
+            }
+            ui_mode = UiMode::FastTravel;
+        } else if ui_mode == UiMode::FastTravel {
+            if let Some(ft) = fast_travel.as_mut() {
+                if pressed(SCE_CTRL_UP) { ft.step(-1); }
+                if pressed(SCE_CTRL_DOWN) { ft.step(1); }
+                if pressed(SCE_CTRL_LEFT) { ft.step(-10); }
+                if pressed(SCE_CTRL_RIGHT) { ft.step(10); }
+                if pressed(SCE_CTRL_CIRCLE) || pressed(SCE_CTRL_TRIANGLE) { ui_mode = UiMode::Inventory; }
+                if pressed(SCE_CTRL_CROSS) {
+                    if let Some(marker) = ft.current() {
+                        log_line(&format!("fast travel: {} -> {} {:?}", marker.name, marker.cell, marker.pos));
+                        pending_door_travel = Some((marker.cell.clone(), Some((marker.pos, marker.yaw))));
+                        close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
+                        ui_mode = UiMode::None;
+                    }
+                }
+            }
+        } else if pressed(SCE_CTRL_TRIANGLE) && ui_mode == UiMode::None {
             cull_mode = (cull_mode + 1) % 3;
             log_line(&format!("cull_mode={cull_mode} (0 off, 1 front=CW, 2 front=CCW)"));
         }
@@ -1553,9 +1795,9 @@ fn real_main() {
             navmesh = npc_runtime::load_navmesh(DATA_DIR, &cell.name);
             set_clear_for(&cell.name);
             sync_stream(&mut gl, &mut stream, &cell.name);
-            cell_items = parse_items_sidecar(&Path::new(DATA_DIR).join(format!("{}.items", cell.name)));
+            cell_items = parse_items_sidecar(&cells::cell_dir(DATA_DIR, &cell.name).join(format!("{}.items", cell.name)));
             apply_session_picked_items(&mut cell_items, &session_picked_refs);
-            cell_containers = parse_container_sidecar(&Path::new(DATA_DIR).join(format!("{}.containers", cell.name)));
+            cell_containers = parse_container_sidecar(&cells::cell_dir(DATA_DIR, &cell.name).join(format!("{}.containers", cell.name)));
             cell_containers.apply_saved_rolls(&save_extra.container_rolls);
             cell_containers.apply_saved_takes(&save_extra.container_takes);
             if let Some(state) = quest_game.as_ref() {
@@ -1619,6 +1861,8 @@ fn real_main() {
         if let Some(scene) = physics.as_mut() {
             let static_collider = cell.world.as_ref().map(|world| world as &dyn physics::StaticCollider);
             scene.step(dt, static_collider, &mut |m: &str| log_line(m));
+            // c-298: sleeping clutter drawn as per-material batches (opaque, non-blended materials only).
+            if use_batches { scene.update_batches(&mut gl, |material| cell.materials.get(material as usize).map_or(false, |mat| mat.flags & (2 | 32) == 0)); }
         }
         prof.mark(1);
         if let Some(state) = quest_game.as_mut() {
@@ -1628,6 +1872,47 @@ fn real_main() {
             let tick_started = Instant::now();
             if let Err(error) = state.tick(f64::from(dt)) {
                 log_line(&format!("quest-runtime: tick failed: {error:?}"));
+            }
+            for (quest, stage) in state.take_stage_changes() {
+                log_line(&format!("quest stage {quest:08X} -> {stage}"));
+            }
+            // c-294 CHOICE (until the chargen menus K1–K4 are in): a script menu request opens
+            // its menu for one MenuMode tick and closes it with the defaults, so `Begin MenuMode
+            // <type>` blocks fire as in the original (VCG01 stage 36 ShowRaceMenu → MenuMode 1036 → 40).
+            if let Some((menu_type, seconds)) = stand_in_menu.as_mut() {
+                *seconds -= dt;
+                if *seconds <= 0.0 {
+                    log_line(&format!("stand-in menu {menu_type} closed (VCG01 stage {:?})", state.quest(0x0010_4C1C).map(|q| q.current_stage)));
+                    stand_in_menu = None;
+                    state.set_open_menu_type(0);
+                    state.set_menu_mode_open(false);
+                }
+            }
+            // c-300: the machine closed with all points spent → SetActorBaseValue, MenuMode 0x432 ends.
+            if love_tester.as_ref().is_some_and(|(machine, _)| machine.closed) {
+                if let Some((_, special)) = love_tester.take() {
+                    state.set_player_special_base(&special);
+                    log_line(&format!("love-tester closed: SPECIAL {special:?}"));
+                }
+                state.set_open_menu_type(0);
+                state.set_menu_mode_open(false);
+            }
+            if stand_in_menu.is_none() && love_tester.is_none() {
+                if let Some(request) = state.pop_menu_request() {
+                    if let game::host::MenuRequest::LoveTester { points } = request {
+                        let special = state.player_special_base();
+                        log_line(&format!("menu request {request:?}: LoveTesterMenu open, SPECIAL {special:?}"));
+                        love_tester = Some((::ui::love_tester_driver::LoveTester::new(points), special));
+                        state.set_menu_mode_open(true);
+                        state.set_open_menu_type(game::host::MENU_CLASS_LOVE_TESTER);
+                    } else {
+                    let menu_type = match request { game::host::MenuRequest::Race => 1036, game::host::MenuRequest::LoveTester { .. } => game::host::MENU_CLASS_LOVE_TESTER, _ => 0 };
+                    log_line(&format!("menu request {request:?}: stand-in open 1 s (menu type {menu_type})"));
+                    stand_in_menu = Some((menu_type, 1.0));
+                    state.set_menu_mode_open(true);
+                    state.set_open_menu_type(menu_type);
+                    }
+                }
             }
             let elapsed = tick_started.elapsed();
             if !quest_first_tick_logged {
@@ -1643,7 +1928,15 @@ fn real_main() {
             if elapsed > Duration::from_millis(2)
                 && quest_tick_slow_log.elapsed() >= Duration::from_secs(1)
             {
-                log_line(&format!("quest-runtime: slow tick {}us", elapsed.as_micros()));
+                // c-285: with ux0:data/fnvhouse/questprof, name the costliest quest scripts of the last second.
+                let top = state.quest_script_profile.as_mut().map(|profile| {
+                    profile.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+                    let text: Vec<String> = profile.iter().take(3).map(|(id, us, runs)| format!("{id:08X}={us}us/{runs}")).collect();
+                    let total: u64 = profile.iter().map(|entry| entry.1).sum();
+                    profile.clear();
+                    format!(" scripts_1s={total}us top=[{}]", text.join(" "))
+                }).unwrap_or_default();
+                log_line(&format!("quest-runtime: slow tick {}us{top}", elapsed.as_micros()));
                 quest_tick_slow_log = Instant::now();
             }
             if let Some(player_inventory) = state.player_inventory() {
@@ -1711,7 +2004,7 @@ fn real_main() {
                 }
             }
             let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
-            let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+            let world = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0, bases: actor_bases.as_ref() };
             actor_set.sync_combat_state(quest_game.as_ref().map(|state| &state.world.effects));
             // SpeedMult is AV code 21. Empty host references have no installed
             // base AVs yet, so zero means "use the documented 100% default".
@@ -1769,6 +2062,7 @@ fn real_main() {
                             request.topic_form_id,
                             quest_log,
                             &inventory,
+                            actor_bases.as_ref(),
                         )
                     };
                     if let Some((dialogue_index, info_said)) = started {
@@ -1779,12 +2073,12 @@ fn real_main() {
                         if let Some(info_id) = info_said {
                             pending_info_end = Some(info_id);
                             if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true, Some(request.speaker_ref)) {
                                     log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
                                 }
                                 if dlg_session.ended || !dlg_session.active {
                                     pending_info_end = None;
-                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, Some(request.speaker_ref)) {
                                         log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                     }
                                 }
@@ -1807,6 +2101,87 @@ fn real_main() {
                         "dialogue request: speaker {:08X} is not in the loaded ACT1 set",
                         request.speaker_ref
                     ));
+                }
+            }
+        }
+        // c-294: SayTo / Say lines from scripts: no dialogue menu, the game stays in GameMode.
+        if !say_runtime.busy() {
+            if let Some(request) = quest_game.as_mut().and_then(|state| state.pop_say_request()) {
+                let mut started: Option<(usize, usize, u32)> = None;
+                if let Some(edid) = actor_set.dialogue_actor_edid(request.speaker_id).map(str::to_owned) {
+                    if let Some(dlg_idx) = dialogue_cache.load(&edid) {
+                        if let Some(table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
+                            let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                            let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0, bases: actor_bases.as_ref() };
+                            if let Some(info_idx) = say_runtime.session.pick_say_info(table, &gw, 0x14, table.npc_form_id, request.topic_id) {
+                                started = Some((dlg_idx, info_idx, table.infos[info_idx].form_id));
+                            }
+                        }
+                    }
+                }
+                match started {
+                    Some((dlg_idx, info_idx, info_id)) => {
+                        log_line(&format!("say: {:08X} topic {:08X} info {info_id:08X}", request.speaker_id, request.topic_id));
+                        say_runtime.begin(dlg_idx, info_idx, info_id, request.speaker_id);
+                        if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true, Some(request.speaker_id)) {
+                                log_line(&format!("quest-runtime: SayTo INFO Begin failed: {error}"));
+                            }
+                        }
+                    }
+                    None => log_line(&format!("say: no eligible line: speaker {:08X} topic {:08X}", request.speaker_id, request.topic_id)),
+                }
+            }
+        }
+        say_subtitle.clear();
+        match say_runtime.step(&dialogue_cache, dt, |path| voice.play_voice(path)) {
+            say_runtime::SayStep::Idle => {}
+            say_runtime::SayStep::Show { voice_path, text } => {
+                if let Some(path) = voice_path { log_line(&format!("say voice {path}")); }
+                say_subtitle.push_str(text);
+            }
+            say_runtime::SayStep::Finished { info_id, speaker_ref } => {
+                if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, Some(speaker_ref)) {
+                        log_line(&format!("quest-runtime: SayTo INFO End failed: {error}"));
+                    }
+                }
+            }
+        }
+        // c-296: trigger volumes of the loaded cells + their reference scripts (GameMode each frame,
+        // OnTriggerEnter / OnTrigger / OnTriggerLeave for the player and the loaded actors).
+        let trigger_cells_now: Vec<String> = npc_pick_cells.iter().map(|(name, _)| name.clone()).collect();
+        if trigger_cells_now != trigger_cells {
+            let names: Vec<&str> = trigger_cells_now.iter().map(String::as_str).collect();
+            triggers.set_cell_names(&names);
+            log_line(&format!("triggers: {} volumes in {:?}", triggers.active().count(), names));
+            trigger_cells = trigger_cells_now;
+        }
+        if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() {
+                // Test hook (file only on test setups): place the player once at "x y z" when VCG01 reaches 55.
+                if let Some(point) = trigger_walk.filter(|_| state.quest(0x0010_4C1C).map_or(false, |q| q.current_stage >= 55)) {
+                    trigger_walk = None;
+                    log_line(&format!("trigger_walk: player at {point:?}"));
+                    feet = point;
+                }
+                trigger_actors.clear();
+                trigger_actors.push((0x14, feet, 128.0));
+                actor_set.trigger_actors(&mut trigger_actors);
+                trigger_events.clear();
+                triggers.update(&trigger_actors, &mut trigger_events);
+                for (reference, script_id) in triggers.active().map(|v| (v.reference, v.script_id)).collect::<Vec<_>>() {
+                    if let Err(error) = ref_scripts.run_event(state, pack, reference, script_id, game::object_scripts::EVENT_GAME_MODE, None) {
+                        log_once_line(&mut trigger_errors, error);
+                    }
+                }
+                for event in &trigger_events {
+                    if event.event_id != game::object_scripts::EVENT_ON_TRIGGER {
+                        log_line(&format!("trigger {:08X} event {:#04x} actor {:08X}", event.reference, event.event_id, event.actor));
+                    }
+                    if let Err(error) = ref_scripts.run_event(state, pack, event.reference, event.script_id, event.event_id, Some(event.actor)) {
+                        log_once_line(&mut trigger_errors, error);
+                    }
                 }
             }
         }
@@ -1844,7 +2219,7 @@ fn real_main() {
                             DialogueLineAdvance::TopicList => {
                                 if let Some(info_id) = pending_info_end.take() {
                                     if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, dialogue_speaker_ref) {
                                             log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                         }
                                         if let Some(source_inventory) = state.player_inventory() {
@@ -1902,6 +2277,7 @@ fn real_main() {
                 &cell_npcs,
                 &cell.doors,
                 pick_cache.table(),
+                pick_cache.activators(),
                 pick_cache.is_present(),
                 pick_length,
             )
@@ -1924,7 +2300,7 @@ fn real_main() {
                                 Some(DialogueLineAdvance::TopicList) => {
                                     if let Some(info_id) = pending_info_end.take() {
                                         if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, dialogue_speaker_ref) {
                                                 log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                             }
                                             if let Some(source_inventory) = state.player_inventory() {
@@ -1940,7 +2316,7 @@ fn real_main() {
                         } else if dlg_session.available_topic_count > 0 {
                             let info_said = {
                                 let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
-                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
+                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0, bases: actor_bases.as_ref() };
                                 let mut hooks = VitaHooks::default();
                                 let _ = dlg_session.choose_menu_slot(dlg_table, menu_cursor, &gw, &mut hooks, 0x14, dlg_table.npc_form_id);
                                 hooks.info_said
@@ -1948,12 +2324,12 @@ fn real_main() {
                             if let Some(info_id) = info_said {
                                 pending_info_end = Some(info_id);
                                 if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true, dialogue_speaker_ref) {
                                         log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
                                     }
                                     if dlg_session.ended || !dlg_session.active {
                                         pending_info_end = None;
-                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, dialogue_speaker_ref) {
                                             log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                         }
                                     }
@@ -1988,6 +2364,27 @@ fn real_main() {
             if pressed(SCE_CTRL_CIRCLE) {
                 close_pipboy_audio(&voice, ui_sounds.as_ref(), &mut pipboy_hum_slot);
                 ui_mode = UiMode::None;
+            } else if pressed(SCE_CTRL_LTRIGGER) || pressed(SCE_CTRL_RTRIGGER) {
+                pipboy_page = if pressed(SCE_CTRL_RTRIGGER) { (pipboy_page + 1) % 3 } else { (pipboy_page + 2) % 3 };
+                let _ = play_ui_sfx(&voice, ui_sounds.as_ref().and_then(|s| s.menu("UIPipBoyTab")));
+                if pipboy_page != 1 && pipboy_pages[pipboy_page].is_none() {
+                    let (xml, vui) = if pipboy_page == 0 { ("menus\\main\\stats_menu.xml", "stats_menu.vui") } else { ("menus\\main\\map_menu.xml", "map_menu.vui") };
+                    match hud_menu::PipboyPageView::load(DATA_DIR, xml, vui) {
+                        Ok(view) => pipboy_pages[pipboy_page] = Some(view),
+                        Err(error) => log_line(&format!("pipboy page {xml}: {error}")),
+                    }
+                }
+                if let (Some(view), Some(renderer)) = (pipboy_pages[pipboy_page].as_mut(), hud.as_mut()) {
+                    if let Err(error) = view.open(renderer) { log_line(&format!("pipboy page VUI: {error}")); }
+                    if pipboy_page == 0 {
+                        let player = quest_game.as_ref().and_then(|state| state.reference(state.player_reference_id).map(|p| (p.actor_value_layers, state.get_level().max(1) as u32)));
+                        if let Some((layers, level)) = player.or_else(|| player_actor_values.map(|layers| (layers, 1))) {
+                            view.set_stats(renderer, &layers, level);
+                        }
+                    }
+                }
+                log_line(&format!("pipboy: page {pipboy_page}"));
+            } else if pipboy_page != 1 {
             } else if let Some(menu) = inventory_menu_view.as_mut() {
                 menu.navigate(
                     pressed(SCE_CTRL_UP),
@@ -2160,27 +2557,40 @@ fn real_main() {
                             log_line(&format!("corpse {reference_id:08X}: cannot build loot view: {error}"));
                         }
                         None => {
-                            if let Some(dlg_idx) = dialogue_cache.load(&cell_npcs[idx].edid) {
-                                if let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) {
-                                    let npc_form_id = dlg_table.npc_form_id;
-                                    cell_npcs[idx].form_id = npc_form_id;
-                                    let (started, info_said) = {
-                                        let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
-                                        let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0 };
-                                        let mut hooks = VitaHooks::default();
-                                        let started = dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, cell_npcs[idx].form_id);
-                                        (started, hooks.info_said)
-                                    };
+                            // c-276: the NPC's own table first, then the shared generic GREETING
+                            // lines (chosen by voice type / faction / … conditions), like the original
+                            // which evaluates every GREETING INFO for every speaker.
+                            let speaker_base = cell_npcs[idx].actor_index
+                                .and_then(|i| actor_set.actors.get(i)).map(|a| a.base_form_id);
+                            let edid_key = cell_npcs[idx].edid.clone();
+                            let mut opened: Option<(usize, Option<u32>, u32)> = None;
+                            for key in [edid_key.as_str(), GENERIC_DIALOGUE_KEY] {
+                                let Some(dlg_idx) = dialogue_cache.load(key) else { continue };
+                                let Some(dlg_table) = dialogue_cache.entries.get(dlg_idx).map(|e| &e.table) else { continue };
+                                let speaker = if dlg_table.npc_form_id != 0 { dlg_table.npc_form_id } else { speaker_base.unwrap_or(0) };
+                                if speaker == 0 { continue; }
+                                let quest_log = quest_game.as_ref().map(|state| &state.quests).unwrap_or(&quests);
+                                let gw = VitaGameWorld { quests: quest_log, inv: &inventory, cell_id: 0, bases: actor_bases.as_ref() };
+                                let mut hooks = VitaHooks::default();
+                                if dlg_session.start_conversation(dlg_table, &gw, &mut hooks, 0x14, speaker) {
+                                    opened = Some((dlg_idx, hooks.info_said, speaker));
+                                    break;
+                                }
+                            }
+                            if let Some((dlg_idx, info_said, speaker)) = opened {
+                                {
+                                    cell_npcs[idx].form_id = speaker;
+                                    let started = true;
                                     if started {
                                         if let Some(info_id) = info_said {
                                             pending_info_end = Some(info_id);
                                             if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true) {
+                                                if let Err(error) = run_qpack_info_result_script(state, pack, info_id, true, speaker_ref) {
                                                     log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
                                                 }
                                                 if dlg_session.ended || !dlg_session.active {
                                                     pending_info_end = None;
-                                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false) {
+                                                    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, speaker_ref) {
                                                         log_line(&format!("quest-runtime: INFO End failed: {error}"));
                                                     }
                                                 }
@@ -2241,7 +2651,7 @@ fn real_main() {
                 }
                 Some(LookTarget::Door(door)) => {
                     let dest = door.dest_cell.clone();
-                    if Path::new(DATA_DIR).join(format!("{dest}.vpak")).exists() {
+                    if cells::file_exists(&cells::cell_dir(DATA_DIR, &dest).join(format!("{dest}.vpak"))) {
                         if door.form_id != 0 {
                             log_line(&format!("check door-pick {} {:08X} ok", cell.name, door.form_id));
                         } else {
@@ -2254,6 +2664,16 @@ fn real_main() {
                         pending_door_travel = Some((dest, Some((door.dest_pos, door.dest_yaw))));
                     } else {
                         log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
+                    }
+                }
+                Some(LookTarget::Activator(activator)) => {
+                    // c-298: the reference's script gets OnActivate with the player as action ref (exe Activate path).
+                    let (reference, script_id) = (activator.reference, activator.script_id);
+                    log_line(&format!("check activate {reference:08X} script {script_id:08X}"));
+                    if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
+                        if let Err(error) = ref_scripts.run_event(state, pack, reference, script_id, game::object_scripts::EVENT_ON_ACTIVATE, Some(0x14)) {
+                            log_once_line(&mut trigger_errors, error);
+                        }
                     }
                 }
                 None => if walk && on_ground { vz = JUMP_V0; on_ground = false; },
@@ -2393,7 +2813,7 @@ fn real_main() {
         if ui_mode == UiMode::None && !dialogue_camera.running() && !walk && buttons & SCE_CTRL_RTRIGGER != 0 {
             cam.pos[2] += move_speed;
         }
-        prev_buttons = buttons;
+        prev_buttons = raw_buttons;
         // Listener state is read by the mixer for the next output grain.
         voice.set_listener(cam.pos, cam.yaw);
         // c-217 (61B2, lost when 64C was applied over it): streamed cells load their ACT1 actors too
@@ -2487,15 +2907,23 @@ fn real_main() {
         let mut cull_enabled: Option<bool> = None;
         let mut front_face: Option<c_uint> = None;
         let mut cull_face_initialized = false;
-        let mut draw = |dc: &Cell, ch: &cells::GpuChunk, mat: &vpak::MaterialEntry, pass_b: bool, range: (i32, i32)| unsafe {
+        let draw_cache = DrawCache::default(); // c-298: skip redundant GL calls (same output)
+        let mut draw = |dc: &Cell, ch: &cells::GpuChunk, mat: &vpak::MaterialEntry, pass_b: bool, range: (i32, i32), locs: &ProgLocs| unsafe {
             let tex_id = if mat.diffuse_tex != u32::MAX { dc.textures.get(mat.diffuse_tex as usize).copied().unwrap_or(0) } else { 0 };
             let alpha_test = (mat.flags & 1) != 0;
             let alpha_blend = (mat.flags & 2) != 0;
             let two_sided = (mat.flags & 4) != 0;
             let depth_test = (mat.flags & (1 << 6)) == 0;
             let depth_write = (mat.flags & (1 << 7)) == 0;
-            if depth_test { glEnable(GL_DEPTH_TEST); } else { glDisable(GL_DEPTH_TEST); }
-            glUniform1f(u_resist, chunk_resist(ch, &fog));
+            if !use_draw_cache { draw_cache.invalidate(); }
+            draw_cache.use_locs(locs);
+            if draw_cache.depth_test.replace(Some(depth_test)) != Some(depth_test) {
+                if depth_test { glEnable(GL_DEPTH_TEST); } else { glDisable(GL_DEPTH_TEST); }
+            }
+            let resist = chunk_resist(ch, &fog);
+            if draw_cache.resist.replace(Some(resist.to_bits())) != Some(resist.to_bits()) {
+                glUniform1f(locs.u_resist, resist);
+            }
             if bound_texture != Some(tex_id) {
                 count_gl_bind_texture();
                 glBindTexture(GL_TEXTURE_2D, tex_id);
@@ -2503,20 +2931,30 @@ fn real_main() {
             }
             // v18: blended materials discard nearly transparent texels (ref 8/255) so they do not hide what is behind them
             let (at, aref) = if alpha_blend && !alpha_test { (true, 8.0 / 255.0) } else { (alpha_test, mat.alpha_ref as f32 / 255.0) };
-            glUniform1i(u_alpha_test, if at { 1 } else { 0 });
-            glUniform1f(u_alpha_ref, aref);
-            if pass_b {
-                glEnable(GL_BLEND);
+            if draw_cache.alpha_test.replace(Some(at)) != Some(at) {
+                glUniform1i(locs.u_alpha_test, if at { 1 } else { 0 });
+            }
+            let aref: f32 = aref;
+            if draw_cache.alpha_ref.replace(Some(aref.to_bits())) != Some(aref.to_bits()) {
+                glUniform1f(locs.u_alpha_ref, aref);
+            }
+            let blend = if pass_b {
                 let src = NIF_TO_GL_BLEND.get(((mat.flags >> 8) & 15) as usize).copied().unwrap_or(GL_SRC_ALPHA);
                 let dst = NIF_TO_GL_BLEND.get(((mat.flags >> 12) & 15) as usize).copied().unwrap_or(GL_ONE_MINUS_SRC_ALPHA);
-                glBlendFunc(src, dst);
-                glDepthMask(if depth_write { 1 } else { 0 });
+                (true, src, dst)
             } else if alpha_blend {
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                glDepthMask(if depth_write { 1 } else { 0 });
+                (true, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             } else {
-                glDisable(GL_BLEND);
+                (false, 0, 0)
+            };
+            let previous_blend = draw_cache.blend.replace(Some(blend));
+            if previous_blend.map(|b| b.0) != Some(blend.0) {
+                if blend.0 { glEnable(GL_BLEND); } else { glDisable(GL_BLEND); }
+            }
+            if blend.0 && previous_blend.map(|b| (b.1, b.2)) != Some((blend.1, blend.2)) {
+                glBlendFunc(blend.1, blend.2);
+            }
+            if draw_cache.depth_mask.replace(Some(depth_write)) != Some(depth_write) {
                 glDepthMask(if depth_write { 1 } else { 0 });
             }
             // v2: cull_mode 0 = off (default), 1 = front CW (D3D convention), 2 = front CCW; TRIANGLE cycles
@@ -2536,19 +2974,23 @@ fn real_main() {
                     front_face = Some(wanted_front_face);
                 }
             }
+            // Attribute pointers capture the bound VBO (the skin path already relies on this),
+            // so the same chunk buffers + program need no rebind (multi-partition actors, LOD ranges).
+            if draw_cache.buffers.replace(Some((ch.vbo, ch.ibo))) != Some((ch.vbo, ch.ibo)) {
             glBindBuffer(GL_ARRAY_BUFFER, ch.vbo);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ch.ibo);
-            if a_pos >= 0 {
-                glEnableVertexAttribArray(a_pos as c_uint);
-                glVertexAttribPointer(a_pos as c_uint, 3, GL_FLOAT, 0, VSTRIDE, 0 as *const c_void);
+            if locs.a_pos >= 0 {
+                glEnableVertexAttribArray(locs.a_pos as c_uint);
+                glVertexAttribPointer(locs.a_pos as c_uint, 3, GL_FLOAT, 0, VSTRIDE, 0 as *const c_void);
             }
-            if a_uv >= 0 {
-                glEnableVertexAttribArray(a_uv as c_uint);
-                glVertexAttribPointer(a_uv as c_uint, 2, GL_FLOAT, 0, VSTRIDE, 12 as *const c_void);
+            if locs.a_uv >= 0 {
+                glEnableVertexAttribArray(locs.a_uv as c_uint);
+                glVertexAttribPointer(locs.a_uv as c_uint, 2, GL_FLOAT, 0, VSTRIDE, 12 as *const c_void);
             }
-            if a_col >= 0 {
-                glEnableVertexAttribArray(a_col as c_uint);
-                glVertexAttribPointer(a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, VSTRIDE, 20 as *const c_void);
+            if locs.a_col >= 0 {
+                glEnableVertexAttribArray(locs.a_col as c_uint);
+                glVertexAttribPointer(locs.a_col as c_uint, 4, GL_UNSIGNED_BYTE, 1, VSTRIDE, 20 as *const c_void);
+            }
             }
             // c-053: draw the chosen LOD range (offset in indices → bytes)
             count_gl_draw_elements();
@@ -2613,19 +3055,24 @@ fn real_main() {
             let Some(ch) = dc.chunks.get(ci as usize) else { continue };
             let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
             let range = (off, cnt);
-            draw(dc, ch, mat, false, range);
+            draw(dc, ch, mat, false, range, &main_locs);
         }
         opaque_q.clear();
         // Dynamic meshes share the cell's material/texture table and vertex layout,
         // but their model matrix comes from the physics world every frame.
         if let Some(scene) = physics.as_ref() {
+            // c-298: sleeping clutter batches are world space: the frame MVP + world camera are bound here.
+            for chunk in scene.batch_drawables() {
+                let Some(mat) = cell.materials.get(chunk.material as usize) else { continue };
+                draw(&cell, chunk, mat, false, (0, chunk.index_count), &main_locs);
+            }
             for (transform, chunk) in scene.drawables() {
                 let Some(mat) = cell.materials.get(chunk.material as usize) else { continue };
                 if mat.flags & 32 != 0 { continue; }
                 let model = phys::model_matrix(transform);
                 let dyn_mvp = mat4_mul(&mvp, &model);
                 unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
-                draw(&cell, chunk, mat, false, (0, chunk.index_count));
+                draw(&cell, chunk, mat, false, (0, chunk.index_count), &main_locs);
             }
         }
         unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
@@ -2635,7 +3082,7 @@ fn real_main() {
             let Some(ch) = dc.chunks.get(it.chunk_index as usize) else { continue };
             let Some(mat) = dc.materials.get(ch.material as usize) else { continue };
             let Some(range) = lod_pick(ch, cam.pos) else { continue };
-            draw(dc, ch, mat, true, range);
+            draw(dc, ch, mat, true, range, &main_locs);
         }
         // Actor ACT1 vertices are local-space; update only the matrix as each actor walks.
         let skin_started = Instant::now();
@@ -2655,8 +3102,44 @@ fn real_main() {
             let Some(owner_cell) = owner_cell else { continue };
             let model = actor.model_matrix();
             let actor_mvp = mat4_mul(&mvp, &model);
-            unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
+            let lc = cam_local(&model, cam.pos);
+            unsafe { glUniformMatrix4fv(u_mvp, 1, 0, actor_mvp.as_ptr()); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
+            // c-269 (I4): GPU-skinned meshes first, one program switch per actor;
+            // the CPU per-vertex skinning is skipped for them (npc_runtime::skin_frame).
+            if let Some(skin) = skin_prog.as_ref().filter(|_| actor.meshes.iter().any(|mesh| mesh.gpu_skin().is_some())) {
+                unsafe {
+                    glUseProgram(skin.program);
+                    glUniform1i(skin.u_tex, 0);
+                    glUniform4f(skin.u_fog, fog.near, fog.far, if fog.enabled && ext_key(&cell.name).is_some() { 1.0 } else { 0.0 }, fog.dark_floor);
+                    glUniform3f(skin.u_fog_col, fog.color[0], fog.color[1], fog.color[2]);
+                    glUniformMatrix4fv(skin.u_mvp, 1, 0, actor_mvp.as_ptr());
+                    glUniform3f(skin.u_cam, lc[0], lc[1], lc[2]);
+                    glEnableVertexAttribArray(skin.a_bone_indices as c_uint);
+                    glEnableVertexAttribArray(skin.a_bone_weights as c_uint);
+                }
+                for mesh in &actor.meshes {
+                    let Some((gpu, matrices)) = mesh.gpu_skin() else { continue };
+                    let Some(mat) = owner_cell.materials.get(mesh.gpu.material as usize) else { continue };
+                    unsafe {
+                        glBindBuffer(GL_ARRAY_BUFFER, gpu.bone_vbo);
+                        glVertexAttribPointer(skin.a_bone_indices as c_uint, 4, GL_UNSIGNED_BYTE, 0, 8, ptr::null());
+                        glVertexAttribPointer(skin.a_bone_weights as c_uint, 4, GL_UNSIGNED_BYTE, 0, 8, 4 as *const c_void);
+                    }
+                    draw_cache.buffers.set(None); // ARRAY_BUFFER now = bone_vbo; rebind the mesh buffers once
+                    for part in &gpu.partitions {
+                        if !npc_gpu_skin::palette_column_major(&part.palette, matrices, &mut palette_scratch) { continue; }
+                        unsafe { glUniformMatrix4fv(skin.u_bones, part.palette.len() as c_int, 0, palette_scratch.as_ptr()); }
+                        draw(owner_cell, &gpu.chunk, mat, mat.flags & 32 != 0, (part.first_vertex, part.vertex_count), &skin.locs);
+                    }
+                }
+                unsafe {
+                    glDisableVertexAttribArray(skin.a_bone_indices as c_uint);
+                    glDisableVertexAttribArray(skin.a_bone_weights as c_uint);
+                    glUseProgram(program);
+                }
+            }
             for (mesh_index, mesh) in actor.meshes.iter().enumerate() {
+                if skin_prog.is_some() && mesh.gpu_skin().is_some() { continue; }
                 let Some(mat) = owner_cell.materials.get(mesh.gpu.material as usize) else { continue };
                 if act1_debug && !mesh.bounds_logged.get() {
                     npc_runtime::log_act1_mesh_draw(actor, mesh_index, mesh, &model);
@@ -2671,7 +3154,7 @@ fn real_main() {
                     }
                     skin_frame_us += upload_started.elapsed().as_micros() as u64;
                 }
-                draw(owner_cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count));
+                draw(owner_cell, &mesh.gpu, mat, mat.flags & 32 != 0, (0, mesh.gpu.index_count), &main_locs);
             }
         }
         skin_us_acc += skin_frame_us;
@@ -2683,7 +3166,7 @@ fn real_main() {
                 let model = phys::model_matrix(transform);
                 let dyn_mvp = mat4_mul(&mvp, &model);
                 unsafe { glUniformMatrix4fv(u_mvp, 1, 0, dyn_mvp.as_ptr()); let lc = cam_local(&model, cam.pos); glUniform3f(u_cam, lc[0], lc[1], lc[2]); } // c-205: fog in object space
-                draw(&cell, chunk, mat, true, (0, chunk.index_count));
+                draw(&cell, chunk, mat, true, (0, chunk.index_count), &main_locs);
             }
         }
         unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
@@ -2750,7 +3233,13 @@ fn real_main() {
             compass_marker_count += 1;
         }
         prof.mark(6);
-        let reticle_prompt = if ui_mode == UiMode::None {
+        // c-300 CHOICE (until the 3D machine renders): the LoveTesterMenu page as the prompt line —
+        // page 1..7 = actor value 5..11, its value, the points left (summary = page 8).
+        let love_tester_prompt = love_tester.as_ref().map(|(machine, special)| {
+            let value = machine.page_value_index().map_or(0, |index| special[(index - 5) as usize]);
+            format!("{}/8  {}  ({})", machine.state, value, machine.points_left(special))
+        });
+        let reticle_prompt = if love_tester_prompt.is_some() { love_tester_prompt } else if ui_mode == UiMode::None {
             match look_target {
                 Some(LookTarget::Item(index)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeTake"))
@@ -2769,6 +3258,9 @@ fn real_main() {
                 Some(LookTarget::Container(index)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeOpen"))
                     .map(|verb| hud_menu::reticle_prompt_text(verb, &cell_containers.containers[index].name)),
+                Some(LookTarget::Activator(activator)) => gmst_view.as_ref()
+                    .and_then(|view| view.get_string("sTargetTypeActivate"))
+                    .map(|verb| hud_menu::reticle_prompt_text(verb, &activator.name)),
                 Some(LookTarget::Door(door)) => gmst_view.as_ref()
                     .and_then(|view| view.get_string("sTargetTypeOpen")) // c-240: same verb tile as containers (N1)
                     .map(|verb| door_prompt_text(verb, door)),
@@ -2784,12 +3276,14 @@ fn real_main() {
                 UiMode::Inventory => 1,
                 UiMode::Container => 2,
                 UiMode::Dialogue => 3,
+                UiMode::FastTravel => 4,
             };
             let new_menu_code = match ui_mode {
                 UiMode::None => 0,
                 UiMode::Inventory => 1,
                 UiMode::Container => 2,
                 UiMode::Dialogue => 3,
+                UiMode::FastTravel => 4,
             };
             if old_menu_code != 0 {
                 debug_snapshot::record(
@@ -2819,6 +3313,7 @@ fn real_main() {
                         if let Some(menu) = dialog_menu_view.as_mut() { menu.close(renderer); }
                     }
                     UiMode::None => {}
+                    UiMode::FastTravel => {}
                 }
                 match ui_mode {
                     UiMode::Inventory => {
@@ -2838,6 +3333,7 @@ fn real_main() {
                         }
                     }
                     UiMode::None => {}
+                    UiMode::FastTravel => {}
                 }
             }
             menu_assets_mode = ui_mode;
@@ -2854,6 +3350,14 @@ fn real_main() {
         if ui_mode != UiMode::Dialogue && ui_mode != UiMode::Inventory && ui_mode != UiMode::Container {
             if let (Some(menu), Some(renderer), Some(inputs)) = (hud_menu.as_mut(), hud.as_mut(), hud_inputs) {
                 let stats = menu.frame_with_context(renderer, &inputs, &hud_frame);
+                // c-294 SayTo subtitle. CHOICE (until the HUD Subtitles tile from create_info_subtitles
+                // is in): centred, ~3/4 down the 960x544 screen, the HUD's font 1.
+                if !say_subtitle.is_empty() {
+                    renderer.text(&hud::HudText {
+                        font: 1, x: 480.0, y: 400.0, text: &say_subtitle, alpha: 1.0,
+                        rgb: [255, 255, 255], justify: 2, scale: 1.0,
+                    });
+                }
                 if !hud_menu_reported {
                     log_line(&format!(
                         "hud menu: {} visible tiles drawn, {} image textures missing",
@@ -2956,6 +3460,9 @@ fn real_main() {
                 }
             }
             UiMode::Inventory => {
+                if pipboy_page != 1 {
+                    if let (Some(view), Some(renderer)) = (pipboy_pages[pipboy_page].as_mut(), hud.as_mut()) { view.draw(renderer); }
+                } else
                 if let (Some(menu), Some(renderer)) = (inventory_menu_view.as_mut(), hud.as_mut()) {
                     let stats = menu.draw(renderer);
                     if pipboy_open_stage_us[5].is_none() {
@@ -2973,6 +3480,20 @@ fn real_main() {
                     ui_batch.push_rect(120.0, 60.0, 720.0, 120.0, [16, 18, 24, 230]);
                     say(&mut ui_batch, &mut hud, 1, 136.0, 76.0, "INVENTORY MENU UNAVAILABLE", [255, 220, 110, 255]);
                     say(&mut ui_batch, &mut hud, 1, 136.0, 104.0, "Check ui/menus/main/inventory_menu.xml and gmst.gms1", [230, 235, 240, 255]);
+                }
+            }
+            UiMode::FastTravel => {
+                if let Some(ft) = fast_travel.as_ref() {
+                    const ROWS: usize = 12;
+                    ui_batch.push_rect(160.0, 40.0, 640.0, 464.0, [10, 14, 10, 225]);
+                    say(&mut ui_batch, &mut hud, 1, 180.0, 50.0, &format!("FAST TRAVEL ({})  X travel  O back  <> page", ft.markers.len()), [255, 220, 110, 255]);
+                    let start = ft.window_start(ROWS);
+                    for (row, marker) in ft.markers.iter().enumerate().skip(start).take(ROWS) {
+                        let selected = row == ft.selected;
+                        let col = if selected { [255, 220, 110, 255] } else { [200, 230, 200, 255] };
+                        let label = format!("{}{}  [{}]", if selected { "> " } else { "  " }, marker.name, marker.world);
+                        say(&mut ui_batch, &mut hud, 1, 180.0, 90.0 + (row - start) as f32 * 34.0, &label, col);
+                    }
                 }
             }
             UiMode::Container => {
@@ -3069,3 +3590,8 @@ fn main() {
     let _ = handle.join();
 }
 
+
+/// c-296: log a repeating per-frame error once (max 32 distinct).
+fn log_once_line(seen: &mut Vec<String>, line: String) {
+    if seen.len() < 32 && !seen.contains(&line) { log_line(&line); seen.push(line); }
+}

@@ -850,7 +850,7 @@ pub fn run_bake(
     ext: Option<(&str, [f32; 2], i32)>, // exterior: (worldspace EDID, centre xy, radius in cells); None = interior CELL
 ) -> Result<(), String> {
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+    let plugin = Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
     let (cell, terrain) = match ext {
         Some((w, c, r)) => crate::exterior::load_exterior(&plugin, w, c, r, editor_id)?,
         None => (load_cell(&plugin, editor_id)?, Vec::new()),
@@ -1585,12 +1585,21 @@ pub fn run_bake(
                 && position[1] >= mn[1] && position[1] <= mx[1]
         });
     }
+    // c-298: scripted activators of the same cell / terrain block (`.acti` rows = pick indices).
+    let activators = if terrain.is_empty() {
+        pick_builder.append_activators(&plugin, &|entry, _pos| entry.cell == Some(cell.form_id))
+    } else {
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for triangle in &terrain { for point in &triangle.pos { for axis in 0..2 { mn[axis] = mn[axis].min(point[axis]); mx[axis] = mx[axis].max(point[axis]); } } }
+        pick_builder.append_activators(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
+    };
+    fs::write(out.join(format!("{editor_id}.acti")), &activators).map_err(|e| e.to_string())?;
     let (pick_boxes, pick_stats) = pick_builder.finish();
     write_pick_cell_sidecar(out, editor_id, &pick_boxes)?;
     eprintln!(
-        "pick: {} boxes; rows item={} container={} actor={} door={}; {} missing/degenerate bounds",
+        "pick: {} boxes; rows item={} container={} actor={} door={} activator={}; {} missing/degenerate bounds",
         pick_stats.boxes_written, pick_stats.item_rows, pick_stats.container_rows,
-        pick_stats.actor_rows, pick_stats.door_rows, pick_stats.missing_bounds,
+        pick_stats.actor_rows, pick_stats.door_rows, pick_stats.activator_rows, pick_stats.missing_bounds,
     );
     eprintln!("doors: {} linked, {} skipped", doors.lines().filter(|l| !l.starts_with('#')).count(), doors.lines().filter(|l| l.starts_with("# skip")).count());
     eprintln!("collision: {} tris, {} bytes; spawn {:?}", world.tri_count(), vcol.len(), spawn);

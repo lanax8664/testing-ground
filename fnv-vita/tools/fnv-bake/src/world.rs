@@ -168,7 +168,7 @@ pub fn run_world(
 
     fs::create_dir_all(out).map_err(|e| format!("creating {}: {e}", out.display()))?;
     let started = Instant::now();
-    let plugin_path = data.join("FalloutNV.esm");
+    let plugin_path = crate::esm_path(&data);
     let plugin = Plugin::open(&plugin_path)
         .map_err(|e| format!("opening {}: {e}", plugin_path.display()))?;
     let listing = read_world_listing(&plugin, worldspace_edid)?;

@@ -1607,6 +1607,11 @@ impl<'a> Qpack<'a> {
         (self.gmst_len != 0).then(|| slice_at(self.bytes, self.gmst_at, self.gmst_len)).flatten()
     }
 
+    /// c-294: number of baked form-metadata rows and the form id of one (sorted ascending).
+    pub fn metadata_form_id(&self, index: usize) -> Option<u32> {
+        if index >= self.metadata_count { return None; }
+        read_u32(self.bytes, self.metadata_at + index * METADATA_SIZE)
+    }
     pub fn form_metadata(&self, form_id: u32) -> Option<FormMetadata> {
         let mut lo = 0usize;
         let mut hi = self.metadata_count;
@@ -2060,6 +2065,7 @@ struct CountingHost<'a> {
 }
 
 impl ScriptHost for CountingHost<'_> {
+    fn menu_mode_matches(&mut self, menu_type: u32) -> bool { self.inner.menu_mode_matches(menu_type) }
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         self.inner.event_matches(event_id, target)
     }
@@ -2485,8 +2491,34 @@ struct PersistentQuestRunner<'p> {
     profile_stats: RefCell<QuestProfileStats>,
     quest_scripts: Vec<PersistentQuestScript<'p>>,
     stage_scripts: Vec<(u32, OwnedRuntimeScript<'p>)>,
+    /// c-292: `Quest.var` writes made while that quest's own script runs (its locals are borrowed);
+    /// applied right after the run.
+    pending_local_writes: RefCell<Vec<(u32, u32, f64)>>,
+}
+impl PersistentQuestRunner<'_> {
+    fn quest_script(&self, quest_form_id: u32) -> Option<&PersistentQuestScript<'_>> {
+        let index = self.quest_scripts.binary_search_by_key(&quest_form_id, |script| script.quest_id).ok()?;
+        let first = (0..=index).rev().take_while(|&i| self.quest_scripts[i].quest_id == quest_form_id).last().unwrap_or(index);
+        self.quest_scripts.get(first)
+    }
+    fn write_local(locals: &mut ScriptLocals, variable_id: u32, value: f64) -> bool {
+        let Some(kind) = locals.get(variable_id).map(|local| if local.is_integer { b'l' } else { b'f' }) else { return false };
+        locals.set(variable_id, kind, value).is_ok()
+    }
 }
 impl StageScriptRunner for PersistentQuestRunner<'_> {
+    fn quest_local(&self, quest_form_id: u32, variable_id: u32) -> Option<f64> {
+        let script = self.quest_script(quest_form_id)?;
+        let locals = script.locals.try_borrow().ok()?;
+        locals.get(variable_id).map(|local| local.value)
+    }
+    fn set_quest_local(&self, quest_form_id: u32, variable_id: u32, value: f64) -> bool {
+        let Some(script) = self.quest_script(quest_form_id) else { return false };
+        match script.locals.try_borrow_mut() {
+            Ok(mut locals) => Self::write_local(&mut locals, variable_id, value),
+            Err(_) => { self.pending_local_writes.borrow_mut().push((quest_form_id, variable_id, value)); true }
+        }
+    }
     fn run_stage_result(&self, quest_form_id: u32, stage: u16, host: &mut dyn ScriptHost) -> Result<(), VmError> {
         let key = (quest_form_id, stage);
         let Ok(mut index) = self.stage_scripts.binary_search_by_key(&key, |(owner, script)| (*owner, script.stage)) else {
@@ -2535,7 +2567,64 @@ impl StageScriptRunner for PersistentQuestRunner<'_> {
             } else {
                 script.run(&self.registry, host).map(|_| ())?;
             }
+            // c-292: apply `Quest.var` writes made while this script held its locals.
+            if !self.pending_local_writes.borrow().is_empty() {
+                let mut locals = script.locals.borrow_mut();
+                self.pending_local_writes.borrow_mut().retain(|&(quest, variable, value)| {
+                    if quest != quest_form_id { return true; }
+                    Self::write_local(&mut locals, variable, value);
+                    false
+                });
+            }
         }
+        Ok(())
+    }
+    fn save_quest_script_locals(&self) -> Vec<(u32, u32, f64)> {
+        let capacity = self.quest_scripts.iter()
+            .map(|script| script.locals.borrow().len())
+            .sum();
+        let mut rows = Vec::with_capacity(capacity);
+        for script in &self.quest_scripts {
+            let locals = script.locals.borrow();
+            for local in locals.as_slice() {
+                rows.push((script.quest_id, local.id, local.value));
+            }
+        }
+        rows.sort_unstable_by_key(|row| (row.0, row.1));
+        rows
+    }
+
+    fn restore_quest_script_locals(&self, rows: &[(u32, u32, f64)]) -> Result<(), VmError> {
+        // Validate the entire input before changing any live ScriptLocals.
+        let mut previous_key = None;
+        for &(quest_id, local_id, _) in rows {
+            let key = (quest_id, local_id);
+            if quest_id == 0 || previous_key.map_or(false, |previous| previous >= key) {
+                return Err(VmError::HostRejected);
+            }
+            previous_key = Some(key);
+            let index = self.quest_scripts
+                .binary_search_by_key(&quest_id, |script| script.quest_id)
+                .map_err(|_| VmError::HostRejected)?;
+            if self.quest_scripts[index].locals.borrow().get(local_id).is_none() {
+                return Err(VmError::LocalNotFound);
+            }
+        }
+
+        // Empty rows (SAV v1-v6) restore the original QPK/SLSD defaults.
+        // quest_scripts and rows are both sorted by quest FormID.
+        let mut row_at = 0usize;
+        for script in &self.quest_scripts {
+            let mut locals = ScriptLocals::from_definitions(&script.script.locals)?;
+            while row_at < rows.len() && rows[row_at].0 == script.quest_id {
+                let (_, local_id, value) = rows[row_at];
+                // 'f' assigns the stored f64 verbatim; do not re-normalize it.
+                locals.set(local_id, b'f', value)?;
+                row_at += 1;
+            }
+            *script.locals.borrow_mut() = locals;
+        }
+        if row_at != rows.len() { return Err(VmError::HostRejected); }
         Ok(())
     }
 }
@@ -2578,6 +2667,9 @@ where
         let quest = pack.quest(index).ok_or_else(|| format!("invalid QUST row {index}"))?;
         form_ids.extend(collect_quest_form_ids(pack, quest).map_err(|e| format!("collecting quest form references: {e:?}"))?);
     }
+    // c-294: INFO Begin/End scripts reference forms too (VCG01 INFO 00104BF9: AddScriptPackage
+    // VCG01PlayerSection2); the bake already stores their metadata, so register every row.
+    form_ids.extend((0..pack.metadata_count()).filter_map(|index| pack.metadata_form_id(index)));
     form_ids.sort_unstable();
     form_ids.dedup();
     if form_ids.len() > game.forms.len() {
@@ -2646,6 +2738,7 @@ where
         profile_stats: RefCell::new(QuestProfileStats::new()),
         quest_scripts,
         stage_scripts,
+        pending_local_writes: RefCell::new(Vec::new()),
     }));
     Ok(())
 }
@@ -2825,6 +2918,7 @@ fn run_quest_with_factions<'p, 'ct1>(
                     let kind = error_variant_name(debug_name.as_str());
                     vm_error_counts.add(kind);
                     accumulate_execution_error_details(kind, table, game.as_ref(), &counters, &mut param_error_counts, &mut host_rejected_counts);
+                    if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] quest {:08X}: {error:?} param={:?} host={:?}", quest.quest_id, game.last_param_error, game.last_host_rejection); }
                     if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
                 }
                 accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
@@ -2853,6 +2947,7 @@ fn run_quest_with_factions<'p, 'ct1>(
                 let kind = error_variant_name(debug_name.as_str());
                 vm_error_counts.add(kind);
                 accumulate_execution_error_details(kind, table, game.as_ref(), &counters, &mut param_error_counts, &mut host_rejected_counts);
+                if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] quest {:08X} stage step: {error:?} param={:?} host={:?} failing={:?}", quest.quest_id, game.last_param_error, game.last_host_rejection, counters.last_failure.get()); }
                 if report.first_error.is_none() { report.first_error = Some(format!("{error:?}")); }
             }
             accumulate_unimplemented(&counters, &mut unimplemented_step_counts);
@@ -2943,7 +3038,8 @@ pub fn run_quest<'p, 'ct1>(pack: &Qpack<'p>, quest_index: usize, table: CommandT
         };
     };
     let (base_factions, rejected) = load_base_factions(pack);
-    let base_world = load_world_state(pack).unwrap_or_default();
+    // c-291: report a world-table load failure instead of running on an empty world.
+    let base_world = load_world_state(pack).unwrap_or_else(|error| { eprintln!("questrun: world table not loaded: {error}"); WorldState::default() });
     run_quest_with_factions(pack, quest_index, quest, table, steps, &base_factions, &base_world, rejected)
 }
 
@@ -3294,7 +3390,84 @@ mod tests {
         game.tick(0.24).unwrap();
         game.tick(0.02).unwrap();
     }
+    #[test]
+    fn sav7_round_trips_quest_globals_and_persistent_quest_locals() {
+        let quest_id = 0x0100_0001;
+        let global_id = 0x0100_0010;
+        let local_id = 17u32;
 
+        // Hand-build a full SLSD/SCVR pair; the local's initial value is 1.25.
+        let mut slsd = vec![0u8; 0x18];
+        slsd[0..4].copy_from_slice(&local_id.to_le_bytes());
+        slsd[8..16].copy_from_slice(&1.25f64.to_le_bytes());
+        let mut script = QpackScript::new(0x0100_0002, Vec::new(), vec![0x11, 0, 0, 0]);
+        script.locals.push(QpackLocal::new(slsd, b"fCounter\0".to_vec()));
+
+        let mut quest = QpackQuest::new(quest_id, "SaveRoundTripQuest");
+        quest.start_game_enabled = true;
+        quest.stages = vec![10, 20];
+        quest.objectives = vec![100, 200];
+        quest.quest_script = Some(script);
+        let mut writer = QpackWriter::new();
+        writer.add_quest(quest).unwrap();
+        writer.add_global(global_id, 3.0).unwrap();
+        let qpk_bytes = writer.finish().unwrap();
+        let pack = Qpack::parse(&qpk_bytes).unwrap();
+        let ct1 = tiny_ct1();
+
+        let source_game_table = CommandTable::parse(&ct1).unwrap();
+        let source_runner_table = CommandTable::parse(&ct1).unwrap();
+        let mut source_eval = crate::operands::ScriptOperandEvaluator;
+        let mut source = GameState::with_capacity(
+            source_game_table, PLAYER_REF_ID, &mut source_eval,
+            crate::host::GameCapacity::whole_game(),
+        );
+        install_quest_runtime(&mut source, &pack, &source_runner_table).unwrap();
+        {
+            let state = source.quests.get_or_create(quest_id).unwrap();
+            state.set_stage(10);
+            state.set_stage(20);
+            state.completed = true;
+            state.set_objective_displayed(100, true);
+            state.set_objective_completed(200, true);
+            state.set_var(3, 3.5);
+        }
+        source.quests.active_quest = quest_id;
+        source.globals.iter_mut().find(|row| row.form_id == global_id).unwrap().value = 42.25;
+        source.restore_quest_script_locals(&[]).unwrap();
+        assert_eq!(source.save_quest_script_locals(), vec![(quest_id, local_id, 1.25)]);
+        source.restore_quest_script_locals(&[(quest_id, local_id, 91.75)]).unwrap();
+
+        let save_bytes = crate::save::save(&source, &crate::save::SaveExtra::default());
+        assert_eq!(u16::from_le_bytes([save_bytes[4], save_bytes[5]]), 7);
+
+        let target_game_table = CommandTable::parse(&ct1).unwrap();
+        let target_runner_table = CommandTable::parse(&ct1).unwrap();
+        let mut target_eval = crate::operands::ScriptOperandEvaluator;
+        let mut target = GameState::with_capacity(
+            target_game_table, PLAYER_REF_ID, &mut target_eval,
+            crate::host::GameCapacity::whole_game(),
+        );
+        install_quest_runtime(&mut target, &pack, &target_runner_table).unwrap();
+        crate::save::load(&save_bytes, &mut target).unwrap();
+
+        assert_eq!(target.quests.active_quest, quest_id);
+        let loaded = target.quests.get(quest_id).unwrap();
+        assert!(loaded.active);
+        assert!(loaded.completed);
+        assert_eq!(loaded.current_stage, 20);
+        assert_eq!(&loaded.reached_stages[..loaded.reached_stage_count], &[10, 20]);
+        assert_eq!(loaded.objective_count, 2);
+        assert_eq!(loaded.objectives[0].objective_id, 100);
+        assert!(loaded.objectives[0].displayed);
+        assert!(!loaded.objectives[0].completed);
+        assert_eq!(loaded.objectives[1].objective_id, 200);
+        assert!(loaded.objectives[1].displayed);
+        assert!(loaded.objectives[1].completed);
+        assert_eq!(loaded.get_var(3), 3.5);
+        assert_eq!(target.globals.iter().find(|row| row.form_id == global_id).unwrap().value, 42.25);
+        assert_eq!(target.save_quest_script_locals(), vec![(quest_id, local_id, 91.75)]);
+    }
     fn tiny_gms1() -> Vec<u8> {
         // Hand-built GMS1 records: f32, i32, and string, sorted by EDID.
         let entries = [

@@ -389,3 +389,4 @@ pub mod kf; // c-136 (45-B)
 pub mod spt; // c-151 (48-A) SpeedTree reader
 pub mod anim;
 pub mod skin;
+pub mod gpu_skin; // c-269 (I4)

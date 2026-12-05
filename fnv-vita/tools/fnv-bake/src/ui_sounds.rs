@@ -22,6 +22,8 @@ const NO_CLIP: u16 = u16::MAX;
 const HEADER_BYTES: usize = 40;
 const ROW_V1_BYTES: usize = 8;
 const ROW_V2_BYTES: usize = 12;
+/// c-279: menu navigation sounds (menu XML clicksound/mouseoversound names).
+const MENU_SOUND_EDIDS: [&str; 6] = ["UIMenuFocus", "UIMenuOK", "UIMenuCancel", "UIMenuPrevNext", "UIMenuMode", "UIPipBoyTab"];
 const UI_SOUND_EDIDS: [&str; 11] = [
     "UIItemGenericUp",
     "UIItemGenericDown",
@@ -617,6 +619,13 @@ pub fn run(
         });
     }
 
+    // c-279: menu sounds named by the menu XML (clicksound / mouseoversound) → menu.txt
+    let mut menu_lines = String::new();
+    for edid in MENU_SOUND_EDIDS {
+        let id = sounds_by_edid.get(&edid.to_ascii_lowercase()).copied();
+        let clip = clip_index_or_none(id, &sounds_by_id, archives, &mut file_clip_cache, &mut clips, &mut failures);
+        if clip != NO_CLIP { menu_lines.push_str(&format!("{edid} {clip}\n")); }
+    }
     let clip_count = u32::try_from(clips.len())
         .map_err(|_| "ui_sounds clip count exceeds u32".to_owned())?;
     let index = UiSoundIndex {
@@ -636,6 +645,7 @@ pub fn run(
             .map_err(|error| format!("write {} failed: {error}", path.display()))?;
         total_bytes += bytes.len();
     }
+    fs::write(ui_dir.join("menu.txt"), &menu_lines).map_err(|error| format!("write menu.txt failed: {error}"))?;
     let index_path = ui_dir.join("index.bin");
     fs::write(&index_path, &index_bytes)
         .map_err(|error| format!("write {} failed: {error}", index_path.display()))?;

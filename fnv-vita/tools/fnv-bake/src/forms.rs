@@ -723,7 +723,7 @@ pub fn bake_forms_split(plugin: &Plugin, out_dir: &Path) -> Result<(), String> {
 pub fn run_subcommand(cmd: &str, data_dir: &Path, out_dir: &Path) -> Result<bool, String> {
     match cmd {
         "forms-split" => {
-            let esm_path = data_dir.join("FalloutNV.esm");
+            let esm_path = crate::esm_path(&data_dir);
             let plugin = Plugin::open(&esm_path)
                 .map_err(|e| format!("open {} failed: {e}", esm_path.display()))?;
             bake_forms_split(&plugin, out_dir)?;

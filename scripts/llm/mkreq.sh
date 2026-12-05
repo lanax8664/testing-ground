@@ -4,7 +4,9 @@
 # (every .rs/.toml at the pin), so helpers never need to ask for a file.
 # Run scripts/llm/codemap_index.sh once per round first (builds logs/codemap/index.scip + vita.scip).
 set -eu; SP=$(cd "$(dirname "$0")" && pwd); id=$1; body=$2; shift 2
-PIN=2d6761295bdd5b57a09b48d512a93fb857a099dd; R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
+R=~/edits/projects/fo-nv-vita; MIR=$R/../fnv-vita-mirror
+# c-291: pin = the last PUSHED mirror commit (helpers can only read what is on GitHub); override with PIN=...
+PIN=${PIN:-$(git -C "$MIR" rev-parse @{u})}
 RAW="https://raw.githubusercontent.com/lanax8664/testing-ground/$PIN"
 out=$R/llm2llm/current/${id}_LINKS_PASTE_GPT.md
 CM=$R/fnv-vita/target/release/codemap

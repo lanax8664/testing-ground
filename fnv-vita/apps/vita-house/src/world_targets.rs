@@ -75,7 +75,7 @@ pub(crate) fn parse_npc_sidecar_line(line: &str, version2: bool) -> Option<(Stri
 /// DLG1 is checked for existence here, but parsed only when the player starts talking.
 pub(crate) fn load_cell_npcs(cell_name: &str) -> Vec<NpcTarget> {
     let mut out = Vec::new();
-    let Ok(txt) = fs::read_to_string(Path::new(DATA_DIR).join(format!("{cell_name}.npcs"))) else { return out };
+    let Ok(txt) = cells::read_string(&cells::cell_dir(DATA_DIR, &cell_name).join(format!("{cell_name}.npcs"))) else { return out };
     let mut lines = txt.lines();
     let version2 = lines.next() == Some("NPCS2");
     if !version2 { lines = txt.lines(); }
@@ -127,11 +127,15 @@ pub(crate) enum LookTarget<'a> {
     Container(usize),
     Npc(usize),
     Door(&'a cells::Door),
+    /// c-298: scripted activator (`Begin OnActivate`), from the pick cache's `.acti` rows.
+    Activator(&'a pick::Activator),
 }
 pub(crate) struct VitaGameWorld<'a> {
     pub(crate) quests: &'a QuestLog,
     pub(crate) inv: &'a Inventory,
     pub(crate) cell_id: u32,
+    /// c-276: actor base data (actor_base.abt1) for sex/voice/race/class/faction conditions.
+    pub(crate) bases: Option<&'a game::actor_base::ActorBaseTable>,
 }
 
 impl<'a> GameWorld for VitaGameWorld<'a> {
@@ -155,8 +159,8 @@ impl<'a> GameWorld for VitaGameWorld<'a> {
             .map(|s| s.count)
             .unwrap_or(0)
     }
-    fn is_sex(&self, _who: u32) -> u8 {
-        0
+    fn is_sex(&self, who: u32) -> u8 {
+        self.bases.is_some_and(|b| b.is_female(who)) as u8
     }
     fn in_cell(&self, _who: u32, cell_id: u32) -> bool {
         self.cell_id == cell_id
@@ -164,15 +168,20 @@ impl<'a> GameWorld for VitaGameWorld<'a> {
     fn is_dead(&self, _who: u32) -> bool {
         false
     }
-    fn is_in_faction(&self, _who: u32, _faction_id: u32) -> bool {
-        false
+    fn is_in_faction(&self, who: u32, faction_id: u32) -> bool {
+        self.faction_rank(who, faction_id) >= 0
     }
+    fn voice_type(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.voice) }
+    fn race(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.race) }
+    fn class(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.class) }
+    fn faction_rank(&self, who: u32, faction_id: u32) -> i32 { self.bases.map_or(-1, |b| b.faction_rank(who, faction_id)) }
+    fn form_list_contains(&self, list_id: u32, form_id: u32) -> bool { self.bases.is_some_and(|b| b.list_contains(list_id, form_id)) }
     fn random_percent(&self) -> f32 {
         50.0
     }
 }
 pub(crate) fn parse_items_sidecar(path: &Path) -> Vec<PlacedItem> {
-    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+    let Ok(bytes) = cells::read_file(path) else { return Vec::new() };
     if bytes.len() < 16 || &bytes[0..4] != b"ITM1" {
         return Vec::new();
     }
@@ -227,7 +236,7 @@ pub(crate) fn parse_items_sidecar(path: &Path) -> Vec<PlacedItem> {
     out
 }
 pub(crate) fn parse_container_sidecar(path: &Path) -> game::containers::ContainerTable {
-    let Ok(bytes) = fs::read(path) else { return game::containers::ContainerTable::default() };
+    let Ok(bytes) = cells::read_file(path) else { return game::containers::ContainerTable::default() };
     match game::containers::ContainerTable::parse(&bytes) {
         Ok(table) => table,
         Err(error) => { log_line(&format!("containers sidecar {}: {error}", path.display())); game::containers::ContainerTable::default() }
@@ -266,6 +275,7 @@ pub(crate) fn find_look_target<'a>(
     npcs: &[NpcTarget],
     doors: &'a [cells::Door],
     pick_table: Option<&pick::PickTable>,
+    activators: &'a [pick::Activator],
     pick_present: bool,
     pick_length: f32,
 ) -> Option<LookTarget<'a>> {
@@ -293,6 +303,8 @@ pub(crate) fn find_look_target<'a>(
                     }
                 }),
                 pick::PICK_KIND_DOOR => doors.get(index).map(|_| *bounds),
+                // c-298: a nameless activator shows no prompt and cannot be targeted (CHOICE: Gamebryo convention).
+                pick::PICK_KIND_ACTIVATOR => activators.get(index).filter(|a| !a.name.is_empty()).map(|_| *bounds),
                 _ => None,
             }
         })?;
@@ -302,6 +314,7 @@ pub(crate) fn find_look_target<'a>(
             pick::PICK_KIND_CONTAINER => Some(LookTarget::Container(index)),
             pick::PICK_KIND_ACTOR => Some(LookTarget::Npc(index)),
             pick::PICK_KIND_DOOR => doors.get(index).map(LookTarget::Door),
+            pick::PICK_KIND_ACTIVATOR => activators.get(index).map(LookTarget::Activator),
             _ => None,
         }?;
         let endpoint = [
@@ -375,10 +388,11 @@ pub(crate) fn find_look_target<'a>(
             LookTarget::Container(i) => containers[i].pos,
             LookTarget::Npc(i) => [npcs[i].pos[0], npcs[i].pos[1], npcs[i].pos[2] + 15.0],
             LookTarget::Door(door) => [door.pos[0], door.pos[1], door.pos[2] + 90.0],
+            LookTarget::Activator(_) => continue, // only reachable through the pick table
         };
         // c-245: stop short of the target so its own collision (box lid, door panel, counter) does not hide it (v88: doors and
         // containers stopped working after the occlusion test was added). Margin by kind: doors 70, containers 45, NPCs 30, items 12.
-        let margin = match target { LookTarget::Door(_) => 70.0, LookTarget::Container(_) => 45.0, LookTarget::Npc(_) => 30.0, LookTarget::Item(_) => 12.0 };
+        let margin = match target { LookTarget::Door(_) => 70.0, LookTarget::Container(_) => 45.0, LookTarget::Npc(_) => 30.0, LookTarget::Item(_) | LookTarget::Activator(_) => 12.0 };
         let d = [endpoint[0] - cam.pos[0], endpoint[1] - cam.pos[1], endpoint[2] - cam.pos[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let keep = if len > margin { (len - margin) / len } else { 0.0 };

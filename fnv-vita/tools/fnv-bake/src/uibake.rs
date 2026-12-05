@@ -1185,6 +1185,10 @@ pub fn run_ui_bake(data_dir: &Path, out_dir: &Path, menu_path: &str) -> Result<S
     });
     let mut extra_texture_paths = literal_texture_paths.clone();
     extra_texture_paths.extend(evaluated_texture_paths.iter().cloned());
+    if menu_path.to_ascii_lowercase().ends_with("stats_menu.xml") {
+        // c-289: icons StatsMenu sets from code (face, limbs, broken limbs).
+        extra_texture_paths.extend(ui::stats_driver::code_set_texture_paths().iter().map(|p| format!("textures\\{}", p.to_ascii_lowercase())));
+    }
     let menu_xml_written = write_menu_xml_sources(out_dir, &menu_xml_sources)?;
     let mut tai_cache = BTreeMap::new();
     let mut atlas_cache = BTreeMap::new();

@@ -33,6 +33,7 @@ const SCREEN_H: f32 = 544.0;
 const VIRTUAL_H: f32 = 960.0;
 const VIRTUAL_W: f32 = VIRTUAL_H * SCREEN_W / SCREEN_H;
 const VIRTUAL_TO_SCREEN: f32 = SCREEN_H / VIRTUAL_H;
+pub(crate) use ::ui::text_layout::UI_TEXT_DPI;
 const MENU_FILE: &str = "menus\\main\\hud_main_menu.xml";
 const GMST_FILE: &str = "gmst.gms1";
 const ACTOR_VALUES_FILE: &str = "actors.av1";
@@ -619,18 +620,16 @@ impl HudMenu {
                         continue;
                     };
                     let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                    let width = item.width.unwrap_or(natural_size.0);
-                    let height = item.height.unwrap_or(natural_size.1);
-                    let zoom = item.zoom.unwrap_or(100.0) / 100.0;
-                    if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                    let (width, height) = ui::menu_retained::image_draw_size(item.width, item.height, item.zoom, natural_size);
+                    if width <= 0.0 || height <= 0.0 {
                         continue;
                     }
                     renderer.quad(&HudQuad {
                         texture,
                         x,
                         y,
-                        w: width * zoom * VIRTUAL_TO_SCREEN,
-                        h: height * zoom * VIRTUAL_TO_SCREEN,
+                        w: width * VIRTUAL_TO_SCREEN,
+                        h: height * VIRTUAL_TO_SCREEN,
                         alpha: item.alpha,
                         rgb: item.rgb,
                     });
@@ -643,6 +642,9 @@ impl HudMenu {
                     if text.is_empty() || renderer.line_height(item.font) <= 0.0 {
                         continue;
                     }
+                    // c-269: wrap like Font::PrepText at the tile's wrapwidth.
+                    let wrapped = item.wrap_width.and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, item.font, text, wrap));
+                    let text = wrapped.as_deref().unwrap_or(text);
                     renderer.text(&HudText {
                         font: item.font,
                         x,
@@ -651,6 +653,7 @@ impl HudMenu {
                         alpha: item.alpha,
                         rgb: item.rgb,
                         justify: item.justify,
+                        scale: VIRTUAL_TO_SCREEN * UI_TEXT_DPI,
                     });
                     stats.tiles_drawn += 1;
                 }
@@ -759,7 +762,7 @@ pub struct InventoryMenuView {
 }
 
 impl InventoryMenuView {
-    pub fn load(data_dir: &str) -> Result<(Self, Vec<String>), String> {
+    pub fn load(data_dir: &str, measure: Option<&dyn ui::text_layout::TextMeasure>) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
         let gmst_path = root.join(GMST_FILE);
         let gmst_bytes = fs::read(&gmst_path)
@@ -791,7 +794,13 @@ impl InventoryMenuView {
         warnings.extend(menu.warnings().iter().cloned());
         // Build the compiled evaluator and renderer-independent draw list once,
         // after the row templates and their initial hidden state are installed.
-        let menu = RetainedMenu::new(menu, &environment);
+        // c-269: compile with the font measure so text tiles get engine sizes.
+        let measured;
+        let compile_env: &dyn ui::menu_eval::MenuEnvironment = match measure {
+            Some(measure) => { measured = ui::text_layout::MeasuredEnvironment { base: &environment, measure }; &measured }
+            None => &environment,
+        };
+        let menu = RetainedMenu::new(menu, compile_env);
         let item_count = menu.items().len();
         let tab_font = build.tab_label_tile_index(0)
             .and_then(|index| menu.items().get(index))
@@ -961,26 +970,23 @@ impl InventoryMenuView {
                 // No icon-cache entry yet: leave the vanilla tile empty.
                 continue;
             }
-            let x = virtual_x_to_screen(item.x);
-            let y = item.y * VIRTUAL_TO_SCREEN;
+            let (x, y) = pipboy_to_screen(item.x, item.y);
             match item.kind {
                 DrawKind::Image => {
                     let Some(texture) = self.texture_indices.get(index).copied().flatten() else {
                         continue;
                     };
                     let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                    let width = item.width.unwrap_or(natural_size.0);
-                    let height = item.height.unwrap_or(natural_size.1);
-                    let zoom = item.zoom.unwrap_or(100.0) / 100.0;
-                    if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                    let (width, height) = ui::menu_retained::image_draw_size(item.width, item.height, item.zoom, natural_size);
+                    if width <= 0.0 || height <= 0.0 {
                         continue;
                     }
                     renderer.quad(&HudQuad {
                         texture,
                         x,
                         y,
-                        w: width * zoom * VIRTUAL_TO_SCREEN,
-                        h: height * zoom * VIRTUAL_TO_SCREEN,
+                        w: width * PIPBOY_TO_SCREEN,
+                        h: height * PIPBOY_TO_SCREEN,
                         alpha: item.alpha,
                         rgb: item.rgb,
                     });
@@ -993,6 +999,9 @@ impl InventoryMenuView {
                     if text.is_empty() || renderer.line_height(item.font) <= 0.0 {
                         continue;
                     }
+                    // c-269: wrap like Font::PrepText at the tile's wrapwidth.
+                    let wrapped = item.wrap_width.and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, item.font, text, wrap));
+                    let text = wrapped.as_deref().unwrap_or(text);
                     renderer.text(&HudText {
                         font: item.font,
                         x,
@@ -1001,6 +1010,7 @@ impl InventoryMenuView {
                         alpha: item.alpha,
                         rgb: item.rgb,
                         justify: item.justify,
+                        scale: PIPBOY_TO_SCREEN * UI_TEXT_DPI,
                     });
                     stats.tiles_drawn += 1;
                 }
@@ -1013,6 +1023,7 @@ impl InventoryMenuView {
         let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful InventoryMenu load");
         let environment = GmstMenuEnvironment { gmst };
+        let environment = ui::text_layout::MeasuredEnvironment { base: &environment, measure: &*renderer };
         self.selected = inventory_driver::update_inventory_menu(
             &mut self.menu,
             &self.entries,
@@ -1300,16 +1311,14 @@ impl ContainerMenuView {
             if tile.kind.eq_ignore_ascii_case("image") {
                 let Some(texture) = self.texture_indices.get(index).copied().flatten() else { continue; };
                 let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
-                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
-                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
-                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 { continue; }
+                let (width, height) = ui::menu_retained::image_draw_size(trait_number(tile, "width"), trait_number(tile, "height"), trait_number(tile, "zoom"), natural_size);
+                if width <= 0.0 || height <= 0.0 { continue; }
                 renderer.quad(&HudQuad {
                     texture,
                     x,
                     y,
-                    w: width * zoom * VIRTUAL_TO_SCREEN,
-                    h: height * zoom * VIRTUAL_TO_SCREEN,
+                    w: width * VIRTUAL_TO_SCREEN,
+                    h: height * VIRTUAL_TO_SCREEN,
                     alpha,
                     rgb,
                 });
@@ -1320,7 +1329,9 @@ impl ContainerMenuView {
                 let font = trait_number(tile, "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
                 if renderer.line_height(font) <= 0.0 { continue; }
                 let justify = trait_number(tile, "justify").unwrap_or(1.0).trunc() as u8;
-                renderer.text(&HudText { font, x, y, text, alpha, rgb, justify });
+                let wrapped = trait_number(tile, "wrapwidth").and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, font, text, wrap));
+                let text = wrapped.as_deref().unwrap_or(text);
+                renderer.text(&HudText { font, x, y, text, alpha, rgb, justify, scale: VIRTUAL_TO_SCREEN * UI_TEXT_DPI });
                 stats.tiles_drawn += 1;
             }
         }
@@ -1346,6 +1357,7 @@ impl ContainerMenuView {
         let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
             .expect("GMS1 bytes changed after successful ContainerMenu load");
         let environment = GmstMenuEnvironment { gmst };
+        let environment = ui::text_layout::MeasuredEnvironment { base: &environment, measure: renderer };
         let next = self.menu.evaluate(&environment).to_vec();
         self.texture_indices.clear();
         self.texture_indices.reserve(next.len());
@@ -1782,10 +1794,11 @@ impl DialogMenuView {
             .as_ref()
             .map_or(true, |last| !last.matches(view));
         if changed {
-            dialog_driver::update_dialog_menu(&mut self.menu, &mut self.build, view)?;
             let gmst = GmstView::parse_prevalidated(&self.gmst_bytes)
                 .expect("GMS1 bytes changed after successful DialogMenu load");
             let base_environment = GmstMenuEnvironment { gmst };
+            let base_environment = ui::text_layout::MeasuredEnvironment { base: &base_environment, measure: &*renderer };
+            dialog_driver::update_dialog_menu_with(&mut self.menu, &mut self.build, view, &base_environment)?;
             let environment = dialog_driver::DialogMenuEnvironment::new(&base_environment, &self.menu);
             let next = self.menu.evaluate(&environment).to_vec();
             self.rebuild(renderer, next);
@@ -1849,18 +1862,18 @@ impl DialogMenuView {
                     continue;
                 };
                 let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
-                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
-                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
-                if width <= 0.0 || height <= 0.0 || zoom <= 0.0 {
+                let (width, height) = ui::menu_retained::image_draw_size(
+                    trait_number(tile, "width"), trait_number(tile, "height"), trait_number(tile, "zoom"), natural_size,
+                );
+                if width <= 0.0 || height <= 0.0 {
                     continue;
                 }
                 renderer.quad(&HudQuad {
                     texture,
                     x,
                     y,
-                    w: width * zoom * VIRTUAL_TO_SCREEN,
-                    h: height * zoom * VIRTUAL_TO_SCREEN,
+                    w: width * VIRTUAL_TO_SCREEN,
+                    h: height * VIRTUAL_TO_SCREEN,
                     alpha,
                     rgb,
                 });
@@ -1882,6 +1895,8 @@ impl DialogMenuView {
                 let justify = trait_number(tile, "justify")
                     .unwrap_or(1.0)
                     .trunc() as u8;
+                let wrapped = trait_number(tile, "wrapwidth").and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, font, text, wrap));
+                let text = wrapped.as_deref().unwrap_or(text);
                 renderer.text(&HudText {
                     font,
                     x,
@@ -1890,6 +1905,7 @@ impl DialogMenuView {
                     alpha,
                     rgb,
                     justify,
+                    scale: VIRTUAL_TO_SCREEN * UI_TEXT_DPI,
                 });
                 stats.tiles_drawn += 1;
             }
@@ -2036,6 +2052,15 @@ fn tile_position(tiles: &[EvaluatedTile], index: usize) -> (f32, f32) {
 
 fn virtual_x_to_screen(x: f32) -> f32 {
     (x - VIRTUAL_W * 0.5) * VIRTUAL_TO_SCREEN + SCREEN_W * 0.5
+}
+/// c-269 CHOICE (not proven by the original, owner checks on the Vita): the Pip-Boy
+/// page (globals.xml _pipboy_width x _pipboy_height = 1024 x 768 interface units,
+/// shown on the Pip-Boy's screen in the original) fills the screen height, centred.
+const PIPBOY_W: f32 = 1024.0;
+const PIPBOY_H: f32 = 768.0;
+const PIPBOY_TO_SCREEN: f32 = SCREEN_H / PIPBOY_H;
+fn pipboy_to_screen(x: f32, y: f32) -> (f32, f32) {
+    ((SCREEN_W - PIPBOY_W * PIPBOY_TO_SCREEN) * 0.5 + x * PIPBOY_TO_SCREEN, y * PIPBOY_TO_SCREEN)
 }
 #[cfg(test)]
 mod tests {
@@ -2427,5 +2452,141 @@ mod inventory_item_stats_tests {
         let armor_stats = item_stats_from_catalog_item(armor);
         assert_eq!(armor_stats.base_damage, None);
         assert_eq!(armor_stats.attack_shots_per_sec, None);
+    }
+}
+
+/// c-281: Pip-Boy STATS / DATA pages, evaluated from the original XML
+/// (stats_menu.xml / map_menu.xml) and drawn like the other menu views.
+/// Live values (S.P.E.C.I.A.L., skills, map) are J6/J7; this is the page shell.
+pub struct PipboyPageView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    vui_path: PathBuf,
+    texture_lease: Vec<u32>,
+    vui_loaded: bool,
+    evaluated: Vec<EvaluatedTile>,
+    texture_indices: Vec<Option<u32>>,
+    text_values: Vec<Option<String>>,
+    textures_missing: usize,
+    dirty: bool,
+    // c-289: STATS page driver state (stats_menu.xml only).
+    stats: Option<ui::stats_driver::StatsMenuBindings>,
+    av_names: Vec<String>,
+}
+
+impl PipboyPageView {
+    /// c-289: fill the STATS page like native StatsMenu (header, limbs, S.P.E.C.I.A.L., skills).
+    pub fn set_stats(&mut self, renderer: &Hud, layers: &game::actor_values::ActorValueLayers, level: u32) {
+        let count = game::actor_values::ACTOR_VALUE_COUNT;
+        let base: Vec<f32> = (0..count).map(|i| layers.base_value(i).unwrap_or(0.0)).collect();
+        let mut current: Vec<f32> = (0..count).map(|i| layers.current_value(i).unwrap_or(0.0)).collect();
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes).expect("GMS1 bytes changed after load");
+        // c-298: skills show the AV_DERIVE_SKILL term of buffed SPECIAL (derived(modified) - derived(base)),
+        // e.g. a Charisma buff raises Speech; the base layer already holds the unmodified derivation.
+        let settings = |name: &str| gmst.get_f32(name);
+        for skill in 0x20..=0x2dusize {
+            if let Some(value) = current.get_mut(skill) {
+                *value += game::actor_values::derive_skill(layers, skill, true, &settings)
+                    - game::actor_values::derive_skill(layers, skill, false, &settings);
+            }
+        }
+        // GetRequiredExperiencePoints (exe 00648b50): iXPBase, then +iXPBumpBase per level; cap iMaxCharacterLevel.
+        let cap = gmst.get_i32("iMaxCharacterLevel").unwrap_or(i32::MAX);
+        let xp_required = ((level as i32) < cap).then(|| {
+            let (xp_base, bump) = (gmst.get_i32("iXPBase").unwrap_or(0), gmst.get_i32("iXPBumpBase").unwrap_or(0));
+            let next = level as i32 + 1;
+            let (mut total, mut step) = (xp_base, xp_base);
+            for _ in 1..next.saturating_sub(1) { step = step.wrapping_add(bump); total = total.wrapping_add(step); }
+            if next <= 1 { 0 } else { total.max(0) as u32 }
+        });
+        let inputs = ui::stats_driver::StatsInputs { base: &base, current: &current, level, xp_required, av_names: &self.av_names, face_effect_active: false };
+        match self.stats.as_mut() {
+            Some(bindings) => ui::stats_driver::update_stats_menu(&mut self.menu, bindings, &inputs),
+            None => {
+                let environment = GmstMenuEnvironment { gmst };
+                let environment = ui::text_layout::MeasuredEnvironment { base: &environment, measure: renderer };
+                match ui::stats_driver::create_stats_menu(&mut self.menu, &environment, &inputs) {
+                    Ok((bindings, _warnings)) => self.stats = Some(bindings),
+                    Err(error) => crate::log_line(&format!("stats page: {error}")),
+                }
+            }
+        }
+        self.dirty = true;
+    }
+    pub fn load(data_dir: &str, xml: &str, vui: &str) -> Result<Self, String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let menu = MenuInstance::load(xml, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested), &environment)?;
+        Ok(Self {
+            menu, gmst_bytes, vui_path: root.join("ui").join(vui), texture_lease: Vec::new(), vui_loaded: false,
+            evaluated: Vec::new(), texture_indices: Vec::new(), text_values: Vec::new(), textures_missing: 0, dirty: true,
+            stats: None,
+            av_names: fs::read_to_string(root.join("avnames.txt")).unwrap_or_default().lines().map(|line| line.split('\t').next().unwrap_or("").to_owned()).collect(),
+        })
+    }
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty { self.rebuild(renderer); }
+        let mut stats = HudDrawStats { tiles_drawn: 0, textures_missing: self.textures_missing };
+        for (index, tile) in self.evaluated.iter().enumerate() {
+            if !tile_is_visible(&self.evaluated, index) { continue; }
+            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let x = virtual_x_to_screen(virtual_x);
+            let y = virtual_y * VIRTUAL_TO_SCREEN;
+            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
+            let rgb = [trait_channel(tile, "red"), trait_channel(tile, "green"), trait_channel(tile, "blue")];
+            if tile.kind.eq_ignore_ascii_case("image") {
+                let Some(texture) = self.texture_indices.get(index).copied().flatten() else { continue; };
+                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                let (width, height) = ui::menu_retained::image_draw_size(trait_number(tile, "width"), trait_number(tile, "height"), trait_number(tile, "zoom"), natural_size);
+                if width <= 0.0 || height <= 0.0 { continue; }
+                renderer.quad(&HudQuad { texture, x, y, w: width * VIRTUAL_TO_SCREEN, h: height * VIRTUAL_TO_SCREEN, alpha, rgb });
+                stats.tiles_drawn += 1;
+            } else if tile.kind.eq_ignore_ascii_case("text") {
+                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else { continue; };
+                if text.is_empty() { continue; }
+                let font = trait_number(tile, "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
+                if renderer.line_height(font) <= 0.0 { continue; }
+                let justify = trait_number(tile, "justify").unwrap_or(1.0).trunc() as u8;
+                let wrapped = trait_number(tile, "wrapwidth").and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, font, text, wrap));
+                let text = wrapped.as_deref().unwrap_or(text);
+                renderer.text(&HudText { font, x, y, text, alpha, rgb, justify, scale: VIRTUAL_TO_SCREEN * UI_TEXT_DPI });
+                stats.tiles_drawn += 1;
+            }
+        }
+        stats
+    }
+    fn rebuild(&mut self, renderer: &Hud) {
+        let gmst = GmstView::parse_prevalidated(&self.gmst_bytes).expect("GMS1 bytes changed after load");
+        let environment = GmstMenuEnvironment { gmst };
+        let environment = ui::text_layout::MeasuredEnvironment { base: &environment, measure: renderer };
+        let next = self.menu.evaluate(&environment).to_vec();
+        self.texture_indices.clear();
+        self.text_values.clear();
+        self.textures_missing = 0;
+        for (index, tile) in next.iter().enumerate() {
+            let texture = if tile.kind.eq_ignore_ascii_case("image") && tile_is_visible(&next, index) {
+                let filename = tile.filename.as_ref().and_then(value_as_str).filter(|path| !path.is_empty());
+                let found = filename.and_then(|path| renderer.texture_index(path));
+                if filename.is_some() && found.is_none() { self.textures_missing += 1; }
+                found
+            } else { None };
+            self.texture_indices.push(texture);
+            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+        }
+        self.evaluated = next;
+        self.dirty = false;
     }
 }

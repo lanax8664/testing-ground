@@ -126,6 +126,9 @@ impl<'a> DialogShotEnvironment<'a> {
     }
 }
 impl MenuEnvironment for DialogShotEnvironment<'_> {
+    fn text_size(&self, font: f64, text: &str, wrap_width: f64, wrap_lines: f64) -> Option<(f64, f64)> {
+        self.base.text_size(font, text, wrap_width, wrap_lines)
+    }
     fn resolve_game_string(&self, entity: &str) -> Option<String> {
         self.base.resolve_game_string(entity)
     }
@@ -139,11 +142,10 @@ impl MenuEnvironment for DialogShotEnvironment<'_> {
         } else {
             None
         };
-        // DialogMenu's runtime flags are ordinary 1/0 tile values, while
-        // this evaluator's logical operators use 2/1 for true/false.
+        // DialogMenu's runtime flags are ordinary 1/0 tile values (engine truth: != 0).
         dialog_value.and_then(|value| {
             value.as_number().map(|number| {
-                MenuValue::Number(if number == 0.0 { 1.0 } else { 2.0 })
+                MenuValue::Number(if number == 0.0 { 0.0 } else { 1.0 })
             })
         }).or_else(|| self.base.io_trait(trait_name))
     }
@@ -168,33 +170,48 @@ impl MenuEnvironment for DialogShotEnvironment<'_> {
 /// parent output directory containing `ui/`, or the game's Data directory.
 /// GMST lookup follows the Vita layout: `gmst.gms1` beside `ui/` or in Data.
 pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
+    // c-269 (I6): "dialog-topics" renders DialogMenu in its topic-list state.
+    let (kind, dialog_topics) = if kind == "dialog-topics" { ("dialog", true) } else { (kind, false) };
     let ui_root = resolve_ui_root(ui_dir)?;
     let gmst_path = resolve_gmst_path(&ui_root)?;
     let gmst_storage = fs::read(&gmst_path)
         .map_err(|e| format!("read {}: {e}", gmst_path.display()))?;
     let gmst = GmstView::parse(&gmst_storage)?;
-    let env = GmstMenuEnvironment { gmst };
+    let base_env = GmstMenuEnvironment { gmst };
     let fonts = load_fonts(&ui_root)?;
+    // c-269: engine text-tile sizes from the baked fonts (HUD keeps its code-placed sizes, as on the Vita).
+    let shot_fonts = ShotFonts(&fonts);
+    let measured_env = ui::text_layout::MeasuredEnvironment { base: &base_env, measure: &shot_fonts };
+    let env: &dyn MenuEnvironment = if kind == "hud" { &base_env } else { &measured_env };
     let mut menu = match kind {
         "hud" => MenuInstance::load(
             "menus\\main\\hud_main_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
-            |path| read_menu_file(&ui_root, path), &env,
+            |path| read_menu_file(&ui_root, path), env,
         )?,
         "inventory" => MenuInstance::load(
             inventory_driver::INVENTORY_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
-            |path| read_menu_file(&ui_root, path), &env,
+            |path| read_menu_file(&ui_root, path), env,
         )?,
         "dialog" => MenuInstance::load(
             dialog_driver::DIALOG_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
-            |path| read_menu_file(&ui_root, path), &env,
+            |path| read_menu_file(&ui_root, path), env,
         )?,
         "container" => MenuInstance::load(
             container_driver::CONTAINER_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
-            |path| read_menu_file(&ui_root, path), &env,
+            |path| read_menu_file(&ui_root, path), env,
+        )?,
+        // c-280: Pip-Boy STATS / DATA pages, evaluated from their XML (drivers come next).
+        "stats" => MenuInstance::load(
+            "menus\\main\\stats_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), env,
+        )?,
+        "map" => MenuInstance::load(
+            "menus\\main\\map_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), env,
         )?,
         "start" => MenuInstance::load(
             "menus\\options\\start_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
-            |path| read_menu_file(&ui_root, path), &env,
+            |path| read_menu_file(&ui_root, path), env,
         )?,
         other => return Err(format!("unknown menu kind {other:?}; expected hud, inventory, dialog, container, or start")),
     };
@@ -213,8 +230,8 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             });
         }
         "inventory" => {
-            let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu, &env)?;
-            if let Err(error) = layout_inventory_tabs(&mut menu, &env, &fonts) {
+            let (build, mut warnings) = inventory_driver::create_inventory_menu(&mut menu, env)?;
+            if let Err(error) = layout_inventory_tabs(&mut menu, env, &fonts) {
                 warnings.push(format!("inventory tabline layout failed: {error}"));
             }
             report_warnings("inventory", &warnings);
@@ -230,18 +247,18 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         "dialog" => {
             let (mut build, warnings) = dialog_driver::create_dialog_menu(&mut menu)?;
             report_warnings("dialog", &warnings);
-            dialog_driver::update_dialog_menu(&mut menu, &mut build, &DialogView {
+            dialog_driver::update_dialog_menu_with(&mut menu, &mut build, &DialogView {
                 speaker_name: "Sunny Smiles",
-                speaker_text: Some("Welcome to Goodsprings."),
+                speaker_text: if dialog_topics { None } else { Some("Welcome to Goodsprings. Doc Mitchell patched you up after those men left you for dead, so take it easy and come see me at the saloon when you feel up to it.") },
                 topics: &DIALOG_SHOT_TOPICS,
                 selected: 1,
-                showing_text: true,
-            })?;
+                showing_text: !dialog_topics,
+            }, env)?;
         }
         "container" => {
-            let template = container_driver::resolve_container_item_template(&menu, &env)?;
+            let template = container_driver::resolve_container_item_template(&menu, env)?;
             println!("menu-shot: ContainerMenu item template '{template}'");
-            let (build, warnings) = container_driver::create_container_menu(&mut menu, &template, &env)?;
+            let (build, warnings) = container_driver::create_container_menu(&mut menu, &template, env)?;
             report_warnings("container", &warnings);
             container_driver::set_container_title(&mut menu, &build, "Footlocker");
             let player = [
@@ -251,21 +268,52 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             let stored = [ListRowData { name: "Bottle Cap", count: 12 }];
             container_driver::update_container_menu(&mut menu, &build, &player, &stored, ContainerListSide::Container, 0);
         }
+        "stats" => {
+            // c-289: PC preview values (render check only); the Vita passes the player's actor values.
+            let names: Vec<String> = fs::read_to_string(ui_root.parent().unwrap_or(&ui_root).join("avnames.txt")).unwrap_or_default()
+                .lines().map(|l| l.split('\t').next().unwrap_or("").to_owned()).collect();
+            let mut base = vec![0.0f32; 77];
+            for v in 5..=11 { base[v] = 5.0; }
+            for v in 0x20..=0x2d { base[v] = 15.0; }
+            base[0x0c] = 70.0; base[0x10] = 100.0; base[0x18] = 120.0;
+            for v in 0x19..=0x1e { base[v] = 100.0; }
+            let mut current = base.clone();
+            current[0x10] = 63.0; current[0x1b] = 0.0; current[6] = 6.0; current[0x22] = 12.0;
+            let inputs = ui::stats_driver::StatsInputs { base: &base, current: &current, level: 2, xp_required: Some(250), av_names: &names, face_effect_active: false };
+            let (bindings, warnings) = ui::stats_driver::create_stats_menu(&mut menu, env, &inputs)?;
+            if let Some(page) = std::env::var("FNV_STATS_PAGE").ok().and_then(|p| p.parse().ok()) { ui::stats_driver::set_stats_page(&mut menu, &bindings, page); }
+            report_warnings("stats", &warnings);
+        }
+        "map" => {}
         "start" => {
-            populate_start_menu(&mut menu, &env, gmst, &fonts)?;
+            populate_start_menu(&mut menu, env, gmst, &fonts)?;
+            // c-277: the selected row is shown by the list box highlight (as the Vita app does).
+            let tiles = menu.evaluate(env).to_vec();
+            let find = |name: &str| tiles.iter().position(|t| t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+            if let (Some(container), Some(row), Some(scrollbar)) = (find("main_container"), find("main_option_1"), find("lb_scrollbar")) {
+                let number = |i: usize, k: &str| tiles[i].traits.get(k).and_then(MenuValue::as_number).unwrap_or(0.0);
+                let _ = menu.set_trait_index(scrollbar, "_number_of_items", MenuValue::Number(7.0));
+                let _ = menu.set_trait_index(container, "_enabled", MenuValue::Number(1.0));
+                let _ = menu.set_trait_index(container, "_highlight_y", MenuValue::Number(number(row, "y")));
+                let _ = menu.set_trait_index(container, "_selected_height", MenuValue::Number(number(row, "height")));
+            }
         }
         _ => unreachable!(),
     }
     let retained = if kind == "dialog" {
-        let dialog_env = DialogShotEnvironment::new(&env, &menu, &DIALOG_SHOT_TOPICS);
+        let dialog_env = DialogShotEnvironment::new(env, &menu, &DIALOG_SHOT_TOPICS);
         RetainedMenu::new(menu, &dialog_env)
     } else {
-        RetainedMenu::new(menu, &env)
+        RetainedMenu::new(menu, env)
     };
     let textures = load_textures(&ui_root, kind)?;
     let background = if kind == "start" {
         load_main_menu_background(&ui_root)?
-    } else { None };
+    } else { 
+        // c-269: in-game menus over a mid-grey backdrop so translucent art (the
+        // dialogue band, list fills) is visible in the shot.
+        Some(Pixels { width: 1, height: 1, rgba: vec![64, 64, 64, 255] })
+     };
     let missing = retained.items().iter()
         .filter(|item| item.visible && item.kind == DrawKind::Image)
         .filter_map(|item| item.filename.as_deref())
@@ -278,6 +326,8 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
         eprintln!("menu-shot: {} visible image texture(s) not present in the supplied VUI1 bundles", unique.len());
         for path in unique.iter().take(12) { eprintln!("  {path}"); }
     }
+    if std::env::var_os("FNV_MENU_DUMP").is_some() { for (i, item) in retained.items().iter().enumerate() { eprintln!("item {i}: {item:?}"); } }
+    if matches!(kind, "inventory" | "stats" | "map") { set_pipboy_page_map(); }
     let image = rasterize(retained.items(), &textures, &fonts, SCREEN_W, SCREEN_H, background.as_ref());
     if let Some(parent) = output_png.parent() {
         if !parent.as_os_str().is_empty() { fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?; }
@@ -495,6 +545,8 @@ fn load_textures(root: &Path, kind: &str) -> Result<HashMap<String, Pixels>, Str
     let extra = match kind {
         "inventory" => Some("inventory_menu.vui"),
         "dialog" => Some("dialog_menu.vui"),
+        "stats" => Some("stats_menu.vui"),
+        "map" => Some("map_menu.vui"),
         "container" => Some("container_menu.vui"),
         _ => None,
     };
@@ -651,15 +703,17 @@ fn rasterize(
             DrawKind::Image => {
                 let Some(name) = item.filename.as_deref() else { continue; };
                 let Some(texture) = textures.get(&normalize_asset_path(name)) else { continue; };
-                let zoom = item.zoom.unwrap_or(100.0) / 100.0;
-                let w = item.width.unwrap_or(texture.width as f32) * zoom * VIRTUAL_TO_SCREEN;
-                let h = item.height.unwrap_or(texture.height as f32) * zoom * VIRTUAL_TO_SCREEN;
+                let (w, h) = ui::menu_retained::image_draw_size(item.width, item.height, item.zoom, (texture.width as f32, texture.height as f32));
+                let (w, h) = (w * map_scale(), h * map_scale());
                 draw_pixels(&mut output, width, height, texture, 0, 0, texture.width, texture.height,
-                    virtual_x(item.x), item.y * VIRTUAL_TO_SCREEN, w, h, item.rgb, item.alpha);
+                    virtual_x(item.x), item.y * map_scale(), w, h, item.rgb, item.alpha);
             }
             DrawKind::Text => {
                 let Some(text) = item.text.as_deref() else { continue; };
                 let Some(font) = fonts.get(item.font.saturating_sub(1) as usize).and_then(Option::as_ref) else { continue; };
+                // c-269: wrap like Font::PrepText at the tile's wrapwidth.
+                let wrapped = item.wrap_width.and_then(|wrap| ui::text_layout::wrap_text(&ShotFonts(fonts), item.font, text, wrap));
+                let text = wrapped.as_deref().unwrap_or(text);
                 draw_text(&mut output, width, height, font, item, text);
             }
             DrawKind::Other => {}
@@ -668,16 +722,28 @@ fn rasterize(
     output
 }
 
-fn virtual_x(x: f32) -> f32 { (x - VIRTUAL_W * 0.5) * VIRTUAL_TO_SCREEN + SCREEN_W as f32 * 0.5 }
+thread_local! {
+    /// c-269: (pixels per interface unit, x offset) — the interface mapping by default;
+    /// the Pip-Boy page uses the Vita app's page mapping (hud_menu.rs pipboy_to_screen).
+    static PAGE_MAP: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((VIRTUAL_TO_SCREEN, SCREEN_W as f32 * 0.5 - VIRTUAL_W * 0.5 * VIRTUAL_TO_SCREEN)) };
+}
+fn map_scale() -> f32 { PAGE_MAP.with(|map| map.get().0) }
+fn virtual_x(x: f32) -> f32 { PAGE_MAP.with(|map| { let (scale, offset) = map.get(); offset + x * scale }) }
+/// CHOICE (not proven, matches the Vita app): Pip-Boy page 1024 x 768 fills the height, centred.
+fn set_pipboy_page_map() {
+    let scale = SCREEN_H as f32 / 768.0;
+    PAGE_MAP.with(|map| map.set((scale, (SCREEN_W as f32 - 1024.0 * scale) * 0.5)));
+}
 
 fn draw_text(output: &mut [u8], width: u32, height: u32, font: &Font, item: &DrawItem, text: &str) {
+    let dpi = ui::text_layout::UI_TEXT_DPI;
     let mut line_y = item.y;
     for line in text.split('\n') {
-        let measured = measure_line(font, line);
+        let measured = measure_line(font, line) * dpi;
         let measured_i = measured as i32;
         let align = match item.justify { 2 => -((measured_i / 2) as f32), 4 => -(measured_i as f32), _ => 0.0 };
         let mut pen_x = item.x + align;
-        let baseline = line_y + font.baseline;
+        let baseline = line_y + font.baseline * dpi;
         for ch in line.chars() {
             if ch == '\t' {
                 let remainder = pen_x.rem_euclid(75.0);
@@ -686,19 +752,37 @@ fn draw_text(output: &mut [u8], width: u32, height: u32, font: &Font, item: &Dra
             }
             let code = if (ch as u32) <= 0xff { ch as usize } else { b'?' as usize };
             let glyph = font.glyphs[code];
-            pen_x += glyph.leading;
+            pen_x += glyph.leading * dpi;
             if glyph.atlas >= 0 && glyph.w != 0 && glyph.h != 0 {
                 if let Some(atlas) = font.atlases.get(glyph.atlas as usize) {
                     draw_pixels(output, width, height, atlas, glyph.x, glyph.y, glyph.w, glyph.h,
-                        virtual_x(pen_x), (baseline - glyph.top) * VIRTUAL_TO_SCREEN,
-                        glyph.width * VIRTUAL_TO_SCREEN, glyph.height * VIRTUAL_TO_SCREEN,
+                        virtual_x(pen_x), (baseline - glyph.top * dpi) * map_scale(),
+                        glyph.width * dpi * map_scale(), glyph.height * dpi * map_scale(),
                         item.rgb, item.alpha);
                 }
             }
             let spacing = if glyph.width > 0.0 { glyph.spacing } else { 0.0 };
-            pen_x += (glyph.width as f64 + spacing as f64) as f32;
+            pen_x += (glyph.width as f64 + spacing as f64) as f32 * dpi;
         }
-        line_y += font.line_spacing;
+        // c-269: engine pitch = base line + GetLinePadding (ui::text_layout).
+        line_y += ui::text_layout::line_pitch(item.font, font.baseline * dpi);
+    }
+}
+
+/// c-269: VFN1 metrics for the engine text layout (ui::text_layout).
+struct ShotFonts<'a>(&'a [Option<Font>]);
+impl ui::text_layout::TextMeasure for ShotFonts<'_> {
+    fn advance(&self, font: u8, code: u8) -> Option<f32> {
+        let font = self.0.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        let glyph = font.glyphs.get(usize::from(code))?;
+        Some((glyph.width + glyph.spacing) * ui::text_layout::UI_TEXT_DPI)
+    }
+    fn tallest_glyph(&self, font: u8) -> Option<f32> {
+        let font = self.0.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        Some(font.glyphs.iter().map(|glyph| glyph.height).fold(0.0f32, f32::max) * ui::text_layout::UI_TEXT_DPI)
+    }
+    fn base_line(&self, font: u8) -> Option<f32> {
+        Some(self.0.get(usize::from(font).checked_sub(1)?)?.as_ref()?.baseline * ui::text_layout::UI_TEXT_DPI)
     }
 }
 
@@ -1020,6 +1104,7 @@ mod tests {
             justify: 1,
             filename: Some("Interface\\overlay.dds".into()),
             text: None,
+            wrap_width: None,
         };
         let pixels = rasterize(&[item], &textures, &[], SCREEN_W, SCREEN_H, Some(&background));
         let sample = |x: usize, y: usize| {
@@ -1117,7 +1202,7 @@ mod tests {
         let image_indices = image_paths.iter().map(|path| {
             let index = evaluated.iter().position(|tile| tile.path.eq_ignore_ascii_case(path))
                 .expect("dialog art tile exists");
-            assert_eq!(evaluated[index].visible.as_ref().and_then(MenuValue::as_number), Some(2.0));
+            assert_eq!(evaluated[index].visible.as_ref().and_then(MenuValue::as_number), Some(1.0));
             index
         }).collect::<Vec<_>>();
         assert_eq!(menu.trait_value("DialogMenu/NOGLOW_BRANCH/DM_ScrollBar", "y")

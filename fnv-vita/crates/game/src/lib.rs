@@ -1,4 +1,5 @@
 //! c-073 game logic shared by the baker (PC tests) and the Vita app: pure Rust, std only, fixed capacity.
+pub mod actor_base; // c-276: ABT1 actor base data for conditions
 pub mod anm; // ANM1 borrowed sidecar reader (no allocation)
 pub mod actor_values;
 pub mod conditions;
@@ -22,3 +23,6 @@ pub mod items; // c-191 (54-B)
 pub mod nav; // c-192 (54-C)
 pub mod clock; // c-206 (57-A2b)
 pub mod save;
+pub mod info_run; // c-294
+pub mod object_scripts; // c-296
+pub mod triggers; // c-296

@@ -202,6 +202,8 @@ pub(crate) struct DialogueCacheEntry {
     pub(crate) last_used: u64,
 }
 
+/// c-276: cache key of the shared generic GREETING table (generic.dialogue).
+pub(crate) const GENERIC_DIALOGUE_KEY: &str = "_generic_";
 /// Fixed-capacity LRU. It is accessed only when a conversation starts, never per frame.
 pub(crate) struct DialogueCache {
     pub(crate) entries: Vec<DialogueCacheEntry>,
@@ -224,7 +226,11 @@ impl DialogueCache {
             return Some(i);
         }
 
-        let path = Path::new(DATA_DIR).join(format!("{edid}.dialogue"));
+        let path = if edid == GENERIC_DIALOGUE_KEY {
+            Path::new(DATA_DIR).join("generic.dialogue")
+        } else {
+            Path::new(DATA_DIR).join(format!("{edid}.dialogue"))
+        };
         let db = match fs::read(&path) {
             Ok(db) => db,
             Err(e) => { log_line(&format!("npc {edid}: dialogue read failed ({e})")); return None; }
@@ -254,11 +260,12 @@ pub(crate) fn start_topic_dialogue(
     topic_form_id: u32,
     quests: &QuestLog,
     inventory: &Inventory,
+    bases: Option<&game::actor_base::ActorBaseTable>,
 ) -> Option<(usize, Option<u32>)> {
     let dialogue_index = cache.load(edid)?;
     let (started, info_said) = {
         let table = &cache.entries.get(dialogue_index)?.table;
-        let world = VitaGameWorld { quests, inv: inventory, cell_id: 0 };
+        let world = VitaGameWorld { quests, inv: inventory, cell_id: 0, bases };
         let mut hooks = VitaHooks::default();
         let started = session.start_conversation_with_topic(
             table,
@@ -326,44 +333,12 @@ impl DialogueHooks for VitaHooks {
 
 /// Execute a QPK INFO Begin/End script against the persistent world state.
 /// Locals and references are built only when a dialogue result fires, never per frame.
-pub(crate) fn run_qpack_info_result_script(
-    state: &mut game::host::GameState<'_, '_>,
-    pack: &game::qpack::Qpack<'_>,
-    info_id: u32,
-    begin: bool,
-) -> Result<(), String> {
-    let Some(info) = pack.info_scripts(info_id) else { return Ok(()); };
-    let script = if begin { info.begin_script() } else { info.end_script() };
-    let Some(script) = script else { return Ok(()); };
-
-    let mut references = Vec::with_capacity(script.reference_count());
-    for index in 0..script.reference_count() {
-        references.push(script.reference_at(index)
-            .ok_or_else(|| format!("INFO 0x{info_id:08X}: invalid reference {index}"))?);
-    }
-    let definitions = script.runtime_locals()
-        .map_err(|error| format!("INFO 0x{info_id:08X}: locals: {error:?}"))?;
-    let mut locals = game::vm::ScriptLocals::from_definitions(&definitions)
-        .map_err(|error| format!("INFO 0x{info_id:08X}: locals: {error:?}"))?;
-    let mut commands = game::vm::CommandRegistry::new();
-    game::host::register_script_commands(state.command_table(), &mut commands)
-        .map_err(|error| format!("INFO 0x{info_id:08X}: command registry: {error:?}"))?;
-    let program = game::vm::ScriptProgram {
-        form_id: script.form_id,
-        code: script.code(),
-        references: &references,
-    };
-    let mut vm = game::vm::ScriptVm::new();
-    state.set_active_event(0, None);
-    vm.run(&program, &mut locals, state, &mut commands)
-        .map(|_| ())
-        .map_err(|error| format!("INFO 0x{info_id:08X}: VM: {error:?}"))
-}
+pub(crate) use game::info_run::run_info_result_script as run_qpack_info_result_script; // c-294 moved to the game crate
 
 /// c-164: draw text with the original game font when the baked fonts are on the card, else with the procedural font.
 pub(crate) fn say(ui_batch: &mut ui::UiBatch, hud: &mut Option<hud::Hud>, font: u8, x: f32, y: f32, text: &str, rgba: [u8; 4]) {
     match hud.as_mut() {
-        Some(h) => h.text(&hud::HudText { font, x, y, text, alpha: rgba[3] as f32, rgb: [rgba[0], rgba[1], rgba[2]], justify: 1 }),
+        Some(h) => h.text(&hud::HudText { font, x, y, text, alpha: rgba[3] as f32, rgb: [rgba[0], rgba[1], rgba[2]], justify: 1, scale: 1.0 }),
         None => ui_batch.push_text(x, y + 10.0, 1.0, text, rgba),
     }
 }

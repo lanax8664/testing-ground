@@ -9,6 +9,8 @@ const ITEM_KIND: u8 = 1;
 const CONTAINER_KIND: u8 = 2;
 const ACTOR_KIND: u8 = 3;
 const DOOR_KIND: u8 = 4;
+/// c-298: scripted activators (REFR of an ACTI with SCRI); rows in the cell's `.acti` sidecar.
+const ACTIVATOR_KIND: u8 = 5;
 const RUNTIME_ITEM_LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +58,7 @@ pub struct PickStats {
     pub container_rows: usize,
     pub actor_rows: usize,
     pub door_rows: usize,
+    pub activator_rows: usize,
     pub boxes_written: usize,
     pub missing_bounds: usize,
 }
@@ -237,6 +240,45 @@ impl<'a> PickBuilder<'a> {
                 .unwrap_or(1.0);
             self.push_model(DOOR_KIND, index, &model, src_pos, rot, scale);
         }
+    }
+
+    /// c-298: scripted activators (REFR of an ACTI whose SCRI is set), e.g. the Vit-o-matic
+    /// Vigor Tester (`Begin OnActivate`). Returns the `.acti` sidecar text; row N = pick index N.
+    /// Bounds come from the model (OBND is often zero for activators).
+    pub fn append_activators(
+        &mut self,
+        plugin: &Plugin,
+        keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool,
+    ) -> String {
+        let mut text = String::from("# c-298 scripted activators: ref script base name\n");
+        let mut index = 0u32;
+        for entry in plugin.records() {
+            if entry.header.kind != FourCC::new(b"REFR") || entry.header.flags & 0x20 != 0 { continue; }
+            let Ok(reference) = plugin.record(entry) else { continue };
+            if reference.get(FourCC::new(b"XPRM")).is_some() { continue; } // trigger volumes: triggers.txt
+            let Some(data) = reference.get(FourCC::new(b"DATA")) else { continue };
+            if data.data.len() < 24 { continue; }
+            let position = [f32_at(&data.data, 0), f32_at(&data.data, 4), f32_at(&data.data, 8)];
+            if !keep(entry, position) { continue; }
+            let Some(base_id) = reference.get(FourCC::new(b"NAME"))
+                .filter(|sub| sub.data.len() >= 4).map(|sub| u32_at(&sub.data, 0)) else { continue };
+            let Some(base_entry) = plugin.get(FormId(base_id)) else { continue };
+            if base_entry.header.kind != FourCC::new(b"ACTI") { continue; }
+            let Ok(base) = plugin.record(base_entry) else { continue };
+            let Some(script_id) = base.get(FourCC::new(b"SCRI"))
+                .filter(|sub| sub.data.len() >= 4).map(|sub| u32_at(&sub.data, 0)).filter(|id| *id != 0) else { continue };
+            let name = base.get(FourCC::new(b"FULL")).map(|sub| zstring(&sub.data)).unwrap_or_default();
+            let Some(model) = base.get(FourCC::new(b"MODL")).map(|sub| zstring(&sub.data)).filter(|path| !path.is_empty()) else { continue };
+            let rotation = [f32_at(&data.data, 12), f32_at(&data.data, 16), f32_at(&data.data, 20)];
+            let scale = reference.get(FourCC::new(b"XSCL"))
+                .filter(|sub| sub.data.len() >= 4).map(|sub| f32_at(&sub.data, 0)).unwrap_or(1.0);
+            let clean: String = name.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+            text.push_str(&format!("{:08X} {script_id:08X} {base_id:08X} {clean}\n", entry.header.form_id.0));
+            self.stats.activator_rows += 1;
+            self.push_model(ACTIVATOR_KIND, index, &model, position, rotation, scale);
+            index += 1;
+        }
+        text
     }
 
     pub fn finish(mut self) -> (Vec<PickBox>, PickStats) {

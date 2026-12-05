@@ -398,6 +398,8 @@ pub trait ScriptHost {
     fn set_reference_variable(&mut self, target: ScriptReference, variable_id: u32, value: f64) -> Result<(), VmError>;
     fn execute_command(&mut self, call: &mut CommandCall<'_>) -> Result<(), VmError>;
     fn log_unknown_command_once(&mut self, opcode: u16);
+    /// c-294: `Begin MenuMode <type>`: true when that menu is the open one (no type = any menu).
+    fn menu_mode_matches(&mut self, _menu_type: u32) -> bool { true }
     fn get_global_value(&mut self, _global_form_id: u32) -> Result<f64, VmError> { Err(VmError::HostRejected) }
     fn get_reference_variable(&mut self, _target: ScriptReference, _variable_id: u16) -> Result<f64, VmError> { Err(VmError::HostRejected) }
     fn execute_expression_command(&mut self, _call: &mut ExpressionCommandCall<'_>) -> Result<f64, VmError> { Err(VmError::HostRejected) }
@@ -558,6 +560,8 @@ pub struct ScriptVm {
     skip_remaining: u32,
     unknown_ids: [u16; MAX_UNKNOWN_COMMANDS],
     unknown_count: usize,
+    /// c-294: opcode of the statement run last (names the failing command in error logs).
+    pub last_opcode: u16,
 }
 impl Default for ScriptVm { fn default() -> Self { Self::new() } }
 
@@ -565,7 +569,7 @@ enum ExpressionMode<'a> { Integrated, Override(&'a mut dyn ExprEval) }
 
 impl ScriptVm {
     pub const fn new() -> Self {
-        Self { if_stack: [IfFrame { open: false, branch_taken: false }; MAX_IF_DEPTH], if_depth: 0, skip_remaining: 0, unknown_ids: [0; MAX_UNKNOWN_COMMANDS], unknown_count: 0 }
+        Self { if_stack: [IfFrame { open: false, branch_taken: false }; MAX_IF_DEPTH], if_depth: 0, skip_remaining: 0, unknown_ids: [0; MAX_UNKNOWN_COMMANDS], unknown_count: 0, last_opcode: 0 }
     }
     pub fn clear_unknown_log_cache(&mut self) { self.unknown_count = 0; }
     fn log_unknown_once(&mut self, host: &mut dyn ScriptHost, opcode: u16) {
@@ -631,6 +635,7 @@ impl ScriptVm {
             pc = statement.next;
             let effective_target = statement.target.or(run_context.default_reference);
             if skipping { self.skip_remaining -= 1; continue; }
+            self.last_opcode = statement.opcode;
             match statement.opcode {
                 OP_BEGIN => {
                     if statement.payload.len() < 6 { return Err(VmError::InvalidBlockHeader); } // c-094: real BEGIN = u16 event + u32 span + optional u16 param count + typed params (VCG01: 13 bytes)
@@ -638,7 +643,19 @@ impl ScriptVm {
                     if !(0..0x26).contains(&event_raw) { return Err(VmError::InvalidBlockHeader); }
                     let event_id = event_raw as u16;
                     let span = read_u32(statement.payload, 2).ok_or(VmError::InvalidBlockHeader)? as usize;
-                    if !host.event_matches(event_id, effective_target) {
+                    // c-294: MenuMode (event 1) with a menu-type argument: u16 count at 6, then type byte + i32.
+                    let menu_type = if event_id == 1 && statement.payload.len() >= 13 && read_i16(statement.payload, 6).unwrap_or(0) >= 1 {
+                        read_u32(statement.payload, 9)
+                    } else { None };
+                    // c-296: a reference argument (`Begin OnTriggerEnter player`: type byte b'r' + u16 1-based
+                    // SCRO index) is the actor the event must come from; no argument = any actor.
+                    let block_ref = if event_id != 1 && statement.payload.len() >= 11 && read_i16(statement.payload, 6).unwrap_or(0) >= 1 && statement.payload[8] == b'r' {
+                        read_i16(statement.payload, 9).and_then(|index| program.references.get((index as usize).wrapping_sub(1))).copied()
+                    } else { None };
+                    let _ = effective_target;
+                    let matches = host.event_matches(event_id, block_ref)
+                        && menu_type.map_or(true, |menu| host.menu_mode_matches(menu));
+                    if !matches {
                         pc = pc.checked_add(span).ok_or(VmError::BlockOutsideScript)?;
                         if pc > program.code.len() { return Err(VmError::BlockOutsideScript); }
                     }

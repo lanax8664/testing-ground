@@ -67,7 +67,10 @@ pub struct AnimBone<'a> {
 }
 
 impl<'a> AnimFile<'a> {
-    pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+    /// Header-only view for bytes already accepted by [`AnimFile::parse`] (e.g. at
+    /// sidecar load). Skips the per-actor frame/bone/UTF-8 walk, which cost O(file)
+    /// every frame on the Vita. Accessors stay bounds-checked, so bad bytes give None.
+    pub fn view(bytes: &'a [u8]) -> Result<Self, &'static str> {
         if bytes.len() < HEADER_SIZE { return Err("ANM1 header too short"); }
         if bytes.get(0..4) != Some(MAGIC.as_slice()) { return Err("bad ANM1 magic"); }
         if u16_at(bytes, 4) != Some(VERSION) { return Err("unsupported ANM1 version"); }
@@ -82,8 +85,13 @@ impl<'a> AnimFile<'a> {
         let strings_end = strings_at.checked_add(strings_len)
             .filter(|end| *end == bytes.len() && strings_at >= actor_end)
             .ok_or("ANM1 string pool out of bounds")?;
-        let file = Self { bytes, actor_count, actors_at, strings_at, strings_len };
-        for index in 0..actor_count {
+        let _ = strings_end;
+        Ok(Self { bytes, actor_count, actors_at, strings_at, strings_len })
+    }
+
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        let file = Self::view(bytes)?;
+        for index in 0..file.actor_count {
             let actor = file.actor(index).ok_or("ANM1 actor row invalid")?;
             if actor.cycle() > 2 { return Err("ANM1 actor cycle type invalid"); }
             let mut previous = None;
@@ -101,7 +109,6 @@ impl<'a> AnimFile<'a> {
                 return Err("ANM1 frames exist without bones");
             }
         }
-        let _ = strings_end;
         Ok(file)
     }
 
@@ -158,6 +165,14 @@ impl<'a> AnimActor<'a> {
             name,
             track_index: if track == u16::MAX { None } else { Some(track) },
         })
+    }
+
+    /// (skeleton_index, track_index) of a bone row without decoding its name.
+    pub fn bone_key(&self, index: usize) -> Option<(u32, Option<u16>)> {
+        if index >= self.bone_count { return None; }
+        let row = self.bones_at.checked_add(index.checked_mul(BONE_ROW_SIZE)?)?;
+        let track = u16_at(self.bytes, row + 10)?;
+        Some((u32_at(self.bytes, row)?, if track == u16::MAX { None } else { Some(track) }))
     }
 
     pub fn key_time_ms(&self, frame: usize) -> Option<u16> {

@@ -411,27 +411,34 @@ pub(crate) fn ordered_skeleton_bones(
             }
         }
     }
-    for shape in &actor.shapes {
-        if let Some(root_parent) = shape.skinning.as_ref()
-            .and_then(|skin| skin.root_parent_skeleton_index)
-        {
-            if !ordered.iter().any(|known| known.skeleton_index == root_parent) {
-                let node = hierarchy.iter().find(|node| node.skeleton_index == root_parent)
-                    .ok_or_else(|| format!("ACT1 v4 root-parent node {root_parent} is missing"))?;
-                ordered.push(node);
-            }
-        }
-    }
+    // Ancestors of the skin bones first, then any root-parent node that is not
+    // already an ancestor, then that node's own ancestors (pose order stays
+    // "skin bones, then ancestors"; the runtime accepts any parent order).
     let mut cursor = 0usize;
-    while cursor < ordered.len() {
-        if let Some(parent) = ordered[cursor].parent_skeleton_index {
-            if !ordered.iter().any(|known| known.skeleton_index == parent) {
-                let node = hierarchy.iter().find(|node| node.skeleton_index == parent)
-                    .ok_or_else(|| format!("ACT1 v4 parent node {parent} is missing"))?;
-                ordered.push(node);
+    for pass in 0..2 {
+        if pass == 1 {
+            for shape in &actor.shapes {
+                if let Some(root_parent) = shape.skinning.as_ref()
+                    .and_then(|skin| skin.root_parent_skeleton_index)
+                {
+                    if !ordered.iter().any(|known| known.skeleton_index == root_parent) {
+                        let node = hierarchy.iter().find(|node| node.skeleton_index == root_parent)
+                            .ok_or_else(|| format!("ACT1 v4 root-parent node {root_parent} is missing"))?;
+                        ordered.push(node);
+                    }
+                }
             }
         }
-        cursor += 1;
+        while cursor < ordered.len() {
+            if let Some(parent) = ordered[cursor].parent_skeleton_index {
+                if !ordered.iter().any(|known| known.skeleton_index == parent) {
+                    let node = hierarchy.iter().find(|node| node.skeleton_index == parent)
+                        .ok_or_else(|| format!("ACT1 v4 parent node {parent} is missing"))?;
+                    ordered.push(node);
+                }
+            }
+            cursor += 1;
+        }
     }
     Ok(ordered)
 }

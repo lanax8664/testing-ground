@@ -495,6 +495,85 @@ impl ActorFileLayout {
         }
     }
 }
+/// c-269 (I4): set once by main after the skinned shader program linked.
+static GPU_SKIN_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_gpu_skin_enabled(enabled: bool) {
+    GPU_SKIN_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+/// One palette-limited draw of a GPU-skinned mesh (contiguous vertices).
+pub struct GpuSkinPartition {
+    pub first_vertex: i32,
+    pub vertex_count: i32,
+    pub palette: Vec<crate::npc_gpu_skin::PaletteEntry>,
+}
+/// GPU skinning buffers: `chunk` draws the bind-pose VBO (24-byte layout) with
+/// the mesh's sequential IBO; `bone_vbo` carries 4 palette indices + 4 weights.
+pub struct GpuSkinMesh {
+    pub chunk: GpuChunk,
+    pub bone_vbo: u32,
+    pub partitions: Vec<GpuSkinPartition>,
+    pub palette_bones: usize,
+}
+fn chunk_with_vbo(base: &GpuChunk, vbo: u32) -> GpuChunk {
+    GpuChunk {
+        vbo,
+        ibo: base.ibo,
+        index_count: base.index_count,
+        material: base.material,
+        aabb_min: base.aabb_min,
+        aabb_max: base.aabb_max,
+        lod1_offset: base.lod1_offset,
+        lod1_count: base.lod1_count,
+        size_class: base.size_class,
+        flags: base.flags,
+        far_group: base.far_group,
+        group_center: base.group_center,
+        lod_state: std::cell::Cell::new(base.lod_state.get()),
+    }
+}
+/// Build the GPU skin buffers for one skinned mesh, or `None` (CPU path) when
+/// the shader is unavailable or a triangle needs more than the palette holds.
+fn build_gpu_skin(
+    gl: &mut dyn Gl,
+    skin: &ActorMeshSkin,
+    bind_pose_vertices: &[ActorBindVertex],
+    raw_vertices: &[u8],
+    base: &GpuChunk,
+) -> Option<GpuSkinMesh> {
+    use crate::npc_gpu_skin as g;
+    if !GPU_SKIN_ENABLED.load(std::sync::atomic::Ordering::Relaxed) { return None; }
+    let influences: Vec<g::SkinInfluence> = skin.influences.iter()
+        .map(|influence| g::SkinInfluence { bone_indices: influence.bone_indices, weights: influence.weights })
+        .collect();
+    let partitions = g::partition_palettes(&influences, g::MAX_PALETTE_BONES);
+    if partitions.is_empty() { return None; }
+    let positions: Vec<[f32; 3]> = bind_pose_vertices.iter().map(|vertex| vertex.position).collect();
+    let bind = g::pack_bind_vertices(&positions, raw_vertices)?;
+    let bones = g::pack_bone_vertices(&influences, &partitions)?;
+    let vbo = gl.gen_buffer();
+    gl.buffer_data(false, vbo, &bind);
+    let bone_vbo = gl.gen_buffer();
+    gl.buffer_data(false, bone_vbo, &bones);
+    let palette_bones = partitions.iter().map(|partition| partition.palette.len()).max().unwrap_or(0);
+    Some(GpuSkinMesh {
+        chunk: chunk_with_vbo(base, vbo),
+        bone_vbo,
+        partitions: partitions.into_iter().map(|partition| GpuSkinPartition {
+            first_vertex: (partition.first_triangle * 3) as i32,
+            vertex_count: (partition.triangle_count * 3) as i32,
+            palette: partition.palette,
+        }).collect(),
+        palette_bones,
+    })
+}
+fn delete_mesh_buffers(gl: &mut dyn Gl, mesh: &ActorMesh) {
+    gl.delete_buffer(mesh.gpu.vbo);
+    gl.delete_buffer(mesh.gpu.ibo);
+    if let Some(gpu) = mesh.skin.as_ref().and_then(|skin| skin.gpu.as_ref()) {
+        gl.delete_buffer(gpu.chunk.vbo);
+        gl.delete_buffer(gpu.bone_vbo);
+    }
+}
 pub struct ActorMesh {
     pub gpu: GpuChunk,
     pub source_path: String,
@@ -524,8 +603,18 @@ struct ActorMeshSkin {
     pose_hash_valid: bool,
     last_update_seconds: f32,
     skinned: bool,
+    // c-269 (I4): GPU skinning buffers; `gpu_ready` once `matrices` hold a pose.
+    gpu: Option<GpuSkinMesh>,
+    gpu_ready: bool,
 }
 impl ActorMesh {
+    /// c-269 (I4): GPU-skinned draw data (buffers + the posed skin matrices),
+    /// or `None` to draw the CPU/baked VBO.
+    pub fn gpu_skin(&self) -> Option<(&GpuSkinMesh, &[Mat4])> {
+        let skin = self.skin.as_ref()?;
+        let gpu = skin.gpu.as_ref()?;
+        skin.gpu_ready.then_some((gpu, skin.matrices.as_slice()))
+    }
     pub fn skin_upload_bytes(&self) -> Option<&[u8]> {
         let skin = self.skin.as_ref()?;
         if skin.ready && skin.dirty.replace(false) {
@@ -928,7 +1017,13 @@ pub struct ActorSet {
     last_nav_us: u64,
     last_package_us: u64,
     skin_budget_fallback: bool,
+    /// c-276: ACT1 bytes per loaded cell (memory guard, ACTOR_BYTES_BUDGET).
+    cell_actor_bytes: Vec<(String, usize)>,
 }
+/// c-276: until ACT1 shares body/outfit meshes between actors (each actor carries
+/// its own, ~2 MB), cap resident actor data so dense cities (Freeside 0,0 = 21 NPCs,
+/// 41 MB) cannot exhaust the 160 MiB heap. Cells over the cap load without actors.
+const ACTOR_BYTES_BUDGET: usize = 48 << 20;
 struct PendingActorCell {
     cell_name: String,
     bytes: Vec<u8>,
@@ -949,8 +1044,8 @@ struct IdleMarkerCellSidecar {
     bytes: Vec<u8>,
 }
 fn load_animation_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
-    let path = Path::new(data_dir).join(format!("{cell_name}.anm1"));
-    let bytes = match fs::read(&path) {
+    let path = cells::cell_dir(data_dir, &cell_name).join(format!("{cell_name}.anm1"));
+    let bytes = match cells::read_file(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
@@ -965,8 +1060,8 @@ fn load_animation_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 fn load_idle_marker_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> {
-    let path = Path::new(data_dir).join(format!("{cell_name}.idm1"));
-    let bytes = match fs::read(&path) {
+    let path = cells::cell_dir(data_dir, &cell_name).join(format!("{cell_name}.idm1"));
+    let bytes = match cells::read_file(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
@@ -1052,6 +1147,8 @@ fn build_mesh_skin(
         pose_hash_valid: false,
         last_update_seconds: f32::NEG_INFINITY,
         skinned: false,
+        gpu: None,
+        gpu_ready: false,
     })
 }
 
@@ -1216,7 +1313,7 @@ impl ActorSet {
                 for sidecar in self.animation_sidecars.iter()
                     .filter(|sidecar| sidecar.cell_name == actor.owner_cell)
                 {
-                    let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
+                    let Ok(animation) = AnimFile::view(&sidecar.bytes) else { continue };
                     let Some(clip) = animation.actor(row) else { continue };
                     let duration_ms = clip.duration_ms();
                     let _ = writeln!(
@@ -1265,6 +1362,7 @@ impl ActorSet {
             last_nav_us: 0,
             last_package_us: 0,
             skin_budget_fallback: false,
+            cell_actor_bytes: Vec::new(),
         }
     }
     /// Stop the actor's AI and locomotion without removing its renderable body.
@@ -1306,8 +1404,8 @@ impl ActorSet {
     }
     pub fn load(gl: &mut dyn Gl, cell: &Cell, data_dir: &str) -> Result<Self, String> {
         let idle_marker_bytes = load_idle_marker_sidecar(data_dir, &cell.name);
-        let path = Path::new(data_dir).join(format!("{}.act1", cell.name));
-        let bytes = match fs::read(&path) {
+        let path = cells::cell_dir(data_dir, &cell.name).join(format!("{}.act1", cell.name));
+        let bytes = match cells::read_file(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 super::log_line(&format!("actors: loaded 0 ACT1 actors for {}", cell.name));
@@ -1323,7 +1421,7 @@ impl ActorSet {
         };
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let animation_bytes = load_animation_sidecar(data_dir, &cell.name);
-        let animation_file = animation_bytes.as_ref().and_then(|bytes| AnimFile::parse(bytes).ok());
+        let animation_file = animation_bytes.as_ref().and_then(|bytes| AnimFile::view(bytes).ok());
         let mut actors = Vec::with_capacity(file.actor_count);
         let mut skin_baked_bytes = 0usize;
         for ai in 0..file.actor_count {
@@ -1355,6 +1453,12 @@ impl ActorSet {
                         skin_baked_bytes = skin_baked_bytes.saturating_add(baked_buffer.capacity());
                         skin.buffer = buffer;
                         skin.baked_buffer = baked_buffer;
+                        skin.gpu = build_gpu_skin(gl, skin, &bind_pose_vertices, raw, &gpu);
+                        if skin.gpu.is_some() {
+                            // c-275: the GPU path never CPU-skins this mesh; free its CPU buffers.
+                            skin.buffer = Vec::new();
+                            skin.baked_buffer = Vec::new();
+                        }
                     }
                     meshes.push(ActorMesh {
                         gpu,
@@ -1428,13 +1532,13 @@ impl ActorSet {
         Ok(set)
     }
     pub fn unload(&mut self, gl: &mut dyn Gl) {
+        self.cell_actor_bytes.clear();
         while let Some(cell_name) = self.loaded_cells.pop() {
             self.unload_cell_payload(gl, &cell_name);
         }
         for actor in self.actors.drain(..) {
             for mesh in actor.meshes {
-                gl.delete_buffer(mesh.gpu.vbo);
-                gl.delete_buffer(mesh.gpu.ibo);
+                delete_mesh_buffers(gl, &mesh);
             }
         }
         // Release the backing allocations too: this ActorSet remains alive
@@ -1452,11 +1556,20 @@ impl ActorSet {
         material_count: usize,
         bytes: Vec<u8>,
     ) -> Result<usize, String> {
+        let resident: usize = self.cell_actor_bytes.iter().map(|(_, size)| *size).sum();
+        if resident.saturating_add(bytes.len()) > ACTOR_BYTES_BUDGET {
+            super::log_line(&format!(
+                "actors: {cell_name} skipped ({} bytes; resident {resident} + it > budget {ACTOR_BYTES_BUDGET})",
+                bytes.len(),
+            ));
+            return Ok(0);
+        }
+        self.cell_actor_bytes.push((cell_name.to_owned(), bytes.len()));
         let file = ActorFile::parse(&bytes).map_err(|e| format!("{cell_name}.act1: {e}"))?;
         let actor_count = file.actor_count;
         let animation_file = self.animation_sidecars.iter()
             .find(|sidecar| sidecar.cell_name == cell_name)
-            .and_then(|sidecar| AnimFile::parse(&sidecar.bytes).ok());
+            .and_then(|sidecar| AnimFile::view(&sidecar.bytes).ok());
         self.actors.reserve(actor_count);
         for ai in 0..actor_count {
             let row = file.actor(ai).ok_or_else(|| format!("{cell_name}.act1: actor {ai} truncated"))?;
@@ -1593,11 +1706,12 @@ impl ActorSet {
         aspect: f32,
         lod_distance: f32,
     ) {
-        if self.skin_budget_fallback { return; }
+        // c-269 (I4): after a CPU budget fallback, GPU-skinned meshes keep animating.
+        let cpu_allowed = !self.skin_budget_fallback;
         let mut skin_work_us = 0u128;
         let mut budget_exceeded = false;
         for sidecar in &self.animation_sidecars {
-            let Ok(animation) = AnimFile::parse(&sidecar.bytes) else { continue };
+            let Ok(animation) = AnimFile::view(&sidecar.bytes) else { continue };
             for actor in self.actors.iter_mut().filter(|actor| actor.owner_cell == sidecar.cell_name && !actor.dead) {
                 let Some(animation_row) = actor.animation_row else { continue };
                 let Some(clip) = animation.actor(animation_row) else { continue };
@@ -1651,6 +1765,15 @@ impl ActorSet {
                     ).is_err() {
                         continue;
                     }
+                    if skin.gpu.is_some() {
+                        // GPU path: the palette matrices are the whole per-frame CPU cost.
+                        skin.gpu_ready = true;
+                        skin.skinned = true;
+                        skin.last_pose_hash = pose_hash;
+                        skin.pose_hash_valid = true;
+                        continue;
+                    }
+                    if !cpu_allowed { continue; }
                     let completed = skin_mesh_cpu(
                         &mesh.bind_pose_vertices, &skin.influences, &skin.matrices,
                         &mut skin.buffer, &mesh_skin_started, skin_work_us, &mut budget_exceeded,
@@ -1688,6 +1811,7 @@ impl ActorSet {
             for actor in &mut self.actors {
                 for mesh in &mut actor.meshes {
                     let Some(skin) = mesh.skin.as_mut() else { continue };
+                    if skin.gpu.is_some() { continue; }
                     if skin.skinned {
                         if restore_baked_pose(&skin.baked_buffer, &mut skin.buffer) {
                             skin.ready = true;
@@ -1708,7 +1832,7 @@ impl ActorSet {
             let clip = actor.animation_row.and_then(|row| {
                 animation_sidecars.iter()
                     .find(|sidecar| sidecar.cell_name == actor.owner_cell)
-                    .and_then(|sidecar| AnimFile::parse(&sidecar.bytes).ok()?.actor(row))
+                    .and_then(|sidecar| AnimFile::view(&sidecar.bytes).ok()?.actor(row))
             });
             if let Some(clip) = clip {
                 crate::debug_snapshot::record(
@@ -1728,9 +1852,13 @@ impl ActorSet {
             let skinned = actor.meshes.iter().any(|mesh| {
                 mesh.skin.as_ref().is_some_and(|skin| skin.skinned)
             });
+            let gpu_meshes = actor.meshes.iter().filter_map(|mesh| mesh.skin.as_ref()?.gpu.as_ref()).collect::<Vec<_>>();
             super::log_line(&format!(
-                "check npc-anim {} skinned={} us={}",
+                "check npc-anim {} skinned={} us={} gpu={} palette_bones={} partitions={}",
                 actor.base_edid, if skinned { "yes" } else { "no" }, actor.skin_frame_us,
+                if gpu_meshes.is_empty() { "no" } else { "yes" },
+                gpu_meshes.iter().map(|gpu| gpu.palette_bones).max().unwrap_or(0),
+                gpu_meshes.iter().map(|gpu| gpu.partitions.len()).sum::<usize>(),
             ));
             actor.skin_check_reported = true;
         }
@@ -1800,6 +1928,12 @@ impl ActorSet {
                         job.skin_baked_bytes = job.skin_baked_bytes.saturating_add(baked_buffer.capacity());
                         skin.buffer = buffer;
                         skin.baked_buffer = baked_buffer;
+                        skin.gpu = build_gpu_skin(gl, skin, &bind_pose_vertices, raw, &gpu);
+                        if skin.gpu.is_some() {
+                            // c-275: the GPU path never CPU-skins this mesh; free its CPU buffers.
+                            skin.buffer = Vec::new();
+                            skin.baked_buffer = Vec::new();
+                        }
                     }
                     actor.meshes.push(ActorMesh {
                         gpu, source_path: shape.source_path.to_string(), bind_pose_vertices,
@@ -1829,6 +1963,7 @@ impl ActorSet {
         Ok(())
     }
     fn unload_cell_payload(&mut self, gl: &mut dyn Gl, cell_name: &str) {
+        self.cell_actor_bytes.retain(|(name, _)| name != cell_name);
         let mut removed = 0usize;
         let mut i = 0usize;
         while i < self.actors.len() {
@@ -1837,8 +1972,7 @@ impl ActorSet {
                 self.combat_states.retain(|state| state.reference_form_id != reference_form_id);
                 let actor = self.actors.remove(i);
                 for mesh in actor.meshes {
-                    gl.delete_buffer(mesh.gpu.vbo);
-                    gl.delete_buffer(mesh.gpu.ibo);
+                    delete_mesh_buffers(gl, &mesh);
                 }
                 removed += 1;
             } else {
@@ -1908,6 +2042,10 @@ impl ActorSet {
                 target.pick_transform_valid = true;
             }
         }
+    }
+    /// c-296: (reference, feet position) of every living loaded actor, for trigger volumes.
+    pub(super) fn trigger_actors(&self, out: &mut Vec<(u32, [f32; 3], f32)>) {
+        for actor in self.actors.iter().filter(|a| !a.dead) { out.push((actor.reference_form_id, actor.position, 128.0)); }
     }
     pub(super) fn update_talk_targets(&self, targets: &mut [super::NpcTarget]) {
         for target in targets {
@@ -2585,8 +2723,8 @@ fn move_actor(actor: &mut ActorState, dt: f32) {
 }
 
 pub fn load_navmesh(data_dir: &str, cell_name: &str) -> Option<NavMesh> {
-    let path = Path::new(data_dir).join(format!("{cell_name}.nav"));
-    let bytes = match fs::read(&path) {
+    let path = cells::cell_dir(data_dir, &cell_name).join(format!("{cell_name}.nav"));
+    let bytes = match cells::read_file(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
             super::log_line(&format!("nav {} unavailable: {error}", path.display()));

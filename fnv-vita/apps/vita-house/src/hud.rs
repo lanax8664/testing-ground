@@ -122,6 +122,9 @@ pub struct HudText<'a> {
     pub rgb: [u8; 3],
     /// Menu-trait values: 1 = left, 2 = center, 4 = right.
     pub justify: u8,
+    /// c-269: screen pixels per font unit. Menu text is laid out in the 960-high
+    /// interface space, so menus pass VIRTUAL_TO_SCREEN (as their boxes); 1.0 = raw.
+    pub scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -537,6 +540,21 @@ fn text_byte(ch: char) -> u8 {
         ch as u8
     } else {
         b'?'
+    }
+}
+
+/// c-269: engine text-tile sizes for menu evaluation (ui::text_layout).
+impl ::ui::text_layout::TextMeasure for Hud {
+    fn advance(&self, font: u8, code: u8) -> Option<f32> {
+        let font = self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        Some(letter_advance_for_measurement(font.glyphs[usize::from(code)]) * ::ui::text_layout::UI_TEXT_DPI)
+    }
+    fn tallest_glyph(&self, font: u8) -> Option<f32> {
+        let font = self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?;
+        Some(font.glyphs.iter().map(|glyph| glyph.height).fold(0.0f32, f32::max) * ::ui::text_layout::UI_TEXT_DPI)
+    }
+    fn base_line(&self, font: u8) -> Option<f32> {
+        Some(self.fonts.get(usize::from(font).checked_sub(1)?)?.as_ref()?.baseline * ::ui::text_layout::UI_TEXT_DPI)
     }
 }
 
@@ -960,14 +978,16 @@ impl Hud {
             return;
         };
         let color = [t.rgb[0], t.rgb[1], t.rgb[2], alpha_byte(t.alpha)];
-        let line_spacing = font.line_spacing;
-        let baseline = font.baseline;
+        let s = if t.scale.is_finite() && t.scale > 0.0 { t.scale } else { 1.0 };
+        // c-269: engine pitch = base line + GetLinePadding (ui::text_layout).
+        let line_spacing = ::ui::text_layout::line_pitch(t.font, font.baseline) * s;
+        let baseline = font.baseline * s;
         let vertices = &mut self.vertices;
         let runs = &mut self.runs;
 
         let mut line_y = t.y;
         for line in t.text.split('\n') {
-            let measured = line_width(font, line);
+            let measured = line_width(font, line) * s;
             let measured_i = measured as i32;
             let align_offset = match t.justify {
                 2 => -((measured_i / 2) as f32),
@@ -978,12 +998,12 @@ impl Hud {
             let line_baseline = line_y + baseline;
             for ch in line.chars() {
                 if ch == '\t' {
-                    let rem = pen_x.rem_euclid(75.0);
-                    pen_x += if rem == 0.0 { 75.0 } else { 75.0 - rem };
+                    let rem = pen_x.rem_euclid(75.0 * s);
+                    pen_x += if rem == 0.0 { 75.0 * s } else { 75.0 * s - rem };
                     continue;
                 }
                 let glyph = font.glyphs[text_byte(ch) as usize];
-                pen_x += glyph.leading_edge;
+                pen_x += glyph.leading_edge * s;
                 if glyph.atlas_index >= 0 && glyph.w != 0 && glyph.h != 0 {
                     if let Some(atlas) = font.atlases.get(glyph.atlas_index as usize) {
                         let x1 = glyph.x.saturating_add(glyph.w);
@@ -994,15 +1014,15 @@ impl Hud {
                         let v1 = y1 as f32 / atlas.height as f32;
                         // Font::AddChar places the top at pen.z + top_edge and
                         // the bottom one glyph height below. HUD y grows down.
-                        let glyph_y = line_baseline - glyph.top_edge;
+                        let glyph_y = line_baseline - glyph.top_edge * s;
                         emit_quad(
                             vertices,
                             runs,
                             atlas.texture,
                             pen_x,
                             glyph_y,
-                            glyph.width,
-                            glyph.height,
+                            glyph.width * s,
+                            glyph.height * s,
                             u0,
                             v0,
                             u1,
@@ -1013,7 +1033,7 @@ impl Hud {
                 }
                 // Font::AddChar suppresses spacing for zero/negative widths.
                 let spacing = if glyph.width > 0.0 { glyph.spacing } else { 0.0 };
-                pen_x += (glyph.width as f64 + spacing as f64) as f32;
+                pen_x += (glyph.width as f64 + spacing as f64) as f32 * s;
                 if vertices.len() / 4 >= MAX_HUD_QUADS {
                     return;
                 }

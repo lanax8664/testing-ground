@@ -272,6 +272,11 @@ pub struct ListRows {
     pub row_roots: Vec<usize>,
     rows: Vec<RowBinding>,
     row_height: f64,
+    list_root: usize,
+    list_path: String,
+    scrollbar_root: Option<usize>,
+    scrollbar_path: Option<String>,
+    viewport_height: f64,
 }
 impl std::ops::Deref for ListRows {
     type Target = [RowBinding];
@@ -291,13 +296,8 @@ struct InventoryButtonBindings {
     modify_text: Option<usize>,
     repair_hint: Option<usize>,
     modify_hint: Option<usize>,
-    row_y: Option<f64>,
-    row_heights: [Option<f64>; 5],
 }
-fn inventory_button_bindings(
-    menu: &MenuInstance,
-    evaluated: &[EvaluatedTile],
-) -> InventoryButtonBindings {
+fn inventory_button_bindings(menu: &MenuInstance) -> InventoryButtonBindings {
     let path = |name: &str| format!("{INVENTORY_BUTTON_RECT_PATH}/{name}");
     let text = |name: &str| menu.tile_index(&format!("{}/button_text", path(name)));
     let hint = |name: &str| menu.tile_index(&format!("{}/PCShortcutLabel", path(name)));
@@ -306,20 +306,6 @@ fn inventory_button_bindings(
     let repair = menu.tile_index(&path("IM_RepairButton"));
     let hotkey = menu.tile_index(&path("IM_HotkeyButton"));
     let modify = menu.tile_index(&path("IM_ModButton"));
-    let button_indices = [equip, drop_item, repair, hotkey, modify];
-    let row_y = button_indices.iter().flatten().find_map(|index| {
-        evaluated.get(*index)?
-            .y
-            .as_ref()
-            .and_then(MenuValue::as_number)
-            .filter(|value| value.is_finite())
-    });
-    let row_heights = button_indices.map(|index| {
-        index
-            .and_then(|index| evaluated.get(index))
-            .and_then(|tile| tile.height.as_ref())
-            .and_then(MenuValue::as_number)
-    });
     InventoryButtonBindings {
         equip,
         drop_item,
@@ -333,8 +319,6 @@ fn inventory_button_bindings(
         modify_text: text("IM_ModButton"),
         repair_hint: hint("IM_RepairButton"),
         modify_hint: hint("IM_ModButton"),
-        row_y,
-        row_heights,
     }
 }
 fn bind_inventory_button_labels(
@@ -578,7 +562,7 @@ pub fn create_inventory_menu(
             warnings.push(format!("inventory item stat card tile not found: {card_name}"));
         }
     }
-    let buttons = inventory_button_bindings(menu, &evaluated);
+    let buttons = inventory_button_bindings(menu);
     bind_inventory_button_labels(menu, buttons, environment);
     // The native card filler has not been ported yet. Start with every card
     // hidden so an XML default or a previous selection cannot expose stale data.
@@ -695,12 +679,44 @@ pub fn create_list_rows(
     capacity: usize,
     environment: &dyn MenuEnvironment,
 ) -> Result<(ListRows, Vec<String>), String> {
-    if menu.tile_index(list_path).is_none() {
-        return Err(format!("list container not found: {list_path}"));
+    let list_root = menu.tile_index(list_path)
+        .ok_or_else(|| format!("list container not found: {list_path}"))?;
+    let initial_evaluated = menu.evaluate(environment).to_vec();
+    let list_descendants = descendant_indices(&initial_evaluated, list_root);
+    // ListBox::pScrollBar = the list's lb_scrollbar (list_box_template.xml sibling(lb_scrollbar)).
+    let mut scrollbar_root = find_descendant(&initial_evaluated, &list_descendants, |tile| {
+        name_contains(tile, &["scrollbar"])
+    });
+    if scrollbar_root.is_none() {
+        if let Some(parent) = initial_evaluated.get(list_root).and_then(|tile| tile.parent_index) {
+            let siblings = descendant_indices(&initial_evaluated, parent);
+            let mut candidates = siblings.into_iter().filter(|index| {
+                *index != list_root
+                    && initial_evaluated.get(*index)
+                        .map_or(false, |tile| name_contains(tile, &["scrollbar"]))
+            });
+            let candidate = candidates.next();
+            if candidates.next().is_none() {
+                scrollbar_root = candidate;
+            }
+        }
     }
+    let scrollbar_path = scrollbar_root.and_then(|index| {
+        initial_evaluated.get(index).map(|tile| tile.path.clone())
+    });
+    let viewport_height = initial_evaluated
+        .get(list_root)
+        .and_then(|tile| tile.height.as_ref())
+        .and_then(MenuValue::as_number)
+        .filter(|height| height.is_finite() && *height > 0.0)
+        .unwrap_or(0.0);
     let mut row_roots = Vec::with_capacity(capacity);
     if capacity == 0 {
-        return Ok((ListRows { row_roots, rows: Vec::new(), row_height: 24.0 }, Vec::new()));
+        return Ok((ListRows {
+            row_roots, rows: Vec::new(), row_height: 24.0,
+            list_root, list_path: list_path.to_owned(), scrollbar_root,
+            scrollbar_path, viewport_height,
+        }, Vec::new()));
     }
     let first = menu.add_template_instance(list_path, template_name, None)?;
     let first_evaluated = menu.evaluate(environment).to_vec();
@@ -710,10 +726,22 @@ pub fn create_list_rows(
         .and_then(MenuValue::as_number)
         .filter(|height| height.is_finite() && *height > 1.0);
     let first_descendants = descendant_indices(&first_evaluated, first);
-    let wrapped_text_height = first_text(&first_evaluated, &first_descendants, 0)
-        .and_then(|index| first_evaluated.get(index))
+    let first_text_tile = first_text(&first_evaluated, &first_descendants, 0)
+        .and_then(|index| first_evaluated.get(index));
+    let wrapped_text_height = first_text_tile
         .and_then(|tile| tile.height.as_ref())
         .and_then(MenuValue::as_number)
+        .filter(|height| height.is_finite() && *height > 1.0)
+        // c-269 (I5): the template text has no string yet; a one-line item
+        // name measures as the font's line (TileText size, ui::text_layout).
+        // NVForever pipboy.md/barter-menu.md [observed]: rows 51-52 apart.
+        .or_else(|| {
+            let tile = first_text_tile?;
+            let number = |name: &str| tile.traits.get(name).and_then(MenuValue::as_number);
+            environment
+                .text_size(number("font").unwrap_or(1.0), "", number("wrapwidth").unwrap_or(0.0), 0.0)
+                .map(|(_, height)| height)
+        })
         .filter(|height| height.is_finite() && *height > 1.0);
     let vertical_spacing = first_tile
         .and_then(|tile| tile.traits.get("_verticalspacing"))
@@ -755,7 +783,11 @@ pub fn create_list_rows(
         rows.push(RowBinding { root, name, count, marker });
         menu.set_trait_index(root, "visible", MenuValue::Number(0.0));
     }
-    Ok((ListRows { row_roots, rows, row_height }, warnings))
+    Ok((ListRows {
+        row_roots, rows, row_height, list_root,
+        list_path: list_path.to_owned(), scrollbar_root, scrollbar_path,
+        viewport_height,
+    }, warnings))
 }
 /// Update an existing row set. `selected == None` leaves every row unselected;
 /// otherwise the index is relative to the complete `entries` slice.
@@ -769,14 +801,65 @@ pub fn update_list_rows(
         Some(index) if !entries.is_empty() => Some(index.min(entries.len() - 1)),
         _ => None,
     };
-    let page_start = selected.map_or(0, |index| (index / rows.rows.len().max(1)) * rows.rows.len());
-    let mut total_height = 0.0;
+    let viewport_height = menu.trait_value(&rows.list_path, "height")
+        .and_then(|value| value.as_number())
+        .filter(|height| height.is_finite() && *height > 0.0)
+        .or_else(|| {
+            if rows.viewport_height.is_finite() && rows.viewport_height > 0.0 {
+                Some(rows.viewport_height)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(rows.row_height * rows.rows.len().max(1) as f64);
+    let scroll_path = rows.scrollbar_path.as_deref().unwrap_or(&rows.list_path);
+    let number = |menu: &dyn HudTileWriter, path: &str, name: &str| menu.trait_value(path, name).and_then(|value| value.as_number());
+    // c-298: the original ListBox (crate::list_box): SetTotalListHeight → steps + _scroll_delta,
+    // then ScrollToHighlight steps the scrollbar value by ±1. Rows are a reused tile pool
+    // (perf), so the visible page starts at the first entry under the scroll offset.
+    let total_height = (entries.len() as f64 * rows.row_height) as f32;
+    let list_height = crate::list_box::set_total_list_height(total_height, viewport_height as f32, entries.len() as u32);
+    if let Some(delta) = list_height.delta {
+        menu.set_trait_index(rows.list_root, "_scroll_delta", MenuValue::Number(f64::from(delta)));
+    }
+    let delta = number(&*menu, &rows.list_path, "_scroll_delta").unwrap_or(0.0) as f32;
+    let visible_items = rows.scrollbar_path.as_deref()
+        .and_then(|path| number(&*menu, path, "_number_of_visible_items")).unwrap_or(1.0) as f32;
+    let max_value = list_height.steps as f32 - visible_items;
+    let mut value = crate::list_box::clamp_value(
+        number(&*menu, scroll_path, "_current_value").unwrap_or(0.0) as f32, list_height.steps as f32, visible_items);
+    if let Some(index) = selected {
+        value = crate::list_box::scroll_to_highlight(
+            value, (index as f64 * rows.row_height) as f32, rows.row_height as f32,
+            viewport_height as f32, delta, max_value).0;
+    }
+    let offset = f64::from(value) * f64::from(delta);
+    let requested_start = if rows.row_height.is_finite() && rows.row_height > 0.0 {
+        (offset.max(0.0) / rows.row_height).floor() as usize
+    } else {
+        0
+    };
+    let page_start = requested_start.min(entries.len().saturating_sub(rows.rows.len()));
+    if let Some(scrollbar) = rows.scrollbar_root {
+        menu.set_trait_index(scrollbar, "_number_of_items", MenuValue::Number(f64::from(list_height.steps)));
+        menu.set_trait_index(scrollbar, "_current_value", MenuValue::Number(f64::from(value)));
+    }
+    menu.set_trait_index(
+        rows.list_root,
+        "_highlight_y",
+        MenuValue::Number(selected.map_or(-1.0, |index| index as f64 * rows.row_height - offset)),
+    );
+    menu.set_trait_index(
+        rows.list_root,
+        "_selected_height",
+        MenuValue::Number(if selected.is_some() { rows.row_height } else { 0.0 }),
+    );
     for (slot, row) in rows.rows.iter().enumerate() {
-        let entry = entries.get(page_start + slot);
+        let entry_index = page_start + slot;
+        let entry = entries.get(entry_index);
         menu.set_trait_index(row.root, "visible", MenuValue::Number(if entry.is_some() { 1.0 } else { 0.0 }));
-        menu.set_trait_index(row.root, "_y", MenuValue::Number(total_height));
+        menu.set_trait_index(row.root, "_y", MenuValue::Number(entry_index as f64 * rows.row_height));
         menu.set_trait_index(row.root, "height", MenuValue::Number(rows.row_height));
-        total_height += rows.row_height;
         if let Some(entry) = entry {
             let display_name = if entry.count > 1 { format!("{} ({})", entry.name, entry.count) } else { entry.name.to_owned() };
             if let Some(index) = row.name {
@@ -788,7 +871,7 @@ pub fn update_list_rows(
                 let count_text = if entry.count > 1 { format!("x{}", entry.count) } else { String::new() };
                 menu.set_trait_index(index, "string", MenuValue::Text(count_text));
             }
-            let is_selected = selected == Some(page_start + slot);
+            let is_selected = selected == Some(entry_index);
             if let Some(index) = row.marker {
                 menu.set_trait_index(index, "visible", MenuValue::Number(if is_selected { 1.0 } else { 0.0 }));
             } else {
@@ -867,6 +950,12 @@ pub fn update_inventory_menu(
     }
     selected
 }
+/// `InventoryMenu::UpdateButtons` (nv-rs inventorymenu.rs 00781680): the code
+/// writes only each action button's `target` (trait 0xfaf) — the XML decides
+/// visibility (`_Has360Controller`, `_KeyringOpen`) and placement (`_y`), and
+/// dims an untargetable button through its `_line_alpha`. Button tiles by id:
+/// 6 Equip = the menu's can-use, 7 Drop = 1, 9 Hot Key = not ammo, 19 Mod = 1,
+/// 8 Repair = repairable; with no item selected all five are 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct InventoryButtonState {
     equip: bool,
@@ -874,11 +963,6 @@ struct InventoryButtonState {
     repair: bool,
     hotkey: bool,
     modify: bool,
-    equip_enabled: bool,
-    drop_enabled: bool,
-    repair_enabled: bool,
-    hotkey_enabled: bool,
-    modify_enabled: bool,
 }
 fn inventory_button_state(
     selected: bool,
@@ -890,18 +974,11 @@ fn inventory_button_state(
         return InventoryButtonState::default();
     }
     InventoryButtonState {
-        // The native first-button _faf follows the menu's CanUse trait.
         equip: can_use,
         drop_item: true,
         repair: repairable,
-        hotkey: true,
-        // UpdateButtons enables the Mod button for every non-AMMO form.
-        modify: tab != InventoryTab::Ammo,
-        equip_enabled: can_use,
-        drop_enabled: true,
-        repair_enabled: repairable,
-        hotkey_enabled: true,
-        modify_enabled: tab != InventoryTab::Ammo,
+        hotkey: tab != InventoryTab::Ammo,
+        modify: true,
     }
 }
 /// The native repair test has a stack-count path and a repair-group peer path.
@@ -918,57 +995,15 @@ fn apply_inventory_button_state(
     buttons: InventoryButtonBindings,
     state: InventoryButtonState,
 ) {
-    for (index, visible, enabled) in [
-        (buttons.equip, state.equip, state.equip_enabled),
-        (buttons.drop_item, state.drop_item, state.drop_enabled),
-        (buttons.repair, state.repair, state.repair_enabled),
-        (buttons.hotkey, state.hotkey, state.hotkey_enabled),
-        (buttons.modify, state.modify, state.modify_enabled),
+    for (index, target) in [
+        (buttons.equip, state.equip),
+        (buttons.drop_item, state.drop_item),
+        (buttons.repair, state.repair),
+        (buttons.hotkey, state.hotkey),
+        (buttons.modify, state.modify),
     ] {
         if let Some(index) = index {
-            menu.set_trait_index(
-                index,
-                "visible",
-                MenuValue::Number(if visible { 1.0 } else { 0.0 }),
-            );
-            menu.set_trait_index(
-                index,
-                "_faf",
-                MenuValue::Number(if enabled { 1.0 } else { 0.0 }),
-            );
-        }
-    }
-    layout_inventory_button_row(
-        menu,
-        buttons,
-        [state.equip, state.drop_item, state.repair, state.hotkey, state.modify],
-    );
-}
-/// Pack visible action tiles using their evaluated XML heights, not fixed pixels.
-fn layout_inventory_button_row(
-    menu: &mut dyn HudTileWriter,
-    buttons: InventoryButtonBindings,
-    visible: [bool; 5],
-) {
-    // The button roots are captured in their XML sibling order above.
-    let indices = [buttons.equip, buttons.drop_item, buttons.repair, buttons.hotkey, buttons.modify];
-    let Some(mut y) = buttons.row_y else { return; };
-    // Refuse a partial layout if any visible button lacks usable XML geometry.
-    for (slot, index) in indices.iter().copied().enumerate() {
-        if visible[slot] && index.is_some() {
-            let Some(height) = buttons.row_heights[slot] else { return; };
-            if !height.is_finite() || height <= 0.0 {
-                return;
-            }
-        }
-    }
-    for (slot, index) in indices.iter().copied().enumerate() {
-        let Some(index) = index else { continue; };
-        menu.set_trait_index(index, "y", MenuValue::Number(y));
-        if visible[slot] {
-            if let Some(height) = buttons.row_heights[slot] {
-                y += height;
-            }
+            menu.set_trait_index(index, "target", MenuValue::Number(if target { 1.0 } else { 0.0 }));
         }
     }
 }
@@ -1379,6 +1414,7 @@ mod tests {
         <_enabled>1</_enabled>
         <locus>1</locus>
       </hotrect>
+      <image name="lb_scrollbar"><_current_value>0</_current_value></image>
     </rect>
     <rect name="IM_Tabline">
       <text name="Weapons"><string>Weapons</string></text>
@@ -1862,78 +1898,43 @@ mod tests {
                     }
                 }
             }
-            let equip = evaluated[build.buttons.equip.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
-            let repair = evaluated[build.buttons.repair.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
-            let drop_item = evaluated[build.buttons.drop_item.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
-            let modify = evaluated[build.buttons.modify.unwrap()].visible.as_ref().and_then(MenuValue::as_number) == Some(1.0);
-            assert_eq!(equip, matches!(tab, InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid));
-            assert!(drop_item, "Drop remains visible for a selected {:?} item", tab);
-            assert!(!repair, "single-count fixture item is not repairable on {:?}", tab);
-            assert_eq!(modify, tab != InventoryTab::Ammo);
-            assert_eq!(
-                evaluated[build.buttons.hotkey.unwrap()].visible.as_ref().and_then(MenuValue::as_number),
-                Some(1.0),
-                "Hot Key remains visible for a selected item"
-            );
-            assert_eq!(
-                evaluated[build.buttons.hotkey.unwrap()].traits.get("_faf").and_then(MenuValue::as_number),
-                Some(1.0)
-            );
+            let target = |index: Option<usize>| evaluated[index.unwrap()].traits.get("target").and_then(MenuValue::as_number);
+            assert_eq!(target(build.buttons.equip), Some(if matches!(tab, InventoryTab::Weapons | InventoryTab::Apparel | InventoryTab::Aid) { 1.0 } else { 0.0 }));
+            assert_eq!(target(build.buttons.drop_item), Some(1.0), "Drop is targetable for a selected {:?} item", tab);
+            assert_eq!(target(build.buttons.repair), Some(0.0), "single-count fixture item is not repairable on {:?}", tab);
+            assert_eq!(target(build.buttons.hotkey), Some(if tab == InventoryTab::Ammo { 0.0 } else { 1.0 }));
+            assert_eq!(target(build.buttons.modify), Some(1.0));
         }
         let repair_available = inventory_button_state(true, true, true, InventoryTab::Weapons);
-        assert!(repair_available.repair);
-        assert!(repair_available.equip);
-        assert!(repair_available.drop_item);
-        assert!(repair_available.equip_enabled);
-        assert!(repair_available.repair_enabled);
+        assert!(repair_available.repair && repair_available.equip && repair_available.drop_item);
         let disabled_equip = inventory_button_state(true, false, false, InventoryTab::Misc);
         assert!(!disabled_equip.equip);
-        assert!(!disabled_equip.equip_enabled);
         let none = inventory_button_state(false, true, true, InventoryTab::Weapons);
         assert!(!none.equip && !none.repair && !none.drop_item && !none.modify && !none.hotkey);
     }
+    /// c-269 (I5): UpdateButtons writes only `target`; the XML keeps each
+    /// button's visibility (controller/keyring) and placement (`_y`). The old
+    /// driver re-stacked and re-showed every button → overlapping prompts.
     #[test]
-    fn weapon_button_bar_shows_native_actions_in_separate_rows() {
+    fn action_buttons_get_only_target_writes() {
         let mut menu = fixture_menu();
-        for tile_name in [
-            "IM_EquipButton",
-            "IM_DropButton",
-            "IM_RepairButton",
-            "IM_HotkeyButton",
-            "IM_ModButton",
-        ] {
-            let path = format!("{INVENTORY_BUTTON_RECT_PATH}/{tile_name}");
-            let index = menu.tile_index(&path).expect("button tile in fixture");
-            assert!(menu.set_trait_index(index, "y", MenuValue::Number(12.0)));
-            assert!(menu.set_trait_index(index, "height", MenuValue::Number(18.0)));
-        }
         let (build, _) = create_inventory_menu(&mut menu, &InventoryHeaderEnvironment).unwrap();
+        let before = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
         let mut weapon = entry("Service Rifle", InventoryTab::Weapons, 50);
         weapon.count = 2;
         weapon.stats.condition = Some(0.6);
-        let items = vec![weapon];
-        update_inventory_menu(&mut menu, &items, &build, 0, InventoryTab::Weapons);
-        let evaluated = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
-        let buttons = [
-            ("Equip", build.buttons.equip.unwrap()),
-            ("Drop", build.buttons.drop_item.unwrap()),
-            ("Repair", build.buttons.repair.unwrap()),
-            ("Hot Key", build.buttons.hotkey.unwrap()),
-            ("Mod", build.buttons.modify.unwrap()),
-        ];
-        let expected_y = [12.0, 30.0, 48.0, 66.0, 84.0];
-        let mut previous_bottom = f64::NEG_INFINITY;
-        for ((label, index), expected) in buttons.iter().copied().zip(expected_y) {
-            assert_eq!(
-                evaluated[index].visible.as_ref().and_then(MenuValue::as_number),
-                Some(1.0),
-                "{label} should be visible for this damaged weapon stack",
-            );
-            let y = evaluated[index].y.as_ref().and_then(MenuValue::as_number).unwrap();
-            let height = evaluated[index].height.as_ref().and_then(MenuValue::as_number).unwrap();
-            assert_eq!(y, expected, "{label} row position");
-            assert!(y >= previous_bottom, "{label} overlaps the previous prompt");
-            previous_bottom = y + height;
+        update_inventory_menu(&mut menu, &[weapon], &build, 0, InventoryTab::Weapons);
+        let after = menu.evaluate(&InventoryHeaderEnvironment).to_vec();
+        for (label, index, target) in [
+            ("Equip", build.buttons.equip.unwrap(), 1.0),
+            ("Drop", build.buttons.drop_item.unwrap(), 1.0),
+            ("Repair", build.buttons.repair.unwrap(), 1.0),
+            ("Hot Key", build.buttons.hotkey.unwrap(), 1.0),
+            ("Mod", build.buttons.modify.unwrap(), 1.0),
+        ] {
+            assert_eq!(after[index].y, before[index].y, "{label} keeps its XML y");
+            assert_eq!(after[index].visible, before[index].visible, "{label} keeps its XML visibility");
+            assert_eq!(after[index].traits.get("target").and_then(MenuValue::as_number), Some(target), "{label} target");
         }
     }
     #[test]

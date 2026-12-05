@@ -364,7 +364,7 @@ fn safe_stem(label: &str) -> String {
 }
 
 pub fn run(data: &Path, out_dir: &Path, selector: &str) -> Result<(), String> {
-    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+    let plugin = Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
     let selected = select_cell(&plugin, selector)?;
     let cell_grids = collect_cell_grids(&plugin);
     let navm_cells = collect_navm_cells(&plugin);

@@ -117,11 +117,11 @@ mod lod_tests {
 
 /// c-063 autopilot line format (seconds from main-loop start):
 ///   `<start> goto <CellName>` · `<start> <end> stick <lx> <ly> <rx> <ry>` (0..255, 128 = centre) · `<start> quit`
-pub(crate) enum AutoAct { Goto(String), Stick([u8; 4]), Quit }
+pub(crate) enum AutoAct { Goto(String), Stick([u8; 4]), Quit, Shot }
 pub(crate) struct AutoStep { pub(crate) start: f32, pub(crate) end: f32, pub(crate) act: AutoAct, pub(crate) done: bool }
 
 pub(crate) fn load_autopilot() -> Vec<AutoStep> {
-    let Ok(t) = fs::read_to_string(format!("{DATA_DIR}/autopilot.txt")) else { return Vec::new() };
+    let Ok(t) = fs::read_to_string(format!("{DATA_DIR}/autosteps.txt")) else { return Vec::new() }; // c-297: own file (autopilot.txt = slice runner)
     let mut v = Vec::new();
     for line in t.lines() {
         let w: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
@@ -129,6 +129,7 @@ pub(crate) fn load_autopilot() -> Vec<AutoStep> {
         let step = match (w.get(1).copied(), w.get(2).copied()) {
             (Some("goto"), _) => w.get(2).map(|c| AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Goto(c.to_string()), done: false }),
             (Some("quit"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Quit, done: false }),
+            (Some("shot"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Shot, done: false }), // c-298: screenshot (EMU checks)
             (_, Some("stick")) => {
                 let b = |i: usize| w.get(i).and_then(|s| s.parse::<u8>().ok()).unwrap_or(128);
                 Some(AutoStep { start: f(0).unwrap_or(0.0), end: f(1).unwrap_or(0.0), act: AutoAct::Stick([b(3), b(4), b(5), b(6)]), done: false })

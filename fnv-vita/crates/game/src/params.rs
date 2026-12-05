@@ -45,7 +45,10 @@ pub const CT1_PARAM_RECORD_SIZE: usize = 12;
 pub const MAX_CT1_COMMANDS: usize = 640;
 pub const MAX_PARAMS_PER_COMMAND: usize = 64;
 pub const MAX_CT1_PARAMETERS: usize = MAX_CT1_COMMANDS * MAX_PARAMS_PER_COMMAND;
-pub const MAX_DECODED_PARAMS: usize = MAX_PARAMS_PER_COMMAND;
+/// c-298: the exe command tables use at most 9 parameters (UseWeapon; probe example ct1_max_params);
+/// 16 keeps headroom while DecodedParams (zeroed + moved per command call) stays 384 B instead of 1.5 KB.
+/// A command with more still fails loudly with TooManyParameters.
+pub const MAX_DECODED_PARAMS: usize = 16;
 
 const TYPE_STRING: u32 = 0x00;
 const TYPE_INTEGER: u32 = 0x01;

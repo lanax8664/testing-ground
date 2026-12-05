@@ -7,6 +7,8 @@ pub const MAX_RESPONSES: usize = 512;
 pub const MAX_CTDA_POOL: usize = 2048;
 pub const MAX_REFS_POOL: usize = 512;
 pub const MAX_TEXT_BYTES: usize = 131072;
+/// c-276: upper bound on DLG1 counts (corrupt-file guard; tables are sized per file).
+pub const DLG_SANITY_LIMIT: usize = 1 << 20;
 
 pub const DLG_MAGIC: &[u8; 4] = b"DLG1";
 pub const DLG_VERSION: u32 = 2; // c-085: + INFO prompt (RNAM)
@@ -41,19 +43,19 @@ impl DialogueHooks for NoopHooks {}
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TopicEntry {
     pub form_id: u32,
-    pub text_off: u16,
-    pub text_len: u16,
+    pub text_off: u32,
+    pub text_len: u32,
     pub dial_type: u8,
-    pub info_start: u16,
-    pub info_count: u16,
+    pub info_start: u32,
+    pub info_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResponseEntry {
     pub emotion: u32,
     pub emotion_value: i32,
-    pub text_off: u16,
-    pub text_len: u16,
+    pub text_off: u32,
+    pub text_len: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,14 +63,14 @@ pub struct InfoEntry {
     pub form_id: u32,
     pub quest_form_id: u32,
     pub flags: u32,
-    pub resp_start: u16,
-    pub resp_count: u16,
-    pub choice_start: u16,
-    pub choice_count: u16,
-    pub add_topic_start: u16,
-    pub add_topic_count: u16,
-    pub ctda_start: u16,
-    pub ctda_count: u16,
+    pub resp_start: u32,
+    pub resp_count: u32,
+    pub choice_start: u32,
+    pub choice_count: u32,
+    pub add_topic_start: u32,
+    pub add_topic_count: u32,
+    pub ctda_start: u32,
+    pub ctda_count: u32,
     /// c-085: INFO prompt (RNAM) in text_buf; len 0 = none
     pub prompt_off: u32,
     pub prompt_len: u32,
@@ -76,17 +78,17 @@ pub struct InfoEntry {
 
 pub struct DialogueTable {
     pub npc_form_id: u32,
-    pub topics: [TopicEntry; MAX_TOPICS],
+    pub topics: Vec<TopicEntry>,
     pub topic_count: usize,
-    pub infos: [InfoEntry; MAX_INFOS],
+    pub infos: Vec<InfoEntry>,
     pub info_count: usize,
-    pub responses: [ResponseEntry; MAX_RESPONSES],
+    pub responses: Vec<ResponseEntry>,
     pub response_count: usize,
-    pub refs: [u32; MAX_REFS_POOL],
+    pub refs: Vec<u32>,
     pub ref_count: usize,
-    pub ctda: [[u8; CTDA_SIZE]; MAX_CTDA_POOL],
+    pub ctda: Vec<[u8; CTDA_SIZE]>,
     pub ctda_count: usize,
-    pub text_buf: [u8; MAX_TEXT_BYTES],
+    pub text_buf: Vec<u8>,
     pub text_len: usize,
 }
 
@@ -97,46 +99,22 @@ impl Default for DialogueTable {
 }
 
 impl DialogueTable {
-    pub const fn new() -> Self {
+    /// c-276: storage is sized from each DLG1 file (the shared generic greeting
+    /// table has ~2k infos and ~740 KB of text; one NPC's table is small).
+    pub fn new() -> Self {
         Self {
             npc_form_id: 0,
-            topics: [TopicEntry {
-                form_id: 0,
-                text_off: 0,
-                text_len: 0,
-                dial_type: 0,
-                info_start: 0,
-                info_count: 0,
-            }; MAX_TOPICS],
+            topics: Vec::new(),
             topic_count: 0,
-            infos: [InfoEntry {
-                form_id: 0,
-                quest_form_id: 0,
-                flags: 0,
-                resp_start: 0,
-                resp_count: 0,
-                choice_start: 0,
-                choice_count: 0,
-                add_topic_start: 0,
-                add_topic_count: 0,
-                ctda_start: 0,
-                ctda_count: 0,
-                prompt_off: 0,
-                prompt_len: 0,
-            }; MAX_INFOS],
+            infos: Vec::new(),
             info_count: 0,
-            responses: [ResponseEntry {
-                emotion: 0,
-                emotion_value: 0,
-                text_off: 0,
-                text_len: 0,
-            }; MAX_RESPONSES],
+            responses: Vec::new(),
             response_count: 0,
-            refs: [0u32; MAX_REFS_POOL],
+            refs: Vec::new(),
             ref_count: 0,
-            ctda: [[0u8; CTDA_SIZE]; MAX_CTDA_POOL],
+            ctda: Vec::new(),
             ctda_count: 0,
-            text_buf: [0u8; MAX_TEXT_BYTES],
+            text_buf: Vec::new(),
             text_len: 0,
         }
     }
@@ -186,9 +164,10 @@ impl DialogueTable {
 
         self.npc_form_id = take_u32(&mut p)?;
         let n_topics = take_u32(&mut p)? as usize;
-        if n_topics > MAX_TOPICS {
+        if n_topics > DLG_SANITY_LIMIT {
             return Err("too many DLG1 topics");
         }
+        self.topics = vec![TopicEntry::default(); n_topics];
         self.topic_count = n_topics;
 
         struct RawTopic {
@@ -198,7 +177,7 @@ impl DialogueTable {
             dial_type: u8,
             info_count: u32,
         }
-        let mut raw_topics: [Option<RawTopic>; MAX_TOPICS] = [const { None }; MAX_TOPICS];
+        let mut raw_topics: Vec<Option<RawTopic>> = (0..n_topics).map(|_| None).collect();
         for slot in raw_topics.iter_mut().take(n_topics) {
             let form_id = take_u32(&mut p)?;
             let _edid_off = take_u32(&mut p)?;
@@ -221,9 +200,10 @@ impl DialogueTable {
         }
 
         let n_infos = take_u32(&mut p)? as usize;
-        if n_infos > MAX_INFOS {
+        if n_infos > DLG_SANITY_LIMIT {
             return Err("too many DLG1 infos");
         }
+        self.infos = vec![InfoEntry::default(); n_infos];
         self.info_count = n_infos;
 
         struct RawInfo {
@@ -241,7 +221,7 @@ impl DialogueTable {
             prompt_off: u32,
             prompt_len: u32,
         }
-        let mut raw_infos: [Option<RawInfo>; MAX_INFOS] = [const { None }; MAX_INFOS];
+        let mut raw_infos: Vec<Option<RawInfo>> = (0..n_infos).map(|_| None).collect();
         for slot in raw_infos.iter_mut().take(n_infos) {
             let form_id = take_u32(&mut p)?;
             let _topic_fid = take_u32(&mut p)?;
@@ -278,9 +258,10 @@ impl DialogueTable {
         }
 
         let n_resps = take_u32(&mut p)? as usize;
-        if n_resps > MAX_RESPONSES {
+        if n_resps > DLG_SANITY_LIMIT {
             return Err("too many DLG1 responses");
         }
+        self.responses = vec![ResponseEntry::default(); n_resps];
         self.response_count = n_resps;
         struct RawResp {
             emotion: u32,
@@ -288,7 +269,7 @@ impl DialogueTable {
             txt_off: u32,
             txt_len: u32,
         }
-        let mut raw_resps: [Option<RawResp>; MAX_RESPONSES] = [const { None }; MAX_RESPONSES];
+        let mut raw_resps: Vec<Option<RawResp>> = (0..n_resps).map(|_| None).collect();
         for slot in raw_resps.iter_mut().take(n_resps) {
             let emotion = take_u32(&mut p)?;
             let emotion_value = i32::from_le_bytes(take_u32(&mut p)?.to_le_bytes());
@@ -305,18 +286,20 @@ impl DialogueTable {
         }
 
         let n_refs = take_u32(&mut p)? as usize;
-        if n_refs > MAX_REFS_POOL {
+        if n_refs > DLG_SANITY_LIMIT {
             return Err("too many DLG1 refs");
         }
+        self.refs = vec![0; n_refs];
         self.ref_count = n_refs;
         for i in 0..n_refs {
             self.refs[i] = take_u32(&mut p)?;
         }
 
         let n_ctda = take_u32(&mut p)? as usize;
-        if n_ctda > MAX_CTDA_POOL {
+        if n_ctda > DLG_SANITY_LIMIT {
             return Err("too many DLG1 ctda");
         }
+        self.ctda = vec![[0u8; CTDA_SIZE]; n_ctda];
         self.ctda_count = n_ctda;
         for i in 0..n_ctda {
             if p + CTDA_SIZE > buf.len() {
@@ -327,12 +310,12 @@ impl DialogueTable {
         }
 
         let str_len = take_u32(&mut p)? as usize;
-        if p + str_len > buf.len() || str_len > MAX_TEXT_BYTES {
+        if p + str_len > buf.len() {
             return Err("DLG1 bad string blob");
         }
         let str_blob = &buf[p..p + str_len];
         self.text_len = str_len;
-        self.text_buf[..str_len].copy_from_slice(str_blob);
+        self.text_buf = str_blob.to_vec();
 
         for (i, rr) in raw_resps.iter().take(n_resps).enumerate() {
             if let Some(r) = rr {
@@ -341,8 +324,8 @@ impl DialogueTable {
                 self.responses[i] = ResponseEntry {
                     emotion: r.emotion,
                     emotion_value: r.emotion_value,
-                    text_off: s as u16,
-                    text_len: (e - s) as u16,
+                    text_off: s as u32,
+                    text_len: (e - s) as u32,
                 };
             }
         }
@@ -352,15 +335,18 @@ impl DialogueTable {
                 self.infos[i] = InfoEntry {
                     form_id: info.form_id,
                     quest_form_id: info.quest_id,
-                    flags: info.flags,
-                    resp_start: info.resp_start.min(n_resps as u32) as u16,
-                    resp_count: info.resp_count.min(n_resps as u32) as u16,
-                    choice_start: info.choice_start.min(n_refs as u32) as u16,
-                    choice_count: info.choice_count.min(n_refs as u32) as u16,
-                    add_topic_start: info.add_topic_start.min(n_refs as u32) as u16,
-                    add_topic_count: info.add_topic_count.min(n_refs as u32) as u16,
-                    ctda_start: info.ctda_start.min(n_ctda as u32) as u16,
-                    ctda_count: info.ctda_count.min(n_ctda as u32) as u16,
+                    // c-294: DLG1 stores the INFO DATA chunk as one LE word [type, next speaker, flags, flags2];
+                    // the exe loads it at +0x23 and tests the flags at +0x25 (bit 0 Goodbye 00619df0, bit 2 Say
+                    // Once 00619b20, bit 0x2 Random 00619410). INFO_FLAG_* are bits of that flags byte.
+                    flags: (info.flags >> 16) & 0xffff,
+                    resp_start: info.resp_start.min(n_resps as u32) as u32,
+                    resp_count: info.resp_count.min(n_resps as u32) as u32,
+                    choice_start: info.choice_start.min(n_refs as u32) as u32,
+                    choice_count: info.choice_count.min(n_refs as u32) as u32,
+                    add_topic_start: info.add_topic_start.min(n_refs as u32) as u32,
+                    add_topic_count: info.add_topic_count.min(n_refs as u32) as u32,
+                    ctda_start: info.ctda_start.min(n_ctda as u32) as u32,
+                    ctda_count: info.ctda_count.min(n_ctda as u32) as u32,
                     prompt_off: info.prompt_off,
                     prompt_len: info.prompt_len,
                 };
@@ -375,11 +361,11 @@ impl DialogueTable {
                 let ic = (t.info_count as usize).min(n_infos.saturating_sub(cursor_info));
                 self.topics[i] = TopicEntry {
                     form_id: t.form_id,
-                    text_off: s as u16,
-                    text_len: (e - s) as u16,
+                    text_off: s as u32,
+                    text_len: (e - s) as u32,
                     dial_type: t.dial_type,
-                    info_start: cursor_info as u16,
-                    info_count: ic as u16,
+                    info_start: cursor_info as u32,
+                    info_count: ic as u32,
                 };
                 cursor_info += ic;
             }
@@ -472,6 +458,22 @@ impl DialogueSession {
             target_id,
             &mut self.last_diag,
         )
+    }
+
+    /// c-294: SayTo / Say (no dialogue menu): pick the topic's first eligible INFO for the
+    /// speaker and mark it said. Returns the INFO index; the caller plays it and runs its result scripts.
+    pub fn pick_say_info<W: World + ?Sized>(
+        &mut self,
+        table: &DialogueTable,
+        world: &W,
+        player_id: u32,
+        speaker_id: u32,
+        topic_form_id: u32,
+    ) -> Option<usize> {
+        let topic_idx = table.find_topic_index(topic_form_id)?;
+        let info_idx = self.pick_info_in_topic(table, topic_idx, world, player_id, speaker_id)?;
+        self.record_info_said(table.infos[info_idx].form_id);
+        Some(info_idx)
     }
 
     fn pick_info_in_topic<W: World + ?Sized>(
@@ -887,7 +889,7 @@ mod tests {
         body.extend_from_slice(&0x1002u32.to_le_bytes());
         body.extend_from_slice(&0x200u32.to_le_bytes());
         body.extend_from_slice(&0x104C1Cu32.to_le_bytes());
-        body.extend_from_slice(&INFO_FLAG_GOODBYE.to_le_bytes());
+        body.extend_from_slice(&(INFO_FLAG_GOODBYE << 16).to_le_bytes()); // c-294: DATA word [type, next, flags, flags2]
         body.extend_from_slice(&1u32.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
         body.extend_from_slice(&1u32.to_le_bytes());

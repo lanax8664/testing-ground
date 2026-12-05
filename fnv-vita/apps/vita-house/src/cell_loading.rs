@@ -6,7 +6,7 @@ use super::*;
 pub(crate) const CELL_CYCLE: [&str; 4] = ["GSDocMitchellHouse", "GSGeneralStore", "GSProspectorSaloonInterior", "WastelandNV_-18_0"];
 /// v12: exteriors (pack name "WastelandNV_<gx>_<gy>") get a sky clear colour; interiors a dark one
 pub(crate) fn set_clear_for(name: &str) {
-    let c = if name.starts_with("WastelandNV") { [0.55, 0.68, 0.85] } else { [0.15, 0.15, 0.2] };
+    let c = if ext_world(name).is_some() { [0.55, 0.68, 0.85] } else { [0.15, 0.15, 0.2] };
     unsafe { glClearColor(c[0], c[1], c[2], 1.0) }
 }
 
@@ -273,6 +273,7 @@ pub(crate) fn draw_loading_screen(
                 alpha: 255.0,
                 rgb: [255; 3],
                 justify: 1,
+                scale: 1.0,
             });
         }
     }
@@ -384,20 +385,32 @@ pub(crate) fn switch(gl: &mut VitaGl, cell: Cell, name: &str) -> Option<Cell> {
 }
 
 /// v20: "WastelandNV_<gx>_<gy>" → (gx, gy); no allocation (called per frame).
+/// c-276: any exterior grid cell `<Worldspace>_<x>_<y>` (WastelandNV, FreesideWorld, …).
+pub(crate) fn ext_world(name: &str) -> Option<(&str, i32, i32)> {
+    let mut parts = name.rsplitn(3, '_');
+    let y = parts.next()?.parse().ok()?;
+    let x = parts.next()?.parse().ok()?;
+    let world = parts.next().filter(|w| !w.is_empty())?;
+    Some((world, x, y))
+}
 pub(crate) fn ext_key(name: &str) -> Option<(i32, i32)> {
-    let (a, b) = name.strip_prefix("WastelandNV_")?.split_once('_')?;
-    Some((a.parse().ok()?, b.parse().ok()?))
+    ext_world(name).map(|(_, x, y)| (x, y))
 }
 
 /// v20: outdoors → keep a streamer for the neighbours (excluding the door-entry cell we already hold); indoors → drop it.
 pub(crate) fn sync_stream(gl: &mut VitaGl, stream: &mut Option<cells::stream::ExteriorStreamer>, name: &str) {
-    match ext_key(name) {
-        Some(k) => {
+    match ext_world(name) {
+        Some((world, x, y)) => {
+            // c-276: another worldspace (e.g. Freeside) → restart the streamer for it.
+            if stream.as_ref().is_some_and(|s| s.world_name() != world) {
+                if let Some(mut old) = stream.take() { old.unload_all(gl); }
+                log_line(&format!("stream: worldspace changed to {world}"));
+            }
             let s = stream.get_or_insert_with(|| {
-                log_line("stream: start (predictive neighbour ring, worker thread)");
-                cells::stream::ExteriorStreamer::new(DATA_DIR, "WastelandNV", 4, Box::new(cells::VpakDecoder))
+                log_line(&format!("stream: start {world} (predictive neighbour ring, worker thread)"));
+                cells::stream::ExteriorStreamer::new(DATA_DIR, world, 4, Box::new(cells::VpakDecoder))
             });
-            s.set_exclude(Some(k));
+            s.set_exclude(Some((x, y)));
         }
         None => {
             if let Some(mut s) = stream.take() {

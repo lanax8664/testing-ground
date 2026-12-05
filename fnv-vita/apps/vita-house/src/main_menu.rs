@@ -77,6 +77,14 @@ pub struct TitleMenuView {
     texture_indices: Vec<Option<u32>>,
     text_values: Vec<Option<String>>,
     item_positions: [Option<ItemPosition>; MAIN_MENU_ITEM_COUNT],
+    /// c-277: kept so the selection can drive the original list-box highlight
+    /// (main_container `_highlight_y` / `_selected_height`), not a drawn marker.
+    menu: Option<MenuInstance>,
+    gmst_bytes: Vec<u8>,
+    container: Option<usize>,
+    /// Per main-menu row: its evaluated (y, height) inside main_container.
+    rows: [Option<(f64, f64)>; MAIN_MENU_ITEM_COUNT],
+    shown: Option<usize>,
 }
 impl TitleMenuView {
     pub fn empty() -> Self {
@@ -85,7 +93,39 @@ impl TitleMenuView {
             texture_indices: Vec::new(),
             text_values: Vec::new(),
             item_positions: [None; MAIN_MENU_ITEM_COUNT],
+            menu: None,
+            gmst_bytes: Vec::new(),
+            container: None,
+            rows: [None; MAIN_MENU_ITEM_COUNT],
+            shown: None,
         }
+    }
+    /// Move the list-box highlight to `selected` (the original highlights the
+    /// row under the cursor with lb_highlight_box) and re-evaluate once.
+    fn select(&mut self, renderer: &Hud, selected: usize) {
+        self.shown = Some(selected);
+        let (Some(menu), Some(container), Some(Some((y, height)))) =
+            (self.menu.as_mut(), self.container, self.rows.get(selected).copied())
+        else { return };
+        // StartMenu code enables the active list box (ListBox enable), which shows its highlight.
+        let _ = menu.set_trait_index(container, "_enabled", MenuValue::Number(1.0));
+        let _ = menu.set_trait_index(container, "_highlight_y", MenuValue::Number(y));
+        let _ = menu.set_trait_index(container, "_selected_height", MenuValue::Number(height));
+        let Ok(gmst) = GmstView::parse(&self.gmst_bytes) else { return };
+        let base = GmstMenuEnvironment { gmst };
+        let environment = ui::text_layout::MeasuredEnvironment { base: &base, measure: renderer };
+        // Only the highlight box depends on these traits: re-evaluate just its tiles
+        // (a full evaluation per button press stalled the menu on the Vita).
+        let started = std::time::Instant::now();
+        menu.evaluate_incremental(&environment);
+        let changed = menu.last_evaluated_indices().to_vec();
+        let tiles = menu.evaluated_tiles();
+        for index in changed {
+            if let (Some(tile), Some(slot)) = (tiles.get(index), self.evaluated.get_mut(index)) {
+                *slot = tile.clone();
+            }
+        }
+        crate::log_line(&format!("main menu: highlight row {selected} ({} us)", started.elapsed().as_micros()));
     }
     pub fn load(data_dir: &str, renderer: &Hud) -> Result<(Self, Vec<String>), String> {
         let root = Path::new(data_dir);
@@ -95,6 +135,8 @@ impl TitleMenuView {
         let gmst = GmstView::parse(&gmst_bytes)
             .map_err(|error| format!("{}: {error}", gmst_path.display()))?;
         let environment = GmstMenuEnvironment { gmst };
+        let gmst_environment = environment;
+        let environment = ui::text_layout::MeasuredEnvironment { base: &gmst_environment, measure: renderer };
         let menu_root = root.join("ui").join("menus");
         let mut menu = MenuInstance::load(
             MENU_FILE,
@@ -108,46 +150,31 @@ impl TitleMenuView {
         })?;
         let evaluated = menu.evaluate(&environment).to_vec();
         let warnings = menu.warnings().to_vec();
-        let mut texture_indices = Vec::with_capacity(evaluated.len());
-        let mut text_values = Vec::with_capacity(evaluated.len());
-        let mut item_positions = [None; MAIN_MENU_ITEM_COUNT];
-        for (index, tile) in evaluated.iter().enumerate() {
-            let texture = if tile.kind.eq_ignore_ascii_case("image") {
-                tile.filename
-                    .as_ref()
-                    .map(MenuValue::as_text)
-                    .and_then(|path| renderer.texture_index(&path))
-            } else {
-                None
-            };
-            texture_indices.push(texture);
-
-            let text = tile.string.as_ref().map(MenuValue::as_text);
-            if tile.kind.eq_ignore_ascii_case("text") && tile_is_visible(&evaluated, index) {
-                if let Some(label) = text.as_deref() {
-                    if let Some(item) = menu_item_index(label) {
-                        let (virtual_x, virtual_y) = tile_position(&evaluated, index);
-                        let font = trait_number(tile, "font")
-                            .unwrap_or(1.0)
-                            .trunc()
-                            .clamp(1.0, 9.0) as u8;
-                        item_positions[item] = Some((
-                            virtual_x_to_screen(virtual_x),
-                            virtual_y * VIRTUAL_TO_SCREEN,
-                            font,
-                        ));
-                    }
-                }
+        // c-277: the list box (main_container) highlight follows the selection.
+        let container = find_named_tile(&evaluated, "main_container").map(|(index, _)| index);
+        let mut rows = [None; MAIN_MENU_ITEM_COUNT];
+        for (item, row) in rows.iter_mut().enumerate() {
+            if let Some((index, _)) = find_named_tile(&evaluated, &format!("main_option_{item}")) {
+                let y = trait_number(&evaluated[index], "y").unwrap_or(0.0) as f64;
+                let height = trait_number(&evaluated[index], "height").unwrap_or(0.0) as f64;
+                *row = Some((y, height));
             }
-            text_values.push(text);
         }
-
+        if let Some((scrollbar, _)) = find_named_tile(&evaluated, "lb_scrollbar") {
+            let _ = menu.set_trait_index(scrollbar, "_number_of_items", MenuValue::Number(MAIN_MENU_ITEM_COUNT as f64));
+        }
+        let (texture_indices, text_values, item_positions) = tile_arrays(&evaluated, renderer);
         Ok((
             Self {
                 evaluated,
                 texture_indices,
                 text_values,
                 item_positions,
+                menu: Some(menu),
+                gmst_bytes,
+                container,
+                rows,
+                shown: None,
             },
             warnings,
         ))
@@ -155,7 +182,10 @@ impl TitleMenuView {
 
     /// Queue the original StartMenu image/text tiles, then mark the selected
     /// wired row. Call `Hud::begin` before this and `Hud::flush` after it.
-    pub fn draw(&self, renderer: &mut Hud, state: &MainMenuState) {
+    pub fn draw(&mut self, renderer: &mut Hud, state: &MainMenuState) {
+        if self.shown != Some(state.selected_index()) {
+            self.select(renderer, state.selected_index());
+        }
         for (index, tile) in self.evaluated.iter().enumerate() {
             if !tile_is_visible(&self.evaluated, index) {
                 continue;
@@ -174,16 +204,16 @@ impl TitleMenuView {
                     continue;
                 };
                 let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
-                let width = trait_number(tile, "width").unwrap_or(natural_size.0);
-                let height = trait_number(tile, "height").unwrap_or(natural_size.1);
-                let zoom = trait_number(tile, "zoom").unwrap_or(100.0) / 100.0;
-                if width > 0.0 && height > 0.0 && zoom > 0.0 {
+                let (width, height) = ui::menu_retained::image_draw_size(
+                    trait_number(tile, "width"), trait_number(tile, "height"), trait_number(tile, "zoom"), natural_size,
+                );
+                if width > 0.0 && height > 0.0 {
                     renderer.quad(&HudQuad {
                         texture,
                         x,
                         y,
-                        w: width * zoom * VIRTUAL_TO_SCREEN,
-                        h: height * zoom * VIRTUAL_TO_SCREEN,
+                        w: width * VIRTUAL_TO_SCREEN,
+                        h: height * VIRTUAL_TO_SCREEN,
                         alpha,
                         rgb,
                     });
@@ -211,22 +241,12 @@ impl TitleMenuView {
                         alpha,
                         rgb,
                         justify,
+                        scale: VIRTUAL_TO_SCREEN * crate::hud_menu::UI_TEXT_DPI,
                     });
                 }
             }
         }
 
-        if let Some((x, y, font)) = self.item_positions[state.selected_index()] {
-            renderer.text(&HudText {
-                font,
-                x: x - 25.0,
-                y,
-                text: ">",
-                alpha: 255.0,
-                rgb: [255, 232, 160],
-                justify: 1,
-            });
-        }
     }
 }
 
@@ -235,7 +255,7 @@ impl TitleMenuView {
 /// visibility setup. No English menu labels are synthesized here.
 fn populate_start_menu<F>(
     menu: &mut MenuInstance,
-    environment: &GmstMenuEnvironment<'_>,
+    environment: &dyn ui::menu_eval::MenuEnvironment,
     gmst: GmstView<'_>,
     text_height: F,
 ) -> Result<(), String>
@@ -665,4 +685,33 @@ mod tests {
         let warning_index = find_named_tile(&tiles, "confirm_warning").unwrap().0;
         assert!(!tile_is_visible(&tiles, warning_index));
     }
+}
+
+/// c-277: per-tile texture slots, text values and menu-row positions of an
+/// evaluated StartMenu (shared by load and selection changes).
+fn tile_arrays(
+    evaluated: &[EvaluatedTile],
+    renderer: &Hud,
+) -> (Vec<Option<u32>>, Vec<Option<String>>, [Option<ItemPosition>; MAIN_MENU_ITEM_COUNT]) {
+    let mut texture_indices = Vec::with_capacity(evaluated.len());
+    let mut text_values = Vec::with_capacity(evaluated.len());
+    let mut item_positions = [None; MAIN_MENU_ITEM_COUNT];
+    for (index, tile) in evaluated.iter().enumerate() {
+        let texture = if tile.kind.eq_ignore_ascii_case("image") {
+            tile.filename.as_ref().map(MenuValue::as_text).and_then(|path| renderer.texture_index(&path))
+        } else {
+            None
+        };
+        texture_indices.push(texture);
+        let text = tile.string.as_ref().map(MenuValue::as_text);
+        if tile.kind.eq_ignore_ascii_case("text") && tile_is_visible(evaluated, index) {
+            if let Some(item) = text.as_deref().and_then(menu_item_index) {
+                let (virtual_x, virtual_y) = tile_position(evaluated, index);
+                let font = trait_number(tile, "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
+                item_positions[item] = Some((virtual_x_to_screen(virtual_x), virtual_y * VIRTUAL_TO_SCREEN, font));
+            }
+        }
+        text_values.push(text);
+    }
+    (texture_indices, text_values, item_positions)
 }

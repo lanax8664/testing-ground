@@ -1,6 +1,7 @@
 //! Cell load / unload + door triggers for the Vita app.
 //! GL work goes through the `Gl` trait so PC unit tests can mock it.
 
+pub mod archive;
 pub mod stream;
 pub mod timing;
 use std::fs;
@@ -100,7 +101,18 @@ mod vita_file_io {
 
 /// Read a complete file. Vita uses one Sce I/O read into a pre-sized buffer;
 /// host builds keep the standard-library implementation for tests.
-pub(crate) fn read_whole(path: &Path) -> io::Result<Vec<u8>> {
+/// c-284: cell files come from the worldspace archive (VCA1) when there is one.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> { archive::read(path, read_loose) }
+/// c-284: `read_file` as UTF-8 text.
+pub fn read_string(path: &Path) -> io::Result<String> {
+    String::from_utf8(read_file(path)?).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+/// c-284: existence in the archive or on disk.
+pub fn file_exists(path: &Path) -> bool { archive::exists(path) }
+
+pub(crate) fn read_whole(path: &Path) -> io::Result<Vec<u8>> { read_file(path) }
+
+fn read_loose(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(target_os = "vita")]
     {
         vita_file_io::read_whole(path)
@@ -323,7 +335,7 @@ pub fn load_cell_timed(
     log: &mut dyn FnMut(&str),
     timings: &mut CellLoadTimings,
 ) -> Result<Cell, String> {
-    let base = Path::new(dir).join(name);
+    let base = cell_dir(dir, name).join(name); // c-280: per-worldspace folders
     log(&format!("load_cell {}", base.display()));
     // --- vpak ---
     let vpak_path = base.with_extension("vpak");
@@ -483,14 +495,14 @@ fn load_side_files(
     timings.physics += timer.elapsed();
 
     let timer = StepTimer::start();
-    let spawn_result = fs::read_to_string(base.with_extension("spawn"));
+    let spawn_result = read_string(&base.with_extension("spawn"));
     timings.file_read += timer.elapsed();
     let timer = StepTimer::start();
     cell.spawn = spawn_result.ok().and_then(|t| parse_spawn(&t));
     timings.sidecars += timer.elapsed();
 
     let timer = StepTimer::start();
-    let doors_result = fs::read_to_string(base.with_extension("doors"));
+    let doors_result = read_string(&base.with_extension("doors"));
     timings.file_read += timer.elapsed();
     let timer = StepTimer::start();
     cell.doors = match doors_result {
@@ -822,4 +834,34 @@ mod read_whole_tests {
         fs::remove_file(path).unwrap();
         fs::remove_file(empty).unwrap();
     }
+}
+
+/// c-280: an exterior grid cell `<World>_<x>_<y>` → its worldspace name.
+pub fn exterior_world(name: &str) -> Option<&str> {
+    let mut parts = name.rsplitn(3, '_');
+    parts.next()?.parse::<i32>().ok()?;
+    parts.next()?.parse::<i32>().ok()?;
+    parts.next().filter(|world| !world.is_empty())
+}
+
+/// c-280: folder that holds a cell's files. Exterior cells may live in a
+/// per-worldspace subfolder (`<dir>/<World>/`) so the card never holds tens of
+/// thousands of files in one folder (exFAT scans a folder on every lookup); the
+/// subfolder check runs once per worldspace and is cached. Interiors stay flat.
+pub fn cell_dir(dir: &str, name: &str) -> std::path::PathBuf {
+    use std::sync::Mutex;
+    static KNOWN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+    let base = std::path::PathBuf::from(dir);
+    let Some(world) = exterior_world(name) else { return base };
+    let key = format!("{dir}/{world}");
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let has = match known.iter().find(|(k, _)| *k == key) {
+        Some((_, has)) => *has,
+        None => {
+            let has = base.join(world).is_dir() || archive::has_archive(&base.join(world)); // c-284
+            known.push((key, has));
+            has
+        }
+    };
+    if has { base.join(world) } else { base }
 }

@@ -118,7 +118,7 @@ impl GameCapacity {
     /// aggregate live-game counts are not yet measured from the complete ESM.
     pub const fn whole_game() -> Self {
         Self {
-            forms: 18_000,
+            forms: 24_000, // c-298: 17 123 rows after scripted activators were added (20 B each)
             references: 2_500,
             globals: 300,
             script_variables: 8_192,
@@ -137,6 +137,7 @@ impl GameCapacity {
 pub const OP_GET_DISTANCE: u16 = 0x1001;
 pub const OP_GET_POS: u16 = 0x1006;
 pub const OP_GET_IN_SAME_CELL: u16 = 0x1020;
+pub const OP_IS_PLAYER_MOVING_INTO_NEW_SPACE: u16 = 0x1166;
 pub const OP_MENU_MODE: u16 = 0x1024;
 pub const OP_GET_EQUIPPED: u16 = 0x10b6;
 pub const OP_GET_PC_MISC_STAT: u16 = 0x1138;
@@ -165,6 +166,7 @@ pub const OP_GET_ITEM_COUNT: u16 = 0x102f;
 pub const OP_SET_STAGE: u16 = 0x1039;
 pub const OP_GET_STAGE: u16 = 0x103a;
 pub const OP_GET_QUEST_RUNNING: u16 = 0x1038;
+pub const OP_IS_ACTION_REF: u16 = 0x1069; // c-296
 pub const OP_GET_IN_CELL: u16 = 0x1043;
 pub const OP_SHOW_MAP: u16 = 0x1055;
 pub const OP_LOCK: u16 = 0x1072;
@@ -182,7 +184,10 @@ pub const OP_GET_IN_WORLDSPACE: u16 = 0x1136;
 pub const OP_GET_QUEST_COMPLETED: u16 = 0x1222;
 pub const OP_GET_IS_ID: u16 = 0x1048;
 pub const OP_GET_GLOBAL_VALUE: u16 = 0x104a;
-pub const OP_GET_SCRIPT_VARIABLE: u16 = 0x104d;
+pub const OP_GET_SCRIPT_VARIABLE: u16 = 0x1035; // c-294: was 0x104d (= GetRandomPercent in the exe table)
+pub const OP_GET_RANDOM_PERCENT: u16 = 0x104d;
+/// c-298: Abs (exe table 0x1221, one float; fabs via 00408840). Used by VCG01 after the Vigor Tester.
+pub const OP_ABS: u16 = 0x1221;
 pub const OP_GET_QUEST_VARIABLE: u16 = 0x104f;
 pub const OP_REMOVE_ITEM: u16 = 0x1052;
 pub const OP_START_CONVERSATION: u16 = 0x1056;
@@ -235,6 +240,7 @@ pub const OP_REMOVE_SPELL: u16 = 0x101d;
 pub const OP_IS_WEAPON_OUT: u16 = 0x1065;
 pub const OP_IGNORE_CRIME: u16 = 0x10ab;
 pub const OP_EQUIP_ITEM: u16 = 0x10ee;
+pub const OP_UNEQUIP_ITEM: u16 = 0x10ef; // c-291: VCG00 (opening)
 pub const OP_STOP_COMBAT_ALARM_ON_ACTOR: u16 = 0x1101;
 pub const OP_SET_QUEST_OBJECT: u16 = 0x110d;
 pub const OP_SET_OWNERSHIP: u16 = 0x1117;
@@ -302,6 +308,7 @@ const EFFECT_FORCE_WEATHER: u16 = 43;
 const EFFECT_REFERENCE_SCALE_BITS: u16 = 44;
 const EFFECT_REMOVE_ALL_TYPED_ITEMS: u16 = 45;
 const EFFECT_REMOVE_ALL_TYPED_ITEMS_EXCEPTIONS: u16 = 46;
+const EFFECT_UNEQUIP_ITEM: u16 = 47;
 // Player's NPC_ base FormID (distinct from the Player reference FormID 0x14).
 const PLAYER_BASE_FORM_ID: u32 = 0x0000_0007;
 // FalloutNV.esm defaults. The game-data loader can replace these through
@@ -319,6 +326,8 @@ fn is_expression_extension(opcode: u16) -> bool {
     matches!(
         opcode,
         OP_IS_IMAGE_SPACE_ACTIVE
+            | OP_IS_ACTION_REF // c-296
+            | OP_ABS // c-298
             | OP_GET_CASINO_WINNINGS_LEVEL
             | OP_IS_PLAYER_IN_REGION
             | OP_IS_DLC_INSTALLED
@@ -416,7 +425,10 @@ struct GameFormValidator<'a> {
 impl GameFormValidator<'_> {
     fn form(&self, reference: ScriptReference) -> Option<&FormMetadata> {
         let id = reference.form_id?;
-        self.forms.iter().find(|f| f.form_id == id)
+        // c-298: `forms` is the form-id-sorted table (register_form keeps it sorted); was a linear
+        // scan over ~18k rows per reference parameter = 61 % of quest-tick time.
+        debug_assert!(self.forms.windows(2).all(|w| w[0].form_id <= w[1].form_id));
+        self.forms.binary_search_by_key(&id, |f| f.form_id).ok().map(|index| &self.forms[index])
     }
 }
 
@@ -769,6 +781,19 @@ pub trait StageScriptRunner {
         _quest_form_id: u32,
         _host: &mut dyn ScriptHost,
     ) -> Result<(), VmError> { Ok(()) }
+
+    /// c-292: a quest script variable lives in ONE place, the quest script's locals (the original
+    /// keeps it in the quest's ScriptEventList). `Quest.var` reads/writes from other scripts use these.
+    fn quest_local(&self, _quest_form_id: u32, _variable_id: u32) -> Option<f64> { None }
+    fn set_quest_local(&self, _quest_form_id: u32, _variable_id: u32, _value: f64) -> bool { false }
+
+    /// Snapshot the locals retained by timed QUST scripts.
+    fn save_quest_script_locals(&self) -> Vec<(u32, u32, f64)> { Vec::new() }
+
+    /// Restore retained QUST locals. Empty rows mean reset to script defaults.
+    fn restore_quest_script_locals(&self, rows: &[(u32, u32, f64)]) -> Result<(), VmError> {
+        if rows.is_empty() { Ok(()) } else { Err(VmError::HostRejected) }
+    }
 }
 
 struct BorrowedStageScriptRunner<'a>(&'a dyn StageScriptRunner);
@@ -783,6 +808,10 @@ impl StageScriptRunner for BorrowedStageScriptRunner<'_> {
     fn run_quest_script(&self, quest_form_id: u32, host: &mut dyn ScriptHost) -> Result<(), VmError> {
         self.0.run_quest_script(quest_form_id, host)
     }
+    fn quest_local(&self, quest_form_id: u32, variable_id: u32) -> Option<f64> { self.0.quest_local(quest_form_id, variable_id) }
+    fn set_quest_local(&self, quest_form_id: u32, variable_id: u32, value: f64) -> bool { self.0.set_quest_local(quest_form_id, variable_id, value) }
+    fn save_quest_script_locals(&self) -> Vec<(u32, u32, f64)> { self.0.save_quest_script_locals() }
+    fn restore_quest_script_locals(&self, rows: &[(u32, u32, f64)]) -> Result<(), VmError> { self.0.restore_quest_script_locals(rows) }
 }
 
 /// Fixed-capacity script-visible game state. `CommandTable` borrows the CT1
@@ -870,7 +899,14 @@ fn quest_next_due_seconds(last_run: f64, delay: f64) -> f64 {
 }
 /// c-097: UI menus a script asked for (character creation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuRequest { TagSkills { total: i32, show_initial: bool }, Traits, Special { points: i32 }, Race, PlayerName }
+pub enum MenuRequest {
+    TagSkills { total: i32, show_initial: bool }, Traits, Special { points: i32 }, Race, PlayerName,
+    /// c-298: exe 005cf5e0 Script::ShowLoveTesterMenu — LoveTesterMenu (class 0x432) via Create_ov2(word)
+    /// when the one word parses (ShowLoveTesterMenuParams 40 in VCG01), else Create().
+    LoveTester { points: Option<i32> },
+}
+/// c-298: menu class ids (MenuMode <type>), from nv-rs *Menu::GetClass.
+pub const MENU_CLASS_LOVE_TESTER: u32 = 0x432;
 const MAX_MENU_REQUESTS: usize = 8;
 
 pub struct GameState<'ct1, 'hooks> {
@@ -896,6 +932,8 @@ pub struct GameState<'ct1, 'hooks> {
     quest_runtimes: Vec<QuestRuntimeState>,
     quest_runtime_count: usize,
     quest_tick_cursor: usize,
+    /// c-285: optional per-quest script timing (quest_id, total µs, runs); None = off (default).
+    pub quest_script_profile: Option<Vec<(u32, u64, u32)>>,
     // Only active, non-stopped quests with timed scripts are retained here.
     // Sorted by deadline then FormID; IDs remain stable when runtime slots shift.
     quest_schedule: Vec<QuestScheduleEntry>,
@@ -920,6 +958,12 @@ pub struct GameState<'ct1, 'hooks> {
     // The app sets this while any UI menu is open. MenuMode with a nonzero
     // menu ID remains false until the host tracks individual visible menus.
     menu_mode_open: bool,
+    /// c-294: the open menu's type (exe menu ids, e.g. 1036 RaceSexMenu); 0 = none known.
+    open_menu_type: u32,
+    /// c-294: xorshift state for GetRandomPercent.
+    random_state: u32,
+    /// c-296: (reference, its action reference) — the actor that triggered/activated it last.
+    action_refs: Vec<(u32, u32)>,
     menu_requests: [Option<MenuRequest>; MAX_MENU_REQUESTS],
     menu_request_head: usize,
     menu_request_count: usize,
@@ -958,6 +1002,7 @@ animation_request_count: usize,
     place_request_count: usize,
     pub place_at_me_count: u32,
     active_event: Option<ActiveEvent>,
+    stage_changes: Vec<(u32, u16)>,
     /// Last command-block decoder failure, retained before it is mapped to VmError.
     pub last_param_error: Option<(u16, ParamError)>,
     /// Last host-side rejection: opcode, CT1 command name, and static reason.
@@ -1002,6 +1047,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             quest_runtimes: vec![QuestRuntimeState::new(0, 0.0); cap.quest_runtimes],
             quest_runtime_count: 0,
             quest_tick_cursor: 0,
+            quest_script_profile: None,
             quest_schedule: vec![QuestScheduleEntry::EMPTY; cap.quest_runtimes],
             quest_schedule_count: 0,
             clock: Clock::default(),
@@ -1020,6 +1066,9 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             xp_base: DEFAULT_XP_BASE,
             xp_bump_base: DEFAULT_XP_BUMP_BASE,
             menu_mode_open: false,
+            open_menu_type: 0,
+            random_state: 0x2545_f491,
+            action_refs: Vec::new(),
             menu_requests: [None; MAX_MENU_REQUESTS],
             menu_request_head: 0,
             menu_request_count: 0,
@@ -1055,6 +1104,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             place_request_count: 0,
             place_at_me_count: 0,
             active_event: None,
+            stage_changes: Vec::new(),
             last_param_error: None,
             last_host_rejection: None,
         };
@@ -1167,6 +1217,22 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         self.rebuild_quest_schedule();
     }
 
+    /// Snapshot timed QUST-script locals. Allocation is save-time only.
+    pub fn save_quest_script_locals(&self) -> Vec<(u32, u32, f64)> {
+        self.stage_runner.as_ref()
+            .map_or_else(Vec::new, |runner| runner.save_quest_script_locals())
+    }
+
+    /// Restore timed QUST-script locals; an empty slice resets installed scripts
+    /// to their QPK/SLSD initial values. A non-empty snapshot requires a runner.
+    pub fn restore_quest_script_locals(&self, rows: &[(u32, u32, f64)]) -> Result<(), VmError> {
+        match self.stage_runner.as_ref() {
+            Some(runner) => runner.restore_quest_script_locals(rows),
+            None if rows.is_empty() => Ok(()),
+            None => Err(VmError::HostRejected),
+        }
+    }
+
     pub fn set_sound_sink(&mut self, sink: &'hooks mut dyn SoundSink) {
         self.sound_sink = Some(sink);
     }
@@ -1204,8 +1270,38 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
     pub fn set_menu_mode_open(&mut self, open: bool) {
         self.menu_mode_open = open;
     }
+    /// c-294: which menu is open (for `Begin MenuMode <type>`); 0 = none/unknown.
+    pub fn set_open_menu_type(&mut self, menu_type: u32) { self.open_menu_type = menu_type; }
+    /// c-296: set a reference's action reference (trigger enter, activation).
+    pub fn set_action_ref(&mut self, reference: u32, action: u32) {
+        match self.action_refs.iter_mut().find(|e| e.0 == reference) { Some(e) => e.1 = action, None => self.action_refs.push((reference, action)) }
+    }
+    pub fn action_ref_of(&self, reference: u32) -> Option<u32> { self.action_refs.iter().find(|e| e.0 == reference).map(|e| e.1) }
+    /// c-296: a reference script variable as other scripts see it (`Ref.var`).
+    pub fn reference_variable(&self, form_id: u32, variable_id: u32) -> Option<f64> {
+        self.script_variables.iter().take_while(|v| v.used).find(|v| v.form_id == form_id && v.variable_id == variable_id).map(|v| v.value)
+    }
+    pub fn store_reference_variable(&mut self, form_id: u32, variable_id: u32, value: f64) -> bool {
+        self.set_script_variable(form_id, variable_id, value).is_ok()
+    }
 
     pub fn clear_active_event(&mut self) { self.active_event = None; }
+    /// StartQuest (script 0x1036) and New Game (exe StartMenu::ConfirmNewGame starts the INI sCharGenQuest):
+    /// clear the stopped mark, activate, restart the quest clock. False when the quest log is full.
+    pub fn start_quest(&mut self, quest_id: u32) -> bool {
+        if let Ok(index) = self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
+            self.stopped_quests[index..self.stopped_quest_count].rotate_left(1);
+            self.stopped_quest_count -= 1;
+            self.stopped_quests[self.stopped_quest_count] = 0;
+        }
+        let Some(state) = self.quests.get_or_create(quest_id) else { return false };
+        state.active = true;
+        self.reset_quest_runtime_clock(quest_id);
+        self.refresh_quest_schedule(quest_id);
+        true
+    }
+    /// c-291: (quest, stage) pairs set since the last call, oldest first (max 64 kept).
+    pub fn take_stage_changes(&mut self) -> Vec<(u32, u16)> { std::mem::take(&mut self.stage_changes) }
     pub fn register_form(&mut self, metadata: FormMetadata) -> bool {
         if metadata.form_id == 0 { return false; }
         let index = match self.forms[..self.form_count].binary_search_by_key(&metadata.form_id, |f| f.form_id) {
@@ -1621,6 +1717,11 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
         let runtime_count = self.quest_runtime_count;
         if runtime_count == 0 || self.quest_schedule_count == 0 { return Ok(()); }
         let cursor = self.quest_tick_cursor % runtime_count;
+        // c-288: quest scripts run their Begin GameMode (0) block, or MenuMode (1) while a menu
+        // is open, like the original's quest script processing. Before, tick left the event
+        // unset, so no quest block ran until a dialogue happened to leave event 0 behind.
+        let saved_event = self.active_event.take();
+        self.active_event = Some(ActiveEvent { event_id: if self.menu_mode_open { 1 } else { 0 }, target_form_id: None });
         let tick_started = Instant::now();
         let mut scanned = 0usize;
         let mut ran = 0usize;
@@ -1635,7 +1736,15 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             let runtime = self.quest_runtimes[index];
             let previous_elapsed = self.active_script_elapsed_seconds;
             self.active_script_elapsed_seconds = self.begin_script_run(runtime.quest_id);
+            let script_started = self.quest_script_profile.is_some().then(Instant::now);
             let result = runner.run_quest_script(runtime.quest_id, self);
+            if let (Some(started), Some(profile)) = (script_started, self.quest_script_profile.as_mut()) {
+                let micros = started.elapsed().as_micros() as u64;
+                match profile.iter_mut().find(|entry| entry.0 == runtime.quest_id) {
+                    Some(entry) => { entry.1 += micros; entry.2 += 1; }
+                    None => profile.push((runtime.quest_id, micros, 1)),
+                }
+            }
             self.active_script_elapsed_seconds = previous_elapsed;
             ran += 1;
             if let Err(error) = result { self.record_quest_script_error(runtime.quest_id, error); }
@@ -1643,6 +1752,7 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
                 break;
             }
         }
+        self.active_event = saved_event;
         self.quest_tick_cursor = (cursor + scanned) % runtime_count;
         Ok(())
     }
@@ -2031,6 +2141,28 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         self.menu_requests[i] = Some(r);
         self.menu_request_count += 1;
     }
+    /// c-300: the player's base SPECIAL (actor values 5..=11) for the LoveTesterMenu.
+    pub fn player_special_base(&self) -> [i32; 7] {
+        let mut out = [0; 7];
+        if let Some(reference) = self.reference(self.player_reference_id) {
+            for (slot, value) in out.iter_mut().enumerate() {
+                *value = reference.actor_value_layers.base_value(5 + slot).unwrap_or(0.0) as i32;
+            }
+        }
+        out
+    }
+    /// c-300: `PlayerCharacter::SetActorBaseValue` for the seven SPECIAL values.
+    pub fn set_player_special_base(&mut self, special: &[i32; 7]) {
+        let player = self.player_reference_id;
+        if let Some(reference) = self.ensure_reference(player) {
+            for (slot, value) in special.iter().enumerate() {
+                let index = 5 + slot;
+                if reference.actor_value_layers.set_base_value(index, *value as f32) {
+                    if let Some(current) = reference.actor_value_layers.current_value(index) { reference.actor_values[index] = current; }
+                }
+            }
+        }
+    }
     pub fn pop_menu_request(&mut self) -> Option<MenuRequest> {
         if self.menu_request_count == 0 { return None; }
         let r = self.menu_requests[self.menu_request_head].take();
@@ -2133,6 +2265,8 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         // define. Requiring the baked definition avoids inventing stages.
         if !self.definition_allows_stage(quest_id, stage) { return Ok(()); }
         if !self.quests.set_stage(quest_id, stage) { return Err({ if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] HostRejected at host.rs:1047\n{}", std::backtrace::Backtrace::force_capture()); } VmError::HostRejected }); }
+        // c-291: stage changes for the device log (drained by take_stage_changes).
+        if self.stage_changes.len() < 64 { self.stage_changes.push((quest_id, stage)); }
         self.refresh_quest_schedule(quest_id);
         // The callback is shared (`&self`) rather than taken out of the host,
         // so a result script that calls SetStage can synchronously re-enter the
@@ -2233,15 +2367,19 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             self.record_host_rejection(0x0015, "reference-variable assignment resolved to FormID 0");
             return Err(VmError::HostRejected);
         }
-        let Some(index) = self.script_variables
+        // c-298: rows fill compactly from 0 and are never freed (save restore is compact too), so
+        // the used rows are a prefix: stop at the first free slot instead of scanning the whole table.
+        let used = self.script_variables.iter().position(|v| !v.used).unwrap_or(self.script_variables.len());
+        let Some(index) = self.script_variables[..used]
             .iter()
-            .position(|v| v.used && v.form_id == form_id && v.variable_id == variable_id)
-            .or_else(|| self.script_variables.iter().position(|v| !v.used))
+            .position(|v| v.form_id == form_id && v.variable_id == variable_id)
+            .or_else(|| (used < self.script_variables.len()).then_some(used))
         else {
             self.record_host_rejection(0x0015, "script-variable table capacity exhausted");
             return Err(VmError::HostRejected);
         };
         self.script_variables[index] = ScriptVariable { form_id, variable_id, value, used: true };
+        if let Some(runner) = self.stage_runner.clone() { runner.set_quest_local(form_id, variable_id, value); }
         if variable_id < MAX_QUEST_VARS as u32
             && self.find_form(form_id).map(|f| f.form_type == FORM_TYPE_QUEST).unwrap_or(false)
         {
@@ -2253,7 +2391,8 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
     }
 
     fn get_script_variable_value(&self, form_id: u32, variable_id: u32) -> f64 {
-        if let Some(entry) = self.script_variables.iter().find(|v| v.used && v.form_id == form_id && v.variable_id == variable_id) {
+        if let Some(value) = self.stage_runner.as_ref().and_then(|runner| runner.quest_local(form_id, variable_id)) { return value; }
+        if let Some(entry) = self.script_variables.iter().take_while(|v| v.used).find(|v| v.form_id == form_id && v.variable_id == variable_id) {
             return entry.value;
         }
         if variable_id < MAX_QUEST_VARS as u32 {
@@ -2362,6 +2501,7 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
         let (new_cell, marker_position) = match self.reference_position_in_cell(marker_id) {
             Ok(location) => location,
             Err(_) => {
+                if std::env::var_os("FNV_HOST_DEBUG").is_some() { eprintln!("[FNV_HOST_DEBUG] move marker {marker_id:08X}: world_ref={:?}", self.world_reference(marker_id).map(|r| (r.cell_id(), r.worldspace_id()))); }
                 self.record_host_rejection(opcode, "marker has no resolved live or world-reference cell/position");
                 return Err(VmError::HostRejected);
             }
@@ -2512,9 +2652,17 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
             }
             Err(error) => return Err(error),
         };
-        // Vanilla GetDistance is only valid for references in the current
-        // cell; GECK documents other-cell references as a script-crash case.
-        if first_cell != second_cell { return Err(VmError::HostRejected); }
+        // c-292: TESObjectREFR::GetDistanceFromReference (exe 005723b0; the condition function
+        // passes include_disabled=1, ignore_cells=0): when either parent cell is an interior both
+        // must be the same cell; otherwise both cells must share one non-null worldspace. Any
+        // other pair answers the largest float (01016970 = FLT_MAX), not an error.
+        let cell_info = |id: u32| self.world.refs.cell(id).map(|c| (c.is_interior(), c.worldspace_id()));
+        let same_space = match (cell_info(first_cell), cell_info(second_cell)) {
+            (Some((first_interior, _)), Some((second_interior, _))) if first_interior || second_interior => first_cell == second_cell,
+            (Some((_, first_world)), Some((_, second_world))) => first_world != 0 && first_world == second_world,
+            _ => first_cell == second_cell,
+        };
+        if !same_space { return Ok(f64::from(f32::MAX)); }
         Ok(a.distance(b))
     }
     fn actor_value(&mut self, target: u32, actor_value: i32) -> Result<f64, VmError> {
@@ -2756,6 +2904,15 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let _actor_ref = target.ok_or(VmError::MissingCommandReference)?;
                 Ok(0.0)
             }
+            OP_IS_PLAYER_MOVING_INTO_NEW_SPACE => {
+                // Player relocation is queued before the world-update boundary.
+                // Only a different destination cell represents entering a new space;
+                // a MoveTo within the current cell must not report a transition.
+                let moving_into_new_space = self
+                    .pending_player_move
+                    .map_or(false, |pending| pending.cell_id != self.player_cell_id);
+                Ok(if moving_into_new_space { 1.0 } else { 0.0 })
+            }
             OP_GET_DISTANCE => {
                 let other = param_form(&params, 0)?;
                 let this = target.ok_or(VmError::MissingCommandReference)?;
@@ -2963,6 +3120,20 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 let worldspace_id = param_form(&params, 0)?;
                 Ok(if self.world.refs.get_in_worldspace(this, worldspace_id) { 1.0 } else { 0.0 })
             }
+            OP_ABS => Ok(f64::from(param_f32(&params, 0)?.abs())), // c-298
+            OP_GET_RANDOM_PERCENT => {
+                // c-294: exe 005a0040 GetRandomPercent = BSRandom::UnsignedInt(100): an integer 0..99.
+                let mut x = self.random_state;
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                self.random_state = x;
+                Ok(f64::from(x % 100))
+            }
+            OP_IS_ACTION_REF => {
+                // c-296: exe 005b5950: 1 when the parameter is the calling reference's action reference.
+                let this = target.ok_or(VmError::MissingCommandReference)?;
+                let reference = param_form(&params, 0)?;
+                Ok(if self.action_ref_of(this) == Some(reference) { 1.0 } else { 0.0 })
+            }
             OP_GET_QUEST_RUNNING => {
                 let quest_id = param_form(&params, 0)?;
                 let stopped = self.quest_is_stopped(quest_id);
@@ -3166,11 +3337,13 @@ fn param_string<'a>(params: &DecodedParams<'a>, index: usize) -> Result<&'a [u8]
 }
 
 impl ScriptHost for GameState<'_, '_> {
+    fn menu_mode_matches(&mut self, menu_type: u32) -> bool { self.open_menu_type == menu_type }
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         let Some(active) = self.active_event else { return false; };
         if active.event_id != event_id { return false; }
         if let Some(expected) = active.target_form_id {
-            return target.and_then(|r| r.form_id) == Some(expected);
+            // c-296: the block names an actor → it must be the event's action ref; no name → any.
+            return target.map_or(true, |r| r.form_id == Some(expected));
         }
         true
     }
@@ -3535,8 +3708,8 @@ impl ScriptHost for GameState<'_, '_> {
             OP_EQUIP_ITEM => {
                 let actor = Self::target_form_id(call.target)?;
                 let item = param_form(&params, 0)?;
-                let no_unequip = param_i32(&params, 1)?;
-                let hide_message = param_i32(&params, 2)?;
+                let no_unequip = optional_i32(&params, 1, 0)?;
+                let hide_message = optional_i32(&params, 2, 0)?;
                 // No equipment slots are modelled yet; key the deferred request
                 // by item so more than one item can be retained per actor.
                 if self.world.effects.set(EFFECT_EQUIP_ITEM, item, actor as i32, no_unequip, hide_message) {
@@ -3544,6 +3717,14 @@ impl ScriptHost for GameState<'_, '_> {
                 } else {
                     Err(VmError::HostRejected)
                 }
+            }
+            OP_UNEQUIP_ITEM => {
+                let actor = Self::target_form_id(call.target)?;
+                let item = param_form(&params, 0)?;
+                let no_equip = optional_i32(&params, 1, 0)?;
+                let hide_message = optional_i32(&params, 2, 0)?;
+                // Mirrors EquipItem: no equipment slots yet (ROADMAP M4.1); record the request per item.
+                if self.world.effects.set(EFFECT_UNEQUIP_ITEM, item, actor as i32, no_equip, hide_message) { Ok(()) } else { Err(VmError::HostRejected) }
             }
             OP_SET_QUEST_OBJECT => {
                 let object = param_form(&params, 0)?;
@@ -3665,16 +3846,7 @@ impl ScriptHost for GameState<'_, '_> {
 }
 0x1036 => { // StartQuest: clear the stopped mark and activate the quest
     let quest_id = param_form(&params, 0)?;
-    if let Ok(index) = self.stopped_quests[..self.stopped_quest_count].binary_search(&quest_id) {
-        self.stopped_quests[index..self.stopped_quest_count].rotate_left(1);
-        self.stopped_quest_count -= 1;
-        self.stopped_quests[self.stopped_quest_count] = 0;
-    }
-    let state = self.quests.get_or_create(quest_id).ok_or(VmError::HostRejected)?;
-    state.active = true;
-    self.reset_quest_runtime_clock(quest_id);
-    self.refresh_quest_schedule(quest_id);
-    Ok(())
+    if self.start_quest(quest_id) { Ok(()) } else { Err(VmError::HostRejected) }
 }
 OP_RESET_QUEST => {
     let quest_id = param_form(&params, 0)?;
@@ -3848,6 +4020,8 @@ OP_COMPLETE_QUEST => {
             }
             0x1225 => { self.auto_display_objectives = param_i32(&params, 0)? != 0; Ok(()) } // AutoDisplayObjectives
             0x1268 => { self.queue_menu_request(MenuRequest::Traits); Ok(()) } // ShowTraitMenu
+            0x1244 => { self.queue_menu_request(MenuRequest::LoveTester { points: None }); Ok(()) } // ShowLoveTesterMenu (005cf5e0)
+            0x1245 => { let points = param_i32(&params, 0).ok(); self.queue_menu_request(MenuRequest::LoveTester { points }); Ok(()) } // ShowLoveTesterMenuParams
             0x1218 => { let points = param_i32(&params, 0)?; self.queue_menu_request(MenuRequest::Special { points }); Ok(()) } // SetSPECIALPoints
             OP_ADD_SPECIAL_POINTS => {
                 let added = param_i32(&params, 0)?;
@@ -4483,6 +4657,7 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_EVALUATE_PACKAGE
             | OP_SET_STAGE
             | 0x121A | 0x1225 | 0x1268 | 0x1218 | OP_ADD_SPECIAL_POINTS // c-097
+            | 0x1244 | 0x1245 // c-298 ShowLoveTesterMenu(Params)
 | 0x1034 // SayTo
 | 0x1037 // StopQuest
 | 0x105C // Look
@@ -4544,6 +4719,7 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | OP_REMOVE_SPELL
             | OP_IGNORE_CRIME
             | OP_EQUIP_ITEM
+            | OP_UNEQUIP_ITEM
             | OP_STOP_COMBAT_ALARM_ON_ACTOR
             | OP_SET_QUEST_OBJECT
             | OP_SET_OWNERSHIP
@@ -4622,7 +4798,7 @@ mod tests {
     fn synthetic_ct1() -> Vec<u8> {
         // Commands are ordered by opcode. Type 0x3d is the generic non-null
         // form-reference case; type 0x07 is the vanilla Quest parameter.
-        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 74 ] = [
+        let specs: [ (u32, &str, bool, bool, &[(u32, u32)]); 75 ] = [
             (OP_ADD_ITEM as u32, "AddItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 1)]),
             (OP_GET_LOCKED as u32, "GetLocked", true, true, &[]),
             (OP_REMOVE_SPELL as u32, "RemoveSpell", true, false, &[(0x3d, 0)]),
@@ -4646,7 +4822,8 @@ mod tests {
             (OP_IGNORE_CRIME as u32, "IgnoreCrime", true, false, &[(0x01, 0)]),
             (OP_PLAY_SOUND_3D as u32, "PlaySound3D", true, false, &[(0x3d, 0)]),
             (OP_SET_OPEN_STATE as u32, "SetOpenState", true, false, &[(0x01, 0)]),
-            (OP_EQUIP_ITEM as u32, "EquipItem", true, false, &[(0x3d, 0), (0x01, 0), (0x01, 0)]),
+            (OP_EQUIP_ITEM as u32, "EquipItem", true, false, &[(0x3d, 0), (0x01, 1), (0x01, 1)]),
+            (OP_UNEQUIP_ITEM as u32, "UnequipItem", true, false, &[(0x3d, 0), (0x01, 1), (0x01, 1)]),
             (OP_SET_UNCONSCIOUS as u32, "SetUnconscious", true, false, &[(0x01, 0)]),
             (OP_GET_UNCONSCIOUS as u32, "GetUnconscious", true, true, &[]),
             (OP_SET_RESTRAINED as u32, "SetRestrained", true, false, &[(0x01, 0)]),
@@ -5587,6 +5764,41 @@ mod tests {
         assert!(game.pending_player_move.is_none());
     }
     #[test]
+    fn is_player_moving_into_new_space_tracks_cross_cell_pending_move() {
+        let ct1 = slice3_ct1();
+        let table = CommandTable::parse(&ct1).unwrap();
+        let mut evaluator = ImmediateOperandEvaluator;
+        let mut game = GameState::new(table, PLAYER_FORM_ID, &mut evaluator);
+        assert!(game.register_reference(
+            PLAYER_FORM_ID,
+            PLAYER_FORM_ID,
+            1,
+            Vec3::new(1.0, 2.0, 3.0),
+        ));
+        let marker_id = 0x0100_3333;
+        assert!(game.register_reference(
+            marker_id,
+            marker_id,
+            2,
+            Vec3::new(10.0, 20.0, 30.0),
+        ));
+        let no_params = [0u8, 0u8];
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_MOVING_INTO_NEW_SPACE, &no_params, None, &[]).unwrap(), 0.0);
+
+        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(0.0, 0.0, 0.0), OP_MOVE_TO).unwrap();
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_MOVING_INTO_NEW_SPACE, &no_params, None, &[]).unwrap(), 1.0);
+
+        let pending = game.take_pending_player_move().expect("queued player move");
+        assert_eq!(pending.cell_id, 2);
+        assert_eq!(game.player_cell_id, 2);
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_MOVING_INTO_NEW_SPACE, &no_params, None, &[]).unwrap(), 0.0);
+
+        // A pending relocation within the current cell is not a new space.
+        game.move_reference_to(PLAYER_FORM_ID, marker_id, Vec3::new(0.0, 0.0, 0.0), OP_MOVE_TO).unwrap();
+        assert_eq!(game.pending_player_move.unwrap().cell_id, 2);
+        assert_eq!(eval_slice3(&mut game, OP_IS_PLAYER_MOVING_INTO_NEW_SPACE, &no_params, None, &[]).unwrap(), 0.0);
+    }
+    #[test]
     fn move_to_marker_resolves_unloaded_marker_and_target_from_world_refs() {
         let ct1 = synthetic_ct1();
         let table = CommandTable::parse(&ct1).unwrap();
@@ -5708,7 +5920,7 @@ mod tests {
     }
     fn slice3_ct1() -> Vec<u8> {
         // Real CT1 type ids: 0x04 = ObjectReferenceID; 0x19 = ActorBaseID.
-        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 26] = [
+        let specs: [(u32, &str, bool, bool, &[(u32, u32)]); 27] = [
             (OP_GET_DISTANCE as u32, "GetDistance", true, true, &[(0x04, 0)]),
             (OP_GET_ACTOR_VALUE as u32, "GetActorValue", true, true, &[(0x05, 0)]),
             (OP_GET_POS as u32, "GetPos", true, true, &[(0x08, 0)]),
@@ -5728,6 +5940,7 @@ mod tests {
             (OP_IS_HARDCORE as u32, "IsHardcore", true, true, &[]),
             (OP_GET_CASINO_WINNINGS_LEVEL as u32, "GetCasinoWinningsLevel", false, false, &[(0x3d, 0)]),
             (OP_IS_PLAYER_IN_REGION as u32, "IsPlayerInRegion", false, false, &[(0x3d, 0)]),
+            (OP_IS_PLAYER_MOVING_INTO_NEW_SPACE as u32, "IsPlayerMovingIntoNewSpace", false, true, &[]),
             (OP_GET_BUTTON_PRESSED as u32, "GetButtonPressed", false, false, &[]),
             (OP_GET_LEVEL as u32, "GetLevel", true, true, &[]),
             (OP_HAS_MAGIC_EFFECT as u32, "HasMagicEffect", true, true, &[(0x1f, 0)]),
@@ -5974,7 +6187,7 @@ mod tests {
         );
     }
     #[test]
-    fn get_distance_uses_world_reference_fallback_and_rejects_another_cell() {
+    fn get_distance_uses_world_reference_fallback_and_answers_flt_max_for_another_space() {
         let ct1 = slice3_ct1();
         let table = CommandTable::parse(&ct1).unwrap();
         let mut evaluator = ImmediateOperandEvaluator;
@@ -6026,7 +6239,7 @@ mod tests {
         game.world.refs = world_refs_for(cell_b);
         assert_eq!(
             eval_slice3(&mut game, OP_GET_DISTANCE, &payload, caller, &references),
-            Err(VmError::HostRejected),
+            Ok(f64::from(f32::MAX)), // exe 005723b0: not the same space → FLT_MAX
         );
     }
     #[test]

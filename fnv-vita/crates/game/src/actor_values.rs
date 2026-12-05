@@ -428,6 +428,80 @@ fn clamp_special_skill(index: usize, value: f32) -> f32 {
     if is_special_or_skill(index) { value.max(0.0) } else { value }
 }
 
+/// Derive a callback-backed skill actor value (the `skill` argument is the
+/// absolute actor-value index, 0x20..=0x2d). `modified == false` reads the
+/// base SPECIAL layers; `modified == true` reads the clamped current layers.
+/// Big Guns (0x21) is deliberately zero: its New Vegas registration has no
+/// derivation callback, despite its presence in the skill-name range.
+///
+/// This implements the GECK-documented base + SPECIAL + ceiling(Luck) terms.
+/// It does not include the owner-class bonus; use
+/// `derive_skill_with_class_bonus` when the caller has evaluated the class
+/// predicate used by `AiFormulas::AVDeriveSkill`.
+pub fn derive_skill(
+    values: &ActorValueLayers,
+    skill: usize,
+    modified: bool,
+    settings: &impl Fn(&str) -> Option<f32>,
+) -> f32 {
+    derive_skill_with_class_bonus(values, skill, modified, false, settings)
+}
+
+/// Skill derivation including the `fAVDTagSkillBonus` branch.
+/// `class_has_skill_bonus` must already represent all engine-side gates:
+/// the owner object's +0xf0 and +0x100 checks, a non-null class, and that
+/// class's `005a5f40(class, skill)` predicate.
+pub fn derive_skill_with_class_bonus(
+    values: &ActorValueLayers,
+    skill: usize,
+    modified: bool,
+    class_has_skill_bonus: bool,
+    settings: &impl Fn(&str) -> Option<f32>,
+) -> f32 {
+    let (primary_av, base_gmst) = match skill {
+        0x20 => (8, "fAVDSkillBarterBase"),
+        0x21 => return 0.0,
+        0x22 => (6, "fAVDSkillEnergyWeaponsBase"),
+        0x23 => (6, "fAVDSkillExplosivesBase"),
+        0x24 => (6, "fAVDSkillLockpickBase"),
+        0x25 => (9, "fAVDSkillMedicineBase"),
+        0x26 => (5, "fAVDSkillMeleeWeaponsBase"),
+        0x27 => (9, "fAVDSkillRepairBase"),
+        0x28 => (9, "fAVDSkillScienceBase"),
+        0x29 => (10, "fAVDSkillSmallGunsBase"),
+        0x2a => (10, "fAVDSkillSneakBase"),
+        0x2b => (8, "fAVDSkillSpeechBase"),
+        0x2c => (7, "fAVDSkillSurvivalBase"),
+        0x2d => (7, "fAVDSkillUnarmedBase"),
+        _ => return 0.0,
+    };
+
+    let primary = skill_special_input(values, primary_av, modified);
+    let luck = skill_special_input(values, AV_LAST_SPECIAL, modified);
+    let base = settings(base_gmst).unwrap_or(0.0);
+    let primary_mult = settings("fAVDSkillPrimaryBonusMult").unwrap_or(0.0);
+    let luck_mult = settings("fAVDSkillLuckBonusMult").unwrap_or(0.0);
+
+    // GECK's derived-skill formula specifies ceiling only on the Luck term.
+    let mut result = base + primary * primary_mult + (luck * luck_mult).ceil();
+    if class_has_skill_bonus {
+        result += settings("fAVDTagSkillBonus").unwrap_or(0.0);
+    }
+    result
+}
+
+fn skill_special_input(values: &ActorValueLayers, index: usize, modified: bool) -> f32 {
+    let value = if modified {
+        values.current_value(index)
+    } else {
+        values.base_value(index)
+    }
+    .unwrap_or(0.0);
+
+    // The registered SPECIAL AVs carry the engine clamp flags for [1, 10].
+    value.clamp(1.0, 10.0)
+}
+
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
     let value = bytes.get(at..at.checked_add(2)?)?;
     Some(u16::from_le_bytes([value[0], value[1]]))
@@ -526,6 +600,55 @@ mod tests {
         assert_eq!(layers.damage_modifier(AV_HEALTH), Some(0.0));
         assert_eq!(layers.current_value(AV_HEALTH), Some(100.0));
         assert_eq!(layers.base_value(AV_HEALTH), Some(100.0));
+    }
+
+    fn skill_gmsts(name: &str) -> Option<f32> {
+        match name {
+            "fAVDSkillBarterBase" => Some(2.0),
+            "fAVDSkillPrimaryBonusMult" => Some(2.0),
+            "fAVDSkillLuckBonusMult" => Some(0.5),
+            "fAVDTagSkillBonus" => Some(15.0),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn skill_derivation_uses_primary_special_and_ceiling_luck() {
+        let mut values = ActorValueLayers::empty();
+        assert!(values.set_base_value(8, 8.0)); // Charisma governs Barter.
+        assert!(values.set_base_value(11, 5.0)); // Luck contributes to every skill.
+
+        // 2 + (8 * 2) + ceil(5 * 0.5) = 21.
+        assert_eq!(derive_skill(&values, 0x20, false, &skill_gmsts), 21.0);
+    }
+
+    #[test]
+    fn modified_skill_derivation_reads_the_current_special_layers() {
+        let mut values = ActorValueLayers::empty();
+        assert!(values.set_base_value(8, 5.0));
+        assert!(values.set_base_value(11, 5.0));
+        assert!(values.mod_actor_value(8, 2.0));
+        assert!(values.set_temporary_modifier(8, 1.0));
+        assert!(values.damage_actor_value(8, 1.0));
+
+        // Base Charisma 5 gives 15; current Charisma 7 gives 19.
+        assert_eq!(derive_skill(&values, 0x20, false, &skill_gmsts), 15.0);
+        assert_eq!(derive_skill(&values, 0x20, true, &skill_gmsts), 19.0);
+    }
+
+    #[test]
+    fn skill_class_bonus_uses_its_own_gmst_and_big_guns_has_no_callback() {
+        let mut values = ActorValueLayers::empty();
+        assert!(values.set_base_value(8, 5.0));
+        assert!(values.set_base_value(11, 5.0));
+
+        // Base Barter 15 + fAVDTagSkillBonus 15 = 30.
+        assert_eq!(
+            derive_skill_with_class_bonus(&values, 0x20, false, true, &skill_gmsts),
+            30.0
+        );
+        assert_eq!(derive_skill(&values, 0x21, true, &skill_gmsts), 0.0);
+        assert_eq!(derive_skill(&values, 0x1f, true, &skill_gmsts), 0.0);
     }
 
     #[test]

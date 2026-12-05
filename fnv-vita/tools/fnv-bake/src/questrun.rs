@@ -193,6 +193,9 @@ struct StageResultScript {
 struct QuestLayout {
     quest_script_id: Option<u32>,
     start_game_enabled: bool,
+    /// c-294: QUST DATA +4 float (QUEST_DATA fQuestDelayTime). Script::Run (005ac1e0) uses it when > 0,
+    /// else the default quest delay setting (the qpack writer maps 0 to 5 s).
+    processing_delay: f32,
     stages: Vec<u16>,
     objectives: Vec<u32>,
     result_scripts: Vec<StageResultScript>,
@@ -376,6 +379,7 @@ fn parse_quest_subrecords(quest_id: u32, subs: &[Subrecord]) -> Result<QuestLayo
         } else if fourcc_eq(sub.kind, *b"DATA") {
             let flags = *sub.data.first().ok_or_else(|| "QUST DATA is empty".to_owned())?;
             out.start_game_enabled = flags & 0x01 != 0;
+            out.processing_delay = sub.data.get(4..8).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         } else if fourcc_eq(sub.kind, *b"INDX") {
             let stage = i16_at(&sub.data, 0)
                 .ok_or_else(|| "QUST INDX is shorter than int16".to_owned())?;
@@ -866,6 +870,7 @@ impl CountingHost<'_> {
     }
 }
 impl ScriptHost for CountingHost<'_> {
+    fn menu_mode_matches(&mut self, menu_type: u32) -> bool { self.inner.menu_mode_matches(menu_type) }
     fn event_matches(&mut self, event_id: u16, target: Option<ScriptReference>) -> bool {
         self.inner.event_matches(event_id, target)
     }
@@ -1465,6 +1470,7 @@ fn qpack_quest(asset: &PreparedQuest) -> QpackQuest {
     quest.load_error = asset.load_error.clone();
     if let Some(layout) = asset.layout.as_ref() {
         quest.start_game_enabled = layout.start_game_enabled;
+        if layout.processing_delay > 0.0 { quest.processing_delay = layout.processing_delay; }
         quest.stages = layout.stages.clone();
         quest.objectives = layout.objectives.clone();
         quest.result_scripts = layout.result_scripts.iter().map(|entry| QpackStageScript {
@@ -1579,7 +1585,7 @@ fn read_quest_texts(
 }
 /// c-114 (GPT 38-B): `fnv-bake qpack` → logs/bake/quests.qpk (QPK1) for the shared PC/Vita runner.
 pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
-    let esm_path = data_dir.join("FalloutNV.esm");
+    let esm_path = crate::esm_path(&data_dir);
     let plugin = Plugin::open(&esm_path).map_err(|e| format!("opening {}: {e}", esm_path.display()))?;
     let (actors_av1, actor_bases, actor_base_skipped) = build_actors_av1(&plugin)?;
     let actor_base_count = actor_bases.len();
@@ -1589,7 +1595,12 @@ pub fn build_qpack(data_dir: &Path, out_dir: &Path) -> Result<String, String> {
     let message_texts = read_message_texts(&plugin)?;
     let (quest_names, objective_texts) = read_quest_texts(&plugin)?;
     let quests = load_quest_records(&plugin, None, None)?;
-    let infos = load_info_result_scripts(&plugin)?;
+    let mut infos = load_info_result_scripts(&plugin)?;
+    // c-296: trigger-volume scripts ride in the INFO script table (dial = quest = script id).
+    let (trigger_volumes, trigger_scripts) = collect_trigger_volumes(&plugin)?;
+    write_triggers_txt(&plugin, out_dir, &trigger_volumes)?;
+    infos.extend(trigger_scripts);
+    infos.sort_unstable_by_key(|info| info.info_id);
     let metadata = build_metadata_for_quests(&plugin, &quests, &infos, &globals);
     let mut writer = QpackWriter::new();
     writer.set_gmst_blob(&gmst_blob).map_err(|e| format!("QPK GMST: {e}"))?;
@@ -1797,7 +1808,7 @@ pub fn run_questrun(
     });
 
     // One plugin open; all subsequent lookups use this in-memory record index.
-    let esm_path = data_dir.join("FalloutNV.esm");
+    let esm_path = crate::esm_path(&data_dir);
     let plugin = Plugin::open(&esm_path).map_err(|e| format!("opening {}: {e}", esm_path.display()))?;
     let globals = read_globals(&plugin)?;
     let (base_factions, faction_stats) = load_factions(&plugin);
@@ -2117,4 +2128,76 @@ mod expression_failure_report_tests {
         assert_eq!(rows[0].1, 2);
         assert_eq!(rows[0].2, 2);
     }
+}
+
+/// c-296: trigger volumes. Every placed REFR with an XPRM primitive whose base has a script
+/// (VCG01VigorTesterTrigger, GSDocMitchellExitTrigger, …). XPRM (exe 004a4e90): bounds = half
+/// extents (the exe doubles them into the box size); +0x1c primitive type 1 box, 2 sphere
+/// (radius = bounds.x), 3 plane. Returns the volumes and their scripts as qpack script entries
+/// (keyed by the SCPT form id, dial = quest = that id marks an object script).
+struct TriggerVolume {
+    ref_id: u32,
+    cell_id: u32,
+    base_id: u32,
+    script_id: u32,
+    kind: u32,
+    half: [f32; 3],
+    pos: [f32; 3],
+    rot: [f32; 3],
+}
+
+fn collect_trigger_volumes(plugin: &Plugin) -> Result<(Vec<TriggerVolume>, Vec<PreparedInfo>), String> {
+    let f32_at = |d: &[u8], o: usize| d.get(o..o + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut volumes = Vec::new();
+    let mut scripts: BTreeMap<u32, PreparedInfo> = BTreeMap::new();
+    for entry in plugin.records() {
+        if !fourcc_eq(entry.header.kind, *b"REFR") { continue; }
+        let Ok(record) = plugin.record(entry) else { continue };
+        let Some(base_id) = find_subrecord(&record, *b"NAME").and_then(|s| u32_at(&s.data, 0)) else { continue };
+        let Some(base_entry) = plugin.get(FormId(base_id)) else { continue };
+        let xprm = find_subrecord(&record, *b"XPRM").filter(|x| x.data.len() >= 32);
+        // c-298: scripted activators (no XPRM) need their SCPT in the table too (OnActivate etc.).
+        if xprm.is_none() && !fourcc_eq(base_entry.header.kind, *b"ACTI") { continue; }
+        let Ok(base) = plugin.record(base_entry) else { continue };
+        let Some(script_id) = find_subrecord(&base, *b"SCRI").and_then(|s| u32_at(&s.data, 0)).filter(|id| *id != 0) else { continue };
+        if let Some(xprm) = xprm {
+        let data = find_subrecord(&record, *b"DATA").map(|s| s.data.clone()).unwrap_or_default();
+        let kind = u32_at(&xprm.data, 28).unwrap_or(0);
+        volumes.push(TriggerVolume {
+            ref_id: entry.header.form_id.0,
+            cell_id: entry.cell.map_or(0, |c| c.0),
+            base_id,
+            script_id,
+            kind,
+            half: [f32_at(&xprm.data, 0), f32_at(&xprm.data, 4), f32_at(&xprm.data, 8)],
+            pos: [f32_at(&data, 0), f32_at(&data, 4), f32_at(&data, 8)],
+            rot: [f32_at(&data, 12), f32_at(&data, 16), f32_at(&data, 20)],
+        });
+        }
+        if scripts.contains_key(&script_id) { continue; }
+        let Some(script_entry) = plugin.get(FormId(script_id)) else { continue };
+        if !fourcc_eq(script_entry.header.kind, *b"SCPT") { continue; }
+        let script_record = plugin.record(script_entry).map_err(|e| format!("reading SCPT {script_id:08X}: {e}"))?;
+        match parse_script_subrecords(script_id, &script_record.subrecords) {
+            Ok(asset) => { scripts.insert(script_id, PreparedInfo { info_id: script_id, dial_id: script_id, quest_id: script_id, begin_script: Some(asset), end_script: None }); }
+            Err(error) => eprintln!("trigger script {script_id:08X}: {error}"),
+        }
+    }
+    Ok((volumes, scripts.into_values().collect()))
+}
+
+fn write_triggers_txt(plugin: &Plugin, out_dir: &Path, volumes: &[TriggerVolume]) -> Result<(), String> {
+    let names: BTreeMap<u32, String> = crate::sfx::collect_runtime_cell_names(plugin).into_iter().collect();
+    let mut text = String::from("# c-296 trigger volumes: ref cell base script kind half_x half_y half_z pos_x pos_y pos_z rot_x rot_y rot_z cell_name\n");
+    for v in volumes {
+        let _ = write!(text, "{:08X} {:08X} {:08X} {:08X} {} {} {} {} {} {} {} {} {} {}\n",
+            v.ref_id, v.cell_id, v.base_id, v.script_id, v.kind,
+            v.half[0], v.half[1], v.half[2], v.pos[0], v.pos[1], v.pos[2], v.rot[0], v.rot[1], v.rot[2]);
+        text.pop();
+        let _ = writeln!(text, " {}", names.get(&v.cell_id).map_or("-", |n| n.as_str()));
+    }
+    let path = out_dir.join("triggers.txt");
+    fs::write(&path, text).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    eprintln!("triggers: {} volumes -> {}", volumes.len(), path.display());
+    Ok(())
 }

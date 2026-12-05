@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -74,11 +73,17 @@ fn parse_pack_key(file_name: &str, prefix: &str) -> Option<Key> {
 fn scan_pack_index(dir: &str, world: &str) -> HashSet<Key> {
     let mut packs = HashSet::new();
     let prefix = format!("{world}_");
-    let Ok(entries) = fs::read_dir(dir) else { return packs; };
+    // c-280: the worldspace subfolder when present, else the flat folder.
+    let folder = crate::cell_dir(dir, &format!("{world}_0_0"));
+    // c-284: archive index first (no folder listing at all).
+    for name in crate::archive::list(&folder) {
+        if let Some(key) = parse_pack_key(&name, &prefix) { packs.insert(key); }
+    }
+    if !packs.is_empty() { return packs; }
+    let Ok(entries) = fs::read_dir(&folder) else { return packs; };
+    // c-279: names only — DirEntry::file_type() stats each entry on the Vita, and each
+    // stat rescans the folder (thousands of packs → quadratic, froze cell loading).
     for entry in entries.flatten() {
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
-            continue;
-        }
         let file_name = entry.file_name();
         let Some(file_name) = file_name.to_str() else { continue; };
         if let Some(key) = parse_pack_key(file_name, &prefix) {
@@ -204,7 +209,7 @@ impl Drop for Worker { fn drop(&mut self) { self.stop(); } }
 fn read_sidecar(dir: &str, base: &str, ext: &str, optional: bool, file_read: &mut Duration)
     -> Result<Vec<u8>, String>
 {
-    let mut p = PathBuf::from(dir);
+    let mut p = crate::cell_dir(dir, base); // c-280: per-worldspace folders
     p.push(format!("{base}.{ext}"));
     let timer = StepTimer::start();
     let result = crate::read_whole(&p);
@@ -257,7 +262,8 @@ fn load_cpu(dir: &str, world: &str, key: Key, decoder: &dyn PackDecoder)
     let retained_estimated_bytes = material_bytes
         .saturating_add(vcol.len().saturating_mul(4))
         .saturating_add(door_bytes)
-        .saturating_add(actor_data.capacity())
+        // c-275: actor_data is not retained — the app moves it into the NPC runtime
+        // (npc_runtime sync_cells mem::take); it is charged below while partial only.
         .saturating_add(render.chunks.capacity().saturating_mul(std::mem::size_of::<GpuChunk>()))
         .saturating_add(render.textures.capacity().saturating_mul(std::mem::size_of::<u32>()));
 
@@ -381,6 +387,8 @@ pub struct ExteriorStreamer {
     worker: Worker,
 }
 impl ExteriorStreamer {
+    /// c-276: the worldspace this streamer serves (e.g. WastelandNV, FreesideWorld).
+    pub fn world_name(&self) -> &str { &self.world }
     pub fn new(dir: &str, world: &str, max_cells: usize,
                decoder: Box<dyn PackDecoder>) -> Self {
         let dir = dir.to_owned();

@@ -77,7 +77,10 @@ step_build() {
 step_tests() {
     # These are the six crates linked by vita-house. The PC-only NIF parser is
     # built as part of the host workspace, but is not part of this app test set.
-    (cd "$VITA_DIR" && cargo test -p game -p ui -p physics -p vpak -p collide -p cells)
+    (cd "$VITA_DIR" && cargo test -p game -p ui -p physics -p vpak -p collide -p cells) || return $?
+    # c-269 (I1): PC-side crates too; release profile reuses the fnv-bake/codemap
+    # release build from step_release_tools (the debug fnv-bake test build is slow).
+    (cd "$VITA_DIR" && cargo test --release -p fnv-bake -p nif -p codemap)
 }
 
 step_vita() {
@@ -254,7 +257,7 @@ if [[ "$LAST_STATUS" -ne 0 ]]; then
 fi
 summary 'build ok'
 
-# 2. Test the six crates that are dependencies of vita-house.
+# 2. Test the six crates that are dependencies of vita-house, then fnv-bake, nif, codemap.
 capture_step tests step_tests
 TEST_COUNTS="$(awk '
     /^test result:/ {
@@ -320,7 +323,7 @@ if [[ "$LAST_STATUS" -ne 0 ]]; then
 fi
 summary 'menu-shot preparation ok'
 
-for kind in hud inventory dialog container start; do
+for kind in hud inventory dialog dialog-topics container start; do
     capture_step "menu_shot_$kind" step_menu_shot "$kind"
     # c-256: a menu that cannot render is a finding, not a broken build: report it and keep going.
     if [[ "$LAST_STATUS" -ne 0 ]]; then

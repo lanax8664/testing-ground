@@ -8,3 +8,7 @@ publish = false
 [dependencies]
 vpak = { path = "../vpak" }
 collide = { path = "../collide" }
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode"] }
+
+[dev-dependencies]
+miniz_oxide = "0.8"

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/nif", "crates/ui", "crates/physics", "crates/vpak", "crates/collide", "crates/cells", "crates/game", "tools/fnv-inventory", "tools/fnv-bake", "tools/hunkapply", "tools/codemap"]
-exclude = ["apps/vita-house"]  # Vita-only: built with cargo-vita (nightly + build-std)
+exclude = ["apps/vita-house", "apps/fo3-house"]  # Vita-only: built with cargo-vita (nightly + build-std)
 
 [workspace.package]
 edition = "2021"

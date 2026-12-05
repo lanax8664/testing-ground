@@ -314,7 +314,7 @@ pub fn bake_loadscreens(plugin: &Plugin) -> Result<(Vec<u8>, LoadScreenBakeRepor
 }
 
 pub fn run(data: &Path, out: &Path) -> Result<(), String> {
-    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|error| error.to_string())?;
+    let plugin = Plugin::open(crate::esm_path(&data)).map_err(|error| error.to_string())?;
     let (bytes, report) = bake_loadscreens(&plugin)?;
     let ui_dir = out.join("ui");
     fs::create_dir_all(&ui_dir)

@@ -35,9 +35,9 @@ const NO_INDEX: u32 = u32::MAX;
 /// Draw-relevant trait names, in field order.
 const FIELD_NAMES: [&str; FIELD_COUNT] = [
     "x", "y", "visible", "alpha", "red", "green", "blue", "width", "height", "zoom", "font", "justify",
-    "locus", "filename", "string",
+    "locus", "filename", "string", "wrapwidth",
 ];
-const FIELD_COUNT: usize = 15;
+const FIELD_COUNT: usize = 16;
 const F_X: usize = 0;
 const F_Y: usize = 1;
 const F_VISIBLE: usize = 2;
@@ -46,6 +46,8 @@ const F_RED: usize = 4;
 const F_GREEN: usize = 5;
 const F_BLUE: usize = 6;
 const F_WIDTH: usize = 7;
+/// c-269: text wrap width (renderers wrap like Font::PrepText).
+const F_WRAPWIDTH: usize = 15;
 const F_HEIGHT: usize = 8;
 const F_ZOOM: usize = 9;
 const F_FONT: usize = 10;
@@ -98,7 +100,18 @@ pub struct DrawItem {
     pub justify: u8,
     pub filename: Option<String>,
     pub text: Option<String>,
+    /// c-269: `wrapwidth` of a text tile (0/None = no wrapping).
+    pub wrap_width: Option<f32>,
 }
+/// c-269: drawn size of an image tile. Engine (TileImage update, nv-rs bsmenu/tile.rs):
+/// `zoom` only scales the texture-size traits filewidth/fileheight (0 = 100 %,
+/// negative = unscaled); the quad uses the `width`/`height` traits. Without
+/// them we fall back to the zoomed texture size.
+pub fn image_draw_size(width: Option<f32>, height: Option<f32>, zoom: Option<f32>, natural: (f32, f32)) -> (f32, f32) {
+    let factor = match zoom { Some(z) if z > 0.0 => z / 100.0, _ => 1.0 };
+    (width.unwrap_or(natural.0 * factor), height.unwrap_or(natural.1 * factor))
+}
+
 impl DrawItem {
     fn empty(kind: DrawKind) -> DrawItem {
         DrawItem {
@@ -115,6 +128,7 @@ impl DrawItem {
             justify: 1,
             filename: None,
             text: None,
+            wrap_width: None,
         }
     }
 }
@@ -218,6 +232,7 @@ fn fill_item<'v>(
     set!(item.width, number_of(get(F_WIDTH)), same_opt);
     set!(item.height, number_of(get(F_HEIGHT)), same_opt);
     set!(item.zoom, number_of(get(F_ZOOM)), same_opt);
+    set!(item.wrap_width, number_of(get(F_WRAPWIDTH)), same_opt);
     let font = number_of(get(F_FONT)).unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
     set!(item.font, font, |a: &u8, b: &u8| a == b);
     let justify = number_of(get(F_JUSTIFY)).unwrap_or(1.0).trunc() as u8;
@@ -488,7 +503,6 @@ impl Compiler<'_> {
                     Operand::Null
                 }
             }
-            Op::OnlyIf | Op::OnlyIfNot => Operand::Nested(self.nested(tile, node)),
             _ => self.operand(tile, node),
         };
         Step::Apply { op, arg, is_copy }
@@ -496,6 +510,12 @@ impl Compiler<'_> {
     /// `operator_operand` with `resolve_source` done once.
     fn operand(&mut self, tile: usize, node: &XmlNode) -> Operand {
         if let (Some(src), Some(trait_name)) = (node.attribute("src"), node.attribute("trait")) {
+            if trait_name.len() > 1 && trait_name.ends_with('_') {
+                // c-269: GetUnderscoreValue reads `<name><running value>`; the slot is
+                // only known at run time → evaluate through the MenuInstance.
+                self.fallback = true;
+                return Operand::Null;
+            }
             return match resolve_source(src, tile, self.tiles, self.main_root, self.globals_root) {
                 Some(SourceRef::Tile(index)) => {
                     let slot = self.slots.get_or_create(index, trait_name);
@@ -525,8 +545,13 @@ impl Compiler<'_> {
                 Some(SourceRef::Io) => {
                     if self.env.io_trait(trait_name).is_some() {
                         self.fallback = true;
+                        Operand::Null
+                    } else {
+                        // c-269: io() = the menu root tile's own trait.
+                        let slot = self.slots.get_or_create(self.main_root, trait_name);
+                        self.deps.push(slot);
+                        Operand::Slot(slot, ReadDefault::None)
                     }
-                    Operand::Null
                 }
                 Some(SourceRef::Globals) => match self.globals_root {
                     Some(globals) => {
@@ -733,6 +758,27 @@ impl RetainedMenu {
                     deps.sort_unstable();
                     deps.dedup();
                     programs.push((slot, seq, fallback, deps));
+                }
+            }
+            // c-269: with fonts, a text tile's width/height are the engine's laid-out
+            // text size (TileText::MakeNode). Route them through the MenuInstance
+            // fallback whenever string/font/wrap traits change.
+            if env.text_size(1.0, " ", 0.0, 0.0).is_some() {
+                for tile in 0..parts.main_tile_count {
+                    if !parts.tiles[tile].kind.eq_ignore_ascii_case("text") { continue; }
+                    let inputs: Vec<u32> = ["string", "font", "wrapwidth", "wraplines"]
+                        .iter().map(|name| slots.get_or_create(tile, name)).collect();
+                    for name in ["width", "height"] {
+                        let slot = slots.get_or_create(tile, name);
+                        if let Some(program) = programs.iter_mut().find(|program| program.0 == slot) {
+                            program.2 = true;
+                            program.3.extend(inputs.iter().copied());
+                            program.3.sort_unstable();
+                            program.3.dedup();
+                        } else {
+                            programs.push((slot, 0, true, inputs.clone()));
+                        }
+                    }
                 }
             }
             let slot_count = slots.tile.len();
@@ -1139,10 +1185,9 @@ impl RetainedMenu {
                 Some(MenuValue::Number(result))
             }
             Op::OnlyIf | Op::OnlyIfNot => {
-                let condition = match arg {
-                    Operand::Nested(seq) => self.run_seq(seq, current.clone()),
-                    _ => current.clone(),
-                };
+                // Engine: the operand is the action's own value (src/trait, literal or a
+                // parenthesised nested expression starting from 0), not the running value.
+                let condition = self.operand(arg);
                 let yes = condition.as_ref().is_some_and(MenuValue::is_true);
                 let applies = (op == Op::OnlyIf && yes) || (op == Op::OnlyIfNot && !yes);
                 if applies {
@@ -1153,7 +1198,7 @@ impl RetainedMenu {
             }
             Op::Not => {
                 let input = self.operand(arg).or(current);
-                Some(MenuValue::Number(if input.as_ref().is_some_and(MenuValue::is_true) { 1.0 } else { 2.0 }))
+                Some(MenuValue::Number(if input.as_ref().is_some_and(MenuValue::is_true) { 0.0 } else { 1.0 }))
             }
             Op::Unsupported => current,
             Op::Copy => {
@@ -1190,7 +1235,7 @@ impl RetainedMenu {
                 let left = current.as_ref().is_some_and(MenuValue::is_true);
                 let right = rhs.as_ref().is_some_and(MenuValue::is_true);
                 let result = if op == Op::And { left && right } else { left || right };
-                Some(MenuValue::Number(if result { 2.0 } else { 1.0 }))
+                Some(MenuValue::Number(if result { 1.0 } else { 0.0 }))
             }
             Op::Eq | Op::Neq | Op::Lt | Op::Gt | Op::Lte | Op::Gte => {
                 let rhs = self.operand(arg);
@@ -1204,7 +1249,7 @@ impl RetainedMenu {
                     Op::Lte => "lte",
                     _ => "gte",
                 };
-                Some(MenuValue::Number(if compare_values(&left, &right, name) { 2.0 } else { 1.0 }))
+                Some(MenuValue::Number(if compare_values(&left, &right, name) { 1.0 } else { 0.0 }))
             }
         }
     }

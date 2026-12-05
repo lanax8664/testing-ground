@@ -128,9 +128,10 @@ fn land_base_textures(plugin: &esm::Plugin, land: &esm::Record) -> [String; 4] {
 fn emit_land(plugin: &esm::Plugin, land_entry: &esm::RecordEntry,
              cell_grid: Grid, out: &mut Vec<TerrainTri>) -> Result<(), String> {
     let land = plugin.record(land_entry).map_err(|e| format!("LAND {:?}: {e}", land_entry.header.form_id))?;
-    let vhgt = sub(&land, b"VHGT").ok_or_else(|| format!("LAND {:?} has no VHGT", land_entry.header.form_id))?;
+    // c-276: a LAND without height/normal data has no terrain to draw (Freeside
+    // has several); emit nothing instead of failing the whole cell.
+    let (Some(vhgt), Some(vnml)) = (sub(&land, b"VHGT"), sub(&land, b"VNML")) else { return Ok(()); };
     let heights = decode_vhgt(&vhgt.data)?;
-    let vnml = sub(&land, b"VNML").ok_or_else(|| format!("LAND {:?} has no VNML", land_entry.header.form_id))?;
     let normals = decode_rgb(&vnml.data, "VNML")?;
     let colors = match sub(&land, b"VCLR") {
         Some(v) => decode_rgb(&v.data, "VCLR")?,

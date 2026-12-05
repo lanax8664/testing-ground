@@ -5,6 +5,29 @@ pub const PICK_KIND_ITEM: u8 = 1;
 pub const PICK_KIND_CONTAINER: u8 = 2;
 pub const PICK_KIND_ACTOR: u8 = 3;
 pub const PICK_KIND_DOOR: u8 = 4;
+/// c-298: scripted activator (row N of the cell's `.acti` sidecar).
+pub const PICK_KIND_ACTIVATOR: u8 = 5;
+
+/// c-298: one `.acti` row: the REFR, its base's SCPT and display name (FULL; empty = no prompt).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Activator {
+    pub reference: u32,
+    pub script_id: u32,
+    pub base_id: u32,
+    pub name: String,
+}
+
+/// Parses `ref script base name` rows; `#` lines are comments.
+pub fn parse_activators(text: &str) -> Vec<Activator> {
+    text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| {
+        let mut parts = line.splitn(4, ' ');
+        let reference = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let script_id = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let base_id = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let name = parts.next().unwrap_or("").trim().to_owned();
+        Some(Activator { reference, script_id, base_id, name })
+    }).collect()
+}
 const HEADER_BYTES: usize = 12;
 const RECORD_BYTES: usize = 53;
 const MAX_RECORDS: usize = 65_536;
@@ -55,7 +78,7 @@ impl PickTable {
         for row in 0..count {
             let at = HEADER_BYTES + row * RECORD_BYTES;
             let kind = bytes[at];
-            if !(PICK_KIND_ITEM..=PICK_KIND_DOOR).contains(&kind) {
+            if !(PICK_KIND_ITEM..=PICK_KIND_ACTIVATOR).contains(&kind) {
                 return Err("PCK1 contains an unknown object kind");
             }
             let index = u32_at(bytes, at + 1).ok_or("PCK1 index truncated")?;
@@ -217,6 +240,7 @@ pub struct PickCache {
     actor_cells: Vec<(String, usize)>,
     present: bool,
     table: Option<PickTable>,
+    activators: Vec<Activator>,
 }
 
 impl PickCache {
@@ -236,9 +260,11 @@ impl PickCache {
         self.actor_cells.extend_from_slice(actor_cells);
         self.table = None;
         self.present = false;
+        self.activators = cells::read_file(&cells::cell_dir(&directory.to_string_lossy(), cell_name).join(format!("{cell_name}.acti")))
+            .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
 
         let mut merged = Vec::new();
-        let primary_path = directory.join(format!("{cell_name}.pick"));
+        let primary_path = cells::cell_dir(&directory.to_string_lossy(), &cell_name).join(format!("{cell_name}.pick"));
         match read_pick_file(&primary_path) {
             Ok(Some(table)) => {
                 self.present = true;
@@ -249,7 +275,7 @@ impl PickCache {
         }
 
         for (actor_cell, offset) in actor_cells {
-            let path = directory.join(format!("{actor_cell}.pick"));
+            let path = cells::cell_dir(&directory.to_string_lossy(), &actor_cell).join(format!("{actor_cell}.pick"));
             match read_pick_file(&path) {
                 Ok(Some(table)) => {
                     self.present = true;
@@ -267,11 +293,12 @@ impl PickCache {
     }
 
     pub fn table(&self) -> Option<&PickTable> { self.table.as_ref() }
+    pub fn activators(&self) -> &[Activator] { &self.activators }
     pub fn is_present(&self) -> bool { self.present }
 }
 
 fn read_pick_file(path: &Path) -> Result<Option<PickTable>, String> {
-    match fs::read(path) {
+    match cells::read_file(path) {
         Ok(bytes) => PickTable::parse(&bytes)
             .map(Some)
             .map_err(|error| format!("pick sidecar {}: {error}", path.display())),

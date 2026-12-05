@@ -111,11 +111,15 @@ impl MenuValue {
         }
     }
 
-    /// The condition operators use the logical result sentinel 2 for true.
-    /// This differs from the literal XML entities (`&true;` = 1,
-    /// `&false;` = 0) and from raw mouse/input traits (1/0).
+    /// Engine truth (`Tile::Value::CalculateValue`, nv-rs bsmenu/tile.rs): any
+    /// float other than 0 is true; `&true;` = 1, `&false;` = 0, and the
+    /// comparison and logic operators answer 1 or 0. A non-numeric string
+    /// counts as true.
     pub fn is_true(&self) -> bool {
-        self.as_number().is_some_and(|v| v == 2.0)
+        match self {
+            Self::Number(v) => *v != 0.0,
+            Self::Text(v) => v.trim().parse::<f64>().map_or(!v.trim().is_empty(), |n| n != 0.0),
+        }
     }
 }
 
@@ -150,6 +154,31 @@ pub trait MenuEnvironment {
     /// does not instantiate one. Keeping the calls explicit avoids guessing
     /// which script branches execute or inventing tile names.
     fn template_instances(&self, _menu_path: &str) -> Vec<TemplateInstance> { Vec::new() }
+
+    /// Laid-out size of a text tile (`TileText::MakeNode` → `Font::CreateText`):
+    /// the engine overwrites a text tile's `width`/`height` with the widest
+    /// line and the text height after wrapping at `wrap_width` (0 = none) and
+    /// cutting at `wrap_lines` (0 = none). `None` = no fonts available; the
+    /// tile keeps its XML values. See `crate::text_layout`.
+    fn text_size(&self, _font: f64, _text: &str, _wrap_width: f64, _wrap_lines: f64) -> Option<(f64, f64)> { None }
+}
+
+/// Apply the engine's text-tile size rule to one tile's freshly evaluated
+/// trait map (string/font/wrapwidth/wraplines → width/height). Runtime writes
+/// of width/height win, as a driver write does in the engine.
+fn apply_text_size(
+    tile: &Tile,
+    runtime: &BTreeMap<String, MenuValue>,
+    values: &mut BTreeMap<String, MenuValue>,
+    environment: &dyn MenuEnvironment,
+) {
+    if !tile.kind.eq_ignore_ascii_case("text") { return; }
+    let Some(text) = trait_map_value(values, "string").map(MenuValue::as_text) else { return; };
+    let number = |name: &str| trait_map_value(values, name).and_then(MenuValue::as_number).unwrap_or(0.0);
+    let font = trait_map_value(values, "font").and_then(MenuValue::as_number).unwrap_or(1.0);
+    let Some((width, height)) = environment.text_size(font, &text, number("wrapwidth"), number("wraplines")) else { return; };
+    if trait_map_value(runtime, "width").is_none() { set_trait_map_value(values, "width", MenuValue::Number(width)); }
+    if trait_map_value(runtime, "height").is_none() { set_trait_map_value(values, "height", MenuValue::Number(height)); }
 }
 
 /// A script-observed JIP `AddTileFromTemplate` invocation. `parent_path` is
@@ -628,6 +657,7 @@ impl MenuInstance {
                         next[tile_index].insert(trait_name.clone(), value);
                     }
                 }
+                apply_text_size(&self.tiles[tile_index], &self.runtime_values[tile_index], &mut next[tile_index], environment);
             }
             final_pass_warnings = pass_warnings;
             if values_equal(&old, &next) {
@@ -724,96 +754,81 @@ impl MenuInstance {
             return;
         }
 
-        // Close over the statically resolved <copy src=... trait=...> graph.
-        let mut cursor = 0usize;
-        while cursor < self.affected_indices.len() {
-            let source = self.affected_indices[cursor];
-            for dependent in self.dependents[source].iter().copied() {
-                if !self.affected_tiles[dependent] {
-                    self.affected_tiles[dependent] = true;
-                    self.affected_indices.push(dependent);
-                }
-            }
-            cursor += 1;
+        // c-287: change-driven worklist. A tile is (re)evaluated only when a tile it
+        // reads changed; the old static closure re-evaluated 105/125 start-menu tiles
+        // for one highlight move. Seeds are the tiles whose runtime traits changed.
+        let mut pending = std::mem::take(&mut self.affected_tiles);
+        let mut touched = vec![false; pending.len()];
+        let seeds = std::mem::take(&mut self.affected_indices);
+        for &index in &seeds {
+            pending[index] = true;
         }
-        self.affected_indices.sort_unstable();
-        self.last_evaluated_tile_count = self.affected_indices.len();
-
-        // Re-seed affected tiles exactly as the full evaluator does: XML base
-        // values plus runtime overrides, not the previous pass's computed values.
-        for index in self.affected_indices.iter().copied() {
-            for trait_name in self.tiles[index].source_traits.keys() {
-                if let Some(base) = trait_map_value(&self.base_values[index], trait_name) {
-                    set_trait_map_ref(&mut self.current_values[index], trait_name, base);
-                } else {
-                    self.current_values[index].retain(|key, _| !key.eq_ignore_ascii_case(trait_name));
-                }
-            }
-            for (name, value) in &self.runtime_values[index] {
-                set_trait_map_ref(&mut self.current_values[index], name, value);
-            }
-        }
-
         self.random_cache.clear();
-        let pass_budget = self.affected_indices.len().saturating_add(8).max(64).min(MAX_FIXED_POINT_PASSES);
+        let pass_budget = MAX_FIXED_POINT_PASSES;
         let mut converged = false;
         let mut passes = 0usize;
+        let mut work: Vec<usize> = Vec::new();
         for pass in 0..pass_budget {
+            work.clear();
+            work.extend((0..pending.len()).filter(|&i| pending[i]));
+            if work.is_empty() {
+                converged = true;
+                break;
+            }
             passes = pass + 1;
             self.pass_warnings.clear();
-            for index in self.affected_indices.iter().copied() {
+            for index in work.iter().copied() {
+                pending[index] = false;
+                touched[index] = true;
+                // Re-seed: XML base values plus runtime overrides, then evaluate sources.
                 sync_value_map(&mut self.next_values[index], &self.current_values[index]);
-            }
-            {
-                let affected_indices = &self.affected_indices;
-                let main_root_index = self.main_root_index;
-                let globals_root_index = self.globals_root_index;
-                let screen_width = self.screen_width;
-                let screen_height = self.screen_height;
-                let tiles = &self.tiles;
-                let base_values = &self.base_values;
-                let runtime_values = &self.runtime_values;
-                let current_values = &self.current_values;
-                let next_values = &mut self.next_values;
-                let pass_warnings = &mut self.pass_warnings;
-                let random_cache = &mut self.random_cache;
-                for index in affected_indices.iter().copied() {
+                for trait_name in self.tiles[index].source_traits.keys() {
+                    if let Some(base) = trait_map_value(&self.base_values[index], trait_name) {
+                        set_trait_map_ref(&mut self.next_values[index], trait_name, base);
+                    } else {
+                        self.next_values[index].retain(|key, _| !key.eq_ignore_ascii_case(trait_name));
+                    }
+                }
+                for (name, value) in &self.runtime_values[index] {
+                    set_trait_map_ref(&mut self.next_values[index], name, value);
+                }
+                {
+                    let tiles = &self.tiles;
+                    let runtime_values = &self.runtime_values;
+                    let current_values = &self.current_values;
+                    let next = &mut self.next_values[index];
                     for (trait_name, source) in &tiles[index].source_traits {
                         if runtime_values[index].contains_key(trait_name) {
                             continue;
                         }
-                        let prior = trait_map_value(&base_values[index], trait_name).cloned();
+                        let prior = trait_map_value(&self.base_values[index], trait_name).cloned();
                         let value = evaluate_trait_source(
-                            source,
-                            prior,
-                            index,
-                            tiles,
-                            current_values,
-                            main_root_index,
-                            globals_root_index,
-                            screen_width,
-                            screen_height,
-                            environment,
-                            pass_warnings,
-                            random_cache,
+                            source, prior, index, tiles, current_values,
+                            self.main_root_index, self.globals_root_index,
+                            self.screen_width, self.screen_height, environment,
+                            &mut self.pass_warnings, &mut self.random_cache,
                         );
                         if let Some(value) = value {
-                            set_trait_map_value(&mut next_values[index], trait_name, value);
+                            set_trait_map_value(next, trait_name, value);
                         }
+                    }
+                    apply_text_size(&tiles[index], &runtime_values[index], next, environment);
+                }
+                if !trait_maps_equal(&self.current_values[index], &self.next_values[index]) {
+                    std::mem::swap(&mut self.current_values[index], &mut self.next_values[index]);
+                    pending[index] = true; // own traits may read each other
+                    for dependent in self.dependents[index].iter().copied() {
+                        pending[dependent] = true;
                     }
                 }
             }
-            let stable = self.affected_indices.iter().copied().all(|index| {
-                trait_maps_equal(&self.current_values[index], &self.next_values[index])
-            });
-            for index in self.affected_indices.iter().copied() {
-                std::mem::swap(&mut self.current_values[index], &mut self.next_values[index]);
-            }
-            if stable {
-                converged = true;
-                break;
-            }
         }
+        self.affected_tiles = pending;
+        self.affected_tiles.fill(false);
+        self.affected_indices = seeds;
+        self.affected_indices.clear();
+        self.affected_indices.extend((0..touched.len()).filter(|&i| touched[i]));
+        self.last_evaluated_tile_count = self.affected_indices.len();
 
         self.warnings.truncate(self.load_warnings.len());
         for warning in self.pass_warnings.drain(..) {
@@ -1486,8 +1501,10 @@ fn apply_operator(
     }
 
     if operator == "onlyif" || operator == "onlyifnot" {
-        let condition = eval_nested_expression(
-            node, current.clone(), current_tile, tiles, values, main_root, globals_root,
+        // Engine: the operand is the action's own value (a src/trait reference,
+        // a literal, or a parenthesised nested expression that starts from 0).
+        let condition = operator_operand(
+            node, current_tile, tiles, values, main_root, globals_root,
             screen_width, screen_height, environment, warnings, random_cache,
         );
         let yes = condition.as_ref().is_some_and(MenuValue::is_true);
@@ -1501,9 +1518,23 @@ fn apply_operator(
     if operator == "not" {
         let operand = operator_operand(node, current_tile, tiles, values, main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache);
         let input = operand.or_else(|| current.clone());
-        return Some(MenuValue::Number(if input.as_ref().is_some_and(MenuValue::is_true) { 1.0 } else { 2.0 }));
+        return Some(MenuValue::Number(if input.as_ref().is_some_and(MenuValue::is_true) { 0.0 } else { 1.0 }));
     }
 
+    // Engine `Tile::GetUnderscoreValue`: a referenced user trait whose name ends
+    // in '_' is read as that name followed by the running value rounded, e.g.
+    // `<copy src="me()" trait="_Filename_"/>` after 0 reads `_Filename_0`.
+    let underscore_node;
+    let node = match (node.attribute("src"), node.attribute("trait")) {
+        (Some(_), Some(trait_name)) if trait_name.len() > 1 && trait_name.ends_with('_') => {
+            let number = current.as_ref().and_then(MenuValue::as_number).unwrap_or(0.0).round() as i64;
+            let mut renamed = node.clone();
+            set_attribute(&mut renamed, "trait", &format!("{trait_name}{number}"));
+            underscore_node = renamed;
+            &underscore_node
+        }
+        _ => node,
+    };
     let operand = operator_operand(node, current_tile, tiles, values, main_root, globals_root, screen_width, screen_height, environment, warnings, random_cache);
     match operator {
         "copy" => {
@@ -1574,13 +1605,13 @@ fn apply_operator(
             let left = current.as_ref().is_some_and(MenuValue::is_true);
             let right = operand.as_ref().is_some_and(MenuValue::is_true);
             let result = if operator == "and" { left && right } else { left || right };
-            Some(MenuValue::Number(if result { 2.0 } else { 1.0 }))
+            Some(MenuValue::Number(if result { 1.0 } else { 0.0 }))
         }
         "eq" | "neq" | "lt" | "gt" | "lte" | "gte" => {
             let left = current?;
             let right = operand?;
             let comparison = compare_values(&left, &right, operator);
-            Some(MenuValue::Number(if comparison { 2.0 } else { 1.0 }))
+            Some(MenuValue::Number(if comparison { 1.0 } else { 0.0 }))
         }
         _ => {
             warnings.push(format!("unsupported menu operator <{operator}>"));
@@ -1640,9 +1671,7 @@ fn operator_operand(
         return match resolved {
             Some(SourceRef::Tile(index)) => {
                 let value = values.get(index).and_then(|m| trait_map_value(m, trait_name)).cloned().or_else(|| {
-                    let tile = tiles.get(index)?;
-                    let tile_values = values.get(index)?;
-                    default_tile_trait(tile, tile_values, trait_name)
+                    default_tile_trait(tiles.get(index)?, trait_name)
                 });
                 if value.is_none() {
                     warnings.push(format!("src '{}' has no evaluated trait '{}'", src, trait_name));
@@ -1655,7 +1684,11 @@ fn operator_operand(
                 value
             }
             Some(SourceRef::Io) => {
-                let value = environment.io_trait(trait_name);
+                // io() is the menu's own root tile, whose traits the engine code
+                // writes (e.g. InventoryMenu `_KeyringOpen`); the environment may
+                // supply live values first (c-269).
+                let value = environment.io_trait(trait_name)
+                    .or_else(|| values.get(main_root).and_then(|m| trait_map_value(m, trait_name)).cloned());
                 if value.is_none() { warnings.push(format!("io() has no runtime trait '{}'", trait_name)); }
                 value
             }
@@ -1684,19 +1717,12 @@ fn operator_operand(
 /// Return documented engine defaults only when the referenced tile has no
 /// explicit/evaluated value. GECK's XML reference documents absent size and
 /// position traits as zero, mouseover as zero without focus, and text font 1.
-fn default_tile_trait(
-    tile: &Tile,
-    values: &BTreeMap<String, MenuValue>,
-    trait_name: &str,
-) -> Option<MenuValue> {
+fn default_tile_trait(tile: &Tile, trait_name: &str) -> Option<MenuValue> {
     if ["x", "y", "width", "height", "mouseover"].iter().any(|name| trait_name.eq_ignore_ascii_case(name)) {
         return Some(MenuValue::Number(0.0));
     }
     if trait_name.eq_ignore_ascii_case("font") && tile.kind.eq_ignore_ascii_case("text") {
         return Some(MenuValue::Number(1.0));
-    }
-    if trait_name.eq_ignore_ascii_case("_filename_") {
-        return Some(values.get("filename").cloned().unwrap_or_else(|| MenuValue::Text(String::new())));
     }
     None
 }
@@ -1797,7 +1823,8 @@ fn collect_node_dependencies(
             Some(SourceRef::Globals) => {
                 if let Some(index) = globals_root { sources.push(index); }
             }
-            Some(SourceRef::Screen) | Some(SourceRef::Io) | None => {}
+            Some(SourceRef::Io) => sources.push(main_root),
+            Some(SourceRef::Screen) | None => {}
         }
     }
     for child in &node.children {
@@ -1857,13 +1884,17 @@ pub(crate) fn screen_value(name: &str, width: f64, height: f64, environment: &dy
     } else if name.eq_ignore_ascii_case("resolutionconverter") {
         // The Vita render target is 960x544; screen() is expressed in the 960-unit UI space.
         // One physical pixel therefore occupies screen-height / 544 UI units.
-        environment.screen_trait(name).or(Some(MenuValue::Number(height / DEFAULT_SCREEN_HEIGHT)))
+        // c-274 CHOICE (owner): the engine's 960/height gives 2-pixel lines, which read
+        // heavy on the 544-line panel; owner: single-pixel borders → factor 0.5.
+        environment.screen_trait(name).or(Some(MenuValue::Number(height / DEFAULT_SCREEN_HEIGHT * LINE_PIXEL_FACTOR)))
     } else {
         environment.screen_trait(name)
     }
 }
 /// Fallout_default.ini [Interface] iSafeZoneX = iSafeZoneY = iSafeZoneXWide = iSafeZoneYWide = 15.
 const DEFAULT_SAFE_ZONE: f64 = 15.0;
+/// c-274 knob: UI line thickness relative to the engine's 2 px (0.75 → 1.5 px).
+const LINE_PIXEL_FACTOR: f64 = 0.5;
 
 pub(crate) fn compare_values(left: &MenuValue, right: &MenuValue, op: &str) -> bool {
     match (left.as_number(), right.as_number()) {
@@ -2128,7 +2159,7 @@ mod tests {
             <rect name="box"/>
             <rect name="top"/>
             <rect name="Button"><x><copy src="child(button_text)" trait="width"/></x><text name="button_text"/></rect>
-            <image name="Icon"><filename>Interface\\HUD\\icon.dds</filename><string><copy src="me()" trait="_filename_"/></string></image>
+            <image name="Icon"><_Filename_0>Interface\\HUD\\icon.dds</_Filename_0><string><copy>0</copy><copy src="me()" trait="_Filename_"/></string></image>
             <text name="Label"><font><copy src="me()" trait="font"/></font></text>
         </menu>"#;
         let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
@@ -2196,9 +2227,9 @@ mod tests {
         assert_eq!(number(&a.y), 2.0);
         assert_eq!(number(&a.width), 5.0);
         assert_eq!(number(&a.height), 15.0);
-        assert_eq!(number(&a.visible), 2.0);
-        assert_eq!(number(&a.alpha), 1.0);
-        assert_eq!(number(&a.depth), 1.0);
+        assert_eq!(number(&a.visible), 1.0);
+        assert_eq!(number(&a.alpha), 0.0);
+        assert_eq!(number(&a.depth), 0.0);
     }
 
     #[test]
@@ -2213,8 +2244,8 @@ mod tests {
         </rect></menu>"#;
         let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
         let a = tile(&result, "A");
-        assert_eq!(number(&a.x), 2.0);
-        assert_eq!(number(&a.y), 2.0);
+        assert_eq!(number(&a.x), 1.0);
+        assert_eq!(number(&a.y), 0.0);
         assert_eq!(a.width.as_ref().unwrap().as_text(), "thousand");
         assert_eq!(number(&a.height), 2.0);
         assert_eq!(number(&a.alpha), 3.0);
@@ -2306,15 +2337,80 @@ mod tests {
         assert_eq!(tile(&result, "A").string.as_ref().unwrap().as_text(), "Accept");
     }
 
+    /// c-269 (I7): list_box.xml's highlight box without a selection
+    /// (`_highlight_y` -1, `_selected_height` 0) is hidden, so its box.xml
+    /// frame segments are not drawn (they were the stray menu lines).
     #[test]
-    fn logical_comparisons_and_onlyifnot_use_true_false_sentinels() {
+    fn list_box_highlight_without_selection_is_hidden() {
+        let xml = r#"<menu name="Root"><hotrect name="List">
+            <_enabled>&true;</_enabled><_highlight_y>-1</_highlight_y><_selected_height>0</_selected_height>
+            <hotrect name="lb_highlight_box">
+                <visible>
+                    <copy src="me()" trait="y"/>
+                    <add src="parent()" trait="_selected_height"/>
+                    <gte> 0 </gte>
+                    <and src="parent()" trait="_enabled"/>
+                    <and><copy src="sibling(lb_scrollbar)" trait="_number_of_items"/><gt> 0 </gt></and>
+                </visible>
+                <y><copy src="parent()" trait="_highlight_y"/></y>
+                <_box_visible>&true;</_box_visible>
+                <image name="top"><visible><copy src="parent()" trait="_box_visible"/></visible></image>
+            </hotrect>
+            <image name="lb_scrollbar"><_number_of_items>3</_number_of_items></image>
+        </hotrect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(number(&tile(&result, "lb_highlight_box").visible), 0.0);
+        // The child keeps its own &true; (1); the hidden parent culls it.
+        assert_eq!(number(&tile(&result, "top").visible), 1.0);
+    }
+
+    /// c-269: `<onlyif src=.. trait=../>` tests the referenced trait (engine
+    /// operand), not the running value.
+    #[test]
+    fn onlyif_with_src_tests_the_referenced_trait() {
+        let xml = r#"<menu name="Root">
+            <rect name="Off"><_box_visible>&false;</_box_visible><alpha><copy>40</copy><onlyif src="me()" trait="_box_visible"/></alpha></rect>
+            <rect name="On"><_box_visible>&true;</_box_visible><alpha><copy>40</copy><onlyif src="me()" trait="_box_visible"/></alpha></rect>
+            <rect name="Not"><_box_visible>&true;</_box_visible><alpha><copy>40</copy><onlyifnot src="me()" trait="_box_visible"/></alpha></rect>
+        </menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(number(&tile(&result, "Off").alpha), 0.0);
+        assert_eq!(number(&tile(&result, "On").alpha), 40.0);
+        assert_eq!(number(&tile(&result, "Not").alpha), 0.0);
+    }
+
+    /// c-269: a text tile's width/height are the laid-out text size; sibling
+    /// lines placed after a title move with it (container/inventory headlines).
+    #[test]
+    fn text_tile_size_comes_from_the_environment_and_propagates() {
+        struct Measure;
+        impl MenuEnvironment for Measure {
+            fn text_size(&self, _font: f64, text: &str, _wrap: f64, _lines: f64) -> Option<(f64, f64)> {
+                Some((text.len() as f64 * 10.0, 20.0))
+            }
+        }
+        let xml = r#"<menu name="Root"><rect name="Head">
+            <text name="Title"><string>ITEMS</string><width>999</width></text>
+            <image name="Line"><x><copy src="sibling(Title)" trait="width"/><add>40</add></x></image>
+        </rect></menu>"#;
+        let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &Measure);
+        assert_eq!(number(&tile(&result, "Title").width), 50.0);
+        assert_eq!(number(&tile(&result, "Title").height), 20.0);
+        assert_eq!(number(&tile(&result, "Line").x), 90.0);
+        // Without fonts the XML values stay.
+        let plain = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
+        assert_eq!(number(&tile(&plain, "Title").width), 999.0);
+    }
+
+    #[test]
+    fn engine_logic_and_comparisons_answer_one_or_zero() {
         let xml = r#"<menu name="Root"><rect name="A"><x><copy>5</copy><gt>2</gt></x><y><copy>5</copy><eq>4</eq></y><visible><copy>1</copy><onlyifnot><copy>0</copy></onlyifnot></visible><alpha><copy>2</copy><and>2</and></alpha></rect></menu>"#;
         let result = eval(&[("menus\\test.xml", xml)], "menus\\test.xml", &EmptyMenuEnvironment);
         let a = tile(&result, "A");
-        assert_eq!(number(&a.x), 2.0);
-        assert_eq!(number(&a.y), 1.0);
+        assert_eq!(number(&a.x), 1.0);
+        assert_eq!(number(&a.y), 0.0);
         assert_eq!(number(&a.visible), 1.0);
-        assert_eq!(number(&a.alpha), 2.0);
+        assert_eq!(number(&a.alpha), 1.0);
     }
 
     #[test]
@@ -2343,10 +2439,11 @@ mod safe_zone_tests {
         assert_eq!(screen_value("CropY", 960.0, 544.0, &EmptyMenuEnvironment), Some(MenuValue::Number(15.0)));
     }
     #[test]
-    fn resolutionconverter_is_one_vita_pixel_in_ui_coordinates() {
+    fn resolutionconverter_gives_owner_chosen_line_pixels() {
         let value = screen_value("resolutionconverter", 1694.1176470588234, 960.0, &EmptyMenuEnvironment)
             .and_then(|value| value.as_number())
             .unwrap();
-        assert!((value - (960.0 / 544.0)).abs() < 1.0e-9);
+        // engine: 960/height (2-px lines); c-274 CHOICE: LINE_PIXEL_FACTOR (0.75 → 1.5 px)
+        assert!((value - (960.0 / 544.0) * LINE_PIXEL_FACTOR).abs() < 1.0e-9);
     }
 }

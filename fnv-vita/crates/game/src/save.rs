@@ -12,6 +12,8 @@
 //! v3 appends a bounded table of per-container, per-CNTO remaining counts.
 //! v4 appends the rolled contents of containers that have been opened.
 //! v5 appends the sorted runtime world-effect ledger, including door state.
+//! v6 appends pending player skill/perk points, level-up events and the skill half-unit remainder.
+//! v7 appends sorted retained timed-QUST locals as (quest FormID, local ID, f64) rows.
 use crate::actor_values::{ActorValueLayers, ACTOR_VALUE_COUNT};
 use crate::containers::{ContainerRollState, ContainerTakeState, MAX_CONTAINER_ROLLS, MAX_CONTAINER_ROLL_ITEMS, MAX_CONTAINER_TAKES};
 use crate::factions::FactionTable;
@@ -27,7 +29,7 @@ use crate::world::{WorldCommandState, WorldState, WORLD_COMMAND_LEDGER_CAPACITY}
 use core::fmt;
 const MAGIC: &[u8; 4] = b"SAV1";
 const LEGACY_MAGIC: &[u8; 8] = b"FNVSV001";
-const VERSION: u16 = 6;
+const VERSION: u16 = 7;
 const MAX_HEADER_STRING: usize = 4096;
 const MAX_QUEST_ROWS: usize = 4096;
 const MAX_WORLD_QUEST_ROWS: usize = 4096;
@@ -38,7 +40,8 @@ const MAX_SCRIPT_VARIABLE_ROWS: usize = 65_536;
 const MAX_FACTION_ROWS: usize = 65_536;
 const MAX_STOPPED_QUESTS: usize = 65_536;
 const MAX_CLOCK_ROWS: usize = 65_536;
-
+const MAX_QUEST_SCRIPT_LOCAL_ROWS: usize =
+    crate::host::GameCapacity::whole_game().quest_runtimes * crate::vm::MAX_SCRIPT_LOCALS;
 /// Data shown in a save list and the scene/player transform that lives outside
 /// the script host. Position is also applied to `GameState` when loading.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +151,7 @@ struct ParsedSave {
     quests: Vec<QuestState>,
     globals: Vec<GlobalValue>,
     script_variables: Vec<ScriptVariable>,
+    quest_script_locals: Vec<(u32, u32, f64)>,
     faction_ranks: Vec<(u32, u32, i32)>,
     world_references: Vec<WorldReferenceSave>,
     references: Vec<ReferenceSave>,
@@ -425,6 +429,16 @@ fn write_save_version(
         put_u32(out, game.pending_perk_points);
         put_u32(out, game.pending_level_up_events);
         put_u32(out, if game.skill_point_half_remainder { 1 } else { 0 });
+    }
+    if version >= 7 {
+        let mut rows = game.save_quest_script_locals();
+        rows.sort_unstable_by_key(|row| (row.0, row.1));
+        put_u32(out, rows.len() as u32);
+        for (quest_id, local_id, value) in rows {
+            put_u32(out, quest_id);
+            put_u32(out, local_id);
+            put_f64(out, value);
+        }
     }
     let checksum = crc32(out);
     put_u32(out, checksum);
@@ -824,6 +838,25 @@ pub fn read_save(
         } else {
             (0, 0, 0, false)
         };
+    let quest_script_locals = if version >= 7 {
+        let count = cursor.count(MAX_QUEST_SCRIPT_LOCAL_ROWS)?;
+        let mut rows = Vec::with_capacity(count);
+        let mut previous_key = None;
+        for _ in 0..count {
+            let quest_id = cursor.u32()?;
+            let local_id = cursor.u32()?;
+            let value = cursor.f64()?;
+            let key = (quest_id, local_id);
+            if quest_id == 0 || previous_key.map_or(false, |previous| previous >= key) {
+                return Err(SaveError::InvalidData);
+            }
+            previous_key = Some(key);
+            rows.push((quest_id, local_id, value));
+        }
+        rows
+    } else {
+        Vec::new()
+    };
     if !cursor.is_empty() { return Err(SaveError::InvalidData); }
     let parsed = ParsedSave {
         extra: save_extra,
@@ -838,6 +871,7 @@ pub fn read_save(
         quests,
         globals,
         script_variables,
+        quest_script_locals,
         faction_ranks,
         world_references,
         references,
@@ -927,7 +961,8 @@ pub fn read_save(
     if !game.can_restore_timing(&parsed.stopped_quests, &parsed.runtime_clocks, parsed.engine_seconds) {
         return Err(SaveError::InvalidData);
     }
-
+    game.restore_quest_script_locals(&parsed.quest_script_locals)
+        .map_err(|_| SaveError::InvalidData)?;
     // Commit.
     game.quests = quest_log;
     game.globals = globals;

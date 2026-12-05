@@ -174,6 +174,24 @@ pub fn pose_bones(
     let time_ms = clip
         .map(|value| clip_time_ms(value, t_seconds))
         .unwrap_or(0.0);
+    // c-298: everything clip-dependent is resolved once per pose, not per bone:
+    // frame pair, skeleton_index → row table, accumulation roots (was O(n²·m)
+    // string compares + UTF-8 name checks per pose). Same results bit for bit.
+    let lookup = match clip {
+        Some(anim) => Some(AnimLookup::new(anim)?),
+        None => None,
+    };
+    let pick = clip.and_then(|anim| pick_frames(anim, time_ms));
+    let mut accum_root = [false; MAX_POSE_BONES];
+    if let (Some(lookup), Some(_)) = (lookup.as_ref(), pick) {
+        for candidate in skeleton {
+            let Some(root_name) = candidate.name.strip_suffix(" NonAccum") else { continue };
+            if !matches!(lookup.row(candidate.skeleton_index), Some((_, true))) { continue; }
+            for (index, bone) in skeleton.iter().enumerate() {
+                if bone.name == root_name { accum_root[index] = true; }
+            }
+        }
+    }
     let mut state = [0u8; MAX_POSE_BONES]; // 0=unseen, 1=visiting, 2=done
     let mut chain = [0usize; MAX_POSE_BONES];
     for start in 0..count {
@@ -203,10 +221,10 @@ pub fn pose_bones(
         while depth != 0 {
             depth -= 1;
             let index = chain[depth];
-            let local = if is_active_accumulation_root(&skeleton[index], skeleton, clip)? {
+            let local = if accum_root[index] {
                 Mat4::identity()
             } else {
-                local_bone_matrix(&skeleton[index], clip, time_ms)?
+                local_bone_matrix(&skeleton[index], lookup.as_ref(), pick)?
             };
             out[index] = match skeleton[index].parent_index {
                 Some(parent) => out[parent].mul(local),
@@ -261,6 +279,7 @@ pub fn skin_matrices_with_root_parent(
 /// The actor baker removes a root's local transform whenever its matching
 /// `<root> NonAccum` KF track is present. ANM1 preserves that fact through the
 /// animated marker on the corresponding skeleton row.
+#[cfg(test)]
 fn is_active_accumulation_root(
     bone: &ActorSkeletonBone,
     skeleton: &[ActorSkeletonBone],
@@ -287,25 +306,96 @@ fn is_active_accumulation_root(
     Ok(false)
 }
 
+/// Keyframe pair for one clip time, picked once per pose (c-298; was once per bone).
+#[derive(Clone, Copy)]
+enum FramePick {
+    Single(usize),
+    Lerp(usize, usize, f32),
+}
+
+/// Same selection as the per-bone linear walk in `sample_anim_bone`: frame times
+/// are strictly increasing (checked by `AnimFile::parse` at sidecar load), so the
+/// first `upper` with `time_ms <= key(upper)` is found by binary search.
+fn pick_frames(clip: &AnimActor<'_>, time_ms: f32) -> Option<FramePick> {
+    let frame_count = clip.frame_count();
+    if frame_count == 0 {
+        return None;
+    }
+    let first_time = clip.key_time_ms(0)? as f32;
+    if frame_count == 1 || time_ms <= first_time {
+        return Some(FramePick::Single(0));
+    }
+    let (mut lo, mut hi) = (1usize, frame_count);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if time_ms <= clip.key_time_ms(mid)? as f32 { hi = mid; } else { lo = mid + 1; }
+    }
+    if lo == frame_count {
+        return Some(FramePick::Single(frame_count - 1));
+    }
+    let lower_time = clip.key_time_ms(lo - 1)? as f32;
+    let span = clip.key_time_ms(lo)? as f32 - lower_time;
+    let amount = if span > 0.0 { ((time_ms - lower_time) / span).clamp(0.0, 1.0) } else { 0.0 };
+    Some(FramePick::Lerp(lo - 1, lo, amount))
+}
+
+fn sample_picked(clip: &AnimActor<'_>, bone_index: usize, pick: FramePick) -> Option<LocalTrs> {
+    match pick {
+        FramePick::Single(frame) => Some(decode_transform(clip.transform(frame, bone_index)?)),
+        FramePick::Lerp(a, b, amount) => Some(interpolate_trs(
+            decode_transform(clip.transform(a, bone_index)?),
+            decode_transform(clip.transform(b, bone_index)?),
+            amount,
+        )),
+    }
+}
+
+const NO_ANIM_BONE: u16 = u16::MAX;
+
+/// Per-pose lookup: skeleton_index → first ANM1 bone row carrying it (the old
+/// per-bone scans also took the first match). Indices ≥ MAX_POSE_BONES fall back
+/// to a scan. Reads only (skeleton_index, track), never the bone name.
+struct AnimLookup<'c, 'a> {
+    clip: &'c AnimActor<'a>,
+    by_skeleton: [u16; MAX_POSE_BONES],
+}
+
+impl<'c, 'a> AnimLookup<'c, 'a> {
+    fn new(clip: &'c AnimActor<'a>) -> Result<Self, SkinningError> {
+        let mut by_skeleton = [NO_ANIM_BONE; MAX_POSE_BONES];
+        let rows = clip.bone_count().min(NO_ANIM_BONE as usize);
+        for i in (0..rows).rev() {
+            let (skel, _) = clip.bone_key(i).ok_or(SkinningError::InvalidClip)?;
+            if (skel as usize) < MAX_POSE_BONES { by_skeleton[skel as usize] = i as u16; }
+        }
+        Ok(Self { clip, by_skeleton })
+    }
+
+    /// (row, animated) of the first row for `skeleton_index`.
+    fn row(&self, skeleton_index: u32) -> Option<(usize, bool)> {
+        let row = if (skeleton_index as usize) < MAX_POSE_BONES {
+            let value = self.by_skeleton[skeleton_index as usize];
+            (value != NO_ANIM_BONE).then_some(value as usize)?
+        } else {
+            (0..self.clip.bone_count())
+                .find(|&i| self.clip.bone_key(i).is_some_and(|(s, _)| s == skeleton_index))?
+        };
+        let (_, track) = self.clip.bone_key(row)?;
+        Some((row, track.is_some()))
+    }
+}
+
 fn local_bone_matrix(
     bone: &ActorSkeletonBone,
-    clip: Option<&AnimActor<'_>>,
-    time_ms: f32,
+    lookup: Option<&AnimLookup<'_, '_>>,
+    pick: Option<FramePick>,
 ) -> Result<Mat4, SkinningError> {
-    if let Some(anim) = clip {
-        for anim_index in 0..anim.bone_count() {
-            let anim_bone = anim.bone(anim_index).ok_or(SkinningError::InvalidClip)?;
-            if anim_bone.skeleton_index != bone.skeleton_index {
-                continue;
-            }
-            if anim_bone.track_index.is_some() && anim.frame_count() != 0 {
-                let trs = sample_anim_bone(anim, anim_index, time_ms)
-                    .ok_or(SkinningError::InvalidClip)?;
-                return Ok(matrix_from_quaternion(trs));
-            }
-            // 0xFFFF is explicitly static: use ACT1 bind TRS, not frame data.
-            break;
+    if let (Some(lookup), Some(pick)) = (lookup, pick) {
+        if let Some((row, true)) = lookup.row(bone.skeleton_index) {
+            let trs = sample_picked(lookup.clip, row, pick).ok_or(SkinningError::InvalidClip)?;
+            return Ok(matrix_from_quaternion(trs));
         }
+        // 0xFFFF is explicitly static: use ACT1 bind TRS, not frame data.
     }
     Ok(matrix_from_bind(bone))
 }
@@ -367,6 +457,7 @@ fn clip_time_ms(clip: &AnimActor<'_>, t_seconds: f32) -> f32 {
     }
 }
 
+#[cfg(test)]
 fn sample_anim_bone(
     clip: &AnimActor<'_>,
     bone_index: usize,
@@ -643,6 +734,114 @@ mod tests {
             translation,
             rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             scale: 1.0,
+        }
+    }
+    fn build_anm1(duration: u16, cycle: u8, bones: &[(u32, &str, Option<u16>)], frames: &[(u16, Vec<([i16; 3], [i16; 4], i16)>)]) -> Vec<u8> {
+        let bones_at = 48usize;
+        let frames_at = bones_at + bones.len() * 12;
+        let stride = 4 + bones.len() * 16;
+        let strings_at = frames_at + frames.len() * stride;
+        let mut bytes = vec![0u8; strings_at];
+        let mut strings = Vec::new();
+        bytes[0..4].copy_from_slice(b"ANM1");
+        put_u16(&mut bytes, 4, 1);
+        put_u16(&mut bytes, 6, 24);
+        put_u32(&mut bytes, 8, 1);
+        put_u32(&mut bytes, 12, 24);
+        put_u32(&mut bytes, 16, strings_at as u32);
+        put_u16(&mut bytes, 32, duration);
+        put_u16(&mut bytes, 34, frames.len() as u16);
+        put_u16(&mut bytes, 36, bones.len() as u16);
+        bytes[38] = cycle;
+        put_u32(&mut bytes, 40, bones_at as u32);
+        put_u32(&mut bytes, 44, frames_at as u32);
+        for (i, (skel, name, track)) in bones.iter().enumerate() {
+            let row = bones_at + i * 12;
+            put_u32(&mut bytes, row, *skel);
+            put_u32(&mut bytes, row + 4, strings.len() as u32);
+            put_u16(&mut bytes, row + 8, name.len() as u16);
+            put_u16(&mut bytes, row + 10, track.unwrap_or(u16::MAX));
+            strings.extend_from_slice(name.as_bytes());
+        }
+        for (f, (time, list)) in frames.iter().enumerate() {
+            let mut at = frames_at + f * stride;
+            put_u16(&mut bytes, at, *time);
+            at += 4;
+            for (t, r, s) in list {
+                for v in t.iter().chain(r.iter()).chain(std::iter::once(s)) {
+                    put_i16(&mut bytes, at, *v);
+                    at += 2;
+                }
+            }
+        }
+        put_u32(&mut bytes, 20, strings.len() as u32);
+        bytes.extend_from_slice(&strings);
+        bytes
+    }
+
+    /// c-298: the per-pose lookup path must equal the old per-bone scans bit for
+    /// bit (first-match rows, static rows, NonAccum roots, out-of-table indices,
+    /// loop/reverse/clamp, times before/after/between keys).
+    #[test]
+    fn fast_pose_matches_reference_per_bone_scans() {
+        fn reference_local(bone: &ActorSkeletonBone, anim: &AnimActor<'_>, time_ms: f32) -> Mat4 {
+            for i in 0..anim.bone_count() {
+                let row = anim.bone(i).unwrap();
+                if row.skeleton_index != bone.skeleton_index { continue; }
+                if row.track_index.is_some() && anim.frame_count() != 0 {
+                    return matrix_from_quaternion(sample_anim_bone(anim, i, time_ms).unwrap());
+                }
+                break;
+            }
+            matrix_from_bind(bone)
+        }
+        let skeleton = vec![
+            test_bone(3, None, "Bip01", [100.0, 0.0, 0.0]),
+            test_bone(4, Some(0), "Bip01 NonAccum", [0.0, 0.0, 1.0]),
+            test_bone(700, Some(1), "Bip01 Spine", [0.0, 2.0, 0.0]),
+            test_bone(5, Some(2), "Bip01 Finger", [0.0, 0.0, 3.0]),
+            test_bone(9, Some(1), "Static", [1.0, 1.0, 1.0]),
+        ];
+        let frames: Vec<(u16, Vec<([i16; 3], [i16; 4], i16)>)> = [0u16, 40, 41, 300, 777]
+            .iter().enumerate().map(|(k, &time)| {
+                let k = k as i16;
+                (time, vec![
+                    ([k * 10, 0, -k], [32767 - k * 900, k * 1200, 0, k * 300], 4096 + k * 50),
+                    ([0, k * 7, 3], [30000, 0, k * 2000, -k * 700], 4096),
+                    ([1, 2, 3], [32767, 0, 0, 0], 4096 - k * 20),
+                    ([k, k, k], [0, 32767, 0, 0], 4096),
+                    ([5, 5, 5], [32767, 0, 0, 0], 4096),
+                    ([9, k, 9], [20000, 20000, 0, 0], 4096),
+                ])
+            }).collect();
+        for non_accum in [Some(1u16), None] {
+            for cycle in 0..3u8 {
+                let bytes = build_anm1(800, cycle, &[
+                    (4, "Bip01 NonAccum", non_accum), (700, "Bip01 Spine", Some(0)),
+                    (5, "Bip01 Finger", Some(2)), (5, "Dup", Some(3)),
+                    (9, "Static", None), (3, "Bip01", Some(4)),
+                ], &frames);
+                let file = AnimFile::parse(&bytes).unwrap();
+                let clip = file.actor(0).unwrap();
+                let mut pose = vec![Mat4::identity(); skeleton.len()];
+                for step in 0..400 {
+                    let seconds = step as f32 * 0.0037 - 0.1;
+                    pose_bones(&skeleton, Some(&clip), seconds, &mut pose).unwrap();
+                    let time_ms = clip_time_ms(&clip, seconds);
+                    let mut want = vec![Mat4::identity(); skeleton.len()];
+                    for (i, bone) in skeleton.iter().enumerate() {
+                        let local = if is_active_accumulation_root(bone, &skeleton, Some(&clip)).unwrap() {
+                            Mat4::identity()
+                        } else {
+                            reference_local(bone, &clip, time_ms)
+                        };
+                        want[i] = match bone.parent_index { Some(p) => want[p].mul(local), None => local };
+                    }
+                    for (got, want) in pose.iter().zip(&want) {
+                        assert_eq!(got.rows, want.rows, "accum {non_accum:?} cycle {cycle} t {seconds}");
+                    }
+                }
+            }
         }
     }
     fn test_skeleton() -> Vec<ActorSkeletonBone> {

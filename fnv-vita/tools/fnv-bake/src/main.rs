@@ -54,6 +54,8 @@ mod tex_stats;
 mod glb;
 mod raster;
 mod menu_shot;
+mod mapmarkers; // c-276: fast travel / Pip-Boy map markers
+mod actor_base_bake; // c-276: ABT1 actor base data
 mod physics_scan;
 use std::env;
 use std::path::PathBuf;
@@ -100,7 +102,7 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" => {
                 cmd = a;
                 if cmd == "music-markers" {
                     // Coordinates may be negative; consume all three arguments verbatim (64-E3).
@@ -162,7 +164,7 @@ fn main() {
         }
         // round 14 (Gemini base + Claude): laptop cell verifier; FNV_SWEEP=1 adds the convention ranking
         "verify" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
             let eid = if arg1.is_empty() { "GSDocMitchellHouse".to_string() } else { arg1.clone() };
             let (res, text) = verify::run_verify(&plugin, &arch, &eid, std::env::var("FNV_SWEEP").is_ok())?;
@@ -176,7 +178,7 @@ fn main() {
         // (INFOs whose CTDA GetIsID (72) names the NPC). Text subrecords (NAM1, SCTX, CNAM, DESC, NNAM) are length-only:
         // no game text leaves the machine.
         "dump-rec" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let text_only_len = [b"NAM1", b"SCTX", b"CNAM", b"DESC", b"NNAM", b"RNAM"];
             let dump = |ent: &esm::RecordEntry| {
                 let Ok(rec) = plugin.record(ent) else { println!("  (unreadable)"); return };
@@ -205,6 +207,54 @@ fn main() {
                 }
                 println!("# {count} INFO records with GetIsID {npc}");
             } else {
+                // c-292: "sctx:XXXXXXXX" prints a script's source text LOCALLY (game text: never paste it into helper requests).
+                if let Some(hex) = arg1.strip_prefix("sctx:") {
+                    let fid = u32::from_str_radix(hex.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+                    if let Some(ent) = plugin.records().iter().find(|e| e.header.form_id.0 == fid) {
+                        if let Ok(rec) = plugin.record(ent) { if let Some(s) = rec.get(esm::FourCC::new(b"SCTX")) { println!("{}", String::from_utf8_lossy(&s.data)); } }
+                    }
+                    return Ok(());
+                }
+                // c-292: "rsctx:EDID" prints a record's embedded SCTX texts (quest stage results) LOCALLY with the preceding INDX.
+                if let Some(edid) = arg1.strip_prefix("rsctx:") {
+                    if let Some(ent) = plugin.find_by_editor_id(edid, None).map_err(|e| e.to_string())? {
+                        let rec = plugin.record(ent).map_err(|e| e.to_string())?;
+                        let mut index = 0u16;
+                        for s in &rec.subrecords { if &s.kind.0 == b"INDX" && s.data.len() >= 2 { index = u16::from_le_bytes([s.data[0], s.data[1]]); } if &s.kind.0 == b"SCTX" { println!("--- stage {index}\n{}", String::from_utf8_lossy(&s.data)); } }
+                    }
+                    return Ok(());
+                }
+                // c-292: "refs-to:XXXXXXXX" lists every record whose SCRO (script reference) names that form.
+                if let Some(hex) = arg1.strip_prefix("refs-to:") {
+                    let fid = u32::from_str_radix(hex.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+                    for ent in plugin.records() {
+                        let Ok(rec) = plugin.record(ent) else { continue };
+                        if rec.get_all(esm::FourCC::new(b"SCRO")).any(|s| s.data.len() >= 4 && u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == fid) {
+                            println!("{} {:08X} eid={}", ent.header.kind, ent.header.form_id.0, rec.editor_id().unwrap_or_default());
+                        }
+                    }
+                    return Ok(());
+                }
+                // c-296: "uses:XXXXXXXX" lists records whose SCRI (script) or NAME (placed base) is that form.
+                if let Some(hex) = arg1.strip_prefix("uses:") {
+                    let fid = u32::from_str_radix(hex.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+                    let is = |s: &esm::Subrecord| s.data.len() >= 4 && u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == fid;
+                    for ent in plugin.records() {
+                        let Ok(rec) = plugin.record(ent) else { continue };
+                        if rec.get(esm::FourCC::new(b"SCRI")).map_or(false, |s| is(s)) || rec.get(esm::FourCC::new(b"NAME")).map_or(false, |s| is(s)) {
+                            println!("{} {:08X} eid={} cell={:?}", ent.header.kind, ent.header.form_id.0, rec.editor_id().unwrap_or_default(), ent.cell.map(|c| format!("{:08X}", c.0)));
+                        }
+                    }
+                    return Ok(());
+                }
+                // c-291: "fid:XXXXXXXX" looks a record up by form id.
+                if let Some(hex) = arg1.strip_prefix("fid:") {
+                    for h in hex.split(',') {
+                        let fid = u32::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+                        match plugin.records().iter().find(|e| e.header.form_id.0 == fid) { Some(ent) => { if let Some(w) = ent.world { println!("# world {:08X}", w.0); } dump(ent) }, None => println!("# not found: {h}") }
+                    }
+                    return Ok(());
+                }
                 for e in arg1.split(',') {
                     match plugin.find_by_editor_id(e, None).map_err(|e| e.to_string())? { Some(ent) => dump(ent), None => println!("# not found: {e}") }
                 }
@@ -213,7 +263,7 @@ fn main() {
         })(),
         // c-073 round 27 candidates: GPT (`dialogue`) vs Gemini (`dialogue-gem`), compared on the real ESM
         "dialogue" => (|| -> Result<(), String> {
-            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             crate::dialogue_gem::run_dialogue_summary(&p, &arg1)?;
             let b = crate::dialogue_gem::bake_dialogue(&p, &arg1)?;
             std::fs::write(out.join(format!("{arg1}.dialogue")), &b).map_err(|e| e.to_string())?;
@@ -222,9 +272,9 @@ fn main() {
         })(),
         "anim-check" => anim_check::run(&out, &arg1),
         "navmesh" => navmesh_bake::run(&data, &out, &arg1), // c-192 (54-C)
-        "talk" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; talk::run(&p, &arg1) })(),
+        "talk" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; talk::run(&p, &arg1) })(),
         "items-bake" => (|| -> Result<(), String> {
-            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let (b, counts) = items::bake_items_it1(&p)?;
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             std::fs::write(out.join("items.it1"), &b).map_err(|e| e.to_string())?;
@@ -234,10 +284,10 @@ fn main() {
             println!("items.it1: {} records, {} bytes", u32::from_le_bytes([b[8], b[9], b[10], b[11]]), b.len());
             Ok(())
         })(),
-        "quests" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = quests::bake_quests(&p)?; std::fs::write(out.join("quests.qst"), &b).map_err(|e| e.to_string())?; println!("quests.qst {} bytes", b.len()); let mut log = Box::new(game::quests::QuestLog::new()); log.load_qst1(&b).map_err(|e| e.to_string())?; println!("runtime QuestLog loaded {} quests", log.count); for q in &log.quests[..log.count] { println!("  quest {:08X}", q.quest_id); } Ok(()) })(),
-        "items" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let b = items::bake_cell_items(&p, &arg1)?; std::fs::write(out.join(format!("{arg1}.items")), &b).map_err(|e| e.to_string())?; println!("{arg1}.items {} bytes", b.len()); Ok(()) })(),
+        "quests" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let b = quests::bake_quests(&p)?; std::fs::write(out.join("quests.qst"), &b).map_err(|e| e.to_string())?; println!("quests.qst {} bytes", b.len()); let mut log = Box::new(game::quests::QuestLog::new()); log.load_qst1(&b).map_err(|e| e.to_string())?; println!("runtime QuestLog loaded {} quests", log.count); for q in &log.quests[..log.count] { println!("  quest {:08X}", q.quest_id); } Ok(()) })(),
+        "items" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let b = items::bake_cell_items(&p, &arg1)?; std::fs::write(out.join(format!("{arg1}.items")), &b).map_err(|e| e.to_string())?; println!("{arg1}.items {} bytes", b.len()); Ok(()) })(),
         "containers" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let cells: Vec<&str> = if arg1.eq_ignore_ascii_case("goodsprings") {
                 vec!["GSDocMitchellHouse", "GSGeneralStore", "GSProspectorSaloonInterior", "WastelandNV_-18_0"]
@@ -252,14 +302,14 @@ fn main() {
             }
             Ok(())
         })(),
-        "forms" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let t = std::time::Instant::now(); let b = forms::bake_all_forms(&p)?; std::fs::write(out.join("forms.frm"), &b).map_err(|e| e.to_string())?; println!("forms.frm {} bytes in {} ms", b.len(), t.elapsed().as_millis()); let mut st = Box::new(game::forms::FormStore::new()); let n = st.load_frm1(&b, None).map_err(|e| e.to_string())?; println!("runtime FormStore loaded {n} forms"); if let Some(e) = st.find(0x00104C0C) { println!("  00104C0C -> kind {:?} eid {}", e.kind, st.editor_id(e)); } else { println!("  00104C0C not found"); } Ok(()) })(),
-        "opcode-scan" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; opcode_scan::run(&p) })(),
+        "forms" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let t = std::time::Instant::now(); let b = forms::bake_all_forms(&p)?; std::fs::write(out.join("forms.frm"), &b).map_err(|e| e.to_string())?; println!("forms.frm {} bytes in {} ms", b.len(), t.elapsed().as_millis()); let mut st = Box::new(game::forms::FormStore::new()); let n = st.load_frm1(&b, None).map_err(|e| e.to_string())?; println!("runtime FormStore loaded {n} forms"); if let Some(e) = st.find(0x00104C0C) { println!("  00104C0C -> kind {:?} eid {}", e.kind, st.editor_id(e)); } else { println!("  00104C0C not found"); } Ok(()) })(),
+        "opcode-scan" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; opcode_scan::run(&p) })(),
         "cmdtable" => (|| -> Result<(), String> { cmdtable::run(&data, &out) })(),
         "menus" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa", "Fallout - Meshes.bsa", "Fallout - Textures.bsa"])?; let paths: Vec<String> = arch.archives.iter().flat_map(|(_, a)| a.files().iter().map(|f| f.path.clone())).filter(|p| p.starts_with("menus\\")).collect(); let dump = if arg1.is_empty() { None } else { Some(arg1.as_str()) }; let r = menus::build_report(&data, paths, |p| arch.read(p), dump)?; print!("{}", menus::format_report(&r)); Ok(()) })(),
         "menu-eval" => (|| -> Result<(), String> { let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Misc.bsa"])?; let s = menu_eval::run_menu_eval(&arg1, |p| arch.read(p), &menu_eval::EmptyMenuEnvironment)?; print!("{s}"); Ok(()) })(),
         "menu-shot" => (|| -> Result<(), String> {
             if arg1.is_empty() || arg2.is_empty() || arg3.is_empty() {
-                return Err("usage: fnv-bake --out DIR menu-shot <hud|inventory|dialog|container|start> <baked-ui-dir> <file.png>".to_owned());
+                return Err("usage: fnv-bake --out DIR menu-shot <hud|inventory|dialog|dialog-topics|container|start> <baked-ui-dir> <file.png>".to_owned());
             }
             let requested = PathBuf::from(arg3.as_str());
             let destination = if requested.is_absolute() || requested.parent().is_some_and(|p| !p.as_os_str().is_empty()) { requested } else { out.join(requested) }; // c-256: a path with a directory is used as given
@@ -344,7 +394,7 @@ fn main() {
                 );
                 layers.push(additions);
             }
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let esm_table = gmst::read_gmst(&plugin)?;
             print_layer("esm", &esm_table);
             layers.push(esm_table);
@@ -404,21 +454,67 @@ fn main() {
             bake::run_asset_inspect(&path)
         }
         "tex-stats" => tex_stats::run(&arg1, &out),
-        "voice" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Voices1.bsa"])?; voice::run(&p, &arch, &arg1, &out) })(),
+        "voice" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Voices1.bsa"])?; voice::run(&p, &arch, &arg1, &out) })(),
         "sfx" => (|| -> Result<(), String> { let args: Vec<String> = if arg1.is_empty() { Vec::new() } else { vec!["--cell".to_string(), arg1.clone()] }; sfx::run_subcommand("sfx", &args, &data, &out).map(|_| ()) })(),
-        "music" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; music::run(&p, &data, &out, &arg1) })(),
-        "ui-sounds" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?; ui_sounds::run(&p, &arch, &out, &arg1) })(), // c-234 (64-F3a)
+        "music" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; music::run(&p, &data, &out, &arg1) })(),
+        "ui-sounds" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?; ui_sounds::run(&p, &arch, &out, &arg1) })(), // c-234 (64-F3a)
         "loadscreens" => (|| -> Result<(), String> { loadscreens::run(&data, &out)?; loading_settings::run(&data, &out)?; loadscreen_textures::run(&data, &out) })(), // c-234 (68-B1)
         "title-music" => music::bake_title_track(&data, &out), // c-234 (68-B2)
+        "list-interiors" => (|| -> Result<(), String> {
+            // c-280: every interior CELL (DATA flag 0x01) with an editor id, one per line.
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let cell = esm::types::FourCC::new(b"CELL");
+            for entry in p.records().iter().filter(|e| e.header.kind == cell && e.world.is_none()) {
+                let Ok(record) = p.record(entry) else { continue };
+                let interior = record.get(esm::types::FourCC::new(b"DATA")).and_then(|s| s.data.first().copied()).is_some_and(|f| f & 1 != 0);
+                if let (true, Some(edid)) = (interior, record.editor_id().filter(|e| !e.is_empty())) { println!("{edid}"); }
+            }
+            Ok(())
+        })(),
+        "av-names" => (|| -> Result<(), String> {
+            // c-289: AV index -> AVIF (EditorID "AV" + script name) FULL name, ICON, ANAM abbreviation; one line per index.
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let mut lines = String::new();
+            for name in game::actor_values::ACTOR_VALUE_NAMES {
+                let rec = p.find_by_editor_id(&format!("AV{name}"), None).map_err(|e| e.to_string())?.and_then(|ent| p.record(ent).ok());
+                let field = |k: &[u8; 4]| rec.as_ref().and_then(|r| r.get(esm::types::FourCC::new(k)).map(|s| s.zstring().to_string())).unwrap_or_default();
+                let full = field(b"FULL");
+                lines.push_str(&format!("{}\t{}\t{}\n", if full.is_empty() { name.to_string() } else { full }, field(b"ICON"), field(b"ANAM")));
+            }
+            std::fs::write(out.join("avnames.txt"), &lines).map_err(|e| e.to_string())?;
+            println!("av-names: {} actor values -> avnames.txt", game::actor_values::ACTOR_VALUE_NAMES.len());
+            Ok(())
+        })(),
+        "actor-base" => (|| -> Result<(), String> {
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let (actors, lists) = actor_base_bake::bake_actor_base(&p, &out)?;
+            println!("actor-base: {actors} actors, {lists} form lists -> actor_base.abt1");
+            Ok(())
+        })(),
+        "dialogue-generic" => (|| -> Result<(), String> {
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let bytes = dialogue_gem::bake_dialogue(&p, dialogue_gem::GENERIC_DIALOGUE)?;
+            std::fs::write(out.join("generic.dialogue"), &bytes).map_err(|e| e.to_string())?;
+            let hist = dialogue_gem::generic_condition_histogram(&p)?;
+            println!("dialogue-generic: {} bytes -> generic.dialogue; condition functions (id:count): {}", bytes.len(),
+                hist.iter().map(|(f, n)| format!("{f}:{n}")).collect::<Vec<_>>().join(" "));
+            Ok(())
+        })(),
+        "map-markers" => (|| -> Result<(), String> {
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let n = mapmarkers::bake_map_markers(&p, &out)?;
+            println!("map-markers: {n} markers -> {}", out.join("mapmarkers.txt").display());
+            Ok(())
+        })(),
         "music-markers" => (|| -> Result<(), String> {
             let x: f32 = arg2.parse().map_err(|_| format!("invalid x coordinate: {arg2:?}"))?;
             let y: f32 = arg3.parse().map_err(|_| format!("invalid y coordinate: {arg3:?}"))?;
-            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             music::run_marker_probe(&p, &arg1, x, y)
         })(),
-        "forms-split" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; let o = out.join("forms"); std::fs::create_dir_all(&o).map_err(|e| e.to_string())?; forms::bake_forms_split(&p, &o) })(),
+        "forms-split" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let o = out.join("forms"); std::fs::create_dir_all(&o).map_err(|e| e.to_string())?; forms::bake_forms_split(&p, &o) })(),
         "sound-scan" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let arch = bake::ArchiveSet::open(&data, &[
                 "Update.bsa",
                 "Fallout - Misc.bsa",
@@ -428,14 +524,14 @@ fn main() {
             sound::run_sound_scan(&plugin, &arch)
         })(),
         "dialogue-gem" => (|| -> Result<(), String> {
-            let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             dialogue_gem::run_dialogue_summary(&p, &arg1)?;
             let b = dialogue_gem::bake_dialogue(&p, &arg1)?;
             println!("gem: {} bytes", b.len());
             Ok(())
         })(),
         "actors" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
             let eid = if arg1.is_empty() { "GSDocMitchellHouse".to_string() } else { arg1.clone() };
             let cell = cell::load_cell(&plugin, &eid)?;
@@ -514,18 +610,23 @@ fn main() {
         "vis-selftest" => visibility::self_test(),
         "vis-house" => vis_harness::run(&arg1),
         "fog" => (|| -> Result<(), String> {
-            let plugin = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+            let plugin = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
             let w = if arg1.is_empty() { "WastelandNV".to_string() } else { arg1.clone() };
             let t = fog::fog_text(&plugin, &w)?;
             print!("{t}");
             std::fs::write(out.join(format!("{w}.fog")), t).map_err(|e| e.to_string())
         })(),
         "vis-proof" => vis_harness::proof(&arg1),
-        "packages" => (|| -> Result<(), String> { let p = esm::Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?; packages_bake::run(&p, &out, &arg1) })(), // c-184 (52-A v2)
+        "packages" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; packages_bake::run(&p, &out, &arg1) })(), // c-184 (52-A v2)
         _ => Err("unknown command".into()),
     };
     if let Err(e) = result {
         eprintln!("error: {e}");
         process::exit(1);
     }
+}
+
+/// c-278: the game master file — FalloutNV.esm, or `FNV_ESM` (e.g. Fallout3.esm for the FO3 demo).
+pub(crate) fn esm_path(data: &std::path::Path) -> std::path::PathBuf {
+    data.join(std::env::var("FNV_ESM").unwrap_or_else(|_| "FalloutNV.esm".to_owned()))
 }

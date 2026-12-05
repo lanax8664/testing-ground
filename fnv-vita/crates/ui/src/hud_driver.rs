@@ -1518,7 +1518,7 @@ mod hud_driver_tests {
             bracket_w: 15,
             bracket_h: 15,
         };
-        let warnings = create_hud(&mut menu, &env);
+        let _warnings = create_hud(&mut menu, &env);
         // The game uses a 1694x960 HUD coordinate space for a 960x544 target.
         let info_x = menu.trait_value("HUDMainMenu/Info", "x").and_then(|v| v.as_number());
         let info_y = menu.trait_value("HUDMainMenu/Info", "y").and_then(|v| v.as_number());

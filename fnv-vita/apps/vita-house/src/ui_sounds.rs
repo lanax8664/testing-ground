@@ -44,6 +44,8 @@ pub struct UiSounds {
     named_clips: [u16; 11],
     rows: Vec<UiSoundRow>,
     random_state: AtomicU32,
+    /// c-279: menu sounds by EDID (ui_sounds/menu.txt: "UIMenuFocus 35").
+    menu: Vec<(String, u16)>,
 }
 impl UiSounds {
     /// Load `dir/index.bin`. The caller owns the single failure log line.
@@ -116,7 +118,10 @@ impl UiSounds {
         if rows.windows(2).any(|pair| pair[0].base_form_id >= pair[1].base_form_id) {
             return Err("UIS1 item rows are not strictly sorted by base_form_id");
         }
-        Ok(Self { dir: dir.to_path_buf(), named_clips, rows, random_state: AtomicU32::new(seed.max(1)) })
+        let menu = std::fs::read_to_string(dir.join("menu.txt")).unwrap_or_default().lines()
+            .filter_map(|line| { let (name, clip) = line.split_once(' ')?; Some((name.to_owned(), clip.trim().parse().ok()?)) })
+            .collect();
+        Ok(Self { dir: dir.to_path_buf(), named_clips, rows, random_state: AtomicU32::new(seed.max(1)), menu })
     }
 
     /// Pickup sound: item-specific row when present; generic named clip if absent.
@@ -144,6 +149,11 @@ impl UiSounds {
         self.clip_path(self.named_clips[PIP_BOY_ACCESS_DOWN])
     }
 
+    /// c-279: a menu sound by its SOUN EditorID (UIMenuFocus, UIMenuOK, …).
+    pub fn menu(&self, edid: &str) -> Option<String> {
+        let clip = self.menu.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid))?.1;
+        self.clip_path(clip)
+    }
     pub fn pip_boy_hum(&self) -> Option<String> {
         self.clip_path(self.named_clips[PIP_BOY_HUM])
     }

@@ -984,7 +984,7 @@ pub fn run_subcommand(
     if cmd != "sfx" {
         return Ok(false);
     }
-    let esm_path = data_dir.join("FalloutNV.esm");
+    let esm_path = crate::esm_path(&data_dir);
     let plugin = Plugin::open(&esm_path)
         .map_err(|e| format!("open {} failed: {e}", esm_path.display()))?;
     let arch = ArchiveSet::open(data_dir, &["Update.bsa", "Fallout - Sound.bsa", "Fallout - Misc.bsa"])?;

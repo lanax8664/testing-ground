@@ -4,6 +4,7 @@
 > **Rules:** [RULE-1] tools = **Rust + Bash only** (no Python) · [RULE-2] game `Data/` is **read-only** (C-01 proves it) · [RULE-3] helpers do research + code, Claude decides, integrates and verifies · [RULE-4] every milestone has an automatic check (`C-`) and, where hardware is involved, an owner gate (`U-`).
 
 ## State (update every session)
+- `ROADMAP.md` — ordered milestone checklist (M1 opening … M10 FO3), what to do next
 - Handoff for another LLM (state, rules, how to build/test/deploy, open work) → handoff.md :: Open work
 - Governing principle: the automated path (interpreters, original data, original bugs; fixes via fix-mod references; FO3 same) → docu-fo-nv-vita.md :: [D-00]
 - Milestone now → docu-fo-nv-vita.md :: [M-16]
@@ -88,7 +89,12 @@
   - Original menus (Pip-Boy, dialogue, container) → fnv-vita/apps/vita-house/src/hud_menu.rs :: struct InventoryMenuView
   - Autopilot slice test (autopilot.txt) → fnv-vita/apps/vita-house/src/autopilot.rs :: struct Autopilot
   - Scene snapshot + event ring (L+R+Select) → fnv-vita/apps/vita-house/src/debug_snapshot.rs :: fn write_snapshot
-  - GPU skinning palettes + shader (not wired yet) → fnv-vita/apps/vita-house/src/npc_gpu_skin.rs :: fn partition_palettes
+  - GPU skinning (c-269): GL wiring in main.rs (SkinProg, actor draw) + npc_runtime.rs (GpuSkinMesh); re-export → fnv-vita/apps/vita-house/src/npc_gpu_skin.rs :: nif::gpu_skin
+- GPU skin palettes, VBO packing, shader (host-tested) → fnv-vita/crates/nif/src/gpu_skin.rs :: pub fn partition_palettes
+- Menu XML evaluator (engine truth 0/1, io() = menu root, _name_ underscore lookup) → fnv-vita/crates/ui/src/menu_eval.rs :: fn apply_operator
+- Engine text-tile sizes (TileText width/height, line pitch + padding) → fnv-vita/crates/ui/src/text_layout.rs :: pub fn layout_size
+- PC menu renders (hud, inventory, dialog, dialog-topics, container, start) → fnv-vita/tools/fnv-bake/src/menu_shot.rs :: pub fn run
+- Second semantic reference, clean-room FNV engine spec-notes (accept only [observed]/[documented]; not in git) → ref/NVForever/docs/spec-notes/menu-xml.md :: Operators
 - Build/push/pull the Vita house app (U-04) → scripts/vita_house.sh :: do_push
 - Retired 2026-11-29 (not in git): Vita probe app, target-vita-test, phase-0 scripts (env/recon/probe/getdata/sdcheck), old VPKs → archive-of-development/retired-2026-11-29/README.md :: Retired
 

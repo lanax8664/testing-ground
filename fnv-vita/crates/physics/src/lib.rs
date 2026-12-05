@@ -601,6 +601,8 @@ impl World {
         }
     }
     pub fn awake_count(&self) -> usize { self.awake_bodies.len() }
+    /// c-298: whether an enabled body is awake (render batching of sleeping bodies).
+    pub fn is_awake(&self, id: BodyId) -> bool { self.bodies.get(id.0).map_or(false, |body| body.enabled && body.awake) }
     pub fn set_substeps(&mut self, substeps: usize) { self.substeps = substeps.clamp(1, 8); }
     pub fn set_tuning(&mut self, tuning: Tuning) { self.tuning = tuning; }
     pub fn set_max_awake(&mut self, max_awake: usize) {

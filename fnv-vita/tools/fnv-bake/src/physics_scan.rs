@@ -819,7 +819,7 @@ pub fn parse_world_count(raw: Option<&str>) -> Result<Option<usize>, String> {
     Ok(Some(count))
 }
 pub fn run(data: &Path, arg: &str, world_count: Option<usize>) -> Result<(), String> {
-    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| e.to_string())?;
+    let plugin = Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
     let archives = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
     let mut cache: HashMap<String, Result<NifSummary, String>> = HashMap::new();
     let total = if let Some(count) = world_count {

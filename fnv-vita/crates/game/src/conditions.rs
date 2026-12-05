@@ -16,6 +16,18 @@ pub trait World {
     fn talked_to_pc(&self, _speaker_id: u32) -> bool {
         false
     }
+    // c-276: actor base data (NPC_ VTCK / RNAM / CNAM / SNAM) and form lists, for
+    // GetIsVoiceType / GetIsRace / GetIsClass / GetFactionRank. 0 = unknown.
+    fn voice_type(&self, _who: u32) -> u32 { 0 }
+    fn race(&self, _who: u32) -> u32 { 0 }
+    fn class(&self, _who: u32) -> u32 { 0 }
+    /// Faction rank, or -1 when not a member (GetFactionRank).
+    fn faction_rank(&self, who: u32, faction_id: u32) -> i32 {
+        if self.is_in_faction(who, faction_id) { 0 } else { -1 }
+    }
+    /// Whether FLST `list_id` contains `form_id`.
+    fn form_list_contains(&self, _list_id: u32, _form_id: u32) -> bool { false }
+    fn quest_completed(&self, _quest_id: u32) -> bool { false }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,64 +184,30 @@ pub fn eval_single<W: World + ?Sized>(
         None => return false,
     };
 
+    // c-276: function ids = the exe's script command table (cmdtable.ct1: opcode - 0x1000).
+    // The previous table had 53/70/420/421/431/546 mislabelled.
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    // A param that names an FLST matches any member (GetIsVoiceType/Race/Class take lists).
+    let is_or_in = |value: u32, param: u32| value != 0 && (value == param || world.form_list_contains(param, value));
     let lhs: f32 = match row.function_index {
-        // 14: GetActorValue (param1 = AV code)
-        14 => world.actor_value(actor, row.param1),
-        // 47: GetItemCount (param1 = item form_id)
-        47 => world.item_count(actor, row.param1) as f32,
-        // 53: TalkedToPC
-        53 => {
-            if world.talked_to_pc(speaker_id) {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        // 58: GetStage (param1 = quest form_id)
-        58 => world.quest_stage(row.param1) as f32,
-        // 70: GetInCell (param1 = cell form_id)
-        70 => {
-            if world.in_cell(actor, row.param1) {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        // 72: GetIsID (param1 = object/actor form_id)
-        72 => {
-            if actor == row.param1 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        // 79: GetQuestVariable (param1 = quest form_id, param2 = var index)
-        79 => world.quest_var(row.param1, row.param2),
-        // 420: GetIsSex
-        420 => world.is_sex(actor) as f32,
-        // 421: GetRandomPercent
-        421 => world.random_percent(),
-        // 431: GetQuestRunning (param1 = quest form_id)
-        431 => {
-            if world.quest_stage(row.param1) > 0 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        // 546: GetInFaction (param1 = faction form_id)
-        546 => {
-            if world.is_in_faction(actor, row.param1) {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        // 427: GetVMScriptVariable (needs VM script variable table)
-        427 => {
-            diag.unknown_functions += 1;
-            return false;
-        }
+        14 => world.actor_value(actor, row.param1),          // GetActorValue
+        46 => flag(world.is_dead(actor)),                    // GetDead
+        47 => world.item_count(actor, row.param1) as f32,    // GetItemCount
+        50 => flag(world.talked_to_pc(speaker_id)),          // GetTalkedToPC
+        56 => flag(world.quest_stage(row.param1) > 0 && !world.quest_completed(row.param1)), // GetQuestRunning
+        58 => world.quest_stage(row.param1) as f32,          // GetStage
+        67 => flag(world.in_cell(actor, row.param1)),        // GetInCell
+        68 => flag(is_or_in(world.class(actor), row.param1)), // GetIsClass
+        69 => flag(is_or_in(world.race(actor), row.param1)), // GetIsRace
+        70 => flag(world.is_sex(actor) as u32 == row.param1), // GetIsSex (param 0 male, 1 female)
+        71 => flag(world.faction_rank(actor, row.param1) >= 0), // GetInFaction
+        72 => flag(actor == row.param1 || world.form_list_contains(row.param1, actor)), // GetIsID
+        73 => world.faction_rank(actor, row.param1) as f32,  // GetFactionRank
+        74 => world.global_value(row.param1),                // GetGlobalValue
+        77 => world.random_percent(),                        // GetRandomPercent
+        79 => world.quest_var(row.param1, row.param2),       // GetQuestVariable
+        427 => flag(is_or_in(world.voice_type(actor), row.param1)), // GetIsVoiceType
+        546 => flag(world.quest_completed(row.param1)),      // GetQuestCompleted
         _ => {
             diag.unknown_functions += 1;
             return false;
@@ -361,8 +339,9 @@ mod tests {
         let rows = [
             make_ctda(CTDA_FLAG_OR, 0, 99.0f32.to_bits(), 58, 0x104C1C, 0),
             make_ctda(0, 0, 10.0f32.to_bits(), 58, 0x104C1C, 0),
-            make_ctda(CTDA_FLAG_OR, 0, 0.0f32.to_bits(), 420, 0, 0),
-            make_ctda(0, 0, 1.0f32.to_bits(), 420, 0, 0),
+            // GetIsSex (70): param = sex (0 male, 1 female), answers 1/0.
+            make_ctda(CTDA_FLAG_OR, 0, 1.0f32.to_bits(), 70, 0, 0),
+            make_ctda(0, 0, 1.0f32.to_bits(), 70, 1, 0),
             // Global comparison: stage == GLOB(0xAA) -> 10.0 == 10.0
             make_ctda(CTDA_FLAG_USE_GLOBAL, 0, 0x0000_00AA, 58, 0x104C1C, 0),
         ];

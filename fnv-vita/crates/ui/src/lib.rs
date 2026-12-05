@@ -40,11 +40,17 @@ pub fn texture_key(filename: &str) -> Option<String> {
 pub mod menus;
 pub mod menus_fix;
 pub mod menu_eval;
+pub mod list_box; // c-298: original ListBox scroll steps (SetTotalListHeight, ScrollToHighlight)
+pub mod text_layout; // c-269: engine text-tile sizes (TileText width/height)
 pub mod menu_retained; // c-P1: compiled retained HUD draw list
 pub mod hud_driver;
 pub mod inventory_driver;
 pub mod container_driver;
 pub mod dialog_driver;
+pub mod stats_driver; // c-289: Pip-Boy STATS page (native StatsMenu writes)
+pub mod text_edit_driver; // c-298 K1: TextEditMenu (name entry)
+pub mod race_sex_driver; // c-298 K3: RaceSexMenu part 1
+pub mod love_tester_driver; // c-300: LoveTesterMenu (SPECIAL machine) page/point logic
 pub mod gmst;
 pub mod icons;
 

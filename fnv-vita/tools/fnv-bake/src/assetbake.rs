@@ -160,7 +160,7 @@ pub fn run_asset_store(data: &Path, out: &Path, cells: &[CellSpec]) -> Result<()
         return Err(format!("texture cap must be in 1..=16384, got {texture_cap}"));
     }
     fs::create_dir_all(out).map_err(|e| format!("creating {}: {e}", out.display()))?;
-    let plugin = Plugin::open(data.join("FalloutNV.esm")).map_err(|e| format!("opening FalloutNV.esm: {e}"))?;
+    let plugin = Plugin::open(crate::esm_path(&data)).map_err(|e| format!("opening FalloutNV.esm: {e}"))?;
     let meshes = ArchiveSet::open(data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
     let textures = ArchiveSet::open(data, &[
         "Update.bsa", "Fallout - Textures.bsa", "Fallout - Textures2.bsa", "Fallout - Misc.bsa",

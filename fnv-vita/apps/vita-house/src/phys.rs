@@ -111,6 +111,17 @@ fn parse_dyn(bytes: &[u8]) -> Result<Vec<DynBody>, String> {
 struct DrawMesh {
     body: BodyId,
     chunk: GpuChunk,
+    /// c-298: local-space render vertices (24-byte layout) + u16 indices, kept for batching.
+    vertices: Vec<u8>,
+    indices: Vec<u8>,
+    /// Drawn inside a sleeping-clutter batch this frame (not individually).
+    batched: bool,
+}
+
+/// c-298: one merged VBO/IBO of sleeping bodies sharing an opaque material (world space).
+struct ClutterBatch {
+    material: u32,
+    chunk: GpuChunk,
 }
 
 struct BodyContact {
@@ -124,6 +135,9 @@ struct BodyContact {
 pub struct PhysicsScene {
     world: World,
     draws: Vec<DrawMesh>,
+    batches: Vec<ClutterBatch>,
+    /// Rebuild every batch at the next update (load, removal).
+    batches_dirty: bool,
     contacts: Vec<BodyContact>,
     accumulator: f32,
     log_elapsed: f32,
@@ -146,9 +160,9 @@ pub fn load(
     }
     let low_budget = mode == 2;
     if low_budget { log("physics: LOW budget (physics.txt = 2)"); }
-    let path = root.join(format!("{}.dyn", cell.name));
-    if !path.exists() { return Ok(None); }
-    let bytes = fs::read(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let path = cells::cell_dir(&root.to_string_lossy(), &cell.name).join(format!("{}.dyn", cell.name));
+    if !cells::file_exists(&path) { return Ok(None); }
+    let bytes = cells::read_file(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
     let bodies = parse_dyn(&bytes)?;
     log(&format!("physics: {} bodies parsed from {} bytes", bodies.len(), bytes.len())); super::log_heap("physics: after parse"); // c-216 probe
     let static_triangle_count = cell.world.as_ref().map_or(0, |world| world.tri_count());
@@ -218,12 +232,16 @@ pub fn load(
             }
             gl.buffer_data(false, vbo, &render_vertices);
             gl.buffer_data(true, ibo, &mesh.indices);
+            let index_count = (mesh.indices.len() / 2) as i32;
             draws.push(DrawMesh {
                 body: id,
+                vertices: render_vertices,
+                indices: mesh.indices,
+                batched: false,
                 chunk: GpuChunk {
                     vbo,
                     ibo,
-                    index_count: (mesh.indices.len() / 2) as i32,
+                    index_count,
                     material: mesh.material,
                     aabb_min: mesh.aabb_min,
                     aabb_max: mesh.aabb_max,
@@ -242,6 +260,8 @@ pub fn load(
     Ok(Some(PhysicsScene {
         world,
         draws,
+        batches: Vec::new(),
+        batches_dirty: true,
         contacts,
         accumulator: 0.0,
         max_steps: if low_budget { 1 } else { MAX_CATCHUP_STEPS },
@@ -338,6 +358,7 @@ impl PhysicsScene {
             }
         }
         self.contacts.swap_remove(contact_index);
+        self.batches_dirty = true; // c-298: indices moved; rebuild clutter batches
         removed
     }
     /// Apply the already-restored world ledger to a newly loaded cell without growing storage.
@@ -359,13 +380,102 @@ impl PhysicsScene {
         }
         removed
     }
+    /// c-298: merge sleeping bodies into per-material world-space batches (Doc house: ~164
+    /// clutter draws → a few). Only opaque, non-blended materials (`batchable`) are merged, so
+    /// draw order among blended or translucent meshes is unchanged. A material's batches are
+    /// rebuilt only when one of its meshes changes sleep state (wake on bump, sleep after
+    /// settling); positions of sleeping bodies do not change, so the pixels are the same.
+    pub fn update_batches(&mut self, gl: &mut dyn Gl, batchable: impl Fn(u32) -> bool) {
+        let mut changed: Vec<u32> = Vec::new();
+        for draw in &self.draws {
+            let want = batchable(draw.chunk.material) && self.world.transform(draw.body).is_some() && !self.world.is_awake(draw.body);
+            if (want != draw.batched || self.batches_dirty) && !changed.contains(&draw.chunk.material) {
+                changed.push(draw.chunk.material);
+            }
+        }
+        if changed.is_empty() && !self.batches_dirty { return; }
+        if self.batches_dirty {
+            for batch in self.batches.drain(..) { gl.delete_buffer(batch.chunk.vbo); gl.delete_buffer(batch.chunk.ibo); }
+            self.batches_dirty = false;
+        } else {
+            let mut index = 0;
+            while index < self.batches.len() {
+                if changed.contains(&self.batches[index].material) {
+                    let batch = self.batches.swap_remove(index);
+                    gl.delete_buffer(batch.chunk.vbo);
+                    gl.delete_buffer(batch.chunk.ibo);
+                } else { index += 1; }
+            }
+        }
+        const STRIDE: usize = 24;
+        const MAX_VERTICES: usize = 65_535;
+        for &material in &changed {
+            let mut vertices: Vec<u8> = Vec::new();
+            let mut indices: Vec<u8> = Vec::new();
+            let mut aabb_min = [f32::MAX; 3];
+            let mut aabb_max = [f32::MIN; 3];
+            let mut flush = |vertices: &mut Vec<u8>, indices: &mut Vec<u8>, aabb_min: &mut [f32; 3], aabb_max: &mut [f32; 3], batches: &mut Vec<ClutterBatch>| {
+                if indices.is_empty() { return; }
+                let (vbo, ibo) = (gl.gen_buffer(), gl.gen_buffer());
+                gl.buffer_data(false, vbo, vertices);
+                gl.buffer_data(true, ibo, indices);
+                batches.push(ClutterBatch { material, chunk: GpuChunk {
+                    vbo, ibo, index_count: (indices.len() / 2) as i32, material,
+                    aabb_min: *aabb_min, aabb_max: *aabb_max, lod1_offset: 0, lod1_count: 0, size_class: 0, flags: 0,
+                    far_group: 0, group_center: [0.0; 3], lod_state: std::cell::Cell::new(0),
+                } });
+                vertices.clear(); indices.clear();
+                *aabb_min = [f32::MAX; 3]; *aabb_max = [f32::MIN; 3];
+            };
+            for draw in self.draws.iter_mut().filter(|draw| draw.chunk.material == material) {
+                draw.batched = batchable(material) && !self.world.is_awake(draw.body);
+                let Some(transform) = self.world.transform(draw.body).filter(|_| draw.batched) else { draw.batched = false; continue };
+                let count = draw.vertices.len() / STRIDE;
+                if count > MAX_VERTICES { draw.batched = false; continue; }
+                if vertices.len() / STRIDE + count > MAX_VERTICES {
+                    flush(&mut vertices, &mut indices, &mut aabb_min, &mut aabb_max, &mut self.batches);
+                }
+                let base = (vertices.len() / STRIDE) as u16;
+                let m = model_matrix(transform);
+                for vertex in draw.vertices.chunks_exact(STRIDE) {
+                    let p = |at: usize| f32::from_le_bytes([vertex[at], vertex[at + 1], vertex[at + 2], vertex[at + 3]]);
+                    let (x, y, z) = (p(0), p(4), p(8));
+                    let world = [
+                        m[0] * x + m[4] * y + m[8] * z + m[12],
+                        m[1] * x + m[5] * y + m[9] * z + m[13],
+                        m[2] * x + m[6] * y + m[10] * z + m[14],
+                    ];
+                    for axis in 0..3 {
+                        vertices.extend_from_slice(&world[axis].to_le_bytes());
+                        aabb_min[axis] = aabb_min[axis].min(world[axis]);
+                        aabb_max[axis] = aabb_max[axis].max(world[axis]);
+                    }
+                    vertices.extend_from_slice(&vertex[12..STRIDE]);
+                }
+                for pair in draw.indices.chunks_exact(2) {
+                    let index = u16::from_le_bytes([pair[0], pair[1]]) + base;
+                    indices.extend_from_slice(&index.to_le_bytes());
+                }
+            }
+            flush(&mut vertices, &mut indices, &mut aabb_min, &mut aabb_max, &mut self.batches);
+        }
+    }
+    /// c-298: the merged sleeping-clutter batches (world space: draw with the view-projection only).
+    pub fn batch_drawables(&self) -> impl Iterator<Item = &GpuChunk> {
+        self.batches.iter().map(|batch| &batch.chunk)
+    }
     pub fn drawables(&self) -> impl Iterator<Item = (Transform, &GpuChunk)> {
         self.draws.iter().filter_map(move |draw| {
+            if draw.batched { return None; }
             self.world.transform(draw.body).map(|transform| (transform, &draw.chunk))
         })
     }
 
     pub fn unload(&mut self, gl: &mut dyn Gl) {
+        for batch in self.batches.drain(..) {
+            gl.delete_buffer(batch.chunk.vbo);
+            gl.delete_buffer(batch.chunk.ibo);
+        }
         for draw in self.draws.drain(..) {
             gl.delete_buffer(draw.chunk.vbo);
             gl.delete_buffer(draw.chunk.ibo);

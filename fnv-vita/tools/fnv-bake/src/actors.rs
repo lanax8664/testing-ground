@@ -1137,6 +1137,10 @@ fn extract_actor_part_geometry(
         let mut properties = shape.properties.clone();
         #[allow(unused_assignments)] // c-203: debug label, every branch overwrites it
         let mut placement_path = "unclassified";
+        // c-275 (G1): bind-pose geometry of an unskinned head part (positions,
+        // normals as they stand on the BIND head) + the head bind transform, so
+        // the part is emitted with a one-bone skin on Bip01 Head and follows it.
+        let mut head_attachment: Option<(Vec<[f32; 3]>, Vec<[f32; 3]>, nif::scene::Transform)> = None;
         let mesh = if shape.skin >= 0 {
             if skip_skinned {
                 if std::env::var_os("FNV_ACTOR_PARTS").is_some() {
@@ -1215,6 +1219,11 @@ fn extract_actor_part_geometry(
                         let head_world = posed_bone_transforms
                             .and_then(|bones| bones.get("Bip01 Head"))
                             .unwrap_or(bind);
+                        head_attachment = Some((
+                            mesh.positions.iter().map(|p| bind.transform_point(*p)).collect(),
+                            mesh.normals.iter().map(|n| bind.transform_normal(*n)).collect(),
+                            *bind,
+                        ));
                         for position in &mut mesh.positions {
                             *position = head_world.transform_point(*position);
                         }
@@ -1236,6 +1245,7 @@ fn extract_actor_part_geometry(
                         let head = nif::scene::Transform { translation: bind.translation, rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], scale: bind.scale };
                         for position in &mut mesh.positions { *position = head.transform_point(*position); }
                         for normal in &mut mesh.normals { *normal = head.transform_normal(*normal); }
+                        head_attachment = Some((mesh.positions.clone(), mesh.normals.clone(), *bind));
                         if let Some(posed) = posed_bone_transforms.and_then(|m| m.get("Bip01 Head")) {
                             let r = &bind.rotation;
                             let inv_rot = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
@@ -1320,6 +1330,11 @@ fn extract_actor_part_geometry(
                 let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
                 let uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                 verts.push((p, n, uv));
+                if let Some((positions, normals, _)) = head_attachment.as_ref() {
+                    if let (Some(position), Some(normal)) = (positions.get(i).copied(), normals.get(i).copied()) {
+                        bind_expanded_vertices.push(crate::actor_instances::ActorBindVertex { position, normal });
+                    }
+                }
                 if let Some(data) = source_skin.as_ref() {
                     raw_expanded_weights.push(data.vertex_weights.get(i).cloned().unwrap_or_default());
                     if let Some(bind_mesh) = bind_skin_mesh.as_ref() {
@@ -1336,6 +1351,26 @@ fn extract_actor_part_geometry(
         if skin_diagnostics && source_skin.is_some() && bind_expanded_vertices.len() != verts.len() {
             eprintln!("ACT1-SKIN-BIND-DIAG npc={actor_edid} mesh={part_path} shape={si} bind_vertices={} expected_vertices={}", bind_expanded_vertices.len(), verts.len());
         }
+        // c-275 (G1): an unskinned head part rides Bip01 Head: one bone, weight 255,
+        // inverse bind = inverse(head bind), runtime = PosedHead · HeadBind⁻¹ · bind vertex.
+        let attached_skinning = (|| {
+            let (_, _, bind) = head_attachment.as_ref()?;
+            if bind_expanded_vertices.len() != verts.len() { return None; }
+            let skeleton_index = *skeleton_indices.get("Bip01 Head")?;
+            let inverse = nif::scene::inverse_transform(bind)?;
+            Some(crate::actor_instances::ActorSkinning {
+                root_parent_to_skin: identity_mat4(),
+                root_parent_skeleton_index: None,
+                bones: vec![crate::actor_instances::ActorSkinBone {
+                    skeleton_index,
+                    name: "Bip01 Head".to_owned(),
+                    inverse_bind: transform_to_mat4(inverse),
+                }],
+                influences: vec![crate::actor_instances::ActorInfluence { bone_indices: [0; 4], weights: [255, 0, 0, 0] }; verts.len()],
+                skeleton_bones: skeleton_hierarchy.to_vec(),
+                bind_vertices: bind_expanded_vertices.clone(),
+            })
+        })();
         let skinning = source_skin.and_then(|data| {
             if data.bone_names.is_empty() || data.bone_names.len() > 256 {
                 if skin_diagnostics {
@@ -1402,6 +1437,7 @@ fn extract_actor_part_geometry(
                 bind_vertices: bind_expanded_vertices,
             })
         });
+        let skinning = skinning.or(attached_skinning);
         if !verts.is_empty() { out.push((texture, material.clone(), verts, skinning)); }
     }
     out
