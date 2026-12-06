@@ -1300,7 +1300,9 @@ pub fn load() -> Option<World> {
     crate::info!("Music: {}", music.as_ref().map_or("no music/music.txt".to_string(), |m| format!("{} markers, {} battle sets", m.marker_count(), m.battle_set_count())));
     // The weapons cooked for the player (`nvv-actors --weapons`): the first, the 9mm pistol,
     // in hand; else the single weapon of before.
-    let first = nvv_game::weapon::WeaponDef::list(Path::new(config::cooked_dir())).first().and_then(|(id, _)| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), *id));
+    // The game's start weapon when it has one (@GP02 `Game::start_weapon`: Fallout 3's 10mm
+    // pistol, not the list's first, the Fat Man).
+    let first = nvv_cooked::game_profile::current().start_weapon().and_then(|id| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), id)).or_else(|| nvv_game::weapon::WeaponDef::list(Path::new(config::cooked_dir())).first().and_then(|(id, _)| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), *id)));
     let gun = nvv_game::weapon::Gun::new(first.or_else(|| nvv_game::weapon::WeaponDef::load(Path::new(config::cooked_dir()))).unwrap_or_else(nvv_game::weapon::WeaponDef::fallback));
     let carried0: Vec<(u32, String)> = if gun.def.id != 0 { vec![(gun.def.id, gun.def.name.clone())] } else { Vec::new() };
     crate::log::stage("first-person rig");

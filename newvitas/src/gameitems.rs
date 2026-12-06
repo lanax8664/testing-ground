@@ -381,9 +381,15 @@ impl GameLayer {
     pub fn begin_level_up(&mut self) -> Option<LevelUp> {
         let GameLayer::Running(g, ..) = self else { return None };
         let level = fnv_game::experience::level_up(g);
-        let skills = fnv_game::levelup::SkillSheet::of_player(g, level);
+        let mut skills = fnv_game::levelup::SkillSheet::of_player(g, level);
+        let fo3 = nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fo3;
+        if fo3 {
+            skills = fo3_skill_sheet(g, &skills);
+        }
         let skill_names = skills.skills.iter().map(|&s| fnv_game::chargen::skill_name(g, s)).collect();
-        let perks = fnv_game::levelup::perk_due(g, level).then(|| fnv_game::levelup::PerkSheet::of_player(g, level));
+        // Fallout 3: a perk at every level from 2 (fo3_progression `levels_per_perk` 1).
+        let due = if fo3 { nvv_game::fo3_progression::perk_at_level(&nvv_game::fo3_progression::Fo3Settings::default(), level.max(0) as u32) } else { fnv_game::levelup::perk_due(g, level) };
+        let perks = due.then(|| fnv_game::levelup::PerkSheet::of_player(g, level));
         let perk_names = perks.as_ref().map_or(Vec::new(), |p| p.perks.iter().map(|&id| g.perk_def(id).map_or((g.data.name(id), 0), |d| (d.name.clone(), d.min_level))).collect());
         Some(LevelUp { level, skills, perks, skill_names, perk_names, on_perks: false, sel: 0 })
     }
@@ -400,6 +406,25 @@ impl GameLayer {
         g.close_menu();
         format!("Level {}: {} skill points spent{}", lu.level, lu.skills.points - lu.skills.remaining(), if perk.is_empty() { String::new() } else { format!(", perk {perk}") })
     }
+}
+
+/// Fallout 3's level-up skills page: its thirteen skills (Barter … Unarmed with Big Guns and
+/// Small Guns, no Throwing; `fo3_actor_values::fo3_skills`, code = alphabetical order), each
+/// starting at the game's current value, and its points: `iLevelUpSkillPointsBase` +
+/// (permanent Intelligence − 1) × `iLevelUpSkillPointsInterval` (11 and 1 in Fallout3.esm
+/// [observed: GMST DATA 0x0B / 0x01]; `fo3_progression::skill_points_at_level_up`), then the
+/// perks' Adjust Gained Skill Points entry point as NVForever applies it.
+fn fo3_skill_sheet(g: &mut fnv_game::game::Game, fnv: &fnv_game::levelup::SkillSheet) -> fnv_game::levelup::SkillSheet {
+    use fnv_game::functions as gf;
+    let me = FormId::PLAYER_REF;
+    let codes: Vec<u16> = nvv_game::fo3_actor_values::fo3_skills().to_vec();
+    let start = codes.iter().map(|&c| gf::actor_value(g, me, c).unwrap_or(0.0).round() as i32).collect();
+    let per_point = codes.iter().map(|c| fnv.skills.iter().position(|s| s == c).map_or(1, |i| fnv.per_point[i])).collect();
+    let int = gf::actor_value_parts(g, me, fnv_game::actor_values::INTELLIGENCE).map_or(5.0, |[b, m, _]| b + m).round().clamp(1.0, 10.0) as u8;
+    let base = nvv_game::fo3_progression::skill_points_at_level_up(&nvv_game::fo3_progression::Fo3Settings::default(), int, false);
+    let (v, _) = g.entry_point(me, fnv_game::perks::ADJUST_GAINED_SKILL_POINTS, f64::from(base));
+    let points = ((v * 1000.0).round() / 1000.0).trunc().max(0.0) as i32;
+    fnv_game::levelup::SkillSheet::new(codes, start, per_point, points)
 }
 
 /// A menu NVForever has open over the game (a script's message box, a tutorial, another

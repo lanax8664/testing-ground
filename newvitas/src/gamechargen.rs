@@ -174,7 +174,9 @@ impl GameLayer {
         let GameLayer::Running(g, ..) = self else { return None };
         let p = FormId::PLAYER_REF;
         let special = SPECIALS.map(|c| nvv_game::pipboy::stat_value(fnv_game::functions::actor_value_capped(g, p, c))).collect();
-        let skills = SKILLS.filter(|&c| c != BIG_GUNS).map(|c| (chargen::skill_name(g, c), nvv_game::pipboy::stat_value(fnv_game::functions::actor_value_capped(g, p, c)))).collect();
+        // Fallout 3: its thirteen skills (Big Guns and Small Guns, no Throwing; fo3_actor_values).
+        let codes: Vec<u16> = if nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fo3 { nvv_game::fo3_actor_values::fo3_skills().to_vec() } else { SKILLS.filter(|&c| c != BIG_GUNS).collect() };
+        let skills = codes.into_iter().map(|c| (chargen::skill_name(g, c), nvv_game::pipboy::stat_value(fnv_game::functions::actor_value_capped(g, p, c)))).collect();
         Some((special, skills))
     }
 

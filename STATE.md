@@ -57,5 +57,6 @@ Later: performance (GL state cache, batching, multicore), polish.
 
 ## Vita3K FO3 run 12-06 (first boot) — issues
 Card: `~/.local/share/Vita3K/Vita3K/ux0/data/newvitas/cooked` → symlink to fo3cook/cooked (old FNV data in cooked.fnv-old). Run: `V3K_SHOTS="60 75" bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk 90` (log + shots in /tmp/vita3k-run/).
-- Level-up menu: FNV skill list (Throwing, no Big Guns), all skills 15 → use fo3_actor_values; an empty popup box over it.
-- Start weapon Fat Man (FNV debug default); Music 0 markers; loading screens 0 pictures; no achievements.json.
+- FIXED 12-06: level-up + Pip-Boy skills = FO3's 13 (fo3_skills), 15 pts at INT 5 (iLevelUpSkillPointsBase 11), perk every level; values 15 = 2+2*5+ceil(5/2) (Player NPC_ SPECIAL all 5), Melee/Speech 17 = Vault suit EnchClothingVaultSuitNormal +2 (data). Start kit: 10mm pistol in hand + 36 Ammo10mm + VaultSuit101 worn (CG04 lines, CHOICE).
+- Empty popup ~60 s: not reproduced on the 12-06 rerun; no app menu/IME/trophy dialog logged then. The first run had Vita3K font errors (initialize_codepage, no firmware font) at that moment and an 8 s app stall = a Vita3K-drawn overlay (likely its own menu/key press) with no fonts installed, not the app. Install the Vita3K firmware font package if it recurs.
+- Music 0 markers; loading screens 0 pictures; no achievements.json.

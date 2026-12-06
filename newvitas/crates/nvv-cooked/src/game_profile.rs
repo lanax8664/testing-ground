@@ -117,7 +117,10 @@ impl Game {
     /// - The Pip-Boy and its glove, as the game's own lines give them back after the
     ///   simulation (MQ04 script: `Player.Additem Pipboy 1 1`, `Player.EquipItem Pipboy 1 1`,
     ///   `player.AddItem PipboyGlove 1 1`, `Player.EquipItem PipboyGlove 1 1`) [observed].
-    ///   The rest of the vault's gifts (10mm pistol, BB gun, vault suit) are left out: CHOICE.
+    /// - The vault's gifts the escape gives (CG04 stage 5, Amata: `player.additem weap10mmPistol 1`,
+    ///   `player.additem ammo10mm 36`; CG04: `player.additem vaultsuit101 1 1`) [observed:
+    ///   Fallout3.esm SCTX], equipped (the pistol in hand, the suit worn: CHOICE, what a
+    ///   player leaving the vault has on); the BB gun and the rest are left out (CHOICE).
     /// - `SetStage CG04 200`: what the game does when the player leaves Vault 101 (CG04's quest
     ///   script: `if getStage CG04 >= 10 && getStage MQ01 < 10` and the player not in Vault101,
     ///   `setstage CG04 200`); its result script completes CG04, gives 200 XP, starts MS16,
@@ -131,8 +134,23 @@ impl Game {
                 "player.equipitem Pipboy 1 1",
                 "player.additem PipboyGlove 1 1",
                 "player.equipitem PipboyGlove 1 1",
+                "player.additem VaultSuit101 1 1",
+                "player.equipitem VaultSuit101 1 1",
+                "player.additem Weap10mmPistol 1 1",
+                "player.additem Ammo10mm 36 1",
+                "player.equipitem Weap10mmPistol 1 1",
                 "SetStage CG04 200",
             ],
+        }
+    }
+
+    /// The weapon a new game's player holds (the one [`Game::new_game_script`] equips):
+    /// Fallout 3 `Weap10mmPistol` (0000434F) [observed: Fallout3.esm]; New Vegas none (the
+    /// first cooked weapon, the 9mm pistol).
+    pub fn start_weapon(self) -> Option<u32> {
+        match self {
+            Game::Fnv => None,
+            Game::Fo3 => Some(0x0000_434F),
         }
     }
 
