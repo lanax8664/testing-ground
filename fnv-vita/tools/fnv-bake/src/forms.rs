@@ -276,6 +276,12 @@ pub fn decode_global_form(kind: FormKind, form_id: u32, header_flags: u32, rec: 
                 primary_ref = read_u32_le(&s.data, 0);
             }
         }
+        // c-355: RACE DATA (36 bytes): 7 skill boosts, pad, heights, weights, flags u32 at 32 (0x1 = Playable).
+        FormKind::Race => {
+            if let Some(d) = rec.get(sig::DATA) {
+                num_i32 = read_i32_le(&d.data, 32);
+            }
+        }
         FormKind::Scpt => {
             if let Some(scda) = rec.get(FourCC::new(b"SCDA")) {
                 num_i32 = scda.data.len() as i32;

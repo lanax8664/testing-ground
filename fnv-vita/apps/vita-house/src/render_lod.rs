@@ -117,7 +117,7 @@ mod lod_tests {
 
 /// c-063 autopilot line format (seconds from main-loop start):
 ///   `<start> goto <CellName>` · `<start> <end> stick <lx> <ly> <rx> <ry>` (0..255, 128 = centre) · `<start> quit`
-pub(crate) enum AutoAct { Goto(String, Option<([f32; 3], f32)>), Stick([u8; 4]), Quit, Shot }
+pub(crate) enum AutoAct { Goto(String, Option<([f32; 3], f32)>), Stick([u8; 4]), Press(u32), Quit, Shot }
 pub(crate) struct AutoStep { pub(crate) start: f32, pub(crate) end: f32, pub(crate) act: AutoAct, pub(crate) done: bool }
 
 pub(crate) fn load_autopilot() -> Vec<AutoStep> {
@@ -131,6 +131,8 @@ pub(crate) fn load_autopilot() -> Vec<AutoStep> {
                 let at = match (f(3), f(4), f(5)) { (Some(x), Some(y), Some(z)) => Some(([x, y, z], f(6).unwrap_or(0.0))), _ => None };
                 AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Goto(c.to_string(), at), done: false } }),
             (Some("quit"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Quit, done: false }),
+            // c-355: `<t> press <button>` holds one pad button for 0.15 s (menus in EMU runs).
+            (Some("press"), Some(b)) => { let m = match b { "select" => 0x1, "start" => 0x8, "up" => 0x10, "right" => 0x20, "down" => 0x40, "left" => 0x80, "l" => 0x100, "r" => 0x200, "triangle" => 0x1000, "circle" => 0x2000, "cross" => 0x4000, "square" => 0x8000, _ => 0 }; let s = f(0).unwrap_or(0.0); (m != 0).then(|| AutoStep { start: s, end: s + 0.15, act: AutoAct::Press(m), done: false }) }
             (Some("shot"), _) => Some(AutoStep { start: f(0).unwrap_or(0.0), end: 0.0, act: AutoAct::Shot, done: false }), // c-298: screenshot (EMU checks)
             (_, Some("stick")) => {
                 let b = |i: usize| w.get(i).and_then(|s| s.parse::<u8>().ok()).unwrap_or(128);

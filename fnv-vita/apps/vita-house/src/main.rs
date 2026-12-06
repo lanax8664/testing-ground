@@ -277,32 +277,36 @@ enum UiMode {
 // ---------------------------------------------------------------------------
 // Main (runs on a large-stack thread)
 // ---------------------------------------------------------------------------
-const PLAYER_BASE_NPC_FORM_ID: u32 = 0x0000_0007;
 
+/// c-355: chargen data baked by `fnv-bake chargen` (player base race/name, playable races in ESM order).
+/// Replaces the 12 MB forms_global.frm the Q5 answer expected (it is not shipped to the card).
 struct PlayerNameStore {
-    forms: game::forms::FormStore,
     current_name: String,
+    race: u32,
+    races: Vec<(u32, String)>,
 }
 
 impl PlayerNameStore {
     fn load() -> Self {
-        let mut forms = game::forms::FormStore::new();
-        let path = Path::new(DATA_DIR).join("forms_global.frm");
-        match forms.load_global_file(&path) {
-            Ok(count) => log_line(&format!("player forms: loaded {count} global forms")),
-            Err(error) => log_line(&format!("player forms: forms_global.frm unavailable: {error:?}")),
+        let mut store = Self { current_name: String::new(), race: 0, races: Vec::new() };
+        match fs::read_to_string(Path::new(DATA_DIR).join("chargen.txt")) {
+            Ok(text) => {
+                for line in text.lines() {
+                    let mut parts = line.splitn(3, '\t');
+                    let (Some(kind), Some(id)) = (parts.next(), parts.next()) else { continue; };
+                    let id = u32::from_str_radix(id, 16).unwrap_or(0);
+                    let name = parts.next().unwrap_or("").to_owned();
+                    match kind {
+                        "player" => { store.race = id; store.current_name = name; }
+                        "race" => store.races.push((id, name)),
+                        _ => {}
+                    }
+                }
+                log_line(&format!("chargen: player race {:08X}, {} playable races", store.race, store.races.len()));
+            }
+            Err(error) => log_line(&format!("chargen: chargen.txt unavailable: {error}")),
         }
-
-        let current_name = forms
-            .find(PLAYER_BASE_NPC_FORM_ID)
-            .filter(|entry| entry.kind == game::forms::FormKind::Npc)
-            .map(|entry| forms.full_name(entry).to_owned())
-            .unwrap_or_else(|| {
-                log_line("player forms: Player NPC_ FULL missing; IME initial text defaults to Player");
-                "Player".to_owned()
-            });
-
-        Self { forms, current_name }
+        store
     }
 
     fn current_name(&self) -> &str {
@@ -313,38 +317,6 @@ impl PlayerNameStore {
         if name.encode_utf16().count() > 32 {
             return Err("player name exceeds the 32 UTF-16-unit IME limit");
         }
-
-        let entry_index = self
-            .forms
-            .entries
-            .iter()
-            .position(|entry| {
-                entry.form_id == PLAYER_BASE_NPC_FORM_ID
-                    && entry.kind == game::forms::FormKind::Npc
-            })
-            .ok_or("Player NPC_ form 00000007 is not loaded")?;
-
-        let name_off = u32::try_from(self.forms.strings.len())
-            .map_err(|_| "player form string offset does not fit u32")?;
-        let name_len = u32::try_from(name.len())
-            .map_err(|_| "player name length does not fit u32")?;
-        let new_string_len = self
-            .forms
-            .strings
-            .len()
-            .checked_add(name.len())
-            .ok_or("player form string pool length overflow")?;
-        if new_string_len > game::forms::MAX_FORM_STRINGS {
-            return Err("player form string pool is full");
-        }
-
-        // The global form store owns a shared UTF-8 pool. Append rather than
-        // overwrite the original bytes, then redirect only the Player NPC_'s
-        // FULL-name range to the new string.
-        self.forms.strings.extend_from_slice(name.as_bytes());
-        let entry = &mut self.forms.entries[entry_index];
-        entry.name_off = name_off;
-        entry.name_len = name_len;
         self.current_name.clear();
         self.current_name.push_str(name);
         Ok(())
@@ -1565,6 +1537,7 @@ fn real_main() {
     let mut stand_in_menu: Option<(u32, f32)> = None; // c-294 chargen menu stand-in (type, seconds left)
     let mut love_tester: Option<(::ui::love_tester_driver::LoveTester, [i32; 7])> = None; // c-300
     let mut player_name_ime: Option<ime::ImeDialog> = None; // c-354 Q5
+    let mut race_menu: Option<hud_menu::RaceSexMenuView> = None; // c-355 RaceSexMenu
     // c-296 trigger volumes (logs/bake/triggers.txt on the card) + reference scripts
     let mut triggers = game::triggers::TriggerSet::parse(&fs::read_to_string(format!("{DATA_DIR}/triggers.txt")).unwrap_or_default());
     log_line(&format!("triggers: {} volumes loaded", triggers.len()));
@@ -1627,6 +1600,7 @@ fn real_main() {
             if auto_t < a.start || (a.done && a.end <= a.start) { continue; }
             match &a.act {
                 AutoAct::Stick(l) if auto_t < a.end => { pad.lx = l[0]; pad.ly = l[1]; pad.rx = l[2]; pad.ry = l[3]; }
+                AutoAct::Press(m) if auto_t < a.end => { pad.buttons |= *m; }
                 AutoAct::Goto(c, at) if !a.done => { auto_goto = Some((c.clone(), *at)); a.done = true; }
                 AutoAct::Quit if !a.done => { auto_quit = true; a.done = true; }
                 AutoAct::Shot if !a.done => { auto_shot = true; a.done = true; }
@@ -1684,6 +1658,13 @@ fn real_main() {
             break;
         }
         let raw_buttons = pad.buttons;
+        // c-355: RaceSexMenu pad (Up/Down choice, X next/done, O back); the game sees no buttons meanwhile.
+        if let Some(view) = race_menu.as_mut() {
+            let edge = |mask: u32| raw_buttons & mask != 0 && prev_buttons & mask == 0;
+            if view.input(edge(SCE_CTRL_UP), edge(SCE_CTRL_DOWN), edge(SCE_CTRL_CROSS), edge(SCE_CTRL_CIRCLE)) {
+                log_line(&format!("race menu: choice {:?} done={}", view.choice(), view.done));
+            }
+        }
         // c-300: LoveTesterMenu input (DoClick ids: RIGHT 0 next, LEFT 1 back, UP/DOWN raise/lower via
         // DoKey rules, X 4 finish); while it is open the game sees no buttons.
         if let Some((machine, special)) = love_tester.as_mut() {
@@ -1702,7 +1683,7 @@ fn real_main() {
                 }
             }
         }
-        let buttons = if love_tester.is_some() || player_name_ime.is_some() { 0 } else { raw_buttons };
+        let buttons = if love_tester.is_some() || player_name_ime.is_some() || race_menu.is_some() { 0 } else { raw_buttons };
         let snapshot_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
         let snapshot_active = buttons & snapshot_chord == snapshot_chord;
         if snapshot_active
@@ -2072,6 +2053,17 @@ fn real_main() {
                     state.set_menu_mode_open(false);
                 }
             }
+            // c-355: RaceSexMenu Done → player race/sex (dialogue conditions GetIsRace/GetIsSex), MenuMode 1036 ends.
+            if race_menu.as_ref().is_some_and(|view| view.done) {
+                if let Some(view) = race_menu.take() {
+                    let (race, female, preset) = view.choice();
+                    world_targets::PLAYER_RACE.store(race, std::sync::atomic::Ordering::Relaxed);
+                    world_targets::PLAYER_FEMALE.store(female, std::sync::atomic::Ordering::Relaxed);
+                    log_line(&format!("race menu closed: race {race:08X} female={female} preset={}", preset + 1));
+                }
+                state.set_open_menu_type(0);
+                state.set_menu_mode_open(false);
+            }
             // c-300: the machine closed with all points spent → SetActorBaseValue, MenuMode 0x432 ends.
             if love_tester.as_ref().is_some_and(|(machine, _)| machine.closed) {
                 if let Some((_, special)) = love_tester.take() {
@@ -2081,9 +2073,29 @@ fn real_main() {
                 state.set_open_menu_type(0);
                 state.set_menu_mode_open(false);
             }
-            if stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() {
+            if stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() {
                 if let Some(request) = state.pop_menu_request() {
-                    if request == game::host::MenuRequest::PlayerName {
+                    if request == game::host::MenuRequest::Race && hud.is_some() {
+                        let female = world_targets::PLAYER_FEMALE.load(std::sync::atomic::Ordering::Relaxed);
+                        let current = match world_targets::PLAYER_RACE.load(std::sync::atomic::Ordering::Relaxed) { 0 => player_name.race, r => r };
+                        match hud_menu::RaceSexMenuView::load(DATA_DIR, &player_name.races, current, female) {
+                            Ok((mut view, warnings)) => {
+                                for warning in warnings { log_line(&format!("race menu: {warning}")); }
+                                if let Some(renderer) = hud.as_mut() { if let Err(error) = view.open(renderer) { log_line(&format!("race menu: textures: {error}")); } }
+                                log_line(&format!("menu request {request:?}: RaceSexMenu open ({} races)", player_name.races.len()));
+                                race_menu = Some(view);
+                            }
+                            Err(error) => { log_line(&format!("race menu: {error}; using 1 s stand-in")); stand_in_menu = Some((1036, 1.0)); }
+                        }
+                        state.set_menu_mode_open(true);
+                        state.set_open_menu_type(1036);
+                    } else if request == game::host::MenuRequest::PlayerName && !auto.is_empty() {
+                        // c-355: unattended runs (autosteps.txt) cannot press the system keyboard's Done → keep the 1 s stand-in.
+                        log_line("menu request PlayerName: autosteps active, stand-in instead of the IME");
+                        state.set_menu_mode_open(true);
+                        state.set_open_menu_type(0);
+                        stand_in_menu = Some((0, 1.0));
+                    } else if request == game::host::MenuRequest::PlayerName {
                         log_line(&format!("menu request {request:?}: PlayerName IME open"));
                         state.set_menu_mode_open(true);
                         state.set_open_menu_type(0);
@@ -2353,7 +2365,7 @@ fn real_main() {
             trigger_cells = trigger_cells_now;
         }
         if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() {
+            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() {
                 // Test hook (file only on test setups): place the player once at "x y z" when VCG01 reaches 55.
                 if let Some(point) = trigger_walk.filter(|_| state.quest(0x0010_4C1C).map_or(false, |q| q.current_stage >= 55)) {
                     trigger_walk = None;
@@ -3769,6 +3781,7 @@ fn real_main() {
                 }
             }
         }
+        if let (Some(view), Some(renderer)) = (race_menu.as_mut(), hud.as_mut()) { view.draw(renderer); } // c-355
         if let Some(until) = save_notice_until {
             if Instant::now() < until {
                 ui_batch.push_rect(390.0, 470.0, 180.0, 44.0, [20, 20, 28, 220]);

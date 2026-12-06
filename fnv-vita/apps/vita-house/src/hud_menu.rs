@@ -2590,3 +2590,168 @@ impl PipboyPageView {
         self.dirty = false;
     }
 }
+
+/// c-355: evaluated-tile cache + draw shared by simple XML menus (same path as ContainerMenuView::draw).
+#[derive(Default)]
+pub struct XmlMenuDraw {
+    evaluated: Vec<EvaluatedTile>,
+    texture_indices: Vec<Option<u32>>,
+    text_values: Vec<Option<String>>,
+    textures_missing: usize,
+}
+
+impl XmlMenuDraw {
+    pub fn rebuild(&mut self, menu: &mut MenuInstance, gmst_bytes: &[u8], renderer: &Hud) {
+        let Ok(gmst) = GmstView::parse(gmst_bytes) else { return; };
+        let environment = GmstMenuEnvironment { gmst };
+        let environment = ui::text_layout::MeasuredEnvironment { base: &environment, measure: renderer };
+        let next = menu.evaluate(&environment).to_vec();
+        self.texture_indices.clear();
+        self.text_values.clear();
+        self.textures_missing = 0;
+        for (index, tile) in next.iter().enumerate() {
+            let texture = if tile.kind.eq_ignore_ascii_case("image") && tile_is_visible(&next, index) {
+                let filename = tile.filename.as_ref().and_then(value_as_str);
+                let found = filename.filter(|path| !path.is_empty()).and_then(|path| renderer.texture_index(path));
+                if filename.is_some_and(|path| !path.is_empty()) && found.is_none() { self.textures_missing += 1; }
+                found
+            } else { None };
+            self.texture_indices.push(texture);
+            self.text_values.push(tile.string.as_ref().map(MenuValue::as_text));
+        }
+        self.evaluated = next;
+    }
+
+    pub fn draw(&self, renderer: &mut Hud) -> HudDrawStats {
+        let mut stats = HudDrawStats { tiles_drawn: 0, textures_missing: self.textures_missing };
+        for (index, tile) in self.evaluated.iter().enumerate() {
+            if !tile_is_visible(&self.evaluated, index) { continue; }
+            let (virtual_x, virtual_y) = tile_position(&self.evaluated, index);
+            let x = virtual_x_to_screen(virtual_x);
+            let y = virtual_y * VIRTUAL_TO_SCREEN;
+            let alpha = trait_number(tile, "alpha").unwrap_or(255.0);
+            let rgb = [trait_channel(tile, "red"), trait_channel(tile, "green"), trait_channel(tile, "blue")];
+            if tile.kind.eq_ignore_ascii_case("image") {
+                let Some(texture) = self.texture_indices.get(index).copied().flatten() else { continue; };
+                let natural_size = renderer.texture_size(texture).unwrap_or((0.0, 0.0));
+                let (width, height) = ui::menu_retained::image_draw_size(trait_number(tile, "width"), trait_number(tile, "height"), trait_number(tile, "zoom"), natural_size);
+                if width <= 0.0 || height <= 0.0 { continue; }
+                renderer.quad(&HudQuad { texture, x, y, w: width * VIRTUAL_TO_SCREEN, h: height * VIRTUAL_TO_SCREEN, alpha, rgb });
+                stats.tiles_drawn += 1;
+            } else if tile.kind.eq_ignore_ascii_case("text") {
+                let Some(text) = self.text_values.get(index).and_then(Option::as_deref) else { continue; };
+                if text.is_empty() { continue; }
+                let font = trait_number(tile, "font").unwrap_or(1.0).trunc().clamp(1.0, 9.0) as u8;
+                if renderer.line_height(font) <= 0.0 { continue; }
+                let justify = trait_number(tile, "justify").unwrap_or(1.0).trunc() as u8;
+                let wrapped = trait_number(tile, "wrapwidth").and_then(|wrap| ::ui::text_layout::wrap_text(&*renderer, font, text, wrap));
+                let text = wrapped.as_deref().unwrap_or(text);
+                renderer.text(&HudText { font, x, y, text, alpha, rgb, justify, scale: VIRTUAL_TO_SCREEN * UI_TEXT_DPI });
+                stats.tiles_drawn += 1;
+            }
+        }
+        stats
+    }
+}
+
+/// c-355: RaceSexMenu (menus\chargen\race_sex_menu.xml) over ui::race_sex_driver.
+/// Lists: 0 sex, 1 race, 2 preset head. Face sliders (list 3) are part 2 → last list = 2 for now (CHOICE).
+/// Pad: Up/Down change the active list's choice, X = Next / Done on the last list, O = Back.
+pub struct RaceSexMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    bindings: ui::race_sex_driver::RaceSexBindings,
+    race_ids: Vec<u32>,
+    vui_path: PathBuf,
+    vui_loaded: bool,
+    texture_lease: Vec<u32>,
+    draw: XmlMenuDraw,
+    list: usize,
+    dirty: bool,
+    pub done: bool,
+}
+
+pub const RACE_SEX_MENU_FILE: &str = "menus\\chargen\\race_sex_menu.xml";
+/// Native preset-head slider range 1..=20 (race_sex_driver docs, nv-rs RaceSexMenu::CreateContents).
+const RACE_PRESET_COUNT: usize = 20;
+
+impl RaceSexMenuView {
+    pub fn load(data_dir: &str, races: &[(u32, String)], current_race: u32, female: bool) -> Result<(Self, Vec<String>), String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(RACE_SEX_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested), &environment)?;
+        let names: Vec<String> = races.iter().map(|(_, name)| name.clone()).collect();
+        let presets: Vec<String> = (1..=RACE_PRESET_COUNT).map(|n| n.to_string()).collect();
+        let mut bindings = ui::race_sex_driver::create_race_sex_menu(&mut menu, &environment, &names, &presets)?;
+        ui::race_sex_driver::set_last_list(&mut menu, &mut bindings, 2);
+        ui::race_sex_driver::fit_panel(&mut menu, &environment, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H));
+        if let Some(index) = races.iter().position(|(id, _)| *id == current_race) {
+            ui::race_sex_driver::select_race(&mut menu, &mut bindings, index);
+        }
+        if female { ui::race_sex_driver::toggle_sex(&mut menu, &mut bindings); }
+        let warnings = menu.warnings().to_vec();
+        Ok((Self {
+            menu, gmst_bytes, bindings,
+            race_ids: races.iter().map(|(id, _)| *id).collect(),
+            vui_path: root.join("ui").join("race_sex_menu.vui"),
+            vui_loaded: false, texture_lease: Vec::new(),
+            draw: XmlMenuDraw::default(), dirty: true, done: false, list: 0,
+        }, warnings))
+    }
+
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// One pad edge per call. Returns true when the menu changed.
+    pub fn input(&mut self, up: bool, down: bool, next: bool, back: bool) -> bool {
+        use ui::race_sex_driver as rs;
+        let (race, _female, preset) = rs::selection(&self.bindings);
+        let list = self.list;
+        let changed = if up || down {
+            match list {
+                0 => rs::toggle_sex(&mut self.menu, &mut self.bindings),
+                1 => {
+                    let n = self.race_ids.len().max(1);
+                    let index = if down { (race + 1) % n } else { (race + n - 1) % n };
+                    rs::select_race(&mut self.menu, &mut self.bindings, index)
+                }
+                _ => {
+                    let index = if down { (preset + 1).min(RACE_PRESET_COUNT - 1) } else { preset.saturating_sub(1) };
+                    rs::select_preset(&mut self.menu, &mut self.bindings, index)
+                }
+            }
+        } else if next {
+            if rs::done_enabled(&self.bindings) { self.done = true; true }
+            else if rs::set_active_list(&mut self.menu, &mut self.bindings, list + 1) { self.list = list + 1; true } else { false }
+        } else if back && list > 0 {
+            { let ok = rs::set_active_list(&mut self.menu, &mut self.bindings, list - 1); if ok { self.list = list - 1; } ok }
+        } else { false };
+        if changed { self.dirty = true; }
+        changed
+    }
+
+    /// (race form id, female, preset index).
+    pub fn choice(&self) -> (u32, bool, usize) {
+        let (race, female, preset) = ui::race_sex_driver::selection(&self.bindings);
+        (self.race_ids.get(race).copied().unwrap_or(0), female, preset)
+    }
+
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty {
+            self.draw.rebuild(&mut self.menu, &self.gmst_bytes, renderer);
+            self.dirty = false;
+        }
+        self.draw.draw(renderer)
+    }
+}

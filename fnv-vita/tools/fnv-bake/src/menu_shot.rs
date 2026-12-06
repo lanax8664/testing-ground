@@ -213,6 +213,11 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             "menus\\options\\start_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
             |path| read_menu_file(&ui_root, path), env,
         )?,
+        // c-355: chargen RaceSexMenu (races from chargen.txt when present).
+        "race" => MenuInstance::load(
+            "menus\\chargen\\race_sex_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), env,
+        )?,
         other => return Err(format!("unknown menu kind {other:?}; expected hud, inventory, dialog, container, or start")),
     };
 
@@ -283,6 +288,16 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             let (bindings, warnings) = ui::stats_driver::create_stats_menu(&mut menu, env, &inputs)?;
             if let Some(page) = std::env::var("FNV_STATS_PAGE").ok().and_then(|p| p.parse().ok()) { ui::stats_driver::set_stats_page(&mut menu, &bindings, page); }
             report_warnings("stats", &warnings);
+        }
+        "race" => {
+            let races: Vec<String> = fs::read_to_string(ui_root.parent().unwrap_or(&ui_root).join("chargen.txt")).unwrap_or_default()
+                .lines().filter(|l| l.starts_with("race\t")).map(|l| l.rsplit('\t').next().unwrap_or("").to_owned()).collect();
+            let presets: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
+            let mut b = ui::race_sex_driver::create_race_sex_menu(&mut menu, env, &races, &presets)?;
+            ui::race_sex_driver::set_last_list(&mut menu, &mut b, 2);
+            ui::race_sex_driver::fit_panel(&mut menu, env, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H));
+            let list = std::env::var("FNV_RACE_LIST").ok().and_then(|p| p.parse().ok()).unwrap_or(1);
+            for l in 1..=list { ui::race_sex_driver::set_active_list(&mut menu, &mut b, l); }
         }
         "map" => {}
         "start" => {
@@ -548,6 +563,7 @@ fn load_textures(root: &Path, kind: &str) -> Result<HashMap<String, Pixels>, Str
         "stats" => Some("stats_menu.vui"),
         "map" => Some("map_menu.vui"),
         "container" => Some("container_menu.vui"),
+        "race" => Some("race_sex_menu.vui"),
         _ => None,
     };
     if let Some(name) = extra {

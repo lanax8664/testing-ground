@@ -130,6 +130,10 @@ pub(crate) enum LookTarget<'a> {
     /// c-298: scripted activator (`Begin OnActivate`), from the pick cache's `.acti` rows.
     Activator(&'a pick::Activator),
 }
+/// c-355: the player's chosen race/sex (RaceSexMenu); 0 = not chosen yet (base NPC_ data answers).
+pub(crate) static PLAYER_RACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static PLAYER_FEMALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn is_player(who: u32) -> bool { who == 0x14 || who == 0x07 }
 pub(crate) struct VitaGameWorld<'a> {
     pub(crate) quests: &'a QuestLog,
     pub(crate) inv: &'a Inventory,
@@ -160,6 +164,7 @@ impl<'a> GameWorld for VitaGameWorld<'a> {
             .unwrap_or(0)
     }
     fn is_sex(&self, who: u32) -> u8 {
+        if is_player(who) && PLAYER_RACE.load(std::sync::atomic::Ordering::Relaxed) != 0 { return PLAYER_FEMALE.load(std::sync::atomic::Ordering::Relaxed) as u8; }
         self.bases.is_some_and(|b| b.is_female(who)) as u8
     }
     fn in_cell(&self, _who: u32, cell_id: u32) -> bool {
@@ -172,7 +177,7 @@ impl<'a> GameWorld for VitaGameWorld<'a> {
         self.faction_rank(who, faction_id) >= 0
     }
     fn voice_type(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.voice) }
-    fn race(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.race) }
+    fn race(&self, who: u32) -> u32 { let r = PLAYER_RACE.load(std::sync::atomic::Ordering::Relaxed); if is_player(who) && r != 0 { return r; } self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.race) }
     fn class(&self, who: u32) -> u32 { self.bases.and_then(|b| b.actor(who)).map_or(0, |a| a.class) }
     fn faction_rank(&self, who: u32, faction_id: u32) -> i32 { self.bases.map_or(-1, |b| b.faction_rank(who, faction_id)) }
     fn form_list_contains(&self, list_id: u32, form_id: u32) -> bool { self.bases.is_some_and(|b| b.list_contains(list_id, form_id)) }

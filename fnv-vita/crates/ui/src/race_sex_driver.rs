@@ -25,7 +25,9 @@
 use crate::menu_eval::{MenuEnvironment, MenuInstance, MenuValue};
 
 const MENU_ROOT: &str = "RaceSexMenu";
-const LIST_PARENT: &str = "RaceSexMenu/NOGLOW_BRANCH";
+// c-355: rows live under RSM_Background, the tile that carries _top_bound/_bot_bound (the XML rows read parent() bounds).
+const LIST_PARENT: &str = "RaceSexMenu/NOGLOW_BRANCH/RSM_Background";
+const PANEL: &str = "RaceSexMenu/NOGLOW_BRANCH/RSM_Background";
 const LIST_TEMPLATE: &str = "RSM_list_item_template";
 const PRESET_TEMPLATE: &str = "RSM_slider_option_template";
 
@@ -108,8 +110,6 @@ fn add_list_header(
     write_text(menu, tile, "string", caption);
     write_number(menu, tile, "_is_header", 1.0);
     write_number(menu, tile, "_selected", UNSELECTED_VALUE);
-    write_number(menu, tile, "_position", 0.0);
-    write_number(menu, tile, "visible", 1.0);
     Ok(tile)
 }
 
@@ -123,12 +123,36 @@ fn add_list_option(
 ) -> Result<usize, String> {
     let tile = menu.add_template_instance(LIST_PARENT, LIST_TEMPLATE, Some(name))?;
     write_number(menu, tile, "user0", list_number as f64);
-    write_number(menu, tile, "_position", position as f64);
+    let _ = position;
     write_number(menu, tile, "_is_header", 0.0);
     write_number(menu, tile, "_selected", if selected { SELECTED_VALUE } else { UNSELECTED_VALUE });
-    write_number(menu, tile, "visible", 1.0);
     write_text(menu, tile, "string", label);
     Ok(tile)
+}
+
+fn stack_rows(menu: &mut MenuInstance, environment: &dyn MenuEnvironment, lists: &[Vec<usize>]) {
+    let tiles = menu.evaluate(environment).to_vec();
+    let number = |i: usize, k: &str| tiles.get(i).and_then(|t| t.traits.get(k)).and_then(MenuValue::as_number);
+    for rows in lists {
+        let Some(&first) = rows.first() else { continue; };
+        let top = tiles.get(first).and_then(|t| t.parent_index).and_then(|p| number(p, "_top_bound")).unwrap_or(0.0);
+        let mut y = top;
+        for &row in rows {
+            write_number(menu, row, "y", y);
+            y += number(row, "height").unwrap_or(0.0);
+        }
+    }
+}
+
+/// c-355 CHOICE (undecodable: the original draws this menu into FORenderedMenuRaceSex's render texture beside the
+/// 3D face, not at its raw XML x/y): place the panel at the right edge, vertically centred, fully on screen.
+pub fn fit_panel(menu: &mut MenuInstance, environment: &dyn MenuEnvironment, virtual_w: f64, virtual_h: f64) {
+    let Some(panel) = menu.tile_index(PANEL) else { return; };
+    let tiles = menu.evaluate(environment).to_vec();
+    let w = tiles.get(panel).and_then(|t| t.traits.get("width")).and_then(MenuValue::as_number).unwrap_or(340.0);
+    let h = tiles.get(panel).and_then(|t| t.traits.get("height")).and_then(MenuValue::as_number).unwrap_or(500.0);
+    write_number(menu, panel, "x", (virtual_w - w - 40.0).max(0.0));
+    write_number(menu, panel, "y", ((virtual_h - h) / 2.0).max(0.0));
 }
 
 fn direct_child_named(
@@ -243,8 +267,6 @@ pub fn create_race_sex_menu(
     write_number(menu, preset_slider, "user2", 1.0);
     write_number(menu, preset_slider, "user3", presets.len().max(1) as f64);
     write_number(menu, preset_slider, "_enabled", if presets.is_empty() { 0.0 } else { 1.0 });
-    write_number(menu, preset_slider, "_position", 0.0);
-    write_number(menu, preset_slider, "visible", 1.0);
     let _ = menu.evaluate(environment);
     let preset_label = direct_child_named(menu, environment, preset_slider, "RSM_slider_label");
     let preset_value = direct_child_named(menu, environment, preset_slider, "RSM_slider_value");
@@ -275,6 +297,14 @@ pub fn create_race_sex_menu(
     refresh_sex_selection(menu, &bindings);
     refresh_race_selection(menu, &bindings);
     refresh_preset_selection(menu, &bindings);
+    // c-355: exe MenuOptionList::AddMenuOption (racesexmenu.cpp ~6010): y = previous row y + height,
+    // the first row at the parent's _top_bound; per list in creation order (header first).
+    let mut lists: Vec<Vec<usize>> = vec![Vec::new(); 3];
+    lists[LIST_SEX].extend([_sex_header, male, female]);
+    lists[LIST_RACE].push(_race_header);
+    lists[LIST_RACE].extend(bindings.race_rows.iter().copied());
+    lists[LIST_PRESET].extend([_preset_header, preset_slider]);
+    stack_rows(menu, environment, &lists);
     refresh_navigation(menu, &mut bindings);
     let _ = menu.evaluate(environment);
     Ok(bindings)
@@ -435,7 +465,7 @@ mod tests {
         let bindings = create_race_sex_menu(&mut menu, &env, &races, &presets).unwrap();
         assert_eq!(selection(&bindings), (0, false, 0));
         assert!(!done_enabled(&bindings));
-        let sex_header = menu.tile_index("RaceSexMenu/NOGLOW_BRANCH/rsm_sex_header").unwrap();
+        let sex_header = menu.tile_index("RaceSexMenu/NOGLOW_BRANCH/RSM_Background/rsm_sex_header").unwrap();
         let tiles = menu.evaluate(&env);
         assert_eq!(tiles[bindings.sex_rows[0]].traits.get("string").unwrap().as_text(), "Male");
         assert_eq!(tiles[bindings.race_rows[1]].traits.get("string").unwrap().as_text(), "Ghoul");
