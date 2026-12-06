@@ -2,7 +2,7 @@
 //! Points, then the marked shots go off one after another in slow motion. The rules are
 //! NVForever's (`fnv_combat::vats`, its own Dead Eye-style VATS, docs/design/vats-mode.md
 //! there): a shot's AP cost from the weapon, the chance from the part's To Hit Chance, its
-//! size and the spread of the shot at that distance, capped at `fVATSMaxChance`. The
+//! size and the spread of the shot at that distance, capped at the 95% display cap (`fo3_vats::HIT_CAP`; no such GMST). The
 //! numbers come cooked (`weapon/vats.txt`, each weapon's `vats` line, each skeleton's
 //! `actors/bodyparts/*.txt`).
 //!

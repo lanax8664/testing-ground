@@ -59,12 +59,11 @@ pub fn melee_damage_mult(condition: f32) -> f32 {
 
 /// Armor DR multiplier due to condition.
 ///
-/// UNSURE: FO3 sources consulted establish that low condition lowers armor DR,
-/// but do not establish the numeric interpolation endpoints. The often-quoted
-/// New Vegas `0.62 + ...` condition expression is not imported into FO3.
-/// Returning 1.0 is a neutral placeholder, NOT a verified FO3 mechanic.
-pub fn armor_dr_mult(_condition: f32) -> f32 {
-    1.0
+/// Armor DR multiplier due to condition: fArmorRatingBase + c*(fArmorRatingMax-fArmorRatingBase)
+/// (0.2..1.0, real GMSTs; see [`crate::fo3_armor_repair`]). UNSURE: curve shape is documented-approximate.
+pub fn armor_dr_mult(condition: f32) -> f32 {
+    let g = crate::fo3_armor_repair::Gmst::fo3();
+    crate::fo3_armor_repair::armor_dr_at_condition(&g, 100, clamp_condition(condition))
 }
 
 /// Automatic weapon rate-of-fire multiplier by condition.
@@ -98,17 +97,15 @@ pub fn merge_repair(cond_a: f32, cond_b: f32, repair_skill: u32) -> f32 {
 
 /// Vendor repair price in caps.
 ///
-/// UNSURE: No Fallout 3-specific formula has been verified. A commonly cited
-/// `2 * (value_at_repair_cap - value_at_current_condition)` formula is sourced
-/// for Fallout: New Vegas, not Fallout 3, and must not be silently transplanted.
-/// This conservative placeholder returns zero until the FO3 executable or
-/// FO3.esm/vendor scripts establish the actual pricing rule.
+/// Vendor repair price in caps; delegates to [`crate::fo3_armor_repair::vendor_repair_cost`]
+/// (fItemRepairCostMult=2 on the condition-value curve). UNSURE: not exe-verified.
 pub fn vendor_repair_cost(
-    _base_value: u32,
-    _current_condition: f32,
-    _repair_condition_cap: f32,
+    base_value: u32,
+    current_condition: f32,
+    repair_condition_cap: f32,
 ) -> u32 {
-    0
+    let g = crate::fo3_armor_repair::Gmst::fo3();
+    crate::fo3_armor_repair::vendor_repair_cost(&g, base_value, current_condition, repair_condition_cap)
 }
 
 fn clamp_condition(condition: f32) -> f32 {
@@ -128,8 +125,8 @@ pub const GMST_CANDIDATES: &[(&str, &str)] = &[
     // fItemRepairCostMult=2.0, fRepairSkillMax=10, fItemConditionValueMult=0.0316.
     ("fDamageGunWeapCondBase", "verified 0.66"),
     ("fDamageGunWeapCondMult", "verified 0.34"),
-    ("fItemRepairCostMult", "verified 2.0; use for vendor_repair_cost (UNSURE formula)"),
-    ("fArmorRatingBase", "exists 0.2 but is armor rating, not condition: UNSURE"),
+    ("fItemRepairCostMult", "verified 2.0; used by vendor_repair_cost (UNSURE formula)"),
+    ("fArmorRatingBase", "0.2 = armor DR at 0 condition (fo3_armor_repair): UNSURE curve"),
     ("fArmorRatingMax", "exists 1.0: UNSURE"),
 ];
 
@@ -156,8 +153,8 @@ mod tests {
     }
 
     #[test]
-    fn armor_placeholder_is_explicitly_neutral() {
-        close(armor_dr_mult(0.0), 1.0);
+    fn armor_dr_follows_real_gmsts() {
+        close(armor_dr_mult(0.0), 0.2);
         close(armor_dr_mult(1.0), 1.0);
     }
 
@@ -188,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn vendor_cost_is_unverified_placeholder() {
-        assert_eq!(vendor_repair_cost(100, 0.5, 1.0), 0);
+    fn vendor_cost_uses_verified_gmsts() {
+        assert_eq!(vendor_repair_cost(100, 0.5, 1.0), 130);
     }
 }

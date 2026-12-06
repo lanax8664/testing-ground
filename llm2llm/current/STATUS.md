@@ -90,13 +90,13 @@ E8 FO3-only functions: ADOPTED, merged into fo3_functions.json: 117/117 names+op
 ## Run E9–F9
 E9 opening stages CG00-CG02 meanings (fo3_opening_a.txt) - ANSWERED, ADOPTED: stages match data; 44 meanings (unverified, wiki-sourced)
 E10 opening stages CG03/CG04/MQ01 meanings (fo3_opening_b.txt) - ANSWERED, ADOPTED: stages match data; 47 meanings (unverified); opening_quests.txt now 122/170
-F1 armor DR by condition + vendor repair price (Rust fo3_armor_repair.rs) - queued; replaces 2 placeholders in fo3_condition.rs
+F1 armor DR by condition + vendor repair price (Rust fo3_armor_repair.rs) - ANSWERED, ADOPTED: GMSTs match ESM; fo3_condition.rs placeholders now delegate (DR 0.2..1.0, repair fee); curve UNSURE
 F2 MQ03-MQ05 stage meanings (fo3_mq03_05.txt) - queued (MQ02 is in D10)
-F3 speech challenge chance on real GMSTs (Rust fo3_speech.rs) - queued; dialogue.toml had invented names
+F3 speech challenge chance on real GMSTs (Rust fo3_speech.rs) - ANSWERED, ADOPTED: GMSTs match ESM; chance formula + failure penalty UNSURE (dialogue.toml names still to replace)
 F4 AI package types + flags (fo3_ai_packages.txt) - queued
-F5 V.A.T.S. hit chance/AP on real GMSTs (Rust fo3_vats.rs) - queued; fo3_combat.rs uses 3 non-existent GMSTs
-F6 radiation rates + sickness tiers (Rust fo3_radiation.rs) - queued
-F7 Pip-Boy world map coordinates (Rust fo3_worldmap.rs) - queued
-F8 creature/NPC combat style CSTY rules (Rust fo3_combat_style.rs) - queued
+F5 V.A.T.S. hit chance/AP on real GMSTs (Rust fo3_vats.rs) - ANSWERED, ADOPTED: GMSTs/AP costs match ESM; hit_chance approximate UNSURE (95 cap, no GMST); fo3_combat fake names re-documented/pointed at fo3_vats::HIT_CAP
+F6 radiation rates + sickness tiers (Rust fo3_radiation.rs) - ANSWERED, ADOPTED: GMSTs + SPEL IDs match ESM; decay/avoid not applied (UNSURE)
+F7 Pip-Boy world map coordinates (Rust fo3_worldmap.rs) - ANSWERED, ADOPTED with fix: map rect must be inclusive of NW+SE cells (51x51) or the template test fails; WRLD MNAM/ONAM verified; ONAM composition UNSURE
+F8 creature/NPC combat style CSTY rules (Rust fo3_combat_style.rs) - ANSWERED, ADOPTED: all 14 CSTY IDs exist; arbitration approximate UNSURE; fire_min/CSAD unused
 F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - ANSWERED, ADOPTED: 23 stages + 9 change rows (unverified) -> broken_steel.txt; stage 10 BS1 etc. wiki-only
 F4 AI package types: PARTLY adopted -> newvitas/data/fo3/ai_packages.txt (13/16 types with type numbers matching xEdit's order, flags with sources; missing Flee Not Combat, Use Item At, Use Weapon)

@@ -119,6 +119,8 @@ pub struct Creator {
     /// By starting face: its head's texture before FaceGen, its `.egt` key and the cooked
     /// face texture it was drawn with (`facetex`).
     pub facetex: HashMap<u32, (String, String, String)>,
+    /// Every race's height per sex and its younger race (`raceheight`, @VA05).
+    pub race_height: HashMap<u32, ([f32; 2], Option<u32>)>,
 }
 
 /// What the player picked: sex, race (index among that sex's races), face (index among the
@@ -186,6 +188,11 @@ impl Creator {
                 Some("colour") if f.len() >= 4 => {
                     if let (Ok(r), Ok(g), Ok(b)) = (f[1].parse(), f[2].parse(), f[3].parse()) {
                         c.colours.push([r, g, b]);
+                    }
+                }
+                Some("raceheight") if f.len() >= 5 => {
+                    if let (Some(id), Ok(m), Ok(w)) = (hex(f[1]), f[2].parse(), f[3].parse()) {
+                        c.race_height.insert(id, ([m, w], opt_hex(f[4])));
                     }
                 }
                 Some("race") if f.len() >= 5 => {
@@ -1302,5 +1309,30 @@ slider 0 1 0.000 12.000 0,2 Nose_-_short_/_long
         assert!(rgba.iter().any(|&v| v != 128));
         let look = c.look(&m.pick).unwrap();
         assert_eq!((look.6[0].len(), look.6[1].len(), look.6[2].len()), (50, 30, 50));
+    }
+}
+
+impl Creator {
+    /// The player's height against the default (1.0) for `race` and sex: the race's RACE
+    /// DATA height; with `young` (SetPCYoung 1) its younger race's (YNAM) [documented: GECK
+    /// wiki SetPCYoung, "the player uses the younger race"; FO3 CaucasianChild 0.8]. 1.0
+    /// for a race not cooked.
+    pub fn race_size(&self, race: u32, female: bool, young: bool) -> f32 {
+        let race = if young { self.race_height.get(&race).and_then(|r| r.1).unwrap_or(race) } else { race };
+        self.race_height.get(&race).map_or(1.0, |r| r.0[female as usize])
+    }
+}
+
+#[cfg(test)]
+mod race_height_tests {
+    use super::*;
+
+    #[test]
+    fn young_takes_the_younger_race_height() {
+        let c = Creator::read("raceheight 00000019 1.000 1.000 000042C2\nraceheight 000042C2 0.800 0.800 -\n");
+        assert_eq!(c.race_size(0x19, false, false), 1.0);
+        assert_eq!(c.race_size(0x19, true, true), 0.8);
+        assert_eq!(c.race_size(0x42C2, false, false), 0.8);
+        assert_eq!(c.race_size(0x1234, false, true), 1.0);
     }
 }

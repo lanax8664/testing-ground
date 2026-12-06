@@ -72,7 +72,7 @@ pub struct CombatSettings {
     /// condition input to this term is 0..=10, so a normalized 0..=1 condition is
     /// multiplied by 10 before applying this setting.
     pub crit_condition_mult: f32,
-    /// `fVATSCriticalChanceBonus` — default 15 percentage points in FO3.
+    /// NOT a GMST (fVATSCriticalChanceBonus does not exist in Fallout3.esm). CHOICE/UNSURE: 15 points.
     pub vats_critical_chance_bonus: f32,
     /// `fCombatDamageBonusSneakingMult` — ranged sneak-attack damage multiplier, default 2.
     pub sneak_ranged_damage_mult: f32,
@@ -108,13 +108,13 @@ pub struct CombatSettings {
     /// `fGunSpreadArmMult` — default -0.5.
     pub spread_arm_mult: f32,
 
-    /// `fVATSMaxChance` — default 95 percentage points.
+    /// Display cap, NOT a GMST (fVATSMaxChance does not exist); = [`crate::fo3_vats::HIT_CAP`].
     pub vats_max_chance: f32,
     /// `fVATSDistanceFactor` — default 2.0 in FO3; absent in New Vegas.
     pub vats_distance_factor: f32,
     /// `fVATSSpreadMult` — default 0.5 in FO3.
     pub vats_spread_mult: f32,
-    /// `fVATSHitChanceMult` — default 1.0.
+    /// NOT a GMST (fVATSHitChanceMult does not exist); neutral CHOICE 1.0, UNSURE.
     pub vats_hit_chance_mult: f32,
 }
 
@@ -149,7 +149,7 @@ impl Default for CombatSettings {
             spread_run_mult: 0.0,
             spread_arm_base: 0.5,
             spread_arm_mult: -0.5,
-            vats_max_chance: 95.0,
+            vats_max_chance: crate::fo3_vats::HIT_CAP,
             vats_distance_factor: 2.0,
             vats_spread_mult: 0.5,
             vats_hit_chance_mult: 1.0,
@@ -319,7 +319,7 @@ pub fn spread(
     aim + min_spread.max(0.0)
 }
 
-/// Estimated FO3 V.A.T.S. hit chance in percentage points, clamped to 0..=`fVATSMaxChance`.
+/// Estimated FO3 V.A.T.S. hit chance in percentage points, clamped to 0..=`vats_max_chance` (95 cap, not a GMST).
 ///
 /// `part_size` is treated as the visible/base chance for the selected body part (0..=100).
 /// Skill affects V.A.T.S. through the GECK gun-spread skill term, and range falloff uses the
