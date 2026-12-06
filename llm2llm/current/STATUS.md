@@ -27,3 +27,7 @@ A8 workbench/schematics/repair-merge recipes (TOML) - custom weapons + Repair fo
 A9 bobbleheads + skill books effects (TOML) - 20 bobbleheads, 13 skill book series
 A10 sleep/wait/rest rules (Rust + tests) - wait/sleep/Well Rested/fast-travel time
 B1 companions (Dogmeat/followers) + Broken Steel level cap (TOML) - queued (current is full at 11)
+F4 item layouts: ADOPTED (nvforever/schemas/fo3/objects.json): INGR DATA/ENIT fixed (2 unknown->0), no regressions; rest coverage-neutral (unverifiable)
+F5 actor layouts: PARTLY (schemas/fo3/actors.json): AVIF.ANAM, CREA.NIFT, PERK DATA/EPFD, VTYP.DNAM fixed (-901 unknown); CLAS.ATTR (+53 trailing) and FACT.DATA (+35 error) dropped -> B2
+F6 world/AI layouts: PARTLY (schemas/fo3/world.json): NAVM/NAVI NVER (-7199), PACK IDLB, REGN RDMD fixed; common CTDA dropped (+2422 errors) -> B2
+Coverage Fallout3.esm with fnv+fo3 composed: 97.66 % -> 97.97 % (unknown 61553 -> 53448, 0 trailing, 0 error). fo3 files are deltas: loader rejects duplicates, compose per-subrecord (see LOG)

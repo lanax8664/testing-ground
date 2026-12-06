@@ -5,3 +5,4 @@
 - 12-06 @GP02 runtime game profile (nvv-cooked::game_profile, game.txt written by nvv-cooker, read at boot): app/fos/pipboy/worlds use the current game's main world + load order; FO3 new game = debug start at the Vault 101 exit (Vault101CaveDoorExterior + offset, Pip-Boy, SetStage CG04 200); fo3cook/cooked/game.txt = fo3.
 - 12-06 judged F7, F9 (adopted as fo3_actor_values.rs, fo3_combat.rs), F10 (menus.toml), F11 (partial worlds.toml; A1 queued); moved to llm2llm/done/.
 - 12-06 idx.sh: request files may move between llm2llm folders (current/done/queue/cycleN) without breaking the index.
+- 12-06 judged F4 (adopted), F5, F6 (partly; CLAS.ATTR/FACT.DATA/CTDA dropped -> queue/B2): schemas/fo3/{objects,actors,world}.json; composed fnv+fo3 coverage 97.66% -> 97.97%; fo3 deltas need a subrecord-level overlay loader (Schema::merge_str rejects duplicate records).

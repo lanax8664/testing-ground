@@ -1,0 +1,699 @@
+{
+  "format": "fnv.schema/1",
+  "types": {
+    "Fo3SkillActorValueI8": {
+      "enum": "i8",
+      "values": {
+        "32": "Barter",
+        "33": "Big Guns",
+        "34": "Energy Weapons",
+        "35": "Explosives",
+        "36": "Lockpick",
+        "37": "Medicine",
+        "38": "Melee Weapons",
+        "39": "Repair",
+        "40": "Science",
+        "41": "Small Guns",
+        "42": "Sneak",
+        "43": "Speech",
+        "44": "Throwing (unused)",
+        "45": "Unarmed"
+      }
+    },
+    "Fo3SkillActorValueI32": {
+      "enum": "i32",
+      "values": {
+        "-1": "None",
+        "32": "Barter",
+        "33": "Big Guns",
+        "34": "Energy Weapons",
+        "35": "Explosives",
+        "36": "Lockpick",
+        "37": "Medicine",
+        "38": "Melee Weapons",
+        "39": "Repair",
+        "40": "Science",
+        "41": "Small Guns",
+        "42": "Sneak",
+        "43": "Speech",
+        "44": "Throwing (unused)",
+        "45": "Unarmed"
+      }
+    },
+    "Fo3SkillOrdinal": {
+      "enum": "i8",
+      "values": {
+        "-1": "None",
+        "0": "Barter",
+        "1": "Big Guns",
+        "2": "Energy Weapons",
+        "3": "Explosives",
+        "4": "Lockpick",
+        "5": "Medicine",
+        "6": "Melee Weapons",
+        "7": "Repair",
+        "8": "Science",
+        "9": "Small Guns",
+        "10": "Sneak",
+        "11": "Speech",
+        "12": "Throwing (unused)",
+        "13": "Unarmed"
+      }
+    },
+    "Fo3PerkEntryPoint": {
+      "enum": "u8",
+      "values": {
+        "0": "Calculate Weapon Damage",
+        "1": "Calculate My Critical Hit Chance",
+        "2": "Calculate My Critical Hit Damage",
+        "3": "Calculate Weapon Attack AP Cost",
+        "4": "Calculate Mine Explode Chance",
+        "5": "Adjust Range Penalty",
+        "6": "Adjust Limb Damage",
+        "7": "Calculate Weapon Range",
+        "8": "Calculate To Hit Chance",
+        "9": "Adjust Experience Points",
+        "10": "Adjust Gained Skill Points",
+        "11": "Adjust Book Skill Points",
+        "12": "Modify Recovered Health",
+        "13": "Calculate Inventory AP Cost",
+        "14": "Get Disposition",
+        "15": "Get Should Attack",
+        "16": "Get Should Assist",
+        "17": "Calculate Buy Price",
+        "18": "Get Bad Karma",
+        "19": "Get Good Karma",
+        "20": "Ignore Locked Terminal",
+        "21": "Add Leveled List On Death",
+        "22": "Get Max Carry Weight",
+        "23": "Modify Addiction Chance",
+        "24": "Modify Addiction Duration",
+        "25": "Modify Positive Chem Duration",
+        "26": "Adjust Drinking Radiation",
+        "27": "Activate",
+        "28": "Mysterious Stranger",
+        "29": "Has Paralyzing Palm",
+        "30": "Hacking Science Bonus",
+        "31": "Ignore Running During Detection",
+        "32": "Ignore Broken Lock",
+        "33": "Has Concentrated Fire",
+        "34": "Calculate Gun Spread",
+        "35": "Player Kill AP Reward",
+        "36": "Modify Enemy Critical Hit Chance"
+      }
+    },
+    "Fo3PerkEffectType": {
+      "enum": "u8",
+      "values": {
+        "0": "Quest + Stage",
+        "1": "Ability",
+        "2": "Entry Point"
+      }
+    },
+    "Fo3PerkRecordHeader": {
+      "struct": [
+        {
+          "name": "trait",
+          "type": {
+            "enum": "u8",
+            "values": {
+              "0": "No",
+              "1": "Yes"
+            }
+          }
+        },
+        {
+          "name": "minimum_level",
+          "type": "u8"
+        },
+        {
+          "name": "ranks",
+          "type": "u8"
+        },
+        {
+          "name": "playable",
+          "type": {
+            "enum": "u8",
+            "values": {
+              "0": "No",
+              "1": "Yes"
+            }
+          }
+        },
+        {
+          "name": "hidden",
+          "type": {
+            "enum": "u8",
+            "values": {
+              "0": "No",
+              "1": "Yes"
+            }
+          }
+        }
+      ]
+    },
+    "Fo3PerkQuestStageData": {
+      "struct": [
+        {
+          "name": "quest",
+          "type": "formid"
+        },
+        {
+          "name": "quest_stage",
+          "type": "i8"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 3
+          }
+        }
+      ]
+    },
+    "Fo3PerkEntryPointData": {
+      "struct": [
+        {
+          "name": "entry_point",
+          "type": "Fo3PerkEntryPoint"
+        },
+        {
+          "name": "function",
+          "type": "u8"
+        },
+        {
+          "name": "perk_condition_tab_count",
+          "type": "u8"
+        }
+      ]
+    },
+    "Fo3PerkEffectData": {
+      "union": [
+        {
+          "size": 3,
+          "type": "Fo3PerkEntryPointData"
+        },
+        {
+          "size": 4,
+          "type": "formid"
+        },
+        {
+          "size": 5,
+          "type": "Fo3PerkRecordHeader"
+        },
+        {
+          "size": 8,
+          "type": "Fo3PerkQuestStageData"
+        }
+      ]
+    },
+    "Fo3LeveledListEntry": {
+      "struct": [
+        {
+          "name": "level",
+          "type": "i16"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 2
+          }
+        },
+        {
+          "name": "reference",
+          "type": "formid"
+        },
+        {
+          "name": "count",
+          "type": "i16"
+        },
+        {
+          "name": "unused2",
+          "type": {
+            "array": "u8",
+            "count": 2
+          }
+        }
+      ]
+    },
+    "Fo3ActorValueI8": {
+      "enum": "i8",
+      "values": {
+        "-1": "None",
+        "0": "Aggression",
+        "1": "Confidence",
+        "2": "Energy",
+        "3": "Responsibility",
+        "4": "Mood",
+        "5": "Strength",
+        "6": "Perception",
+        "7": "Endurance",
+        "8": "Charisma",
+        "9": "Intelligence",
+        "10": "Agility",
+        "11": "Luck",
+        "12": "Action Points",
+        "13": "Carry Weight",
+        "14": "Critical Chance",
+        "15": "Heal Rate",
+        "16": "Health",
+        "17": "Melee Damage",
+        "18": "Damage Resistance",
+        "19": "Poison Resistance",
+        "20": "Rad Resistance",
+        "21": "Speed Multiplier",
+        "22": "Fatigue",
+        "23": "Karma",
+        "24": "XP",
+        "25": "Perception Condition",
+        "26": "Endurance Condition",
+        "27": "Left Attack Condition",
+        "28": "Right Attack Condition",
+        "29": "Left Mobility Condition",
+        "30": "Right Mobility Condition",
+        "31": "Brain Condition",
+        "32": "Barter",
+        "33": "Big Guns",
+        "34": "Energy Weapons",
+        "35": "Explosives",
+        "36": "Lockpick",
+        "37": "Medicine",
+        "38": "Melee Weapons",
+        "39": "Repair",
+        "40": "Science",
+        "41": "Small Guns",
+        "42": "Sneak",
+        "43": "Speech",
+        "44": "Throwing (unused)",
+        "45": "Unarmed",
+        "46": "Inventory Weight",
+        "47": "Paralysis",
+        "48": "Invisibility",
+        "49": "Chameleon",
+        "50": "Night Eye",
+        "51": "Detect Life Range",
+        "52": "Fire Resistance",
+        "53": "Water Breathing",
+        "54": "Rad Level",
+        "55": "Bloody Mess",
+        "56": "Unarmed Damage",
+        "57": "Assistance",
+        "58": "Electric Resistance",
+        "59": "Frost Resistance",
+        "60": "Energy Resistance",
+        "61": "EMP Resistance",
+        "72": "Ignore Negative Effects"
+      }
+    },
+    "Fo3PerkEntryPointFunctionType": {
+      "enum": "u8",
+      "values": {
+        "0": "UInt8 Array",
+        "1": "Float32",
+        "2": "Float32 Pair",
+        "3": "Leveled List FormID",
+        "4": "Null",
+        "5": "Actor Value + Float32"
+      }
+    }
+  },
+  "records": {
+    "NPC_": {
+      "name": "Non-Player Character",
+      "subrecords": {
+        "DNAM": {
+          "name": "Skills",
+          "type": {
+            "struct": [
+              {
+                "name": "skill_values",
+                "type": {
+                  "struct": [
+                    {
+                      "name": "barter",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "big_guns",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "energy_weapons",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "explosives",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "lockpick",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "medicine",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "melee_weapons",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "repair",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "science",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "small_guns",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "sneak",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "speech",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "throwing_unused",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unarmed",
+                      "type": "u8"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "skill_offsets",
+                "type": {
+                  "struct": [
+                    {
+                      "name": "barter",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "big_guns",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "energy_weapons",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "explosives",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "lockpick",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "medicine",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "melee_weapons",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "repair",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "science",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "small_guns",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "sneak",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "speech",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "throwing_unused",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unarmed",
+                      "type": "u8"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; UESP/Fallout3Mod:Mod File Format and TES5Edit fopdoc Fallout3/Records/NPC_.html. FO3 retains the 14-byte value block followed by the 14-byte offset block, but slot 10 is Small Guns (not FNV Guns) and slot 13 is Throwing (unused) (not FNV Survival)."
+        }
+      },
+      "confidence": "documented"
+    },
+    "CREA": {
+      "name": "Creature",
+      "subrecords": {
+        "NIFT": {
+          "name": "Texture File Hashes",
+          "type": {
+            "array": "u8"
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas; TES5Edit fopdoc Fallout3/Records/CREA.html. Complete variable-length uint8[] Texture File Hashes payload. xEdit also documents NIFT for FNV; it is added because the current FNV gameplay.json record table omits the subrecord, not because the wire layout differs between games."
+        }
+      },
+      "confidence": "documented"
+    },
+    "RACE": {
+      "name": "Race",
+      "subrecords": {
+        "DATA": {
+          "name": "Data",
+          "type": {
+            "struct": [
+              {
+                "name": "skill_boosts",
+                "type": {
+                  "array": {
+                    "struct": [
+                      {
+                        "name": "skill",
+                        "type": "Fo3ActorValueI8"
+                      },
+                      {
+                        "name": "boost",
+                        "type": "i8"
+                      }
+                    ]
+                  },
+                  "count": 7
+                }
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 2
+                }
+              },
+              {
+                "name": "male_height",
+                "type": "f32"
+              },
+              {
+                "name": "female_height",
+                "type": "f32"
+              },
+              {
+                "name": "male_weight",
+                "type": "f32"
+              },
+              {
+                "name": "female_weight",
+                "type": "f32"
+              },
+              {
+                "name": "flags",
+                "type": {
+                  "flags": "u32",
+                  "bits": {
+                    "0": "Playable",
+                    "2": "Child"
+                  }
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; TES5Edit fopdoc Fallout3/Records/RACE.html and Fallout3/Records/Values/Actor Values.html. The layout is seven (signed actor-value index, signed boost) pairs, two unused bytes, four floats and u32 flags. Fo3ActorValueI8 names the FO3 actor-value codes; notably index 41 is Small Guns and index 44 is Throwing (unused), not FNV Guns and Survival."
+        }
+      },
+      "confidence": "documented"
+    },
+    "CLAS": {
+      "name": "Class",
+      "subrecords": {
+        "DATA": {
+          "name": "Data",
+          "type": {
+            "struct": [
+              {
+                "name": "tag_skills",
+                "type": {
+                  "array": "Fo3SkillActorValueI32",
+                  "count": 4
+                }
+              },
+              {
+                "name": "flags",
+                "type": {
+                  "flags": "u32",
+                  "bits": {
+                    "0": "Playable",
+                    "1": "Guard"
+                  }
+                }
+              },
+              {
+                "name": "services",
+                "type": {
+                  "flags": "u32",
+                  "bits": {
+                    "0": "Weapons",
+                    "1": "Armor",
+                    "2": "Alcohol",
+                    "3": "Books",
+                    "4": "Food",
+                    "5": "Chems",
+                    "6": "Stimpaks",
+                    "10": "Miscellaneous",
+                    "14": "Training",
+                    "16": "Recharge",
+                    "17": "Repair"
+                  }
+                }
+              },
+              {
+                "name": "teaches",
+                "type": "Fo3SkillOrdinal"
+              },
+              {
+                "name": "maximum_training_level",
+                "type": "u8"
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 2
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; TES5Edit fopdoc Fallout3/Records/CLAS.html and Fallout3/Records/Values/Skills.html. Four i32 tag actor values use FO3 skill names/indices (not FNV Guns/Survival); Teaches is a signed ordinal -1..13, with Small Guns at 9 and Throwing (unused) at 12."
+        }
+      },
+      "confidence": "documented"
+    },
+    "PERK": {
+      "name": "Perk",
+      "subrecords": {
+        "DATA": {
+          "name": "Perk Header or Effect Data",
+          "type": "Fo3PerkEffectData",
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas; TES5Edit fopdoc Fallout3/Records/PERK.html. FO3 uses the same DATA signature for the five-byte record header and for effect data: 5 bytes = Trait/Min Level/Ranks/Playable/Hidden; 8 bytes = Quest FormID + signed Stage + 3 unused bytes; 4 bytes = Ability FormID; 3 bytes = Entry Point index/Function/Perk Condition Tab Count. Fo3PerkEffectType records the preceding PRKE discriminator (0 Quest + Stage, 1 Ability, 2 Entry Point); entry-point indices are Fo3PerkEntryPoint. Entry-point names/indexes are listed in GECK wiki Entry_Point and in the TES5Edit fopdoc Fallout3/Records/PERK.html table."
+        },
+        "EPFD": {
+          "name": "Entry Point Function Data",
+          "type": {
+            "array": "u8"
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas; TES5Edit fopdoc Fallout3/Records/PERK.html. EPFD is selected by the preceding EPFT, not by its own length: 0 = uint8 array, 1 = float32, 2 = two float32 values, 3 = LVLI FormID, 4 = null, 5 = uint32 actor-value enum + float32 (EPFT 2 with Entry Point DATA Function 5 uses variant 5). fnv.schema/1 cannot see preceding-subrecord context, so raw bytes are the complete lossless schema representation."
+        }
+      },
+      "confidence": "documented"
+    },
+    "LVLN": {
+      "name": "Leveled NPC",
+      "subrecords": {
+        "LVLO": {
+          "name": "Leveled List Entry",
+          "type": "Fo3LeveledListEntry",
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; TES5Edit fopdoc Fallout3/Records/LVLN.html. FO3 LVLO is a complete 12-byte entry with signed int16 level, unused[2], FormID reference, signed int16 count and unused[2]; FNV's shared LeveledListEntry uses unsigned u16 fields and optional trailing bytes."
+        }
+      },
+      "confidence": "documented"
+    },
+    "LVLC": {
+      "name": "Leveled Creature",
+      "subrecords": {
+        "LVLO": {
+          "name": "Leveled List Entry",
+          "type": "Fo3LeveledListEntry",
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; TES5Edit fopdoc Fallout3/Records/LVLC.html. FO3 LVLO is a complete 12-byte entry with signed int16 level, unused[2], FormID reference, signed int16 count and unused[2]; FNV's shared LeveledListEntry uses unsigned u16 fields and optional trailing bytes."
+        }
+      },
+      "confidence": "documented"
+    },
+    "LVLI": {
+      "name": "Leveled Item",
+      "subrecords": {
+        "LVLO": {
+          "name": "Leveled List Entry",
+          "type": "Fo3LeveledListEntry",
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas vs Core/wbDefinitionsFNV.pas; TES5Edit fopdoc Fallout3/Records/LVLI.html. FO3 LVLO is a complete 12-byte entry with signed int16 level, unused[2], FormID reference, signed int16 count and unused[2]. FO3 reference targets are ARMO, AMMO, MISC, WEAP, BOOK, LVLI, KEYM, ALCH or NOTE; FNV's shared LeveledListEntry uses unsigned u16 fields and optional trailing bytes, and its target set is broader."
+        }
+      },
+      "confidence": "documented"
+    },
+    "AVIF": {
+      "name": "Actor Value Information",
+      "subrecords": {
+        "ANAM": {
+          "name": "Short Name",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas; TES5Edit fopdoc Fallout3/Records/AVIF.html. ANAM is a NUL-terminated short-name string; AVIF is not defined in the current FNV gameplay.json record table."
+        }
+      },
+      "confidence": "documented"
+    },
+    "VTYP": {
+      "name": "Voice Type",
+      "subrecords": {
+        "DNAM": {
+          "name": "Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Allow Default Dialog",
+              "1": "Female"
+            }
+          },
+          "confidence": "documented",
+          "note": "xEdit Core/wbDefinitionsFO3.pas; TES5Edit fopdoc Fallout3/Records/VTYP.html. One-byte flag field: bit 0 Allow Default Dialog, bit 1 Female; VTYP is not defined in the current FNV gameplay.json record table."
+        }
+      },
+      "confidence": "documented"
+    }
+  },
+  "fo3_absent": [
+    "FACT:WMI1"
+  ]
+}
