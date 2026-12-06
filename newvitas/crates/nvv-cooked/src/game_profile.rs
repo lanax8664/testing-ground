@@ -107,7 +107,20 @@ impl Game {
     /// New Vegas: the start marker in Doc Mitchell's house (VCG00 stage 0 moves the player
     /// there [observed by NVForever, runner.rs NEW_GAME_START]).
     ///
-    /// Fallout 3 (debug start at the Vault 101 exit; the opening in the vault comes later):
+    /// Fallout 3: none; CG00 ([`Game::chargen_quest`]) stage 0 moves the player to
+    /// `CG00PlayerStartMarker` (00039562, cell Vault101d 00028138) itself [observed:
+    /// Fallout3.esm, CG00 stage 0 `player.moveto 00039562`].
+    pub fn new_game_script(self) -> &'static [&'static str] {
+        match self {
+            Game::Fnv => &["player.moveto VCG01PlayerStartMarkerREF"],
+            Game::Fo3 => &[],
+        }
+    }
+
+    /// The debug start (`DEBUG_START_FILE` on the card; no chargen quest): New Vegas
+    /// none (its own start).
+    ///
+    /// Fallout 3: the Vault 101 exit:
     /// - The player lands where the vault cave's door out puts them: `Vault101CaveDoorInterior`
     ///   (00024720, cell Vault101a) has XTEL door 00018612 `Vault101CaveDoorExterior`,
     ///   arrival (-14940.13, -13917.43, 14344.79), heading 1.403; that door stands at
@@ -125,9 +138,9 @@ impl Game {
     ///   script: `if getStage CG04 >= 10 && getStage MQ01 < 10` and the player not in Vault101,
     ///   `setstage CG04 200`); its result script completes CG04, gives 200 XP, starts MS16,
     ///   `SetInCharGen 0`, `addachievement 3`, `stopQuest CG04`, `setstage MQ01 10` [observed].
-    pub fn new_game_script(self) -> &'static [&'static str] {
+    pub fn debug_start_script(self) -> &'static [&'static str] {
         match self {
-            Game::Fnv => &["player.moveto VCG01PlayerStartMarkerREF"],
+            Game::Fnv => &[],
             Game::Fo3 => &[
                 "player.moveto Vault101CaveDoorExterior 106.98 25.16 -4.62",
                 "player.additem Pipboy 1 1",
@@ -144,7 +157,7 @@ impl Game {
         }
     }
 
-    /// The weapon a new game's player holds (the one [`Game::new_game_script`] equips):
+    /// The weapon a new game's player holds (the one [`Game::debug_start_script`] equips):
     /// Fallout 3 `Weap10mmPistol` (0000434F) [observed: Fallout3.esm]; New Vegas none (the
     /// first cooked weapon, the 9mm pistol).
     pub fn start_weapon(self) -> Option<u32> {
@@ -155,12 +168,12 @@ impl Game {
     }
 
     /// The character-generation quest a new game starts as the New Game menu does: VCG00
-    /// (New Vegas). None for Fallout 3's debug start (its CG00, Fallout.ini
-    /// `SCharGenQuest=0001F388`, opens with the birth; not wired yet).
+    /// (New Vegas); CG00 (Fallout 3, Fallout.ini `SCharGenQuest=0001F388`: the birth; its
+    /// MenuMode block sets stage 0 [observed: CG00SCRIPT 0003A17C]).
     pub fn chargen_quest(self) -> Option<&'static str> {
         match self {
             Game::Fnv => Some("VCG00"),
-            Game::Fo3 => None,
+            Game::Fo3 => Some("CG00"),
         }
     }
 

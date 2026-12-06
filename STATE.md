@@ -20,6 +20,8 @@ Day 2
 - [ ] Vita build (vitaSDK at /usr/local/vitasdk) with FO3 data → Vita3K → device: walk Vault 101 + Megaton
 Day 3–4
 - [ ] Opening (birth → G.O.A.T. → escape) + main quest start working
+  - 12-06 (@GP03): real opening is the default: CG00 runs in the birth cell (Vault101d 00028138, cooked); Vita3K reached stage 22 (boy/girl box, Dr Li talks) at 100 s. Debug vault-exit start: put `ux0:data/newvitas/debug-vault-exit.txt` on the card. All CG00-CG04 script functions are registered in NVForever (GetPlayerName = name menu, ShowRaceMenu, ShowSPECIALBookMenuParams -> menu 1074, SetTagSkills, SexChange, MatchRace, AgeRace, SetPCYoung/Toddler, PlayBink, ...). Not yet checked past stage 22 (needs input): name menu (stage 40), race menu (60, closes at once, no face editor), You're SPECIAL book (CG01), G.O.A.T. tags (CG03 dialogue `settagskills 3`).
+  - Issues: DLC quests start during chargen (Outcasts "Aiding the Outcasts" alert at 70 s; check their start conditions); 200 quests running at start; HUD (HP/AP/compass) shows in the birth scene; Dr Li drawn as a black silhouette (lighting); CG04 radroach actors already in combat at boot; the first-person rig still loads the 10mm pistol (`start_weapon`) for the baby.
 - [ ] Rough release: new game, Capital Wasteland, quests/dialogue/combat on New Vitas systems
 Later: performance (GL state cache, batching, multicore), polish.
 

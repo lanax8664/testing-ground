@@ -32,6 +32,11 @@ pub struct UiRequests {
     /// SetTagSkills: how many skills the next tag-skill menu has tagged in all, and
     /// whether the skills tagged before show (`crate::chargen::TagSheet::for_menu`).
     pub set_tags: Option<(usize, bool)>,
+    /// Fallout 3 played as itself (set by the engine for its Fallout 3 profile): ShowSPECIALBookMenuParams
+    /// opens the S.P.E.C.I.A.L. book, menu 1074 (the menu New Vegas reuses as the Vigor
+    /// Tester), not the attributes page Tale of Two Wastelands needs [hypothesis: same menu
+    /// code in both games; CHOICE].
+    pub special_book_menu: bool,
     /// SetGlobalTimeMultiplier: the game's speed (`None`: never set, 1). The engine
     /// applies it to its clock while no menu holds the game.
     pub time_multiplier: Option<f64>,
@@ -310,7 +315,7 @@ pub fn set_special_points(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 /// menu"; Tale of Two Wastelands' CG01SpecialBookSCRIPT calls `ssbmp 40`].
 pub fn show_special_book_menu(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     g.ui.special = Some(SpecialMenu::Set(a.int(0)?));
-    g.open_menu(menus::TAG_SKILLS);
+    g.open_menu(if g.ui.special_book_menu { menus::LOVE_TESTER } else { menus::TAG_SKILLS });
     none()
 }
 

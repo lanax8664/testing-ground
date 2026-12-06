@@ -180,6 +180,7 @@ impl GameLayer {
             match restored {
                 Ok(mut g) => {
                     g.voice = Some(voices.clone());
+                    g.ui.special_book_menu = nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fo3;
                     let line = format!("Game layer: NVForever's saved game restored in {:.0} ms; {} quests running", (crate::now_us() - t) as f32 / 1000.0, g.quests.values().filter(|q| q.running).count());
                     let mut sync = Sync { achievements, markers, reputation: crate::gamecrime::Reputation::new(&g), ..Sync::default() };
                     sync.achievements.collect(&g.player.achievements, false, &mut sync.achievement_notices);
@@ -201,21 +202,26 @@ impl GameLayer {
                         // (`Game::start_chargen_quest`, VCG00 by the original's defaults):
                         // Doc Mitchell wakes the player, then the name, the Vigor Tester,
                         // the tag skills and the traits (`crate::gamechargen`). Fallout 3:
-                        // the debug start at the Vault 101 exit, no chargen yet.
+                        // CG00, the birth (its stage 0 moves the player), then CG01-CG04.
+                        // @GP03 With `config::DEBUG_START_FILE` on the card: the debug start
+                        // (`Game::debug_start_script`, Fallout 3 at the Vault 101 exit), no
+                        // chargen quest.
                         let game = nvv_cooked::game_profile::current();
+                        let debug = std::path::Path::new(crate::config::DEBUG_START_FILE).exists() && !game.debug_start_script().is_empty();
+                        g.ui.special_book_menu = game == nvv_cooked::game_profile::Game::Fo3;
                         let ctx = fnv_game::game::RunCtx { self_ref: Some(fnv_sim::FormId::PLAYER_REF), action_ref: None, quest: None };
-                        for line in game.new_game_script() {
+                        for line in if debug { game.debug_start_script() } else { game.new_game_script() } {
                             if let Err(e) = g.run_source(line, ctx) {
                                 crate::warn!("Game layer: the opening's `{line}`: {e}");
                             }
                         }
-                        let chargen = game.chargen_quest().and_then(|q| state.2.quests.iter().find(|(_, d)| d.edid.as_deref() == Some(q)).map(|(id, _)| *id));
+                        let chargen = game.chargen_quest().filter(|_| !debug).and_then(|q| state.2.quests.iter().find(|(_, d)| d.edid.as_deref() == Some(q)).map(|(id, _)| *id));
                         let started = chargen.is_some_and(|q| g.start_chargen_quest(q));
                         for _ in 0..10 {
                             g.tick();
                         }
                         let at = g.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
-                        crate::info!("Game layer: the opening ({game:?}, chargen quest started: {started}); the player at {at:?}");
+                        crate::info!("Game layer: the opening ({game:?}, chargen quest started: {started}, debug start: {debug}); the player at {at:?}");
                         let line = format!(
                             "Game layer: NVForever's new game running (in {:.0} ms); {} quests, {} running",
                             (crate::now_us() - t) as f32 / 1000.0,

@@ -97,6 +97,11 @@ pub const IMPORT_DIR: &str = "ux0:data/newvitas/import";
 /// The profile played: its name on the first line; none (or a profile no longer on the card)
 /// is the plain game.
 pub const PROFILE_FILE: &str = "ux0:data/newvitas/profile.txt";
+/// The debug start (gamelayer.rs): while this file is on the card a new game skips the opening and
+/// starts at the game's debug start (Fallout 3: the Vault 101 exit, `Game::debug_start_script`);
+/// without it the real opening (Fallout 3: CG00, the birth). A flag file, as nothing else in
+/// the app takes launch options (CHOICE).
+pub const DEBUG_START_FILE: &str = "ux0:data/newvitas/debug-vault-exit.txt";
 
 static ACTIVE_PROFILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 

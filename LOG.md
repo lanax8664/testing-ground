@@ -18,3 +18,4 @@
 - B7/B8/B10 judged+adopted: nvv-game fo3_lockhack/fo3_crime/fo3_chems (28 tests, fo3_ 73 pass); small fixes (const fn, FragExplosion EDID); no follow-ups needed
 - 12-06 handoff written (session end: token limit).
 - 2026-12-06 judge B1-B6,B9: 6 adopted (data/fo3/*.toml, invented GMSTs marked UNVERIFIED), B2 rejected -> queue/D3
+- 12-06 @GP03 real FO3 opening: new game starts CG00 (chargen_quest Fo3=CG00, new_game_script empty, old vault-exit start = debug_start_script behind ux0:data/newvitas/debug-vault-exit.txt); ssbmp -> menu 1074 (SPECIAL sheet) for FO3 (UiRequests.special_book_menu); tag sheet = FO3 13 skills. Vita3K: birth cell Vault101d, CG00 stages 0-22, boy/girl box, Dr Li line; all CG function opcodes registered in NVForever.

@@ -236,7 +236,16 @@ impl GameLayer {
                 Sheet::Special { sheet, names }
             }
             menus::TAG_SKILLS => {
-                let sheet = TagSheet::for_menu(g);
+                let mut sheet = TagSheet::for_menu(g);
+                // Fallout 3: its thirteen skills (Big Guns and Small Guns, no Survival), by
+                // name as the menu lists them; tags outside them dropped.
+                if nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fo3 {
+                    let mut skills = nvv_game::fo3_actor_values::fo3_skills().to_vec();
+                    skills.sort_by_key(|&c| chargen::skill_name(g, c).to_lowercase());
+                    sheet.tagged.retain(|c| skills.contains(c));
+                    sheet.locked.retain(|c| skills.contains(c));
+                    sheet.skills = skills;
+                }
                 let rows: Vec<(u16, String)> = sheet.skills.iter().map(|&c| (c, chargen::skill_name(g, c))).collect();
                 let values = rows.iter().map(|(c, _)| sheet.value(g, *c)).collect();
                 Sheet::Tags { sheet, rows, values }
