@@ -50,6 +50,14 @@
 @HR01 F1 FO3 script function table — `llm2llm/current/01_PASTE_F1_script_functions.md`
 @HR02 F2 FO3 new-game start + vault-exit start — `llm2llm/current/02_PASTE_F2_fo3_start.md`
 @HR03 F3 FO3 vs FNV engine differences — `llm2llm/current/03_PASTE_F3_exe_differences.md`
+@HR04 F4 FO3 item record layouts (schema overlay) — `llm2llm/current/04_PASTE_F4_fo3_item_layouts.md`
+@HR05 F5 FO3 actor/perk record layouts (schema overlay) — `llm2llm/current/05_PASTE_F5_fo3_actor_layouts.md`
+@HR06 F6 FO3 world/AI/quest layouts + FO3-only gaps — `llm2llm/current/06_PASTE_F6_fo3_world_ai_layouts.md`
+@HR07 F7 FO3 actor value table (Rust) — `llm2llm/current/07_PASTE_F7_fo3_actor_values.md`
+@HR08 F8 FO3 progression formulas (Rust) — `llm2llm/current/08_PASTE_F8_fo3_progression.md`
+@HR09 F9 FO3 damage/crit/VATS formulas (Rust) — `llm2llm/current/09_PASTE_F9_fo3_combat_formulas.md`
+@HR10 F10 FO3 menu codes + Pip-Boy 3000 tabs — `llm2llm/current/10_PASTE_F10_fo3_menus.md`
+@HR11 F11 FO3 worldspaces + add-on entry points — `llm2llm/current/11_PASTE_F11_fo3_addons_worlds.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
