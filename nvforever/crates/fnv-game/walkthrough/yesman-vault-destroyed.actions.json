@@ -1,0 +1,517 @@
+{
+  "format": "fnv.script.actions/1",
+  "title": "Headless branch of Yes Man's line: the Fort's Securitron vault destroyed instead of activated (VMQYesMan01a 110)",
+  "given": [
+    {
+      "kind": "quest",
+      "quest": "VMQTops",
+      "running": true,
+      "completed": true,
+      "stage": 80,
+      "done": [
+        5,
+        10,
+        20,
+        30,
+        40,
+        42,
+        43,
+        80
+      ],
+      "objectives": [
+        {
+          "index": 40,
+          "displayed": true,
+          "completed": true
+        }
+      ]
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventBennyKilledCasino",
+      "value": 1
+    },
+    {
+      "kind": "item_count",
+      "of": "player",
+      "item": "VPlatinumChip",
+      "count": 1
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventBoomers",
+      "value": 1
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventKhans",
+      "value": 1
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventRacket",
+      "value": 1
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventBoS",
+      "value": 1
+    },
+    {
+      "kind": "quest",
+      "quest": "VMS18",
+      "objectives": [
+        {
+          "index": 79,
+          "displayed": true,
+          "completed": true
+        },
+        {
+          "index": 80,
+          "displayed": true,
+          "completed": true
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "op": "note",
+      "text": "Branch of yesman.actions.json: its steps are copied up to the Fort's Securitron vault under Yes Man's line (VMQYesMan01a, the bunker's triggers walked). Instead of waking the army at the console, the player shoots the vault's three power regulators (two DamageObject hits each, as in legion.actions.json). SecuritronVaultExplodeQuestScript blows the vault and, with VMQYesMan01a's objective 48 shown, sets its stage 110 (the army destroyed)."
+    },
+    {
+      "op": "note",
+      "text": "Path: Benny killed in his suite with the Platinum Chip taken (VMQTops 80). Yes Man is met at the Tops (first greeting, intro, chip, Benny, Topic003, Topic008, Topic009: the plan, which starts VMQYesMan01 with objective 50 and VMQYesMan02). House is removed through the Lucky 38 control-room terminal (unseal, then disable the cerebral interface). Yes Man (Topic049) moves to the Lucky 38, takes the chip, uploads himself (70), sends the player to the basement (75) and narrates the Securitron upgrade (80, 100). The five tribes' outcomes are given, each walked in its own chain: Boomers pledged (volare.actions.json, VStoryEventBoomers 1), Khans with the NCR (khans.actions.json, VStoryEventKhans 1), Omertas' plot foiled (how-little-we-know.actions.json, VStoryEventRacket 1), Brotherhood allied with the NCR (brotherhood.actions.json, VStoryEventBoS 1), White Glove Society's Ted brought home (beyond-the-beef.actions.json, VMS18 objective 80; objective 79, exposing Mortimer at his banquet, is the other way Yes Man accepts and is not walked); they are reported one by one (VMQYesMan02 100). The Fort bunker's army is activated (VMQYesMan01a 100); the override chip goes into El Dorado (VMQYesMan03 objective 90); Yes Man's Topic056 / Topic067 sets VMQYesMan03 100. The dam battle continues in dam-panel.actions.json."
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesManSupport",
+      "fields": [
+        "running"
+      ],
+      "label": "support quest running"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for the player walking into Benny's suite floor at the Tops, where Yes Man waits."
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "2ETopsBennysFloor"
+    },
+    {
+      "op": "talk",
+      "actor": "VMQTopsYesManREF",
+      "label": "yes man first greeting"
+    },
+    {
+      "op": "choose",
+      "topic": "YesManIntro",
+      "label": "intro"
+    },
+    {
+      "op": "choose",
+      "topic": "VMQTopsVMQTopsYesManTopic000",
+      "label": "intro 000"
+    },
+    {
+      "op": "choose",
+      "topic": "YesManChip",
+      "label": "chip"
+    },
+    {
+      "op": "choose",
+      "topic": "YesManBenny",
+      "label": "benny"
+    },
+    {
+      "op": "choose",
+      "topic": "VMQTopsVMQTopsYesManTopic003",
+      "label": "003"
+    },
+    {
+      "op": "choose",
+      "topic": "VMQTopsVMQTopsYesManTopic008",
+      "label": "008"
+    },
+    {
+      "op": "choose",
+      "topic": "VMQTopsVMQTopsYesManTopic009",
+      "label": "009 the plan"
+    },
+    {
+      "op": "wait_talk",
+      "label": "after the plan"
+    },
+    {
+      "op": "end_talk"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "running",
+        "stage",
+        "objective.50.displayed"
+      ],
+      "label": "milestone: VMQYesMan01 started"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan02",
+      "fields": [
+        "running",
+        "objective.20.displayed",
+        "objective.100.displayed"
+      ],
+      "label": "milestone: VMQYesMan02 started"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for reaching the Lucky 38 penthouse (the chip opens the door) and House's antechamber terminal, then the elevator to the control room."
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "Lucky38positionb"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B0A7",
+      "item": 0,
+      "label": "antechamber terminal"
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B0A7",
+      "menu": "0x00164B0E",
+      "item": 0,
+      "label": "antechamber confirm"
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "Lucky38ControlRoom"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B271",
+      "item": 0,
+      "label": "unseal chamber"
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B271",
+      "menu": "0x0015C1A5",
+      "item": 0,
+      "label": "unseal confirm"
+    },
+    {
+      "op": "note",
+      "text": "L38TimerQuest's 15 s count runs before the cerebral-interface entry is listed. (L38TimerQuest's 15 s, counted at the quest delay of 5 s, opens the pod about 20 s after it was unsealed: the wait is 21 s, #4851)"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 21
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B271",
+      "item": 2,
+      "label": "cerebral interface"
+    },
+    {
+      "op": "terminal",
+      "target": "0x0014B271",
+      "menu": "0x0015C1BC",
+      "item": 0,
+      "label": "cerebral interface confirm"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 2
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventMrHouseNeutralized",
+      "label": "milestone: House neutralized"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "objective.50.completed",
+        "objective.36.displayed"
+      ],
+      "label": "VMQYesMan01 objective 50 done"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for the trip back to the Tops."
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "2ETopsBennysFloor"
+    },
+    {
+      "op": "talk",
+      "actor": "VMQTopsYesManREF",
+      "label": "yes man second greeting"
+    },
+    {
+      "op": "choose",
+      "topic": "VMQTopsVMQTopsYesManTopic049",
+      "label": "049 go to the Lucky 38"
+    },
+    {
+      "op": "wait_talk",
+      "label": "after 049"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "var.YesManL38",
+        "objective.60.displayed"
+      ],
+      "label": "milestone: VMQYesMan01 objective 60"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for the trip to the penthouse: its code box's OnLoad moves Yes Man to his marker there and runs the arrival scene (VMQYesManSupport keeps track)."
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "Lucky38positionb"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 10
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesManSupport",
+      "fields": [
+        "var.iYesManLoc"
+      ],
+      "label": "yes man placed in the penthouse"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for Yes Man's greet package (VMQYesManGreet38Penthouse) starting the conversation: the player talks to him."
+    },
+    {
+      "op": "talk",
+      "actor": "VMQTopsYesManREF",
+      "label": "yes man takes the chip"
+    },
+    {
+      "op": "wait_talk",
+      "label": "chip handed over"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "stage",
+        "done.70",
+        "var.bMoveToTerminal",
+        "var.bUploaded"
+      ],
+      "label": "milestone: VMQYesMan01 70"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for Yes Man's walk to the terminal (VMQYesMan01MoveToTerminal, about 98 units on the penthouse navmesh from his marker): the package's arrival, whose end script tells the code box; the box enables the mainframe."
+    },
+    {
+      "op": "package",
+      "actor": "VMQTopsYesManREF",
+      "package": "VMQYesMan01MoveToTerminal",
+      "event": "done"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 15
+    },
+    {
+      "op": "get_ref",
+      "ref": "0x0016A21E",
+      "fields": [
+        "disabled"
+      ],
+      "label": "mainframe enabled"
+    },
+    {
+      "op": "note",
+      "text": "Stand-in for the mainframe's greet package: the player talks to the mainframe, which gives the basement line (stage 75). It does not repeat the Tops Yes Man's Say Once first line 0x001164F1: a Say Once line is not said again by another actor (observer check 31, #1113)."
+    },
+    {
+      "op": "talk",
+      "actor": "0x0016A21E",
+      "label": "mainframe greeting 1"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "stage",
+        "done.75"
+      ],
+      "label": "milestone: VMQYesMan01 75"
+    },
+    {
+      "op": "note",
+      "text": "The code box fades and moves the player to the basement; stand-in for walking onto the demonstration floor (the upgrade trigger)."
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 5
+    },
+    {
+      "op": "trigger_enter",
+      "trigger": "scripted:0x001285CC"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 120
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01",
+      "fields": [
+        "running",
+        "completed",
+        "stage",
+        "done.80",
+        "done.100"
+      ],
+      "label": "milestone: VMQYesMan01 100"
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventSecuritronsUpgraded",
+      "label": "securitrons upgraded"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 5
+    },
+    {
+      "op": "note",
+      "text": "VMQYesMan01a: the mainframe's print-out line gives objective 40; stand-in for the trip to Fortification Hill's bunker, its two triggers and the control console (button 1 activates the army)."
+    },
+    {
+      "op": "talk",
+      "actor": "0x0016A21E",
+      "label": "mainframe after the upgrade"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01a",
+      "fields": [
+        "running",
+        "objective.40.displayed"
+      ],
+      "label": "milestone: VMQYesMan01a started"
+    },
+    {
+      "op": "move_player",
+      "to": "scripted:0x0016AC70"
+    },
+    {
+      "op": "trigger_enter",
+      "trigger": "scripted:0x0016AC70"
+    },
+    {
+      "op": "trigger_enter",
+      "trigger": "scripted:0x0016AC74"
+    },
+    {"op": "note", "text": "Mr. House's monitor at the bunker's vault door: the player turns him down; his last line (INFO 0x0014B658) unlocks SecuritronVaultDoorRef 0x0012AF42 and opens it, the way to the power regulators."},
+    {"op": "say_info", "info": "0x0014B658", "speaker": "SVMrHouseRef"},
+    {
+      "op": "move_player",
+      "to": "SVPowerRegulator01Ref"
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator01Ref.DamageObject 1000"
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator01Ref.DamageObject 1000"
+    },
+    {
+      "op": "dismiss_message_boxes",
+      "max": 2,
+      "wait_frames": 30
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator02Ref.DamageObject 1000"
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator02Ref.DamageObject 1000"
+    },
+    {
+      "op": "dismiss_message_boxes",
+      "max": 2,
+      "wait_frames": 30
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator03Ref.DamageObject 1000"
+    },
+    {
+      "op": "call",
+      "line": "SVPowerRegulator03Ref.DamageObject 1000"
+    },
+    {
+      "op": "dismiss_message_boxes",
+      "max": 3,
+      "wait_frames": 600
+    },
+    {
+      "op": "wait_quest",
+      "quest": "VMQYesMan01a",
+      "field": "done.110",
+      "value": true,
+      "max_frames": 1800,
+      "label": "milestone: the vault blown (VMQYesMan01a 110)"
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventSecuritronsFort",
+      "label": "Securitron army state (2 = destroyed)"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQYesMan01a",
+      "fields": [
+        "running",
+        "completed",
+        "stage",
+        "done.110",
+        "objective.48.completed"
+      ],
+      "label": "final: VMQYesMan01a 110 (the army destroyed)"
+    }
+  ]
+}

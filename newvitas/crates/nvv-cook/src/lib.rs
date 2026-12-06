@@ -1,6 +1,7 @@
 //! Cooking: exterior cells baked into `nvv_cooked` files, with their textures cut down to fit
 //! the Vita. Runs on the PC over the user's own game files; the output stays on their devices.
 
+pub mod game_profile;
 pub mod collision;
 
 use nvv_cooked::{pack_vertex, AlphaKind, Batch, CookedCell, Tier};

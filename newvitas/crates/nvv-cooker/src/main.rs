@@ -57,6 +57,14 @@ const LOAD_ORDER: [&str; 10] = [
     "CaravanPack.esm",
 ];
 
+/// Fallout 3 (GOTY): the master, then the add-ons in the order the game loads them (fo3 branch).
+const LOAD_ORDER_FO3: [&str; 6] = ["Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"];
+
+/// The load order of the game in `data`: Fallout 3's when its master is there, else New Vegas's.
+fn load_order(data: &Path) -> &'static [&'static str] {
+    if data.join("Fallout3.esm").is_file() && !data.join("FalloutNV.esm").is_file() { &LOAD_ORDER_FO3 } else { &LOAD_ORDER }
+}
+
 /// About how much room the cooked folder takes (bytes), and the work files besides.
 const ROOM_NEEDED: u64 = 14 << 30;
 
@@ -112,8 +120,8 @@ fn main() {
         None => find_game().unwrap_or_else(|| fail("Fallout: New Vegas was not found (Steam, GOG or Epic Games). Give its folder: nvv-cooker --game \"C:\\...\\Fallout New Vegas\"")),
     };
     println!("Game: {}", data.display());
-    let base: Vec<&str> = LOAD_ORDER.iter().copied().filter(|p| data.join(p).is_file()).collect();
-    let missing: Vec<&str> = LOAD_ORDER.iter().copied().filter(|p| !base.contains(p)).collect();
+    let base: Vec<&str> = load_order(&data).iter().copied().filter(|p| data.join(p).is_file()).collect();
+    let missing: Vec<&str> = load_order(&data).iter().copied().filter(|p| !base.contains(p)).collect();
     // A mod profile: the plugins after the game's own.
     let profile = opt("--profile").map(|n| profile_name(&n).unwrap_or_else(|| fail(&format!("the profile name {n:?} must be 1-24 letters, digits, - or _"))));
     let mods = opt("--mods").map(|m| mod_list(&data, &base, &m)).unwrap_or_default();
@@ -207,6 +215,7 @@ mods {}
         }
         vec![a
             .replace("{data}", &data.to_string_lossy())
+            .replace("{pistol}", if base.first() == Some(&"Fallout3.esm") { "Weap10mmPistol" } else { "WeapNV9mmPistol" })
             .replace("{esm}", &schemas.join("fnv").to_string_lossy())
             .replace("{nif}", &schemas.join("nif").to_string_lossy())
             .replace("{out}", &out.to_string_lossy())
@@ -640,7 +649,7 @@ fn code_page(given: Option<String>, data: &Path, plugins: &[&str]) -> fnv_util::
 
 /// The Data folder of a game folder (or the Data folder itself).
 fn data_dir(p: &Path) -> Option<PathBuf> {
-    [p.to_path_buf(), p.join("Data")].into_iter().find(|d| d.join("FalloutNV.esm").is_file())
+    [p.to_path_buf(), p.join("Data")].into_iter().find(|d| d.join("FalloutNV.esm").is_file() || d.join("Fallout3.esm").is_file())
 }
 
 /// The game where Steam, GOG or the Epic Games Store put it: the install's registry keys,

@@ -12,13 +12,14 @@ fn main() {
     // The game's text in the cook's code page (nvv-cooker sets NVF_CODE_PAGE).
     nvv_cooked::text::from_env();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let game = nvv_cook::game_profile::Game::from_plugins(&args);
     let mut opt = |name: &str| -> Option<String> {
         let i = args.iter().position(|a| a == name)?;
         let v = args.get(i + 1).cloned();
         args.drain(i..(i + 2).min(args.len()));
         v
     };
-    let world = opt("--world").and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0x000D_A726);
+    let world = opt("--world").and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or_else(|| game.main_world());
     let center = opt("--center")
         .and_then(|s| {
             let v: Vec<i32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -105,7 +106,7 @@ fn main() {
         let mut squares = 0;
         for y in (-64..64).step_by(4) {
             for x in (-64..64).step_by(4) {
-                if cooker.cook_lod_square(world, "wastelandnv", x, y).expect("cook LOD square") {
+                if cooker.cook_lod_square(world, game.main_world_lod_name(), x, y).expect("cook LOD square") {
                     squares += 1;
                 }
             }

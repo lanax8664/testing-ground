@@ -40,7 +40,7 @@ weapons      nvv-actors   {data} {esm} {nif} {out} --weapons {plugins}
 scopes       nvv-actors   {data} {esm} {nif} {out} --scopes {plugins}
 # The explosions' own particle effects (their EXPL models' systems).
 blastfx      nvv-actors   {data} {esm} {nif} {out} --explosion-fx {plugins}
-firstperson  nvv-actors   {data} {esm} {nif} {out} --firstperson WeapNV9mmPistol {plugins}
+firstperson  nvv-actors   {data} {esm} {nif} {out} --firstperson {pistol} {plugins}
 arms         nvv-actors   {data} {esm} {nif} {out} --arms {plugins}
 pipboy       nvv-actors   {data} {esm} {nif} {out} --pipboy {plugins}
 footsteps    nvv-actors   {data} {esm} {nif} {out} --footsteps {plugins}

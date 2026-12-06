@@ -1,0 +1,61 @@
+# Built-in engine-default GMSTs
+
+Some engine game settings (GMSTs) are not authored as `GMST` records in `FalloutNV.esm`
+or the base add-ons, yet mods and console commands read or mutate them at run time via
+`SetGameSetting` (`setgs`), `con_SetGameSetting`, `SetNumericGameSetting`,
+`ModNumericGameSetting`, `GetNumericGameSetting`, and `GetGameSetting`.
+
+## 1. Resolution precedence and prefix decoding
+
+- **Lookup and mutation precedence** `[design]`:
+  1. Live session overrides (`fnv_sim::World::setting_changes`), written by console and
+     script setters for the current run only (not written to `Snapshot`; carried across
+     in-run loads via `take_session`/`put_session`).
+  2. Load-order `GMST` records (`fnv_sim::FormStore::settings`): an ESM/ESP record always
+     takes precedence over a built-in default.
+  3. Seeded built-in engine defaults (`fnv_sim::settings::BUILTIN_DEFAULTS`), looked up
+     ASCII case-insensitively (`fnv_sim::settings::builtin_default`).
+  4. Unknown names are rejected (`SimError::MissingSetting`, `No game setting <name>`, or
+     `0` from `SetNumericGameSetting`), leaving `FormStore::settings` strictly limited to
+     loaded plugin records.
+- **Case-insensitive GMST prefix decoding** `[hypothesis]`:
+  `fnv_sim::settings::Setting::from_bytes` inspects the Editor ID's first ASCII byte
+  case-insensitively (`f`/`F` -> `Float`, `i`/`I` -> `Int`, `s`/`S` -> `Str`), so a plugin
+  `GMST` record spelled with an uppercase prefix such as `FCharacterDefaultTurningSpeed`
+  decodes as `Setting::Float` rather than `Setting::Raw`.
+
+## 2. Seeded settings
+
+Each seeded default below is absent as a `GMST` record in `FalloutNV.esm` and is
+documented with its default value on the GECK wiki
+(`https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance` and
+`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`). Settings already
+shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
+
+| Editor ID | Type | Default | Provenance | Live engine consumer |
+|---|---|---|---|---|
+| `fCombatEnvironmentBloodChance` | `Float` | `0.75` | `[documented: https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance, "Default = 0.7500"; docs/spec-notes/impact-decals.md §4a]` | `engine/nvf-play/src/combat.rs` (`World::setting_f32`, fallback already `WORLD_BLOOD_CHANCE = 0.75`) |
+| `iDismemberBloodDecalCount` | `Int` | `10` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iDismemberBloodDecalCount, 10.000000"]` | None yet (script/console store parity) |
+| `fGunWobbleChaseDriftTime` | `Float` | `0.75` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fGunWobbleChaseDriftTime, 0.750000"]` | None yet (script/console store parity) |
+| `fIronSightsFOVTimeChange` | `Float` | `0.25` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fIronSightsFOVTimeChange, 0.250000"]` | None yet (script/console store parity) |
+| `FCharacterDefaultTurningSpeed` | `Float` | `90.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fCharacterDefaultTurningSpeed, 90.000000"; setting name also on https://geckwiki.com/index.php?title=Settings, docs/spec-notes/actors.md §8.9]` | None yet (`actors.md §8.9` keeps `WALK_TURN_RATE`) |
+| `iAntiCheatDuration` | `Int` | `60` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iAntiCheatDuration, 60.000000"]` | None yet (script/console store parity) |
+| `fSeenDataUpdateRadius` | `Float` | `1024.0` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSeenDataUpdateRadius, 1024.000000"]` | None yet (script/console store parity) |
+
+## 3. Vanilla impact
+
+Unmodded vanilla gameplay is unchanged:
+
+- `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
+  absent from the load order.
+- The other six settings have no gameplay consumer reading them yet, and `FormStore::settings`
+  continues to hold only loaded plugin `GMST` records.
+- Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).
+
+## Wave 6D-9 Live Economy & Lockpick GMST Baseline (2026-11-25)
+
+- **Vanilla barter, repair, lockpick & luck GMSTs and `SetNumericGameSetting` round-trip** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_45_barter_repair_lock_speech_gmsts_and_mod_roundtrip`: `PROBE|w6d9_45_barter_repair_lock_speech_gmsts_and_mod_roundtrip|barter(1.55,-0.45,0.45,0.45)|rep(-1.00,4.00,10.00)|lock(0,25,50,75,100)|luck=0.50|rt(1.75->1.55)`]: confirms exact vanilla runtime values `fBarterBuyBase=1.55`, `fBarterBuyMult=-0.45`, `fBarterSellBase=0.45`, `fBarterSellMult=0.45`, `fRepairCostMult=-1.00`, `fRepairSkillBase=4.00`, `fRepairSkillMax=10.00`, `iLockLevelMaxVeryEasy..VeryHard=(0,25,50,75,100)`, `fAVDSkillLuckBonusMult=0.50`, and clean `SetNumericGameSetting` round-trip (`1.75->1.55`).
+
+## Wave 6D-10 Live Clean-Room World, Time, Travel & Lighting GMST Baselines
+
+- Verified live vanilla defaults and `SetNumericGameSetting` round-trip in `GSDocMitchellHouse`: ESM-defined `fSneakLightMult` (`1.40 -> 2.25`), `fSunMinimumGlareScale` (`0.25`), `fSunXExtreme` (`800`), `fExplosionWaterRadiusRatio` (`0.10`), `iXPRewardDiscoverMapMarker` (`10`), and executable-defined `fHostileActorInteriorDistance` (`2000`), `fHostileActorExteriorDistance` (`3000`), `iHoursToRespawnCell` (`72`), `iHoursToRespawnCellCleared` (`-1`), `fFastTravelSpeedMult` (`-1.00`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_45_world_time_travel_lighting_gmsts_and_roundtrip` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_45_world_time_travel_lighting_gmsts_and_roundtrip|esm(snk=1.40->2.25,sunG=0.25,sunX=800,expW=0.10,xpM=10)|exe(hosI=2000,hosE=3000,rsp=72,rspC=-1,ftSp=-1.00)`; zero DLL, PDB, or third-party source consulted].

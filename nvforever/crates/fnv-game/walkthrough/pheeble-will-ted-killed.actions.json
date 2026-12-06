@@ -1,0 +1,276 @@
+{
+ "format": "fnv.script.actions/1",
+ "title": "Headless Pheeble Will, Ted killed for Walter (VMS25 30, 60, 127)",
+ "given": [],
+ "actions": [
+  {
+   "op": "note",
+   "text": "Path: Walter hires the player (10) and Heck says Ted is missing (20), as pheeble-will does; Walter is offered Ted's death for pay (Topic035, Barter below 80, then Topic047: 30); Ted dies (VMS18TedGundersonSCRIPT: 60, and VMS18 255); Walter hears it (Topic056, Topic042) and the player takes the bonus (Topic080: 127, Complete Quest). Copied from pheeble-will.actions.json up to Heck's line. Stand-ins: travel by move_player; the fight with Ted by kill."
+  },
+  {
+   "op": "note",
+   "text": "Stand-in for the Strip's street event script (VStreetEventStarterScript), which enables Walter and Ethel one by one while the player is on the Strip (VStreetFluffNPC.iPlayerInArea 2)."
+  },
+  {
+   "op": "enable",
+   "target": "WalterPhebusREF"
+  },
+  {
+   "op": "enable",
+   "target": "EthelPhebusREF"
+  },
+  {
+   "op": "note",
+   "text": "Stand-in for the skills: Speech 100."
+  },
+  {
+   "op": "set_av",
+   "name": "Speech",
+   "value": 100
+  },
+  {
+   "op": "move_player",
+   "to": "WalterPhebusREF"
+  },
+  {
+   "op": "talk",
+   "actor": "WalterPhebusREF",
+   "label": "walter hires"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic001",
+   "label": "walter hires 1"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic007",
+   "label": "walter hires 2"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic021",
+   "label": "walter hires 3"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic024",
+   "label": "walter hires 4"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic030",
+   "label": "walter hires 5"
+  },
+  {
+   "op": "wait_talk"
+  },
+  {
+   "op": "advance_seconds",
+   "seconds": 5
+  },
+  {
+   "op": "get_quest",
+   "quest": "VMS25",
+   "fields": [
+    "stage",
+    "done.10"
+   ],
+   "label": "milestone: VMS25 10"
+  },
+  {
+   "op": "note",
+   "text": "Stand-in for the walk into the Ultra-Luxe's dining room: the player at Heck Gunderson."
+  },
+  {
+   "op": "move_player",
+   "to": "VMS18HeckGundersonREF"
+  },
+  {
+   "op": "talk",
+   "actor": "VMS18HeckGundersonREF",
+   "label": "heck"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS18VMS18HeckGundersonTopic000",
+   "label": "heck 1"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS18VMS18HeckGundersonTopic003",
+   "label": "heck 2"
+  },
+  {
+   "op": "wait_talk"
+  },
+  {
+   "op": "advance_seconds",
+   "seconds": 5
+  },
+  {
+   "op": "end_talk"
+  },
+  {
+   "op": "get_quest",
+   "quest": "VMS25",
+   "fields": [
+    "stage",
+    "done.20",
+    "var.TedDisappeared"
+   ],
+   "label": "milestone: VMS25 20"
+  },
+  {
+   "op": "note",
+   "text": "Walter hears Ted is missing (Topic016, Topic040) and the player offers to settle it for pay (Topic050, Topic049)."
+  },
+  {
+   "op": "move_player",
+   "to": "WalterPhebusREF"
+  },
+  {
+   "op": "talk",
+   "actor": "WalterPhebusREF",
+   "label": "walter deal"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic016"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic040"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic050"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic049"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic035"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic047"
+  },
+  {
+   "op": "wait_talk"
+  },
+  {
+   "op": "advance_seconds",
+   "seconds": 3
+  },
+  {
+   "op": "get_quest",
+   "quest": "VMS25",
+   "fields": [
+    "stage",
+    "done.30"
+   ],
+   "label": "milestone: VMS25 30"
+  },
+  {
+   "op": "note",
+   "text": "Ted Gunderson is held in the Ultra-Luxe's kitchen, behind VULGourmandToKitchen (00118AC9, lock 25, key VMS18KitchenKey) and VULCasinoToSecretMessHall (001182E0, lock 255, key VMS18MembersOnlyKey), and he is disabled until a Beyond the Beef line enables him: INFO 0x0010FB10 (begin), 0x00125ACD and 0x00126909 (end) run VMS18TedGundersonREF.Enable, and 0x00126909 also gives the kitchen key [observed: decompiled]. Beyond the Beef is not played here (and the pilot does not pick the Easy lock). Stand-in: both keys and Ted enabled, as those lines leave him."
+  },
+  {
+   "op": "add_item",
+   "to": "player",
+   "item": "VMS18KitchenKey",
+   "count": 1
+  },
+  {
+   "op": "add_item",
+   "to": "player",
+   "item": "VMS18MembersOnlyKey",
+   "count": 1
+  },
+  {
+   "op": "note",
+   "text": "Ted is behind the freezer door 001199D4 (lock 255, key VMS18TedGundersonKey 0x001199DD), opened by the freezer terminal 0x001199DC (Very Easy) or the key, which Gunderson's lines INFO 0x00125ACD / 0x00126909 give [observed: round 12 triage]. Stand-in: the key."
+  },
+  {
+   "op": "add_item",
+   "to": "player",
+   "item": "VMS18TedGundersonKey",
+   "count": 1
+  },
+  {
+   "op": "enable",
+   "target": "VMS18TedGundersonREF"
+  },
+  {
+   "op": "move_player",
+   "to": "VMS18TedGundersonREF"
+  },
+  {
+   "op": "kill",
+   "target": "VMS18TedGundersonREF",
+   "killer": "player"
+  },
+  {
+   "op": "advance_seconds",
+   "seconds": 1
+  },
+  {
+   "op": "get_ref",
+   "ref": "VMS18TedGundersonREF",
+   "fields": [
+    "dead"
+   ],
+   "label": "VMS18TedGundersonREF dead"
+  },
+  {
+   "op": "get_quest",
+   "quest": "VMS25",
+   "fields": [
+    "stage",
+    "done.60"
+   ],
+   "label": "milestone: VMS25 60"
+  },
+  {
+   "op": "move_player",
+   "to": "WalterPhebusREF"
+  },
+  {
+   "op": "talk",
+   "actor": "WalterPhebusREF",
+   "label": "walter pays"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic056"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic042"
+  },
+  {
+   "op": "choose",
+   "topic": "VMS25WalterPhebusTopic080"
+  },
+  {
+   "op": "wait_talk"
+  },
+  {
+   "op": "advance_seconds",
+   "seconds": 3
+  },
+  {
+   "op": "get_quest",
+   "quest": "VMS25",
+   "fields": [
+    "stage",
+    "done.127",
+    "completed"
+   ],
+   "label": "final: VMS25 127"
+  }
+ ]
+}

@@ -1,26 +1,2 @@
-# Local agent instructions, settings, and generated graphs.
-AGENTS.md
-CLAUDE.md
-.agents/
-.codex/
-.claude/
-graphify-out/
-
-# Local game data, outputs, and development workspaces.
-/backups/
-/engine/
-/fnv_decomp/
-saves/
-profiles/
-cooked/
-*.esm
-*.esp
-*.bsa
-*.fos
-*.nvse
-*.snap
+target/
 *.log
-log.txt
-log_prev.txt
-__pycache__/
-*.pyc

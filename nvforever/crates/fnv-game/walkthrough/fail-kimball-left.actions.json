@@ -1,0 +1,825 @@
+{
+  "format": "fnv.script.actions/1",
+  "title": "Headless fail path: the player leaves Hoover Dam during Kimball's visit; You'll Know It When It Happens (VMQ03a) fails at 120",
+  "given": [
+    {
+      "kind": "ref",
+      "ref": "NellisMainGateREF",
+      "locked": false
+    },
+    {
+      "kind": "quest",
+      "quest": "VFreeformNellis",
+      "vars": {
+        "iNellisFrontGateStart": 2
+      }
+    },
+    {
+      "kind": "quest",
+      "quest": "VMQ01",
+      "running": false,
+      "completed": true,
+      "stage": 100
+    },
+    {
+      "kind": "quest",
+      "quest": "VMQTops",
+      "running": false,
+      "completed": true,
+      "stage": 100
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventVisitsLucky38",
+      "value": 1
+    },
+    {
+      "kind": "quest",
+      "quest": "VMS15",
+      "running": true,
+      "stage": 40,
+      "done": [
+        10,
+        20,
+        30,
+        40
+      ],
+      "objectives": [
+        {
+          "index": 50,
+          "displayed": true,
+          "completed": true
+        }
+      ]
+    },
+    {
+      "kind": "quest",
+      "quest": "VMS19",
+      "running": false,
+      "completed": true,
+      "stage": 100
+    },
+    {
+      "kind": "quest",
+      "quest": "VFreeformFreeside",
+      "running": true,
+      "vars": {
+        "KingFavorState": 1
+      }
+    },
+    {
+      "kind": "quest",
+      "quest": "VMS21",
+      "running": true,
+      "stage": 20,
+      "done": [
+        1,
+        10,
+        20
+      ],
+      "objectives": [
+        {
+          "index": 64,
+          "displayed": true
+        }
+      ],
+      "vars": {
+        "iBossesReady": 2
+      }
+    },
+    {
+      "kind": "quest",
+      "quest": "VDialogueHiddenValley",
+      "running": true,
+      "vars": {
+        "LockdownLifted": 1,
+        "CurrentElder": 0
+      }
+    }
+  ],
+  "actions": [
+    {
+      "op": "note",
+      "text": "Branch of ncr.actions.json: its steps are copied up to the briefing's end (VMQ03a 20, the vertibird called in). Instead of walking out to the pad, the player leaves the dam (travel stand-in: to the Strip). VMQ03aQuestScript fails the quest (120) when the player is outside the HooverDam cells while its timer flag (bQuestTimerActive) is set."
+    },
+    {
+      "op": "note",
+      "text": "NCR main-quest chain after the Strip: Things That Go Boom (VMS23), Kings' Gambit (VMS29), For the Republic Part 2 (VMQ05) with You'll Know It When It Happens (VMQ03a, VMQ03aTimer, VHDKimballSpeech, VHDAssassinationDialog), then Eureka! (vHDBattleController) to stage 30. Path: Boomers won over, the King persuaded with his favour, Khans allied, Omerta bosses killed, Mr. House unplugged at his terminal, the Brotherhood allied through Elder McNamara, Kimball kept alive by killing the roof sniper, Legate Lanius talked into leaving. Lines are said with say_info (conditions honoured); no set_stage and no forced line anywhere."
+    },
+    {
+      "op": "note",
+      "text": "Given (side quests only as far as this path needs them): Ring-a-Ding-Ding done and the player has been in the Lucky 38 (VStoryEventVisitsLucky38, a condition of the Strip gate trigger that sends Crocker's messenger); Volare! (VMS15) under way with the plane raised (objective 50 done), so Crocker's Boomer ask is open and Pearl's closing line is available; G.I. Blues (VMS19) done, which leaves the King owing the player a favour (KingFavorState 1); How Little We Know (VMS21) at the point where Cachino has set up the meeting with Big Sal and Nero (objective 64 shown, iBossesReady 2); Hidden Valley's lockdown lifted with McNamara still Elder (LockdownLifted 1, CurrentElder 0)."
+    },
+    {
+      "op": "note",
+      "text": "Things That Go Boom. The player walks through a Strip gate trigger: VMS23 1 and the messenger is sent. The messenger's walk to the player is AI travel; the messenger's line stands for it."
+    },
+    {
+      "op": "trigger_enter",
+      "trigger": "scripted:0x00117E77"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS23",
+      "fields": [
+        "running",
+        "stage",
+        "done.1"
+      ],
+      "label": "milestone: VMS23 1"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00119094",
+      "speaker": "VMS23Messenger"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS23",
+      "fields": [
+        "var.bMessageDelivered"
+      ],
+      "label": "messenger's note delivered"
+    },
+    {
+      "op": "note",
+      "text": "Crocker at the embassy: the note line (stage 5), then the Boomer ask while Volare! is under way (stage 10)."
+    },
+    {
+      "op": "say_info",
+      "info": "0x0011CB62",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00117E68",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS23",
+      "fields": [
+        "stage",
+        "done.5",
+        "done.10",
+        "objective.10.displayed"
+      ],
+      "label": "milestone: VMS23 10"
+    },
+    {
+      "op": "note",
+      "text": "Volare!'s closing line with Pearl (the side quest's last step, VMS15 110), then Pearl agrees to help the NCR (VStoryEventBoomers 1) and Crocker hears it."
+    },
+    {
+      "op": "say_info",
+      "info": "0x000FFCA5",
+      "speaker": "placed:NellisPearl"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS15",
+      "fields": [
+        "completed",
+        "stage",
+        "var.iBoomerRequest"
+      ],
+      "label": "Volare! done"
+    },
+    {
+      "op": "say_info",
+      "info": "0x0014392C",
+      "speaker": "placed:NellisPearl"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventBoomers",
+      "label": "Boomers will help"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00117E6D",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS23",
+      "fields": [
+        "completed",
+        "stage",
+        "done.100"
+      ],
+      "label": "final: VMS23 100"
+    },
+    {
+      "op": "note",
+      "text": "Kings' Gambit: Crocker's ask (VMS29 10), the King persuaded with the favour he owes, Crocker's reward line (105) and his send-off to Colonel Moore (VMQ05 10)."
+    },
+    {
+      "op": "say_info",
+      "info": "0x0012058D",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00120F9F",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS29",
+      "fields": [
+        "stage",
+        "done.10",
+        "objective.10.displayed"
+      ],
+      "label": "milestone: VMS29 10"
+    },
+    {
+      "op": "note",
+      "text": "Pacer keeps the King's door (KingsSchoolFrontStageDoorREF, locked, its key carried by Pacer only): his lines 'Here's 50 caps.' (INFO 0x00111471), 'Is 500 caps enough?' (0x0011147C) and the Speech 60 one (0x0011D8B3) unlock and open it [observed: their end scripts]. The player pays the 50 (copied from gi-blues.actions.json)."
+    },
+    {
+      "op": "add_item",
+      "to": "player",
+      "item": "Caps001",
+      "count": 50
+    },
+    {
+      "op": "move_player",
+      "to": "VFSPacerREF"
+    },
+    {
+      "op": "talk",
+      "actor": "VFSPacerREF",
+      "label": "pacer greeting"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformFreesideFSPacerTopic001",
+      "label": "pacer: to see the King"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformFreesideFSPacerTopic015",
+      "label": "pacer: 50 caps"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "say_info",
+      "info": "0x001299B6",
+      "speaker": "placed:VFSTheKing"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00122C18",
+      "speaker": "placed:VFSTheKing"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00122C19",
+      "speaker": "placed:VFSTheKing"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS29",
+      "fields": [
+        "objective.10.completed",
+        "objective.40.displayed",
+        "var.UsedFavorToPersuadeKing"
+      ],
+      "label": "King persuaded"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00120588",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS29",
+      "fields": [
+        "completed",
+        "stage",
+        "done.105"
+      ],
+      "label": "final: VMS29 105"
+    },
+    {
+      "op": "say_info",
+      "info": "0x001374A8",
+      "speaker": "VAmbassadorCrockerREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "running",
+        "stage",
+        "done.10",
+        "objective.10.displayed"
+      ],
+      "label": "milestone: VMQ05 10"
+    },
+    {
+      "op": "note",
+      "text": "For the Republic, Part 2 at Hoover Dam: Moore's greeting and the Khans task (20)."
+    },
+    {
+      "op": "say_info",
+      "info": "0x0015C77B",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DB6",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "stage",
+        "done.20",
+        "objective.20.displayed"
+      ],
+      "label": "milestone: VMQ05 20"
+    },
+    {
+      "op": "note",
+      "text": "Regis agrees to fight for the NCR (his line in the Khans' conversation), then Moore hears it."
+    },
+    {
+      "op": "say_info",
+      "info": "0x0014C479",
+      "speaker": "placed:VRRCRegis"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x0015C413",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "objective.20.completed",
+        "objective.25.completed"
+      ],
+      "label": "Khans allied"
+    },
+    {
+      "op": "note",
+      "text": "The Omertas (30): Moore's task, Liza's line at Gomorrah, then the player kills Nero and Big Sal at the meeting Cachino set up (their OnDeath sets VMS21 50, which shows VMQ05 objective 35); the fight stands in as kill."
+    },
+    {
+      "op": "say_info",
+      "info": "0x001374A4",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "stage",
+        "done.30",
+        "objective.27.displayed"
+      ],
+      "label": "milestone: VMQ05 30"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00153817",
+      "speaker": "placed:VMS21Liza"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "kill",
+      "actor": "VMS21NeroREF",
+      "killer": "player"
+    },
+    {
+      "op": "kill",
+      "actor": "VMS21BigSalREF",
+      "killer": "player"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMS21",
+      "fields": [
+        "completed",
+        "stage"
+      ],
+      "label": "How Little We Know done"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "objective.30.completed",
+        "objective.35.displayed"
+      ],
+      "label": "Omertas dealt with"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DC8",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00157E92",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "stage",
+        "done.40",
+        "objective.35.completed",
+        "objective.40.displayed"
+      ],
+      "label": "milestone: VMQ05 40"
+    },
+    {
+      "op": "note",
+      "text": "Mr. House (40): the player walks into his chamber (the move loads it: his OnLoad sets HouseState 1), opens his pod at the control terminal, waits out the pod's 15 s timer (L38TimerQuest sets open), and unplugs him. (L38TimerQuest's 15 s, counted at the quest delay of 5 s, opens the pod about 20 s after it was unsealed: the wait is 21 s, #4851)"
+    },
+    {
+      "op": "move_player",
+      "to": "NVCRMrHouse01REF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_ref",
+      "ref": "NVCRMrHouse01REF",
+      "fields": [
+        "var.HouseState"
+      ],
+      "label": "House asleep in his pod"
+    },
+    {
+      "op": "terminal",
+      "target": "placed:Lucky38ControlTerminal",
+      "item": 0,
+      "label": "control terminal: pod menu"
+    },
+    {
+      "op": "terminal",
+      "target": "placed:Lucky38ControlTerminal",
+      "menu": "0x0015C1A5",
+      "item": 0,
+      "label": "pod opened"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 21
+    },
+    {
+      "op": "terminal",
+      "target": "placed:Lucky38ControlTerminal",
+      "item": 2,
+      "label": "control terminal: life support menu"
+    },
+    {
+      "op": "terminal",
+      "target": "placed:Lucky38ControlTerminal",
+      "menu": "Lucky38ControlTerminalWarning3",
+      "item": 0,
+      "label": "House unplugged"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventMrHouseNeutralized",
+      "label": "House neutralized"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00164E22",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DB9",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "objective.40.completed",
+        "objective.45.completed"
+      ],
+      "label": "House reported"
+    },
+    {
+      "op": "note",
+      "text": "The Brotherhood (50): Moore's task, McNamara agrees (VStoryEventBoS 1), Moore hears it and sends the player to Kimball's visit (VMQ05 60 starts VMQ03a 10 and the speech quest)."
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DB5",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "stage",
+        "done.50"
+      ],
+      "label": "milestone: VMQ05 50"
+    },
+    {
+      "op": "say_info",
+      "info": "0x00163AAF",
+      "speaker": "placed:NolanMcNamara"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DCD",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x00136DCE",
+      "speaker": "VHDColonelMooreREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ05",
+      "fields": [
+        "stage",
+        "done.60",
+        "objective.56.completed"
+      ],
+      "label": "milestone: VMQ05 60"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03a",
+      "fields": [
+        "running",
+        "stage",
+        "done.10"
+      ],
+      "label": "milestone: VMQ03a 10"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VHDKimballSpeech",
+      "fields": [
+        "running"
+      ],
+      "label": "speech quest running"
+    },
+    {
+      "op": "note",
+      "text": "You'll Know It When It Happens: the player goes to Graham in Moore's office (the move is the walk). His first line and its follow-up, then the player's goodbye starts VMQ03aTimer: the night passes, Moore goes to the vertibird pad, and Graham starts the morning briefing himself (StartConversation); the player ends it, then Graham's go line sets 20 and calls the vertibird in."
+    },
+    {
+      "op": "move_player",
+      "to": "VHDCaptainGrahamREF"
+    },
+    {
+      "op": "say_info",
+      "info": "0x0015BA06",
+      "speaker": "VHDCaptainGrahamREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x001384C2",
+      "speaker": "VHDCaptainGrahamREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "say_info",
+      "info": "0x001446A7",
+      "speaker": "VHDCaptainGrahamREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03aTimer",
+      "fields": [
+        "running",
+        "var.bRunTimer"
+      ],
+      "label": "VMQ03aTimer running"
+    },
+    {
+      "op": "wait_talk",
+      "start": true,
+      "max_frames": 900,
+      "label": "Graham starts the briefing"
+    },
+    {
+      "op": "choose",
+      "topic": "VHDAssassinationDialogVHDCaptainGrahamTopic020",
+      "label": "briefing goodbye"
+    },
+    {
+      "op": "wait_talk",
+      "label": "briefing ended"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03a",
+      "fields": [
+        "stage",
+        "objective.15.displayed",
+        "var.iCaptainGrahamDialogStage"
+      ],
+      "label": "VMQ03a briefed"
+    },
+    {
+      "op": "get_global",
+      "name": "GameHour",
+      "label": "hour after the night"
+    },
+    {
+      "op": "say_info",
+      "info": "0x0014469F",
+      "speaker": "VHDCaptainGrahamREF"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 1
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03a",
+      "fields": [
+        "stage",
+        "done.20"
+      ],
+      "label": "milestone: VMQ03a 20"
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03a",
+      "fields": [
+        "var.bQuestTimerActive"
+      ],
+      "label": "VMQ03a timer flag"
+    },
+    {
+      "op": "go_to_cell",
+      "cell": "FreesideNorthGate"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 3
+    },
+    {
+      "op": "get_quest",
+      "quest": "VMQ03a",
+      "fields": [
+        "running",
+        "failed",
+        "stage",
+        "done.120"
+      ],
+      "label": "final: VMQ03a 120 (failed, the player left)"
+    },
+    {
+      "op": "get_global",
+      "name": "VStoryEventKimballAssassination",
+      "label": "Kimball story event (3 by stage 120)"
+    }
+  ]
+}

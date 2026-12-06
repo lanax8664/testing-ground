@@ -1,0 +1,794 @@
+use super::path::Scene;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::OpenOptions;
+use std::io::{BufReader, BufWriter, Write as _};
+use std::path::Path;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Report {
+    pub schema_version: u32,
+    pub engine_version: String,
+    pub engine_revision: Option<String>,
+    pub revision_unavailable: Option<String>,
+    pub builtin: bool,
+    pub actors: bool,
+    pub weather_seed: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    pub presets: Vec<PresetReport>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PresetReport {
+    pub name: String,
+    pub overall: Stats,
+    pub scenes: Vec<SceneReport>,
+}
+
+impl PresetReport {
+    pub fn new(name: String, scenes: Vec<SceneReport>) -> Self {
+        let overall = Stats::from_frames(
+            scenes
+                .iter()
+                .flat_map(|s| s.frames.iter().map(|f| f.duration_ns)),
+        );
+        Self {
+            name,
+            overall,
+            scenes,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SceneReport {
+    pub path: Scene,
+    pub load_s: f64,
+    pub warmup_s: f64,
+    pub conditions: Conditions,
+    pub stats: Stats,
+    pub frames: Vec<Frame>,
+    pub gpu_samples: Vec<GpuSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) workload: Option<super::torture::Descriptor>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+pub struct Conditions {
+    pub cpu: Option<String>,
+    pub adapter: Option<String>,
+    pub backend: Option<String>,
+    pub driver: Option<String>,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub present_mode: String,
+    pub graphics: String,
+    pub sun_shadows: bool,
+    pub lamp_shadows: String,
+    pub upscaler_requested: String,
+    pub upscaler_drawn: Option<String>,
+    pub msaa_samples: u32,
+    pub fov_degrees: f32,
+    pub stream_radius: i32,
+    pub plugins: Vec<String>,
+    /// How the scene's engine process was shared; reports written before the field
+    /// existed were all `fresh`.
+    #[serde(default)]
+    pub process: Process,
+    /// The scene's place among the scenes its process ran (0: the first).
+    #[serde(default)]
+    pub ordinal: usize,
+    /// With `--benchmark-settings stored`: every Graphics and Display row the run read from
+    /// `NVForever.ini`, as the INI keeps it (key, text). Absent: the presets and the command
+    /// line alone (`flags`, as every report written before the field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<BTreeMap<String, String>>,
+    /// With stored settings: `NVForever.ini` held none of the rows (no file, an empty one, one
+    /// without them), so `settings` are the rows as a fresh install has them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_stored_rows: bool,
+    /// The performance overlay's frame rate row and frame-time graph were drawn over the
+    /// measured frames (`--benchmark-overlay`, on by default) [design: #5086]. Reports written
+    /// before the field load as `false` (drawn without it, unless `--fps` was given), so they
+    /// do not compare with runs that draw it.
+    #[serde(default)]
+    pub overlay: bool,
+    /// With `--benchmark-quality`: the install's quality preset applied over the look, and
+    /// its rows as drawn [design: #5085]. Absent: no preset (as every report written before
+    /// the field), so such reports still compare with runs without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityTier>,
+}
+
+/// A quality preset as a run applied it (`--benchmark-quality`): its name as the settings'
+/// Quality row shows it ("Very High") and each of its rows as the INI would keep it (key,
+/// text), a row kept from the command line with the command line's state. No folder: the
+/// game folder's path is not part of the conditions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct QualityTier {
+    pub preset: String,
+    pub rows: BTreeMap<String, String>,
+}
+
+/// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
+/// its world routes (`shared`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Process {
+    #[default]
+    Fresh,
+    Shared,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Frame {
+    pub duration_ns: u64,
+    pub main_thread_ms: Option<f32>,
+    pub render_thread_ms: Option<f32>,
+    pub surface_wait_ms: Option<f32>,
+    pub loaded_cells: usize,
+    pub entities: usize,
+    pub vram_used_mib: Option<u64>,
+    pub vram_budget_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics_step_ms: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct GpuSample {
+    pub recorded_elapsed_ns: u64,
+    pub wall_ms: Option<f64>,
+    pub passes_ms: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Stats {
+    pub frames: usize,
+    pub duration_s: f64,
+    pub mean_ms: f64,
+    pub avg_fps: Option<f64>,
+    pub median_ms: f64,
+    pub median_fps: Option<f64>,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub low_1_ms: f64,
+    pub low_1_fps: Option<f64>,
+    pub low_0_1_ms: f64,
+    pub low_0_1_fps: Option<f64>,
+    pub min_ms: f64,
+    pub max_ms: f64,
+    pub hitches_over_33_3_ms: usize,
+    pub hitches_over_50_ms: usize,
+}
+
+impl Stats {
+    pub fn from_frames(frames: impl IntoIterator<Item = u64>) -> Self {
+        let mut times: Vec<_> = frames.into_iter().collect();
+        times.sort_unstable();
+        let n = times.len();
+        let ms = |ns: u64| ns as f64 / 1_000_000.0;
+        let total = |ns: &[u64]| ns.iter().map(|&v| u128::from(v)).sum::<u128>() as f64;
+        let mean = |ns: &[u64]| total(ns) / (ns.len().max(1) as f64 * 1_000_000.0);
+        let fps = |ms: f64| (ms > 0.0).then(|| 1_000.0 / ms);
+        let rank = |p: usize| {
+            times
+                .get((n * p).div_ceil(100).saturating_sub(1))
+                .copied()
+                .map_or(0.0, ms)
+        };
+        let tail = |per: usize| mean(&times[n - (n / per).max(1).min(n)..]);
+        let mean_ms = mean(&times);
+        let median_ms = if n == 0 {
+            0.0
+        } else {
+            (ms(times[(n - 1) / 2]) + ms(times[n / 2])) / 2.0
+        };
+        let low_1_ms = tail(100);
+        let low_0_1_ms = tail(1000);
+        Self {
+            frames: n,
+            duration_s: total(&times) / 1e9,
+            mean_ms,
+            avg_fps: fps(mean_ms),
+            median_ms,
+            median_fps: fps(median_ms),
+            p95_ms: rank(95),
+            p99_ms: rank(99),
+            low_1_ms,
+            low_1_fps: fps(low_1_ms),
+            low_0_1_ms,
+            low_0_1_fps: fps(low_0_1_ms),
+            min_ms: times.first().copied().map_or(0.0, ms),
+            max_ms: times.last().copied().map_or(0.0, ms),
+            hitches_over_33_3_ms: n - times.partition_point(|&v| v <= 33_300_000),
+            hitches_over_50_ms: n - times.partition_point(|&v| v <= 50_000_000),
+        }
+    }
+}
+
+fn num(n: Option<f64>) -> String {
+    n.map_or_else(|| "—".into(), |n| format!("{n:.2}"))
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace(['\n', '\r'], " ")
+}
+
+impl Report {
+    pub fn markdown(&self) -> String {
+        let mut out = format!(
+            "# NVForever benchmark\n\nEngine {} ({}) · actors {}\n\n",
+            escape(&self.engine_version),
+            escape(
+                self.engine_revision
+                    .as_deref()
+                    .unwrap_or("revision unavailable")
+            ),
+            if self.actors { "on" } else { "off" }
+        );
+        for reason in &self.skipped {
+            let _ = writeln!(out, "Skipped {}.\n", escape(reason));
+        }
+        if self.presets.is_empty() {
+            return out;
+        }
+        out.push_str("| Preset | Scene | Frames | Seconds | Avg FPS | Median FPS | p95 ms | p99 ms | 1% low FPS | 0.1% low FPS | >33.3 ms | >50 ms | Load s | Warmup s |\n");
+        out.push_str("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        for p in &self.presets {
+            let rows = std::iter::once(("Overall", &p.overall, None)).chain(
+                p.scenes
+                    .iter()
+                    .map(|s| (s.path.id.as_str(), &s.stats, Some((s.load_s, s.warmup_s)))),
+            );
+            for (name, s, times) in rows {
+                let (load, warmup) = times.map_or((None, None), |(l, w)| (Some(l), Some(w)));
+                let _ = writeln!(out, "| {} | {} | {} | {:.2} | {} | {} | {:.2} | {:.2} | {} | {} | {} | {} | {} | {} |",
+                    escape(&p.name), escape(name), s.frames, s.duration_s, num(s.avg_fps), num(s.median_fps),
+                    s.p95_ms, s.p99_ms, num(s.low_1_fps), num(s.low_0_1_fps), s.hitches_over_33_3_ms, s.hitches_over_50_ms, num(load), num(warmup));
+            }
+        }
+        if self.presets.len() > 1 {
+            out.push_str("\n## Average FPS by preset\n\n| Scene |");
+            for p in &self.presets {
+                let _ = write!(out, " {} |", escape(&p.name));
+            }
+            out.push_str("\n| --- |");
+            for _ in &self.presets {
+                out.push_str(" ---: |");
+            }
+            out.push_str("\n| Overall |");
+            for p in &self.presets {
+                let _ = write!(out, " {} |", num(p.overall.avg_fps));
+            }
+            out.push('\n');
+            for (i, scene) in self.presets[0].scenes.iter().enumerate() {
+                let _ = write!(out, "| {} |", escape(&scene.path.id));
+                for p in &self.presets {
+                    let _ = write!(out, " {} |", num(p.scenes[i].stats.avg_fps));
+                }
+                out.push('\n');
+            }
+        }
+        out.push_str("\n## Engine timings and memory\n\n| Preset | Scene | Main ms | Render ms | GPU wall ms | GPU samples | Peak cells | Peak entities | Peak VRAM MiB | Upscaler |\n");
+        out.push_str("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
+        for preset in &self.presets {
+            for scene in &preset.scenes {
+                let main = average(
+                    scene
+                        .frames
+                        .iter()
+                        .filter_map(|f| f.main_thread_ms.map(f64::from)),
+                );
+                let render = average(
+                    scene
+                        .frames
+                        .iter()
+                        .filter_map(|f| f.render_thread_ms.map(f64::from)),
+                );
+                let gpu = average(scene.gpu_samples.iter().filter_map(|g| g.wall_ms));
+                let cells = scene
+                    .frames
+                    .iter()
+                    .map(|f| f.loaded_cells)
+                    .max()
+                    .unwrap_or(0);
+                let entities = scene.frames.iter().map(|f| f.entities).max().unwrap_or(0);
+                let vram = scene
+                    .frames
+                    .iter()
+                    .filter_map(|f| f.vram_used_mib)
+                    .max()
+                    .map_or_else(|| "—".into(), |v| v.to_string());
+                let upscaler = &scene.conditions;
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} | {} | {cells} | {entities} | {vram} | {} |",
+                    escape(&preset.name),
+                    escape(&scene.path.id),
+                    num(main),
+                    num(render),
+                    num(gpu),
+                    scene.gpu_samples.len(),
+                    escape(
+                        upscaler
+                            .upscaler_drawn
+                            .as_deref()
+                            .unwrap_or(&upscaler.upscaler_requested)
+                    )
+                );
+            }
+        }
+        let workloads = self.presets.iter().flat_map(|p| {
+            p.scenes
+                .iter()
+                .filter_map(move |s| s.workload.as_ref().map(|w| (p, s, w)))
+        });
+        if workloads.clone().next().is_some() {
+            out.push_str("\n## Procedural workloads\n\n| Preset | Scene | Mesh instances | Rigs | Lights | Shadow lights | Blended layers | Bodies | Mean physics step ms |\n");
+            out.push_str("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+            for (preset, scene, w) in workloads {
+                let step = average(scene.frames.iter().filter_map(|f| f.physics_step_ms));
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                    escape(&preset.name),
+                    escape(&scene.path.id),
+                    w.instances,
+                    w.skinned_rigs,
+                    w.point_lights,
+                    w.shadow_lights,
+                    w.transparent_layers,
+                    w.dynamic_bodies,
+                    num(step)
+                );
+            }
+        }
+        if let Some(scene) = self.presets.first().and_then(|p| p.scenes.first()) {
+            let c = &scene.conditions;
+            let _ = writeln!(
+                out,
+                "\n{} · {} ({}) · {} × {} · {}",
+                escape(c.cpu.as_deref().unwrap_or("CPU unavailable")),
+                escape(c.adapter.as_deref().unwrap_or("adapter unavailable")),
+                escape(c.backend.as_deref().unwrap_or("backend unavailable")),
+                c.width_px,
+                c.height_px,
+                escape(&c.present_mode)
+            );
+            match (&c.settings, c.no_stored_rows) {
+                (Some(rows), false) => {
+                    let _ = writeln!(
+                        out,
+                        "\nSettings: {} stored graphics and display rows of NVForever.ini (listed in benchmark.json)",
+                        rows.len()
+                    );
+                }
+                (Some(rows), true) => {
+                    let _ = writeln!(
+                        out,
+                        "\nSettings: a fresh install's: NVForever.ini holds none of the {} graphics and display rows (listed in benchmark.json)",
+                        rows.len()
+                    );
+                }
+                (None, _) => {}
+            }
+            if let Some(q) = &c.quality {
+                let _ = writeln!(
+                    out,
+                    "\nQuality: {} (the quality preset's {} rows over the look, listed in benchmark.json)",
+                    escape(&q.preset),
+                    q.rows.len()
+                );
+            }
+            if !c.overlay {
+                out.push_str("
+Drawn without the performance overlay (--benchmark-overlay off).
+");
+            }
+        }
+        out
+    }
+
+    pub fn compare(&self, after: &Report) -> Result<String, String> {
+        if self.schema_version != SCHEMA_VERSION || after.schema_version != SCHEMA_VERSION {
+            return Err("unsupported benchmark report schema".into());
+        }
+        if !self.skipped.is_empty() || !after.skipped.is_empty() {
+            return Err("benchmark reports contain skipped scenes".into());
+        }
+        if (self.builtin, self.actors, self.weather_seed)
+            != (after.builtin, after.actors, after.weather_seed)
+            || self.presets.len() != after.presets.len()
+            || self.presets.is_empty()
+        {
+            return Err("benchmark reports have different run conditions or preset sets".into());
+        }
+        let mut out = String::from("| Preset | Scene | Before FPS | After FPS | Δ FPS | Δ FPS % | Δ p99 ms | Δ 1% low FPS | Δ 0.1% low FPS |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+        for before in &self.presets {
+            let next = after
+                .presets
+                .iter()
+                .find(|p| p.name == before.name)
+                .ok_or("benchmark preset missing from second report")?;
+            if before.scenes.len() != next.scenes.len() || before.scenes.is_empty() {
+                return Err(format!("{} has different scene sets", before.name));
+            }
+            let mut row = |name, a: &Stats, b: &Stats| {
+                let delta = |a: Option<f64>, b| a.zip(b).map(|(a, b)| b - a);
+                let percent = a.avg_fps.zip(b.avg_fps).map(|(a, b)| (b / a - 1.0) * 100.0);
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {} | {} | {} | {:+.2} | {} | {} |",
+                    escape(&before.name),
+                    escape(name),
+                    num(a.avg_fps),
+                    num(b.avg_fps),
+                    num(delta(a.avg_fps, b.avg_fps)),
+                    num(percent),
+                    b.p99_ms - a.p99_ms,
+                    num(delta(a.low_1_fps, b.low_1_fps)),
+                    num(delta(a.low_0_1_fps, b.low_0_1_fps))
+                );
+            };
+            row("Overall", &before.overall, &next.overall);
+            for a in &before.scenes {
+                let b = next
+                    .scenes
+                    .iter()
+                    .find(|b| a.path.id == b.path.id)
+                    .ok_or("benchmark scene missing from second report")?;
+                if a.path == b.path && a.workload == b.workload && a.conditions.overlay != b.conditions.overlay {
+                    return Err(format!(
+                        "{} / {}: one report drew the performance overlay and the other did not (reports from before #5086 load as without it; --benchmark-overlay off draws without it)",
+                        before.name, a.path.id
+                    ));
+                }
+                if a.path == b.path && a.workload == b.workload && a.conditions.quality != b.conditions.quality {
+                    let name = |q: &Option<QualityTier>| {
+                        q.as_ref().map_or("none (no --benchmark-quality)", |q| q.preset.as_str()).to_owned()
+                    };
+                    let (qa, qb) = (name(&a.conditions.quality), name(&b.conditions.quality));
+                    return Err(if qa == qb {
+                        format!(
+                            "{} / {}: the same quality preset ({qa}) with other rows (an edited preset file, or a row kept from the command line)",
+                            before.name, a.path.id
+                        )
+                    } else {
+                        format!("{} / {}: quality {qa} against {qb}", before.name, a.path.id)
+                    });
+                }
+                if a.path != b.path || a.conditions != b.conditions || a.workload != b.workload {
+                    return Err(format!(
+                        "{} / {} has different paths or conditions",
+                        before.name, a.path.id
+                    ));
+                }
+                row(&a.path.id, &a.stats, &b.stats);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn average(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, count) = values.fold((0.0, 0u32), |(sum, n), v| (sum + v, n + 1));
+    (count > 0).then(|| sum / f64::from(count))
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_reader(BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn writer(path: &Path) -> Result<BufWriter<std::fs::File>, String> {
+    fnv_install::guard_write(path, None).map_err(|e| e.to_string())?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(BufWriter::new)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let mut out = writer(path)?;
+    serde_json::to_writer(&mut out, value).map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(out)
+        .and_then(|_| out.flush())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(presets: &[&str], duration_ns: u64) -> Report {
+        let (scenes, builtin) = super::super::path::Suite::load("goodsprings-day").unwrap();
+        let scene = &scenes[0];
+        Report {
+            schema_version: SCHEMA_VERSION,
+            engine_version: "test".into(),
+            engine_revision: None,
+            revision_unavailable: Some("test".into()),
+            builtin,
+            actors: false,
+            weather_seed: 42,
+            skipped: Vec::new(),
+            presets: presets
+                .iter()
+                .map(|name| {
+                    PresetReport::new(
+                        (*name).into(),
+                        vec![SceneReport {
+                            path: scene.clone(),
+                            load_s: 3.0,
+                            warmup_s: 8.0,
+                            conditions: Conditions {
+                                cpu: None,
+                                adapter: Some("GPU | fixture".into()),
+                                backend: Some("Vulkan".into()),
+                                driver: None,
+                                width_px: 1920,
+                                height_px: 1080,
+                                present_mode: "AutoNoVsync".into(),
+                                graphics: (*name).into(),
+                                sun_shadows: true,
+                                lamp_shadows: "Off".into(),
+                                upscaler_requested: "Off".into(),
+                                upscaler_drawn: None,
+                                msaa_samples: 4,
+                                fov_degrees: 75.0,
+                                stream_radius: 2,
+                                plugins: vec!["FalloutNV.esm".into()],
+                                process: Process::Fresh,
+                                ordinal: 0,
+                                settings: None,
+                                no_stored_rows: false,
+                                overlay: true,
+                                quality: None,
+                            },
+                            stats: Stats::from_frames([duration_ns]),
+                            frames: vec![Frame {
+                                duration_ns,
+                                main_thread_ms: Some(1.0),
+                                render_thread_ms: None,
+                                surface_wait_ms: None,
+                                loaded_cells: 25,
+                                entities: 250,
+                                vram_used_mib: None,
+                                vram_budget_mib: None,
+                                physics_step_ms: None,
+                            }],
+                            gpu_samples: Vec::new(),
+                            workload: None,
+                        }],
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn percentiles_and_slowest_tails_have_distinct_meanings() {
+        let stats = Stats::from_frames((1..=2000).rev().map(|i| i * 1_000_000));
+        assert_eq!(stats.frames, 2000);
+        assert_eq!(stats.duration_s, 2001.0);
+        assert_eq!(
+            (stats.median_ms, stats.p95_ms, stats.p99_ms),
+            (1000.5, 1900.0, 1980.0)
+        );
+        assert_eq!(stats.low_1_ms, 1990.5);
+        assert_eq!(stats.low_0_1_ms, 1999.5);
+        assert_eq!(stats.low_1_fps, Some(1000.0 / 1990.5));
+        assert_eq!(stats.low_0_1_fps, Some(1000.0 / 1999.5));
+        assert_eq!((stats.min_ms, stats.max_ms), (1.0, 2000.0));
+        assert_eq!(
+            (stats.hitches_over_33_3_ms, stats.hitches_over_50_ms),
+            (1967, 1950)
+        );
+        let edge = Stats::from_frames([1, 33_300_000, 50_000_000, 50_000_001]);
+        assert_eq!((edge.hitches_over_33_3_ms, edge.hitches_over_50_ms), (2, 1));
+        assert_eq!(edge.low_0_1_ms, edge.max_ms);
+    }
+
+    #[test]
+    fn json_roundtrips_raw_frames_and_markdown_compares_presets() {
+        let report = fixture(&["vanilla", "enhanced"], 10_000_000);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("\"schema_version\":1"));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].frames[0].duration_ns,
+            10_000_000
+        );
+        assert_eq!(decoded.presets[1].overall.avg_fps, Some(100.0));
+        assert_eq!(report.markdown(), decoded.markdown());
+        assert!(report.markdown().contains("| Scene | vanilla | enhanced |"));
+        assert!(report
+            .markdown()
+            .contains("| goodsprings-day | 100.00 | 100.00 |"));
+    }
+
+    #[test]
+    fn compare_matches_presets_by_name_and_checks_path_and_conditions() {
+        let before = fixture(&["vanilla", "enhanced"], 10_000_000);
+        let mut after = fixture(&["enhanced", "vanilla"], 20_000_000);
+        let diff = before.compare(&after).unwrap();
+        assert!(diff
+            .contains("| vanilla | goodsprings-day | 100.00 | 50.00 | -50.00 | -50.00 | +10.00 |"));
+        after.presets[0].scenes[0].conditions.width_px /= 2;
+        assert!(before
+            .compare(&after)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+    }
+
+    #[test]
+    fn process_round_trips_old_reports_load_as_fresh_and_modes_never_compare() {
+        let fresh = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&fresh).unwrap();
+        assert!(json.contains("\"process\":\"fresh\",\"ordinal\":0"));
+        let old = json.replace(",\"process\":\"fresh\",\"ordinal\":0", "");
+        assert!(!old.contains("process"));
+        let decoded: Report = serde_json::from_str(&old).unwrap();
+        let conditions = &decoded.presets[0].scenes[0].conditions;
+        assert_eq!(
+            (conditions.process, conditions.ordinal),
+            (Process::Fresh, 0)
+        );
+        let mut shared = fixture(&["vanilla"], 10_000_000);
+        shared.presets[0].scenes[0].conditions.process = Process::Shared;
+        let json = serde_json::to_string(&shared).unwrap();
+        assert!(json.contains("\"process\":\"shared\""));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].conditions.process,
+            Process::Shared
+        );
+        assert!(fresh
+            .compare(&shared)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+        let mut later = fixture(&["vanilla"], 10_000_000);
+        later.presets[0].scenes[0].conditions.ordinal = 1;
+        assert!(fresh.compare(&later).is_err());
+    }
+
+    #[test]
+    fn stored_settings_round_trip_old_reports_load_without_and_never_compare_with_flags() {
+        let flags = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&flags).unwrap();
+        assert!(!json.contains("\"settings\""), "a flags run's report is as before");
+        let mut stored = fixture(&["vanilla"], 10_000_000);
+        let rows: BTreeMap<String, String> = [("anti-aliasing", "Off"), ("bloom", "1")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        stored.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+        let json = serde_json::to_string(&stored).unwrap();
+        assert!(json.contains("\"settings\":{\"anti-aliasing\":\"Off\",\"bloom\":\"1\"}"));
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.presets[0].scenes[0].conditions.settings.as_ref(),
+            Some(&rows)
+        );
+        assert!(stored
+            .markdown()
+            .contains("Settings: 2 stored graphics and display rows"));
+        assert!(!flags.markdown().contains("Settings:"));
+        // A report written before the field loads as a flags run.
+        let old: Report = serde_json::from_str(&serde_json::to_string(&flags).unwrap()).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.settings, None);
+        assert!(flags
+            .compare(&stored)
+            .unwrap_err()
+            .contains("different paths or conditions"));
+        let mut other = fixture(&["vanilla"], 10_000_000);
+        let mut changed = rows.clone();
+        changed.insert("anti-aliasing".into(), "4x".into());
+        other.presets[0].scenes[0].conditions.settings = Some(changed);
+        assert!(stored.compare(&other).is_err(), "different stored rows");
+        let mut same = fixture(&["vanilla"], 20_000_000);
+        same.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+        assert!(stored.compare(&same).is_ok());
+        // No stored rows: a fresh install's, said so, and never compared with stored ones.
+        assert!(!serde_json::to_string(&stored).unwrap().contains("no_stored_rows"));
+        let fresh_install = |duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.settings = Some(rows.clone());
+            report.presets[0].scenes[0].conditions.no_stored_rows = true;
+            report
+        };
+        let fresh = fresh_install(10_000_000);
+        assert!(serde_json::to_string(&fresh)
+            .unwrap()
+            .contains("\"no_stored_rows\":true"));
+        assert!(fresh.markdown().contains(
+            "Settings: a fresh install's: NVForever.ini holds none of the 2 graphics and display rows"
+        ));
+        assert!(stored.compare(&fresh).is_err());
+        // A missing file and one without the rows give the same conditions: they compare.
+        assert!(fresh.compare(&fresh_install(20_000_000)).is_ok());
+    }
+
+    /// #5086: the overlay is recorded, an older report loads as drawn without it, and runs
+    /// with and without it never compare.
+    #[test]
+    fn overlay_round_trips_old_reports_load_without_and_never_compare_across() {
+        let with = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"overlay\":true"));
+        assert!(!with.markdown().contains("performance overlay"), "the default says nothing");
+        let old = json.replace(",\"overlay\":true", "");
+        assert!(!old.contains("overlay"));
+        let old: Report = serde_json::from_str(&old).unwrap();
+        assert!(!old.presets[0].scenes[0].conditions.overlay);
+        let mut without = fixture(&["vanilla"], 20_000_000);
+        without.presets[0].scenes[0].conditions.overlay = false;
+        assert!(serde_json::to_string(&without).unwrap().contains("\"overlay\":false"));
+        assert!(without
+            .markdown()
+            .contains("
+Drawn without the performance overlay (--benchmark-overlay off).
+"));
+        for (a, b) in [(&with, &without), (&without, &with), (&with, &old)] {
+            assert!(a
+                .compare(b)
+                .unwrap_err()
+                .contains("one report drew the performance overlay and the other did not"));
+        }
+        assert!(without.compare(&old).is_ok(), "both drawn without it");
+        assert!(with.compare(&fixture(&["vanilla"], 20_000_000)).is_ok());
+    }
+
+    /// #5085: the quality preset is recorded with its rows, an older report loads as without
+    /// one, the summary names it, and reports of different presets (or of none) never
+    /// compare, each said so.
+    #[test]
+    fn quality_round_trips_old_reports_load_without_and_different_presets_never_compare() {
+        let tier = |preset: &str, shadows: &str| QualityTier {
+            preset: preset.into(),
+            rows: [("sun-shadows", shadows), ("glow", "0")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+        };
+        let with = |t: QualityTier, duration_ns| {
+            let mut report = fixture(&["vanilla"], duration_ns);
+            report.presets[0].scenes[0].conditions.quality = Some(t);
+            report
+        };
+        let none = fixture(&["vanilla"], 10_000_000);
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("quality"), "a run without a preset writes no field");
+        let old: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.presets[0].scenes[0].conditions.quality, None);
+        assert!(!none.markdown().contains("Quality:"));
+        let low = with(tier("Low", "Off"), 10_000_000);
+        let json = serde_json::to_string(&low).unwrap();
+        assert!(json.contains("\"quality\":{\"preset\":\"Low\",\"rows\":{\"glow\":\"0\",\"sun-shadows\":\"Off\"}}"), "{json}");
+        let decoded: Report = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.presets[0].scenes[0].conditions.quality, Some(tier("Low", "Off")));
+        assert!(low
+            .markdown()
+            .contains("\nQuality: Low (the quality preset's 2 rows over the look, listed in benchmark.json)\n"));
+        let high = with(tier("High", "Quality"), 20_000_000);
+        assert_eq!(low.compare(&high).unwrap_err(), "vanilla / goodsprings-day: quality Low against High");
+        assert_eq!(
+            low.compare(&none).unwrap_err(),
+            "vanilla / goodsprings-day: quality Low against none (no --benchmark-quality)"
+        );
+        assert!(none.compare(&low).unwrap_err().contains("quality none (no --benchmark-quality) against Low"));
+        assert!(low
+            .compare(&with(tier("Low", "Quality"), 20_000_000))
+            .unwrap_err()
+            .contains("the same quality preset (Low) with other rows"));
+        assert!(low.compare(&with(tier("Low", "Off"), 20_000_000)).is_ok());
+    }
+}

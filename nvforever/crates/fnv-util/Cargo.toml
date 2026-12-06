@@ -1,0 +1,17 @@
+[package]
+name = "fnv-util"
+description = "Small shared helpers: Windows-1252 text, SHA-256, byte cursor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+encoding_rs = "0.8"
+hex = "0.4"
+sha2 = "0.10"
+serde.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"

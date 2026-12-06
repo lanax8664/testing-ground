@@ -1,0 +1,13 @@
+[package]
+name = "fnv-install"
+description = "Separation between the original game install (read-only) and NVForever's own home directory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-snap = { path = "../fnv-snap" }
+serde_json.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+directories = "6"
