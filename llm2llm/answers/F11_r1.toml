@@ -1,0 +1,341 @@
+# FO3 GOTY worldspace inventory.
+# object_id is the low six hexadecimal digits of the FormID in the owning plugin.
+# Unknown values are intentionally empty; do not infer IDs from CELL or REFR records.
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "Wasteland"
+object_id = "00003C"
+parent = ""
+own_map = true
+kind = "main"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "Interiors"
+object_id = "" # unknown: WRLD FormID not verified
+parent = ""
+own_map = false
+kind = "city"
+reached_from = ""
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_cell_ID https://geckwiki.com/index.php/World_Spaces"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "MegatonWorld"
+object_id = "000A74"
+parent = "Wasteland"
+own_map = false
+kind = "city"
+reached_from = ""
+source = "https://geckwiki.com/index.php/World_Spaces https://www.nexusmods.com/fallout3/mods/10318?tab=posts"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "ParadiseFalls"
+object_id = "02F222"
+parent = "Wasteland"
+own_map = false
+kind = "city"
+reached_from = ""
+source = "https://geckwiki.com/index.php/World_Spaces https://www.nexusmods.com/fallout3/mods/1306?tab=posts"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "CitadelWorld"
+object_id = "015145"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3:_Places https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "TranquilityLane"
+object_id = "" # unknown: WRLD FormID not verified
+parent = ""
+own_map = true
+kind = "city"
+reached_from = ""
+source = "https://geckwiki.com/index.php/World_Spaces https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld01"
+object_id = "018DE6"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3 https://fallout-archive.fandom.com/wiki/The_Vault:Raw_game_data/FO3_terminals"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld03"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3 https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld05"
+object_id = "01A26A"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout-archive.fandom.com/wiki/The_Vault:Raw_game_data/FO3_terminals https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld06"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld08"
+object_id = "01A267"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld09"
+object_id = "01A266"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld10"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld11"
+object_id = "01A263"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld12"
+object_id = "01A264"
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld15"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld17"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "DCworld18"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "washmontop"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "StatesmanRoofWorld"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "GNRroofWorld"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM parent not verified
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "city"
+reached_from = ""
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+
+# unknown: two additional Fallout3.esm roof/vista WRLD EDIDs and FormIDs were not exposed by the sources.
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "DLC02BaileysCrossroads"
+object_id = "000804"
+parent = "" # unknown: WNAM target not resolved
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "addon"
+reached_from = "DLC02zcBaileysToWasteland"
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Bailey%27s_Crossroads_Metro"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "DLC02Glacier"
+object_id = "000BF2"
+parent = "" # unknown: WNAM target not resolved
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "addon"
+reached_from = ""
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Anchorage_cliffs"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "DLC02Overlook"
+object_id = "000E27"
+parent = "" # unknown: WNAM target not resolved
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "addon"
+reached_from = ""
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Artillery_overlook_entrance"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "DLC02AnchorageBattle"
+object_id = "000E28"
+parent = ""
+own_map = true
+kind = "addon"
+reached_from = "DLC02VSS01"
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "DLC02ChineseHQ"
+object_id = "00161B"
+parent = "" # unknown: WNAM target not resolved
+own_map = false # unknown: PNAM Use Map Data flag not verified
+kind = "addon"
+reached_from = ""
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "TLandscape"
+object_id = "" # unknown: WRLD FormID not verified
+parent = "" # unknown: WNAM target not verified
+own_map = false
+kind = "test"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_test_cells"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01SteelMillExterior"
+object_id = "0011A9"
+parent = ""
+own_map = true
+kind = "addon"
+reached_from = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://fallout.fandom.com/wiki/Into_The_Pitt"
+
+# unknown: BrokenSteel.esm has separately mapped WRLDs for Adams Air Force Base and the satellite relay station;
+# their WRLD EDIDs and FormIDs were not verified, so no guessed EDID rows are inserted.
+# Sources: https://fallout.fandom.com/wiki/Adams_Air_Force_Base https://fallout.fandom.com/wiki/Satellite_relay_station
+
+[[world]]
+plugin = "PointLookout.esm"
+edid = "DLC4Pointlookout"
+object_id = "000802"
+parent = ""
+own_map = true
+kind = "addon"
+reached_from = "PointLookoutStart"
+source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://fallout.fandom.com/wiki/The_Local_Flavor"
+
+# unknown: no Zeta.esm-owned WRLD EDID/FormID was corroborated; Zeta test entries in the cited test-cell index are CELL records.
+
+[[addon]]
+plugin = "Anchorage.esm"
+start_quest = "DLC02OA1:0009BE"
+unlocked_by = "" # unknown: distress-signal trigger EDID not verified
+entry_cell = "DLC02zcBaileysToWasteland"
+changes = []
+source = "https://fallout.fandom.com/wiki/Aiding_the_Outcasts https://fallout.fandom.com/wiki/Bailey%27s_Crossroads_Metro https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation"
+
+[[addon]]
+plugin = "ThePitt.esm"
+start_quest = "DLC01Quest01:00108C"
+unlocked_by = "" # unknown: radio-broadcast trigger EDID not verified
+entry_cell = "DLC01TrainTunnel"
+changes = []
+source = "https://fallout.fandom.com/wiki/Into_The_Pitt https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[addon]]
+plugin = "BrokenSteel.esm"
+start_quest = "DLC03BS1:000802"
+unlocked_by = "MQ11"
+entry_cell = "DLC03RelayStationEntrance"
+changes = ["MQ11", "DLC03BS1", "DLC03BS2", "DLC03BS3"]
+source = "https://fallout.fandom.com/wiki/Death_From_Above https://fallout.fandom.com/wiki/Satellite_relay_station https://fallout.fandom.com/wiki/Adams_Air_Force_Base https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[addon]]
+plugin = "PointLookout.esm"
+start_quest = "DLC04MQ01:005846"
+unlocked_by = "" # unknown: radio-message trigger EDID not verified
+entry_cell = "PointLookoutStart"
+changes = []
+source = "https://fallout.fandom.com/wiki/The_Local_Flavor https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+[[addon]]
+plugin = "Zeta.esm"
+start_quest = "DLC05MZ1:000802"
+unlocked_by = "" # unknown: beacon-activation trigger EDID not verified
+entry_cell = "ReconCraftTheta"
+changes = []
+source = "https://fallout.fandom.com/wiki/Not_of_This_World https://fallout.fandom.com/wiki/Fallout_3_cell_ID"

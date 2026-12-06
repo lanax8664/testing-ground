@@ -1,0 +1,220 @@
+{
+  "format": "fnv.schema/1",
+  "fo3_loader_note": "This file is a FO3 delta, not a complete replacement for the FNV schemas. In the pinned nvforever/crates/fnv-esm/src/schema.rs, Schema::merge_str rejects duplicate common-subrecord and record signatures; therefore this file parses as a standalone schema, but cannot be loaded beside the FNV schema directory as an overlay without loader replacement/overlay support or a composed FO3 schema set.",
+  "types": {
+    "Fo3RegionDataHeader": {
+      "struct": [
+        {
+          "name": "type",
+          "type": {
+            "enum": "u32",
+            "values": {
+              "0": "Unknown",
+              "1": "Unknown",
+              "2": "Objects",
+              "3": "Weather",
+              "4": "Map",
+              "5": "Land",
+              "6": "Grass",
+              "7": "Sound",
+              "8": "Unknown",
+              "9": "Unknown"
+            }
+          }
+        },
+        {
+          "name": "flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Override"
+            }
+          }
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 3
+          }
+        }
+      ]
+    },
+    "Fo3WorldParentFlags": {
+      "struct": [
+        {
+          "name": "flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Use Land Data",
+              "1": "Use LOD Data",
+              "2": "Use Map Data",
+              "3": "Use Water Data",
+              "4": "Use Climate Data",
+              "5": "Use Image Space Data",
+              "7": "Needs Water Adjustment"
+            }
+          }
+        },
+        {
+          "name": "unknown",
+          "type": "u8"
+        }
+      ]
+    },
+    "Fo3Condition": {
+      "struct": [
+        {
+          "name": "type",
+          "type": "u8"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 3
+          }
+        },
+        {
+          "name": "comparison_value_raw",
+          "type": "u32"
+        },
+        {
+          "name": "function",
+          "type": "u32"
+        },
+        {
+          "name": "parameter1_raw",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "parameter2_raw",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "run_on",
+          "type": "u32"
+        },
+        {
+          "name": "reference_raw",
+          "type": "formid"
+        }
+      ]
+    }
+  },
+  "common": {
+    "CTDA": {
+      "name": "Condition",
+      "type": "Fo3Condition",
+      "confidence": "documented",
+      "note": "xEdit wbDefinitionsFO3.pas wbConditions and TES5Edit/fopdoc Fallout3/Records/Subrecords/CTDA.html. FO3 CTDA is a 28-byte structure with a 32-bit function index and two raw 4-byte parameters; the function-index and parameter meanings are FO3-specific and must not be interpreted using the FNV function table. This entry preserves both parameters raw. The wire width is the same 28-byte envelope documented for FNV, although the FNV JSON schema splits the function slot into u16 plus two reserved bytes and marks the trailing Run On/Reference fields optional."
+    }
+  },
+  "records": {
+    "DIAL": {
+      "name": "Dialog Topic",
+      "confidence": "documented",
+      "subrecords": {
+        "QSTI": {
+          "name": "Quest",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas and TES5Edit/fopdoc Fallout3/Records/DIAL.html. In FO3 this is a repeated standalone 4-byte QUST FormID. FNV groups QSTI under its Added Quest collection, where INFC/INFX Shared Info pairs may follow; the QSTI payload width is unchanged but its collection semantics differ."
+        }
+      }
+    },
+    "NAVI": {
+      "name": "Navigation Mesh Info Map",
+      "confidence": "documented",
+      "subrecords": {
+        "NVER": {
+          "name": "Version",
+          "type": "u32",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas and TES5Edit/fopdoc Fallout3/Records/NAVI.html define NVER as uint32 (4 bytes); nvforever/crates/fnv-nav/src/record.rs::read_navi reads u32. The numeric NVER value(s) in Fallout3.esm are not published by these layout references and were not verifiable from the supplied inputs, so no value is asserted. FO3 fopdoc describes NVMI as 4 unknown bytes + NAVM FormID + CELL/WRLD FormID + grid X/Y i16 + unknown trailing bytes. record.rs instead names the first u32 as flags and parses coordinates plus approximate-location/optional island/share fields; the owner's observation that most NVMI payloads are 32 bytes is size-compatible with its base parse, but does not prove the trailing fields' exact meaning. FO3 fopdoc describes NVCI as NAVM FormIDs followed by door REFR FormIDs but does not document the u32 count prefixes that read_navi expects for its three arrays; byte-for-byte compatibility is therefore unverified."
+        }
+      }
+    },
+    "NAVM": {
+      "name": "Navigation Mesh",
+      "confidence": "documented",
+      "subrecords": {
+        "NVER": {
+          "name": "Version",
+          "type": "u32",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas and TES5Edit/fopdoc Fallout3/Records/NAVM.html define NVER as uint32 (4 bytes); nvforever/crates/fnv-nav/src/record.rs::read_navm reads u32. The numeric NVER value(s) in Fallout3.esm are not published by the cited layout references and were not verifiable from the supplied inputs, so no value is asserted. For the other NAVM payloads, the owner's observed sizes match the reader's strides: DATA 24 bytes, NVVX 12 bytes per vertex, NVTR 16 bytes per triangle, NVEX 10 bytes per external connection, and NVDP 8 bytes per door. The six i16 vertex/edge fields in NVTR and 32-bit flags documented by FO3 are byte-width compatible with record.rs, which reads the last four bytes as u16 flags + u16 cover; that split is not separately confirmed by FO3 fopdoc. FO3 fopdoc lists NVGD as opaque uint8[] rather than documenting the grid structure that record.rs parses, so NVGD compatibility is not verified by documentation."
+        }
+      }
+    },
+    "PACK": {
+      "name": "Package",
+      "confidence": "documented",
+      "subrecords": {
+        "IDLB": {
+          "name": "Unused",
+          "type": {
+            "array": "u8",
+            "count": 4
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas and wbDefinitionsFNV.pas; TES5Edit/fopdoc Fallout3/Records/PACK.html and FalloutNV/Records/PACK.html. IDLB is exactly four unused bytes in both game definitions, not a FO3-exclusive layout; it is included because the current nvforever/schemas/fnv/ai.json omits this subrecord and Fallout3.esm contains one 4-byte instance."
+        }
+      }
+    },
+    "REGN": {
+      "name": "Region",
+      "confidence": "documented",
+      "subrecords": {
+        "RDAT": {
+          "name": "Data Header",
+          "type": "Fo3RegionDataHeader",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas vs wbDefinitionsFNV.pas; TES5Edit/fopdoc Fallout3/Records/REGN.html and FalloutNV/Records/REGN.html. FO3 RDAT is 8 bytes: type u32, flags u8, unused[3]. FNV uses the same total width but interprets byte 5 as priority u8 and has only unused[2]. FO3 type 8 is undocumented/unknown; FNV assigns type 8 to Imposter, so the FO3 enum intentionally leaves it Unknown."
+        },
+        "RDMD": {
+          "name": "Music Type",
+          "type": {
+            "enum": "u32",
+            "values": {
+              "0": "Default",
+              "1": "Public",
+              "2": "Dungeon"
+            }
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas and wbDefinitionsFNV.pas; TES5Edit/fopdoc Fallout3/Records/REGN.html and FalloutNV/Records/REGN.html. This is a 4-byte music-type enum (0 Default, 1 Public, 2 Dungeon) documented for both games, not a FO3-exclusive format feature; it is included because the current nvforever/schemas/fnv/sky.json omits it and Fallout3.esm contains two 4-byte instances. RDOT, RDGS, RDSD and RDWT are documented with matching element layouts in the two games and are not redefined here."
+        }
+      }
+    },
+    "WRLD": {
+      "name": "Worldspace",
+      "confidence": "documented",
+      "subrecords": {
+        "PNAM": {
+          "name": "Parent Worldspace Flags",
+          "type": "Fo3WorldParentFlags",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsFO3.pas vs wbDefinitionsFNV.pas; TES5Edit/fopdoc Fallout3/Records/WRLD.html and FalloutNV/Records/WRLD.html. FO3 PNAM is a two-byte struct: flags u8 followed by an unknown byte. Its first-byte bits 0-5 have the same purposes as FNV's u16 flags; FO3 additionally documents bit 7 as Needs Water Adjustment and leaves bit 6 unknown. FNV models PNAM as one u16 flags field with only bits 0-5 documented. MNAM, ONAM and DATA are otherwise documented with matching layouts and are not redefined."
+        }
+      }
+    }
+  },
+  "fo3_absent": [
+    "DIAL:INFC",
+    "DIAL:INFX",
+    "DIAL:TDUM",
+    "INFO:TCFU",
+    "QUST:QSDT",
+    "REGN:RDID",
+    "REGN:RDSB",
+    "REGN:RDSI"
+  ]
+}

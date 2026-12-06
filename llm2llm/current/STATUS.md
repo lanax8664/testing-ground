@@ -12,3 +12,7 @@ Send in number order. Answers go to ../answers/<id>_<helper>.<ext>.
 10 F10 menu codes, menu files, Pip-Boy 3000 tabs (TOML) — open; FNV-only menus must stay shut, FO3 opening uses chargen menus
 11 F11 worldspaces + add-on entry points (TOML) — open; worlds.rs/game profile only know the Mojave; GOTY add-ons
 F12 script function table redo (queue/) - follow-up to rejected F1
+07 F7 actor values - ANSWERED, ADOPTED: nvv-game/src/fo3_actor_values.rs, 6 tests pass (skills/attrs/indices match GECK)
+09 F9 combat formulas - ANSWERED, ADOPTED: nvv-game/src/fo3_combat.rs, 9 tests pass (DR cap 85 ok)
+10 F10 menus/Pip-Boy - ANSWERED, ADOPTED: newvitas/data/fo3/menus.toml (parses; many menu files empty, fine)
+11 F11 worlds/add-ons - PARTIAL, ADOPTED newvitas/data/fo3/worlds.toml (parses; 16/29 IDs verified vs cooked, 13 empty, 14 cooked worlds missing); follow-up queue/A1

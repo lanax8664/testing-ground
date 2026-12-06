@@ -1,0 +1,417 @@
+# Fallout 3 GOTY MenuMode and UI reference.
+# Menu groups 1-3 are MenuMode types, not individual XML menu classes.
+# FO3's title screen has no unique code: 1004, 1007 and 1013 return true there.
+# Numeric gaps are not assigned specific FO3 menu codes in the cited GECK list.
+
+[[menu]]
+code = 1
+name = "PipBoyMenuGroup"
+file = ""
+opened_by = ["Pip-Boy input"]
+fnv_code = 1
+status = "same"
+note = "MenuMode group: Pip-Boy pages."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[menu]]
+code = 2
+name = "OtherMenuGroup"
+file = ""
+opened_by = ["Any open menu outside the Pip-Boy group"]
+fnv_code = 2
+status = "same"
+note = "MenuMode group: other menus, including message boxes and containers."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29"
+
+[[menu]]
+code = 3
+name = "ConsoleMenuGroup"
+file = ""
+opened_by = ["Console key (~)"]
+fnv_code = 3
+status = "same"
+note = "MenuMode console group."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[menu]]
+code = 1001
+name = "MessageMenu"
+file = "menus/message_menu.xml"
+opened_by = ["ShowMessage"]
+fnv_code = 1001
+status = "same"
+note = "Message forms open the modal menu when their Message Box flag is set."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/ShowMessage ; https://www.nexusmods.com/fallout3/mods/6688"
+
+[[menu]]
+code = 1002
+name = "InventoryMenu"
+file = "menus/main/inventory_menu.xml"
+opened_by = ["Pip-Boy input", "Pip-Boy ITEMS page"]
+fnv_code = 1002
+status = "same"
+note = "Pip-Boy ITEMS page."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://www.nexusmods.com/fallout3/mods/67"
+
+[[menu]]
+code = 1003
+name = "StatsMenu"
+file = "menus/main/stats_menu.xml"
+opened_by = ["Pip-Boy input", "Pip-Boy STATS page"]
+fnv_code = 1003
+status = "changed"
+note = "FO3 General lists accomplishments and Karma status; FNV adds faction reputation."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[menu]]
+code = 1004
+name = "HUDMainMenu"
+file = "menus/main/hud_main_menu.xml"
+opened_by = ["HUD initialization", "GameMode"]
+fnv_code = 1004
+status = "same"
+note = "Active HUD/menu root; also reports true on the FO3 title screen."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://www.nexusmods.com/fallout3/mods/67"
+
+[[menu]]
+code = 1007
+name = "LoadingMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["NewGame", "LoadGame", "Cell transition"]
+fnv_code = 1007
+status = "same"
+note = "Loading state; also reports true on the FO3 title screen."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[menu]]
+code = 1008
+name = "ContainerMenu"
+file = "menus/container_menu.xml"
+opened_by = ["Activate", "OpenTeammateContainer"]
+fnv_code = 1008
+status = "same"
+note = "Container inventory and transfer interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=OpenTeammateContainer ; https://www.nexusmods.com/fallout3/mods/348 ; https://www.nexusmods.com/fallout3/mods/47?tab=description"
+
+[[menu]]
+code = 1009
+name = "DialogMenu"
+file = "menus/dialog/dialog_menu.xml"
+opened_by = ["StartConversation", "Actor dialogue activation"]
+fnv_code = 1009
+status = "same"
+note = "Conversation dialogue interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://www.nexusmods.com/fallout3/mods/47?tab=description ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/dialogue.rs"
+
+[[menu]]
+code = 1012
+name = "SleepWaitMenu"
+file = "menus/sleep_wait_menu.xml"
+opened_by = ["Sleep", "Wait", "Bed interaction"]
+fnv_code = 1012
+status = "same"
+note = "Sleep and wait interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://www.nexusmods.com/fallout3/mods/47?tab=description"
+
+[[menu]]
+code = 1013
+name = "StartMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["Pause input", "Escape key"]
+fnv_code = 1013
+status = "changed"
+note = "Pause menu; also reports true on the FO3 title screen."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29"
+
+[[menu]]
+code = 1014
+name = "LockPickMenu"
+file = "menus/lockpick_menu.xml"
+opened_by = ["ShowLockpickMenu", "Locked door activation", "Locked container activation"]
+fnv_code = 1014
+status = "same"
+note = "Lockpicking interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=ShowLockPickMenu ; https://www.nexusmods.com/fallout3/mods/44"
+
+[[menu]]
+code = 1016
+name = "QuantityMenu"
+file = "menus/quantity_menu.xml"
+opened_by = ["Inventory stack transfer", "Container or barter quantity selection"]
+fnv_code = 1016
+status = "same"
+note = "Quantity prompt overlay; FNV engine tracks it as a UI prompt rather than a top-level open menu."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://www.nexusmods.com/fallout3/mods/47?tab=description ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[menu]]
+code = 1017
+name = "AudioMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["StartMenu", "Settings > Audio"]
+fnv_code = 1017
+status = "same"
+note = "Settings submenu."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=Category%3AFunctions_%28FO3%29"
+
+[[menu]]
+code = 1018
+name = "VideoMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["StartMenu", "Settings > Video"]
+fnv_code = 1018
+status = "same"
+note = "Settings submenu."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=Category%3AFunctions_%28FO3%29"
+
+[[menu]]
+code = 1020
+name = "GameplayMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["StartMenu", "Settings > Gameplay"]
+fnv_code = 1020
+status = "changed"
+note = "FNV adds the Hardcore setting."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29"
+
+[[menu]]
+code = 1023
+name = "PipboyDataMenu"
+file = "menus/main/map_menu.xml"
+opened_by = ["Pip-Boy input", "Pip-Boy DATA page"]
+fnv_code = 1023
+status = "changed"
+note = "FO3 DATA contains Local Map, World Map, Quests, Notes and Radio; FNV adds Challenges."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://strategywiki.org/wiki/Fallout_3/Pip-Boy ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs ; https://www.nexusmods.com/fallout3/mods/67"
+
+[[menu]]
+code = 1026
+name = "BookMenu"
+file = ""
+# unknown: vanilla FO3 archive XML filename not confirmed; GECK identifies this class with Book Menu Restored Plugin.
+opened_by = ["Readable book activation"]
+fnv_code = 1026
+status = "changed"
+note = "GECK associates this menu class with Book Menu Restored Plugin."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=BookMenu"
+
+[[menu]]
+code = 1027
+name = "LevelUpMenu"
+file = "menus/levelup_menu.xml"
+opened_by = ["AdvancePCLevel"]
+fnv_code = 1027
+status = "same"
+note = "Level-up menu."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/AdvancePCLevel ; https://www.nexusmods.com/fallout3/mods/413"
+
+[[menu]]
+code = 1035
+name = "PipboyRepairMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["Pip-Boy input", "Pip-Boy Repair page"]
+fnv_code = 1035
+status = "same"
+note = "Pip-Boy repair list; distinct from vendor repair services."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/repair.rs"
+
+[[menu]]
+code = 1036
+name = "RaceSexMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowRaceMenu", "ShowPlasticSurgeonMenu", "ShowBarberMenu"]
+fnv_code = 1036
+status = "same"
+note = "Race, barber and plastic-surgery variants share this MenuMode code."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/ShowRaceMenu ; https://geckwiki.com/index.php/ShowPlasticSurgeonMenu ; https://geckwiki.com/index.php/ShowBarberMenu"
+
+[[menu]]
+code = 1047
+name = "CreditsMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["StartMenu", "Credits selection"]
+fnv_code = 1047
+status = "same"
+note = "Credits screen."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29"
+
+[[menu]]
+code = 1048
+name = "CharGenMenu"
+file = "menus/chargen/char_gen_menu.xml"
+opened_by = ["ShowChargenMenu", "ShowChargenMenuParams", "SetSPECIALPoints", "SetTagSkills", "AddTagSkills"]
+fnv_code = 1048
+status = "same"
+note = "Character-generation attribute and tag-skill pages."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=SetSPECIALPoints ; https://geckwiki.com/index.php?title=SetTagSkills ; https://geckwiki.com/index.php?title=AddTagSkills ; https://geckwiki.com/index.php?title=ShowChargenMenu ; https://www.nexusmods.com/fallout3/mods/413"
+
+[[menu]]
+code = 1051
+name = "TextEditMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowNameMenu"]
+fnv_code = 1051
+status = "same"
+note = "Text-entry menu used for player naming."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/ShowNameMenu"
+
+[[menu]]
+code = 1053
+name = "BarterMenu"
+file = "menus/barter_menu.xml"
+opened_by = ["ShowBarterMenu", "Merchant activation"]
+fnv_code = 1053
+status = "same"
+note = "Vendor barter interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/ShowBarterMenu ; https://www.nexusmods.com/fallout3/mods/348 ; https://www.nexusmods.com/fallout3/mods/47?tab=description"
+
+[[menu]]
+code = 1054
+name = "SurgeryMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowSurgeryMenu", "Surgery station interaction"]
+fnv_code = 1054
+status = "same"
+note = "Surgery interface."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=ShowSurgeryMenu"
+
+[[menu]]
+code = 1055
+name = "HackingMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowHackingMiniGame", "Locked terminal activation"]
+fnv_code = 1055
+status = "same"
+note = "Terminal hacking minigame."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=Shmg"
+
+[[menu]]
+code = 1056
+name = "VATSMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["VATS input"]
+fnv_code = 1056
+status = "same"
+note = "V.A.T.S. target selection."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf"
+
+[[menu]]
+code = 1057
+name = "ComputersMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowComputersInterface", "Computer terminal activation"]
+fnv_code = 1057
+status = "same"
+note = "Terminal interface; ShowComputersInterface can display it without a hacking check."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=Sci"
+
+[[menu]]
+code = 1058
+name = "RepairServicesMenu"
+file = "menus/repair_services_menu.xml"
+opened_by = ["ShowRepairMenu", "Vendor repair interaction"]
+fnv_code = 1058
+status = "same"
+note = "Vendor repair services; distinct from the Pip-Boy repair list."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=ShowRepairMenu ; https://www.nexusmods.com/fallout3/mods/348 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/repair.rs"
+
+[[menu]]
+code = 1059
+name = "TutorialMenu"
+file = "menus/tutorial_menu.xml"
+opened_by = ["ShowTutorialMenu"]
+fnv_code = 1059
+status = "same"
+note = "Tutorial overlay; distinct from a MessageMenu box."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php/ShowTutorialMenu ; https://www.nexusmods.com/fallout3/mods/47?tab=description"
+
+[[menu]]
+code = 1060
+name = "SPECIALBookMenu"
+file = ""
+# unknown: stock archive XML filename not confirmed by the cited sources.
+opened_by = ["ShowSPECIALBookMenu", "ShowSPECIALBookMenuParams", "SPECIAL book activation"]
+fnv_code = 1060
+status = "same"
+note = "You're SPECIAL book allocation menu."
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://geckwiki.com/index.php?title=ShowSPECIALBookMenuParams"
+
+[[fnv_only]]
+code = 4
+name = "TitleMenuGroup"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[fnv_only]]
+code = 1061
+name = "ItemModMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[fnv_only]]
+code = 1074
+name = "LoveTesterMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[[fnv_only]]
+code = 1075
+name = "CompanionWheelMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/companion_wheel.rs"
+
+[[fnv_only]]
+code = 1077
+name = "RecipeMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/crafting.rs"
+
+[[fnv_only]]
+code = 1080
+name = "SlotMachineMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/slots.rs"
+
+[[fnv_only]]
+code = 1081
+name = "BlackjackTableMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/blackjack.rs"
+
+[[fnv_only]]
+code = 1082
+name = "RouletteTableMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/roulette.rs"
+
+[[fnv_only]]
+code = 1083
+name = "CaravanMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/caravan.rs"
+
+[[fnv_only]]
+code = 1084
+name = "CharacterCreationTraitsMenu"
+source = "https://geckwiki.com/index.php/MenuMode_%28Function%29 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[pipboy]
+tabs = [
+  { name = "STATS", menu = 1003, sub = ["Status", "S.P.E.C.I.A.L.", "Skills", "Perks", "General"], lists = { Status = ["CND", "RAD", "EFF"], General = ["Accomplishments", "KarmaStatus"] }, fnv_instead = { General = ["FactionReputation"], Status = ["HardcoreNeeds:H2O", "HardcoreNeeds:FOD", "HardcoreNeeds:SLP"] } },
+  { name = "ITEMS", menu = 1002, sub = ["Weapons", "Apparel", "Aid", "Misc", "Ammo"], lists = { Misc = ["Keyring"] }, fnv_instead = {} },
+  { name = "DATA", menu = 1023, sub = ["Local Map", "World Map", "Quests", "Notes", "Radio"], fnv_instead = { extra = ["Challenges"] } }
+]
+fnv_only_subtabs = ["Challenges"]
+note = "FO3 has the three top-level Pip-Boy pages STATS, ITEMS and DATA."
+source = "https://strategywiki.org/wiki/Fallout_3/Pip-Boy ; https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
+
+[hud]
+elements = ["HP", "Compass", "Ammo", "WeaponCND", "EnemyHealthBar", "Crosshair", "KarmaChangeMessage"]
+conditional_elements = ["AP:VATS", "RADMeter:on_radiation_damage", "XPBar:on_XP_award"]
+fo3_absent = ["FOD", "H2O", "SLP", "PersistentHardcoreNeedBars"]
+fnv_additions = ["HardcoreNeeds:H2O", "HardcoreNeeds:FOD", "HardcoreNeeds:SLP"]
+note = "FO3 AP is used in V.A.T.S.; RAD and XP meters appear conditionally. FNV Hardcore needs are represented in Pip-Boy status, not persistent vanilla HUD bars."
+source = "https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf ; https://www.nexusmods.com/fallout3/articles/20207 ; https://raw.githubusercontent.com/lanax8664/testing-ground/fo3-vita/nvforever/crates/fnv-game/src/game.rs"
