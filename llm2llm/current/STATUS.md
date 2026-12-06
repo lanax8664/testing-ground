@@ -84,3 +84,4 @@ B4 dialogue rules: ADOPTED (data/fo3/dialogue.toml): parses; 15 non-existent GMS
 B5 loading screens: ADOPTED (data/fo3/loadscreens.toml): helper had no IDs (0 verified); lead appended 171 real LSCR records (150+6+15) from the ESMs; GMST names unverified
 B6 map rules: ADOPTED (data/fo3/map_rules.toml): parses; 2 invented iMapMarker* GMSTs marked UNVERIFIED
 B9 creatures/AI: ADOPTED (data/fo3/creatures_ai.toml): 15 EDIDs + 4 hex IDs verify; 6 invented GMSTs marked UNVERIFIED
+C1 script function table - answered by the lead from the exe (fnvtool exe commands: 568 functions 0x1000-0x1237, 252 console cmds; 433 shared with FNV all same opcode, 135 FO3-only)

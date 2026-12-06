@@ -50,6 +50,7 @@ mod phys_cmd;
 mod quest_sweep;
 mod save_cmd;
 mod script_cmd;
+mod exe_cmd;
 mod sim_cmd;
 mod source;
 mod ui_cmd;
@@ -154,6 +155,9 @@ enum Cmd {
     /// source (counts and names only).
     #[command(subcommand)]
     Ext(ext_cmd::ExtCmd),
+    /// Engine exe data tables (command tables).
+    #[command(subcommand)]
+    Exe(exe_cmd::ExeCmd),
     /// The menu files read into the tile tree: counts and mended spots over all menus, one
     /// menu's tiles and trait values.
     #[command(subcommand)]
@@ -1264,6 +1268,7 @@ fn main() -> ExitCode {
         Cmd::Ai(c) => ai_cmd::run(c),
         Cmd::Voice(c) => voice_cmd::run(c),
         Cmd::Ext(c) => ext_cmd::run(c),
+        Cmd::Exe(c) => exe_cmd::run(c),
         Cmd::Ui(c) => ui_cmd::run(c),
         Cmd::Save(c) => save_cmd::run(c),
     };
