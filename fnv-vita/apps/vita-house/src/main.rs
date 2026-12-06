@@ -277,6 +277,125 @@ enum UiMode {
 // ---------------------------------------------------------------------------
 // Main (runs on a large-stack thread)
 // ---------------------------------------------------------------------------
+const PLAYER_BASE_NPC_FORM_ID: u32 = 0x0000_0007;
+
+struct PlayerNameStore {
+    forms: game::forms::FormStore,
+    current_name: String,
+}
+
+impl PlayerNameStore {
+    fn load() -> Self {
+        let mut forms = game::forms::FormStore::new();
+        let path = Path::new(DATA_DIR).join("forms_global.frm");
+        match forms.load_global_file(&path) {
+            Ok(count) => log_line(&format!("player forms: loaded {count} global forms")),
+            Err(error) => log_line(&format!("player forms: forms_global.frm unavailable: {error:?}")),
+        }
+
+        let current_name = forms
+            .find(PLAYER_BASE_NPC_FORM_ID)
+            .filter(|entry| entry.kind == game::forms::FormKind::Npc)
+            .map(|entry| forms.full_name(entry).to_owned())
+            .unwrap_or_else(|| {
+                log_line("player forms: Player NPC_ FULL missing; IME initial text defaults to Player");
+                "Player".to_owned()
+            });
+
+        Self { forms, current_name }
+    }
+
+    fn current_name(&self) -> &str {
+        &self.current_name
+    }
+
+    fn set_name(&mut self, name: &str) -> Result<(), &'static str> {
+        if name.encode_utf16().count() > 32 {
+            return Err("player name exceeds the 32 UTF-16-unit IME limit");
+        }
+
+        let entry_index = self
+            .forms
+            .entries
+            .iter()
+            .position(|entry| {
+                entry.form_id == PLAYER_BASE_NPC_FORM_ID
+                    && entry.kind == game::forms::FormKind::Npc
+            })
+            .ok_or("Player NPC_ form 00000007 is not loaded")?;
+
+        let name_off = u32::try_from(self.forms.strings.len())
+            .map_err(|_| "player form string offset does not fit u32")?;
+        let name_len = u32::try_from(name.len())
+            .map_err(|_| "player name length does not fit u32")?;
+        let new_string_len = self
+            .forms
+            .strings
+            .len()
+            .checked_add(name.len())
+            .ok_or("player form string pool length overflow")?;
+        if new_string_len > game::forms::MAX_FORM_STRINGS {
+            return Err("player form string pool is full");
+        }
+
+        // The global form store owns a shared UTF-8 pool. Append rather than
+        // overwrite the original bytes, then redirect only the Player NPC_'s
+        // FULL-name range to the new string.
+        self.forms.strings.extend_from_slice(name.as_bytes());
+        let entry = &mut self.forms.entries[entry_index];
+        entry.name_off = name_off;
+        entry.name_len = name_len;
+        self.current_name.clear();
+        self.current_name.push_str(name);
+        Ok(())
+    }
+}
+
+fn open_player_name_ime(
+    gmst_view: Option<&::ui::gmst::GmstView<'_>>,
+    player: &PlayerNameStore,
+) -> Result<ime::ImeDialog, i32> {
+    let title = gmst_view
+        .and_then(|view| view.get_string("sEnterName"))
+        .unwrap_or("Enter Name");
+    ime::ImeDialog::open(title, player.current_name(), 32)
+}
+
+/// Poll exactly once per frame while the PlayerName menu is active.
+/// `ImeDialog::poll` performs vitaGL's `vglSwapBuffers(1)` while RUNNING.
+/// Returns true only while the native keyboard remains open.
+fn poll_player_name_ime(
+    ime_dialog: &mut Option<ime::ImeDialog>,
+    player: &mut PlayerNameStore,
+    state: &mut game::host::GameState<'_, '_>,
+) -> bool {
+    let result = match ime_dialog.as_mut() {
+        Some(dialog) => dialog.poll(),
+        None => return false,
+    };
+
+    match result {
+        ime::ImeState::Running => true,
+        ime::ImeState::Done(name) => {
+            *ime_dialog = None;
+            match player.set_name(&name) {
+                Ok(()) => log_line(&format!("player name accepted: {name}")),
+                Err(error) => log_line(&format!("player name not stored: {error}")),
+            }
+            state.set_open_menu_type(0);
+            state.set_menu_mode_open(false);
+            false
+        }
+        ime::ImeState::Cancelled => {
+            *ime_dialog = None;
+            log_line("player name entry cancelled; keeping previous name");
+            state.set_open_menu_type(0);
+            state.set_menu_mode_open(false);
+            false
+        }
+    }
+}
+
 fn real_main() {
     log_init();
     run_quest_engine_selftest(); // c-114
@@ -728,6 +847,7 @@ fn real_main() {
     };
     let gmst_bytes = fs::read(quest_dir.join("gmst.gms1")).unwrap_or_default();
     let gmst_view = ::ui::gmst::GmstView::parse(&gmst_bytes).ok();
+    let mut player_name = PlayerNameStore::load(); // c-354 Q5
     let pick_length = gmst_view.as_ref()
         .and_then(|view| view.get_i32("iActivatePickLength"))
         .unwrap_or(150).max(0) as f32;
@@ -1444,6 +1564,7 @@ fn real_main() {
     let mut say_subtitle = String::new();
     let mut stand_in_menu: Option<(u32, f32)> = None; // c-294 chargen menu stand-in (type, seconds left)
     let mut love_tester: Option<(::ui::love_tester_driver::LoveTester, [i32; 7])> = None; // c-300
+    let mut player_name_ime: Option<ime::ImeDialog> = None; // c-354 Q5
     // c-296 trigger volumes (logs/bake/triggers.txt on the card) + reference scripts
     let mut triggers = game::triggers::TriggerSet::parse(&fs::read_to_string(format!("{DATA_DIR}/triggers.txt")).unwrap_or_default());
     log_line(&format!("triggers: {} volumes loaded", triggers.len()));
@@ -1581,7 +1702,7 @@ fn real_main() {
                 }
             }
         }
-        let buttons = if love_tester.is_some() { 0 } else { raw_buttons };
+        let buttons = if love_tester.is_some() || player_name_ime.is_some() { 0 } else { raw_buttons };
         let snapshot_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
         let snapshot_active = buttons & snapshot_chord == snapshot_chord;
         if snapshot_active
@@ -1960,9 +2081,20 @@ fn real_main() {
                 state.set_open_menu_type(0);
                 state.set_menu_mode_open(false);
             }
-            if stand_in_menu.is_none() && love_tester.is_none() {
+            if stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() {
                 if let Some(request) = state.pop_menu_request() {
-                    if let game::host::MenuRequest::LoveTester { points } = request {
+                    if request == game::host::MenuRequest::PlayerName {
+                        log_line(&format!("menu request {request:?}: PlayerName IME open"));
+                        state.set_menu_mode_open(true);
+                        state.set_open_menu_type(0);
+                        match open_player_name_ime(gmst_view.as_ref(), &player_name) {
+                            Ok(dialog) => player_name_ime = Some(dialog),
+                            Err(error) => {
+                                log_line(&format!("PlayerName IME open failed ({error:#010x}); using 1 s stand-in"));
+                                stand_in_menu = Some((0, 1.0));
+                            }
+                        }
+                    } else if let game::host::MenuRequest::LoveTester { points } = request {
                         let special = state.player_special_base();
                         log_line(&format!("menu request {request:?}: LoveTesterMenu open, SPECIAL {special:?}"));
                         love_tester = Some((::ui::love_tester_driver::LoveTester::new(points), special));
@@ -2221,7 +2353,7 @@ fn real_main() {
             trigger_cells = trigger_cells_now;
         }
         if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() {
+            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() {
                 // Test hook (file only on test setups): place the player once at "x y z" when VCG01 reaches 55.
                 if let Some(point) = trigger_walk.filter(|_| state.quest(0x0010_4C1C).map_or(false, |q| q.current_stage >= 55)) {
                     trigger_walk = None;
@@ -3663,6 +3795,9 @@ fn real_main() {
         prof.mark(7);
         unsafe {
             vglSwapBuffers(0);
+        }
+        if let Some(state) = quest_game.as_mut() {
+            let _ = poll_player_name_ime(&mut player_name_ime, &mut player_name, state);
         }
         if ui_mode == UiMode::Inventory {
             if let Some(started) = pipboy_open_started.take() {
