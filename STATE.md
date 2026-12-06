@@ -13,8 +13,8 @@ Day 1
 - [x] Linux cooker builds + runs on FO3
 - [x] Record coverage FO3 vs FNV layout
 - [x] Cook finishes all 47 steps (12-06, 37 min, 8.4 GB, 0 failed models; achievements left out)
-- [ ] Game profile in the Vita app (@GP): start world/cell, master, FNV-only systems off for FO3 (38 files hard-code FNV)
-- [ ] Debug start at the Vault 101 exit (from @HR02)
+- [x] Game profile in the Vita app (@GP02, cooked game.txt)
+- [x] Debug start at the Vault 101 exit (12-06: Vita3K, CG04 200 → MQ01 10, 30 FPS, 7317 actors)
 Day 2
 - [ ] Adopt @HR01 (script functions) + @HR03 (engine differences); FO3 script scan on the PC
 - [ ] Vita build (vitaSDK at /usr/local/vitasdk) with FO3 data → Vita3K → device: walk Vault 101 + Megaton
@@ -54,3 +54,8 @@ Later: performance (GL state cache, batching, multicore), polish.
 - VATS: fVATSDistanceFactor exists in FO3, not FNV; AP 65+2*AG (FNV 3*AG) -> src/gamecombat.rs
 - Sneak/detection uses older formula (no level/armour penalties) -> src/gameai.rs
 - Doubtful claims: "Pip-Boy 3000A" for FNV and amber default (FNV is Pip-Boy 3000, green->amber is unverified); many rows cite wiki/fandom, not exe, so mark all as UNSURE until read from the exe or GMSTs.
+
+## Vita3K FO3 run 12-06 (first boot) — issues
+Card: `~/.local/share/Vita3K/Vita3K/ux0/data/newvitas/cooked` → symlink to fo3cook/cooked (old FNV data in cooked.fnv-old). Run: `V3K_SHOTS="60 75" bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk 90` (log + shots in /tmp/vita3k-run/).
+- Level-up menu: FNV skill list (Throwing, no Big Guns), all skills 15 → use fo3_actor_values; an empty popup box over it.
+- Start weapon Fat Man (FNV debug default); Music 0 markers; loading screens 0 pictures; no achievements.json.

@@ -19,6 +19,8 @@ fi
 applog="$pref/ux0/data/newvitas/log.txt"
 [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || echo "warning: no display"
 set +e
+# V3K_SHOTS="20 40 60": grim screenshots (seconds after start) -> $out/shot_<s>.png
+for s in ${V3K_SHOTS:-}; do (sleep "$s"; grim "$out/shot_$s.png" 2>/dev/null) & done
 timeout -k 5 "$secs" "$emu" -w --frontend "${V3K_FRONTEND:-sdl}" -l "${V3K_LOGLEVEL:-2}" -r "$tid" > "$out/vita3k.out" 2>&1
 rc=$?; set -e
 echo "vita3k exit=$rc (124 = timeout, app still running)"
