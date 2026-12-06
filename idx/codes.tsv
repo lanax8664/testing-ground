@@ -102,3 +102,4 @@
 @HR30	llm2llm/queue/B9_fo3_creatures_ai.md	B9 creatures AI
 @HR31	llm2llm/queue/B10_fo3_chems_explosives.md	B10 chems/explosives (Rust)
 @HR32	llm2llm/queue/C2_fo3_dlc_entry.md	B11 DLC entry points
+@IX09	scripts/next-id.sh	next helper request id

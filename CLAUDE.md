@@ -16,6 +16,6 @@ Goal: **a working Fallout 3 (GOTY) on the PS Vita, recycling as much existing co
 11. **Don't re-cook everything per change:** test on one cell/step (`nvv-cooker --only <step>`), full cook only before a device trip.
 
 ## Helpers (GPT, Gemini, Grok, DeepSeek; the owner pastes)
-- One request = one paste file in `llm2llm/current/NN_PASTE_<id>_<topic>.md`, **standalone** (helpers get wiped), **≤ 2400 lines**, one deliverable file. Link code on GitHub (`testing-ground/tree/fo3-vita`) instead of pasting big files.
+- One request = one paste file `llm2llm/current/<id>_<topic>.md`, id from `scripts/next-id.sh` (A1–A10, B1–B10 … Z10; then archive the cycle in `llm2llm/cycleN/`, 11 per run), **standalone** (helpers get wiped), **≤ 2400 lines**, one deliverable file. Link code on GitHub (`testing-ground/tree/fo3-vita`) instead of pasting big files.
 - Never send game text (dialogue, books) to helpers; editor IDs and form IDs are fine.
 - Judge answers on real data (compile, run the cook/tools), check GPT's first, record the verdict in `llm2llm/STATUS.md`.

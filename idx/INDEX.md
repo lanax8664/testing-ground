@@ -89,6 +89,7 @@
 @IX06 credits and licences — `CREDITS-FO3.md`
 @IX07 memory/core cap for heavy jobs — `scripts/capped.sh`
 @IX08 push to GitLab + GitHub mirror — `scripts/push.sh`
+@IX09 next helper request id — `scripts/next-id.sh`
 
 ## PC
 @PC01 crate nvf-dlss-files: The DLSS files, shared by the game (`engine/nvforever/src/dlss/`, `dlss_download — `nvforever/crates/nvf-dlss-files`
