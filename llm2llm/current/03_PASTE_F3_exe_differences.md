@@ -1,6 +1,7 @@
 # Request F3 — what Fallout 3's engine does differently from New Vegas's in code (one Markdown file)
 
 ## Project (context only)
+Code (read it freely): https://github.com/lanax8664/testing-ground/tree/fo3-vita — `newvitas/` is the Vita app + cooker, `nvforever/` the game logic (`nvforever/schemas/` = record and script tables).
 We are porting **Fallout 3 (GOTY)** to the PS Vita on top of the open-source New Vitas / NVForever
 engine (Rust). That engine reproduces **Fallout: New Vegas's executable** behaviour and reads the
 game's data files. Fallout 3 runs on the same engine one version earlier. Most behaviour comes from
