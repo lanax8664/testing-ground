@@ -12,3 +12,4 @@
 - 12-06 schema overlay loader: schemas/fo3/overlay.toml (base = "../fnv") makes Schema::load_dir load the base then merge deltas per subrecord (fnv-esm schema.rs, 2 tests); FO3 coverage 97.97 % / 53448 unknown / 0 trailing / 0 error, FNV unchanged (98.11 %); nvv-cooker {esm} picks schemas/fo3 for FO3 data.
 - 12-06 scripts/next-id.sh (@IX09) hands out request ids; legacy F1–F12 archived in llm2llm/cycle0/.
 - 12-06 FIRST FO3 BOOT in Vita3K: Vault 101 exit, MQ01 started, 30 FPS; vita3k-run.sh V3K_SHOTS screenshots.
+- 12-06 cook tools nvv-music/navcook/actors/navpieces take main world + master from the game profile (plugins -> Game); FO3 redo: navpieces Vault 101 area 65 navmeshes (was 0); music still 0 (FO3 MUSC/REGN decode, not world).

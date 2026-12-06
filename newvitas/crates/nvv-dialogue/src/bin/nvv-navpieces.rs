@@ -35,6 +35,7 @@ fn main() {
     let schema = Schema::load_dir(std::path::Path::new(&args[1])).expect("schema");
     let out = std::path::PathBuf::from(&args[2]).join("nav");
     let names: Vec<&str> = args[3..].iter().map(|s| s.as_str()).collect();
+    nvv_cooked::game_profile::set(nvv_cooked::game_profile::Game::from_plugins(&names));
     let plugins: Vec<Plugin> = names.iter().map(|n| Plugin::open(data.join(n)).expect("plugin")).collect();
     let lo = LoadOrder::new(&plugins).expect("load order");
     let ix = fnv_world::WorldIndex::build(&lo, &schema);
@@ -112,9 +113,11 @@ fn main() {
     );
     // A check: the Goodsprings area (5 x 5 cells) assembled from its pieces as the Vita will.
     let mut input: Vec<(&NavMeshRecord, Option<u32>, Option<Space>)> = Vec::new();
+    let gp = nvv_cooked::game_profile::current();
+    let (sx, sy) = gp.start_cell();
     for dx in -2..=2 {
         for dy in -2..=2 {
-            if let Some(p) = pieces.get(&(0x000D_A726, -18 + dx, dy, 0)) {
+            if let Some(p) = pieces.get(&(gp.main_world(), sx + dx, sy + dy, 0)) {
                 input.extend(p.iter().map(|(r, c, s)| (r, *c, *s)));
             }
         }
@@ -123,5 +126,5 @@ fn main() {
     let tele: std::collections::HashMap<u32, (u32, [f32; 3], f32, Space)> = index.1 .0.iter().map(|&(d, to, a, h, s)| (d, (to, a, h, s))).collect();
     let mut g = fnv_nav::NavGraph::assemble(&input);
     g.join_doors(&input, |d| tele.get(&d).copied());
-    println!("Goodsprings' 25 cells: {} navmeshes, {} triangles, {} doors, assembled in {:.1} ms", input.len(), g.tris.len(), g.stats.doors, t.elapsed().as_secs_f32() * 1000.0);
+    println!("{}'s 25 cells: {} navmeshes, {} triangles, {} doors, assembled in {:.1} ms", gp.start_place_name(), input.len(), g.tris.len(), g.stats.doors, t.elapsed().as_secs_f32() * 1000.0);
 }

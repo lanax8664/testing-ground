@@ -46,7 +46,8 @@ mod imads;
 mod weapon;
 mod weatherfx;
 
-const WORLD: u32 = 0x000D_A726;
+/// The main world of the game being cooked (set from the plugin list in `main`; @GP01).
+fn world() -> u32 { nvv_cooked::game_profile::current().main_world() }
 const FPS: f32 = 15.0;
 const SKIP_MIPS: u32 = 2;
 
@@ -1031,7 +1032,7 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if let [flag, data, cooked] = args.as_slice() {
         if flag == "--lockpick-material" {
-            let mut vfs = nvv_cook::Vfs::open(Path::new(data), &["FalloutNV.esm"]);
+            let mut vfs = nvv_cook::Vfs::open(Path::new(data), &[nvv_cooked::game_profile::read(Path::new(cooked)).master()]);
             let source = "textures\\terminals\\lockinterface01.dds";
             let bytes = vfs.read(source).expect("lock material in the player's game archives");
             let output = Path::new(cooked).join("ui");
@@ -1093,6 +1094,7 @@ fn main() {
     let nif_schema = fnv_nif::schema::Schema::load_dir(Path::new(&args[2])).expect("NIF schema");
     let out_dir = PathBuf::from(&args[3]);
     let names: Vec<&str> = args[4..].iter().map(|s| s.as_str()).collect();
+    nvv_cooked::game_profile::set(nvv_cooked::game_profile::Game::from_plugins(&names));
     if creature_attacks_only {
         let mut out = Out {
             dir: out_dir,
@@ -1555,8 +1557,8 @@ fn main() {
     // The worldspaces cooked (the Mojave and those its doors lead to: `nvv-cook --worlds`).
     let worlds: Vec<u32> = {
         let mut w: Vec<u32> = nvv_cooked::worlds::load(&out_dir).iter().map(|w| w.id).collect();
-        if !w.contains(&WORLD) {
-            w.insert(0, WORLD);
+        if !w.contains(&world()) {
+            w.insert(0, world());
         }
         w
     };

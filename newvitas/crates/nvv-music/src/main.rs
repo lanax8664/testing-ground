@@ -34,7 +34,8 @@ use fnv_world::WorldIndex;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-const WORLD: u32 = 0x000D_A726;
+/// The main world of the game being cooked (set from the plugin list in `main`; @GP01).
+fn world() -> u32 { nvv_cooked::game_profile::current().main_world() }
 
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
@@ -117,6 +118,7 @@ fn main() {
     let data = PathBuf::from(&args[0]);
     let schema = Schema::load_dir(Path::new(&args[1])).expect("ESM schema");
     let cooked = PathBuf::from(&args[2]);
+    nvv_cooked::game_profile::set(nvv_cooked::game_profile::Game::from_plugins(&args[3..]));
     let plugins: Vec<Plugin> = args[3..].iter().map(|n| Plugin::open(data.join(n)).expect("plugin")).collect();
     let lo = LoadOrder::new(&plugins).expect("load order");
     let ix = WorldIndex::build(&lo, &schema);
@@ -133,8 +135,8 @@ fn main() {
         .unwrap_or_default();
     // The worldspaces cooked: the Mojave and those its doors lead to (`worlds.txt`).
     let mut worlds: Vec<u32> = nvv_cooked::worlds::load(&cooked).iter().map(|w| w.id).collect();
-    if !worlds.contains(&WORLD) {
-        worlds.insert(0, WORLD);
+    if !worlds.contains(&world()) {
+        worlds.insert(0, world());
     }
     let mut world_of: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let mut cells: Vec<u32> = Vec::new();
@@ -147,7 +149,7 @@ fn main() {
     }
     cells.extend(&interiors);
     let (markers, _) = audio::markers(&lo, &schema, &ix, cells.iter().copied());
-    let place = |cell: u32| if interiors.contains(&cell) { format!("I{cell:08X}") } else { format!("W{:08X}", world_of.get(&cell).copied().unwrap_or(WORLD)) };
+    let place = |cell: u32| if interiors.contains(&cell) { format!("I{cell:08X}") } else { format!("W{:08X}", world_of.get(&cell).copied().unwrap_or(world())) };
 
     let mut text = String::new();
     let mut ctrls: BTreeSet<u32> = BTreeSet::new();
@@ -258,7 +260,7 @@ fn main() {
     {
         let mut t = String::new();
         let mut n = 0;
-        for r in fnv_world::sky::region_weathers(&lo, &schema).iter().filter(|r| r.world == Some(WORLD) && !r.weathers.is_empty()) {
+        for r in fnv_world::sky::region_weathers(&lo, &schema).iter().filter(|r| r.world == Some(world()) && !r.weathers.is_empty()) {
             t += &format!("region {:08X} {} {} {}\n", r.form_id, r.priority, r.flags, r.edid.as_deref().unwrap_or("-"));
             for a in &r.areas {
                 t += "area";

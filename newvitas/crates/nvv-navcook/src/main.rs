@@ -16,7 +16,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const WORLD: u32 = 0x000D_A726;
+/// The main world of the game being cooked (set from the plugin list in `main`; @GP01).
+fn world() -> u32 { nvv_cooked::game_profile::current().main_world() }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Key {
@@ -36,6 +37,7 @@ fn main() {
     let data = PathBuf::from(&args[0]);
     let schema = Schema::load_dir(Path::new(&args[1])).expect("ESM schema");
     let cooked = PathBuf::from(&args[2]);
+    nvv_cooked::game_profile::set(nvv_cooked::game_profile::Game::from_plugins(&args[3..]));
     let plugins: Vec<Plugin> = args[3..].iter().map(|n| Plugin::open(data.join(n)).expect("plugin")).collect();
     let lo = LoadOrder::new(&plugins).expect("load order");
     let ix = WorldIndex::build(&lo, &schema);
@@ -51,8 +53,8 @@ fn main() {
 
     // The worldspaces cooked (the Mojave and those its doors lead to).
     let mut worlds: Vec<u32> = nvv_cooked::worlds::load(&cooked).iter().map(|w| w.id).collect();
-    if !worlds.contains(&WORLD) {
-        worlds.push(WORLD);
+    if !worlds.contains(&world()) {
+        worlds.push(world());
     }
     // Which cell file each cooked triangle goes to.
     let mut key_of_tri: HashMap<u32, Key> = HashMap::new();
