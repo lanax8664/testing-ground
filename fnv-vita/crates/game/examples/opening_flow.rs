@@ -27,6 +27,7 @@ fn main() {
     let mut evaluator = game::operands::ScriptOperandEvaluator;
     let mut state = Box::new(game::host::GameState::with_capacity(table, 0x14, &mut evaluator, game::host::GameCapacity::whole_game()));
     game::qpack::install_quest_runtime(&mut state, &pack, &table).unwrap();
+    if std::env::var("GREETINGS").is_ok() { if let Some(t) = doc.find_topic_index(0xC8) { let tp = doc.topics[t]; for i in tp.info_start as usize..(tp.info_start + tp.info_count) as usize { let n = doc.infos[i]; println!("greeting info {:08X} quest {:08X} flags {:#x} ctda {}", n.form_id, n.quest_form_id, n.flags, n.ctda_count); } } return; }
     if let Ok(hex) = std::env::var("DUMP_INFO") { dump_info(&pack, u32::from_str_radix(&hex, 16).unwrap()); return; }
     let mut say = game::dialogue::DialogueSession::new();
     println!("start VCG00 -> {}", state.start_quest(0x0010_2037));
