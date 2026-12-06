@@ -208,7 +208,7 @@ impl Ds4 {
 // @VA04 test input automation (autoinput.txt)
 /// Test input automation for the emulator, which can't be driven from outside: when
 /// `ux0:data/newvitas/autoinput.txt` exists, its lines are pressed as if on the pad:
-/// `<when> <button>[ hold_ms]` or `<when> LSTICK x y [ms]` (x, y in -1..1, y -1 = forward).
+/// `<when> <button>[ hold_ms]` or `<when> LSTICK x y [ms]` / `RSTICK x y [ms]` (x, y in -1..1, y -1 = forward).
 /// `<when>`: `12.5` process seconds (as in the log), `+12.5` after the new game started,
 /// `CG01:20+3` 3 s after quest CG01 reached stage 20 (its editor ID). `#` starts a comment.
 /// No file: nothing is read again, no cost.
@@ -217,6 +217,7 @@ pub struct AutoInput {
     /// Held now: (until µs, buttons) or a stick push (until µs, lx, ly).
     held: Vec<(u64, u32)>,
     stick: Option<(u64, u8, u8)>,
+    rstick: Option<(u64, u8, u8)>,
 }
 
 struct AutoEvent {
@@ -225,6 +226,8 @@ struct AutoEvent {
     after_us: u64,
     buttons: u32,
     stick: Option<(u8, u8)>,
+    /// The stick is the right one (RSTICK).
+    right: bool,
     hold_ms: u64,
     line: String,
 }
@@ -266,14 +269,14 @@ fn parse_line(line: &str) -> Option<AutoEvent> {
     };
     let after_us = (secs.parse::<f64>().ok()?.max(0.0) * 1e6) as u64;
     let name = w[1].to_ascii_uppercase();
-    if name == "LSTICK" {
+    if name == "LSTICK" || name == "RSTICK" {
         let x: f32 = w.get(2)?.parse().ok()?;
         let y: f32 = w.get(3)?.parse().ok()?;
         let ms: u64 = w.get(4).and_then(|s| s.parse().ok()).unwrap_or(500);
-        return Some(AutoEvent { anchor, after_us, buttons: 0, stick: Some((stick_byte(x), stick_byte(y))), hold_ms: ms, line: t.into() });
+        return Some(AutoEvent { anchor, after_us, buttons: 0, stick: Some((stick_byte(x), stick_byte(y))), right: name == "RSTICK", hold_ms: ms, line: t.into() });
     }
     let hold_ms = w.get(2).and_then(|s| s.parse().ok()).unwrap_or(100);
-    Some(AutoEvent { anchor, after_us, buttons: button_bit(&name)?, stick: None, hold_ms, line: t.into() })
+    Some(AutoEvent { anchor, after_us, buttons: button_bit(&name)?, stick: None, right: false, hold_ms, line: t.into() })
 }
 
 /// When each anchor was reached (µs): "new", "QUEST:stage".
@@ -288,7 +291,7 @@ impl AutoInput {
         let events: Vec<AutoEvent> = text.lines().filter_map(parse_line).collect();
         crate::info!("Autoinput: {} events from {path}", events.len());
         AUTO_ON.store(!events.is_empty(), std::sync::atomic::Ordering::Relaxed);
-        (!events.is_empty()).then_some(AutoInput { events, held: Vec::new(), stick: None })
+        (!events.is_empty()).then_some(AutoInput { events, held: Vec::new(), stick: None, rstick: None })
     }
 
     /// Presses this frame's injected buttons/stick into `pad` (logs each event as it starts).
@@ -303,6 +306,7 @@ impl AutoInput {
             crate::info!("Autoinput: {} (at {:.3})", e.line, now_us as f64 / 1e6);
             let until = now_us + e.hold_ms * 1000;
             match e.stick {
+                Some((x, y)) if e.right => self.rstick = Some((until, x, y)),
                 Some((x, y)) => self.stick = Some((until, x, y)),
                 None => self.held.push((until, e.buttons)),
             }
@@ -315,6 +319,10 @@ impl AutoInput {
             Some((until, x, y)) if until > now_us => (pad.lx, pad.ly) = (x, y),
             _ => self.stick = None,
         }
+        match self.rstick {
+            Some((until, x, y)) if until > now_us => (pad.rx, pad.ry) = (x, y),
+            _ => self.rstick = None,
+        }
     }
 }
 
@@ -326,7 +334,7 @@ pub fn auto_on() -> bool {
 
 /// An anchor reached now (first time only): "new" (the new game started) or "QUEST:stage".
 pub fn anchor(key: &str) {
-    if !auto_on() {
+    if !auto_on() && !RECORDING.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let key = key.to_ascii_uppercase();
@@ -335,4 +343,98 @@ pub fn anchor(key: &str) {
             a.push((key, crate::now_us()));
         }
     }
+}
+
+// @VA06 input recording (record-input.txt -> autoinput-recorded.txt)
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records the player's pad to `ux0:data/newvitas/autoinput-recorded.txt` when
+/// `record-input.txt` exists, in [`AutoInput`]'s format: each press when it ends (its
+/// hold), each stick push past the dead zone as LSTICK/RSTICK segments; times `+s` from
+/// the new game's start (process seconds before it), the last quest stage as a comment.
+/// Lines are appended as they end (a closed emulator loses at most the held ones).
+pub struct Recorder {
+    file: std::fs::File,
+    /// Per button bit: when it went down (µs).
+    down: [Option<u64>; 16],
+    /// Per stick: the segment open (since µs, x, y as -1..1).
+    sticks: [Option<(u64, f32, f32)>; 2],
+}
+
+/// A stick byte to -1..1 (0.1 steps), None inside the dead zone.
+fn stick_axis(x: u8, y: u8) -> Option<(f32, f32)> {
+    let f = |v: u8| ((f32::from(v) - 128.0) / 127.0).clamp(-1.0, 1.0);
+    let (fx, fy) = (f(x), f(y));
+    (fx.abs() > 0.25 || fy.abs() > 0.25).then(|| ((fx * 10.0).round() / 10.0, (fy * 10.0).round() / 10.0))
+}
+
+const NAMES: [(u32, &str); 12] = [(0x0001, "SELECT"), (0x0008, "START"), (0x0010, "UP"), (0x0020, "RIGHT"), (0x0040, "DOWN"), (0x0080, "LEFT"), (0x0100, "L"), (0x0200, "R"), (0x1000, "TRIANGLE"), (0x2000, "CIRCLE"), (0x4000, "CROSS"), (0x8000, "SQUARE")];
+
+impl Recorder {
+    /// Recording when the flag file exists.
+    pub fn start() -> Option<Recorder> {
+        let flag = format!("{}/record-input.txt", crate::config::DATA_DIR);
+        if !std::path::Path::new(&flag).exists() {
+            return None;
+        }
+        let path = format!("{}/autoinput-recorded.txt", crate::config::DATA_DIR);
+        let mut file = std::fs::File::create(&path).ok()?;
+        use std::io::Write;
+        let _ = writeln!(file, "# Recorded by New Vitas (@VA06): replay with V3K_INPUT=this file. Start with no save on the card.");
+        RECORDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::info!("Input recording: on -> {path}");
+        Some(Recorder { file, down: [None; 16], sticks: [None, None] })
+    }
+
+    /// `+s` after the new game, else process seconds, and the last stage reached.
+    fn when(start_us: u64) -> (String, String) {
+        let anchors = ANCHORS.lock().map(|a| a.clone()).unwrap_or_default();
+        let new = anchors.iter().find(|(k, _)| k == "NEW").map(|a| a.1);
+        let t = match new {
+            Some(n) if start_us >= n => format!("+{:.2}", (start_us - n) as f64 / 1e6),
+            _ => format!("{:.2}", start_us as f64 / 1e6),
+        };
+        let stage = anchors.iter().rev().find(|(k, _)| k != "NEW").map(|(k, at)| format!(" # after {k} (+{:.1} s)", start_us.saturating_sub(*at) as f64 / 1e6)).unwrap_or_default();
+        (t, stage)
+    }
+
+    fn write(&mut self, line: String) {
+        use std::io::Write;
+        let _ = writeln!(self.file, "{line}");
+        let _ = self.file.flush();
+    }
+
+    /// The pad as the player holds it this frame (before any injected input).
+    pub fn frame(&mut self, pad: &sys::SceCtrlData, now_us: u64) {
+        for (k, (bit, name)) in NAMES.iter().enumerate() {
+            let held = pad.buttons & bit != 0;
+            match (held, self.down[k]) {
+                (true, None) => self.down[k] = Some(now_us),
+                (false, Some(since)) => {
+                    self.down[k] = None;
+                    let (t, c) = Self::when(since);
+                    self.write(format!("{t} {name} {}{c}", (now_us - since) / 1000));
+                }
+                _ => {}
+            }
+        }
+        for (s, (x, y), name) in [(0usize, (pad.lx, pad.ly), "LSTICK"), (1, (pad.rx, pad.ry), "RSTICK")] {
+            let now = stick_axis(x, y);
+            let open = self.sticks[s];
+            if open.map(|o| (o.1, o.2)) == now {
+                continue;
+            }
+            if let Some((since, ox, oy)) = open {
+                let (t, c) = Self::when(since);
+                self.write(format!("{t} {name} {ox} {oy} {}{c}", (now_us - since) / 1000));
+            }
+            self.sticks[s] = now.map(|(nx, ny)| (now_us, nx, ny));
+        }
+    }
+}
+
+/// Whether the player's pad is being recorded this run ([`Recorder`]): the system keyboard
+/// stays closed then too, so a replay meets the same screens.
+pub fn recording() -> bool {
+    RECORDING.load(std::sync::atomic::Ordering::Relaxed)
 }

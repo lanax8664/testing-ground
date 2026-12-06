@@ -2427,6 +2427,13 @@ impl World {
             crate::info!("Player controls off (movement, Pip-Boy, fighting, view, looking, using, sneaking): {off:?}");
             self.controls_off = off;
         }
+        // @VA05 The player's size: the race's height (the younger race under SetPCYoung) times
+        // the reference's scale (FO3's baby: SetScale 0.4); eye, capsule and pace follow it.
+        let size = self.game.player_size_parts().map_or(1.0, |(race, female, young, scale)| self.creator.race_size(race, female, young) * scale).clamp(0.1, 4.0);
+        if (size - self.body.scale).abs() > 1e-3 {
+            crate::info!("Player size: {size:.2} (eye {:.0}, radius {:.0})", nvv_phys::EYE * size, nvv_phys::RADIUS * size);
+            self.body.scale = size;
+        }
         // The explosions scripts set off (and the other requests counted and dropped).
         let mut fires = Vec::new();
         let mut dismembers = Vec::new();
@@ -2883,7 +2890,8 @@ impl World {
                 * block_mult;
             // For detection: moving with the stick held, running when pushed far (never running when over-encumbered).
             self.move_sense = (want.length() > 0.15, want.length() > 0.75 && !self.mobility.overencumbered);
-            let want = if want.length() > 1.0 { want.normalize() } else { want } * nvv_phys::RUN_SPEED * pace;
+            // CHOICE: a smaller player (@VA05) moves slower in step with its size.
+            let want = if want.length() > 1.0 { want.normalize() } else { want } * nvv_phys::RUN_SPEED * pace * self.body.scale;
             let want = self.vats_walk.unwrap_or(want);
             self.note("player", t_mid);
             let t_walk = crate::now_us();
@@ -7648,7 +7656,7 @@ impl World {
                 let start = if text.as_str() == fnv_game::chargen::DEFAULT_NAME { "" } else { text.as_str() };
                 // Not under test input automation (`input::AutoInput`): the emulator's keyboard
                 // can't be driven by it; New Vitas's own keys take the pad.
-                self.ime = if crate::input::auto_on() { None } else { crate::ime::Ime::open("What is your name?", start, *limit) };
+                self.ime = if crate::input::auto_on() || crate::input::recording() { None } else { crate::ime::Ime::open("What is your name?", start, *limit) };
                 if self.ime.is_some() {
                     self.chargen = Some(c);
                     return 0;

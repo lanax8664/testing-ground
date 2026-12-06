@@ -339,6 +339,16 @@ impl GameLayer {
         (t, g.ui.splatter.clears as u32)
     }
 
+    /// What sizes the player (@VA05): race, female, SetPCYoung, the reference's scale
+    /// (SetScale: FO3's baby is 0.4).
+    pub fn player_size_parts(&self) -> Option<(u32, bool, bool, f32)> {
+        let GameLayer::Running(g, ..) = self else { return None };
+        let p = FormId::PLAYER_REF;
+        let race = g.actor_race(p)?.0;
+        let scale = g.world.peek(p).and_then(|s| s.scale).unwrap_or(1.0);
+        Some((race, g.actor_female(p), g.pc_young(), scale))
+    }
+
     /// The control groups the game's scripts have turned off (DisablePlayerControls):
     /// movement, Pip-Boy, fighting, point of view, looking, rollover text (using things),
     /// sneaking. The opening keeps the player in bed while Doc Mitchell talks.

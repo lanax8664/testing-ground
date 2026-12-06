@@ -367,6 +367,9 @@ pub struct Character {
     pub on_ground: bool,
     pub swimming: bool,
     step_lift: StepLift,
+    /// The player's size against the default capsule and eye (race height × reference
+    /// scale: 0.4 the FO3 baby, 0.8 a child race); radius, spheres and eye follow it.
+    pub scale: f32,
 }
 
 /// Water depths from NVForever's character controller. The separate wading threshold
@@ -481,28 +484,28 @@ pub fn box_closest(p: Vec3, centre: Vec3, axes: [Vec3; 3]) -> Vec3 {
 /// Pushes the capsule out of the triangles: ground faces lift it (and stop its fall), walls
 /// and steep faces push it only sideways or down, taking the velocity into them away.
 /// Returns the contacts.
-fn resolve(pos: &mut Vec3, tris: &[[Vec3; 3]], vel: &mut Vec3, on_ground: &mut bool) -> u32 {
+fn resolve(pos: &mut Vec3, tris: &[[Vec3; 3]], vel: &mut Vec3, on_ground: &mut bool, s: f32) -> u32 {
     let mut contacts = 0;
     for _ in 0..3 {
         let mut pushed = false;
-        for z in SPHERES {
+        for z in SPHERES.map(|z| z * s) {
             for t in tris {
                 let c = *pos + Vec3::new(0.0, 0.0, z);
                 let q = closest_on_triangle(c, t[0], t[1], t[2]);
                 let d = c - q;
                 let dist = d.length();
-                if dist >= RADIUS || dist < 1e-4 {
+                if dist >= RADIUS * s || dist < 1e-4 {
                     continue;
                 }
                 let n = d / dist;
                 contacts += 1;
                 pushed = true;
                 if n.z > GROUND_NZ {
-                    *pos += n * (RADIUS - dist);
+                    *pos += n * (RADIUS * s - dist);
                     *on_ground = true;
                     vel.z = vel.z.max(0.0);
                 } else {
-                    let mut corr = n * (RADIUS - dist);
+                    let mut corr = n * (RADIUS * s - dist);
                     corr.z = corr.z.min(0.0);
                     *pos += corr;
                     let into = vel.dot(n);
@@ -520,26 +523,26 @@ fn resolve(pos: &mut Vec3, tris: &[[Vec3; 3]], vel: &mut Vec3, on_ground: &mut b
 }
 
 /// Whether the capsule at `pos` overlaps any triangle.
-fn penetrates(pos: Vec3, tris: &[[Vec3; 3]]) -> bool {
-    SPHERES.iter().any(|&z| {
+fn penetrates(pos: Vec3, tris: &[[Vec3; 3]], s: f32) -> bool {
+    SPHERES.map(|z| z * s).iter().any(|&z| {
         let c = pos + Vec3::new(0.0, 0.0, z);
-        tris.iter().any(|t| (c - closest_on_triangle(c, t[0], t[1], t[2])).length_squared() < (RADIUS - 0.5).powi(2))
+        tris.iter().any(|t| (c - closest_on_triangle(c, t[0], t[1], t[2])).length_squared() < (RADIUS * s - 0.5).powi(2))
     })
 }
 
 /// Probe a short drop, stopping at the first support the capsule can stand on.
-fn support_below(from: Vec3, drop: f32, tris: &[[Vec3; 3]], terrain: &dyn Fn(f32, f32) -> Option<f32>) -> Option<Vec3> {
+fn support_below(from: Vec3, drop: f32, tris: &[[Vec3; 3]], terrain: &dyn Fn(f32, f32) -> Option<f32>, s: f32) -> Option<Vec3> {
     let probes = (drop / 6.0).ceil() as u32;
     for k in 1..=probes {
         let mut feet = from - Vec3::Z * (drop * k as f32 / probes as f32);
         let mut grounded = false;
         let mut velocity = Vec3::ZERO;
-        resolve(&mut feet, tris, &mut velocity, &mut grounded);
+        resolve(&mut feet, tris, &mut velocity, &mut grounded, s);
         if let Some(z) = terrain(feet.x, feet.y).filter(|&z| z <= from.z && feet.z <= z) {
             feet.z = z;
             grounded = true;
         }
-        if grounded && feet.z <= from.z + 0.5 && !penetrates(feet, tris) {
+        if grounded && feet.z <= from.z + 0.5 && !penetrates(feet, tris, s) {
             return Some(feet);
         }
     }
@@ -559,20 +562,20 @@ pub struct StepInfo {
 /// Whether the capsule at `feet` stands inside a wall: `tris` closer than its radius on
 /// both sides along x or along y, at its middle. The cooked walls are hollow slabs with no
 /// floor inside; a capsule pushed into one falls through (Doc Mitchell's house, 2026-12-02).
-fn walled_in(feet: Vec3, tris: &[[Vec3; 3]]) -> bool {
-    let c = feet + Vec3::Z * (HEIGHT * 0.5);
-    let r = RADIUS + 1.0;
+fn walled_in(feet: Vec3, tris: &[[Vec3; 3]], s: f32) -> bool {
+    let c = feet + Vec3::Z * (HEIGHT * 0.5 * s);
+    let r = RADIUS * s + 1.0;
     let shut = |d: Vec3| tris.iter().any(|t| segment_hits(c, d * r, t));
     (shut(Vec3::X) && shut(-Vec3::X)) || (shut(Vec3::Y) && shut(-Vec3::Y))
 }
 
 impl Character {
     pub fn new(feet: Vec3) -> Character {
-        Character { pos: feet, vel: Vec3::ZERO, on_ground: false, swimming: false, step_lift: StepLift::default() }
+        Character { pos: feet, vel: Vec3::ZERO, on_ground: false, swimming: false, step_lift: StepLift::default(), scale: 1.0 }
     }
 
     pub fn eye(&self) -> Vec3 {
-        self.pos + Vec3::new(0.0, 0.0, EYE)
+        self.pos + Vec3::new(0.0, 0.0, EYE * self.scale)
     }
 
     pub fn draw_offset(&self) -> Vec3 {
@@ -663,15 +666,15 @@ impl Character {
                 p = start;
             }
             let mut v = self.vel;
-            info.contacts += resolve(&mut p, &tris, &mut v, &mut self.on_ground);
+            info.contacts += resolve(&mut p, &tris, &mut v, &mut self.on_ground, self.scale);
             let along = (p - start).dot(hstep);
             if was_on_ground && hstep.length_squared() > 0.01 && along < 0.5 * hstep.length_squared() {
                 let raised = start + Vec3::Z * STEP_UP;
                 let across = raised + hstep;
-                let clear = (1..=3).all(|i| !penetrates(start.lerp(raised, i as f32 / 3.0), &tris))
-                    && !penetrates(across, &tris);
+                let clear = (1..=3).all(|i| !penetrates(start.lerp(raised, i as f32 / 3.0), &tris, self.scale))
+                    && !penetrates(across, &tris, self.scale);
                 if clear {
-                    if let Some(top) = support_below(across, STEP_UP, &tris, &terrain) {
+                    if let Some(top) = support_below(across, STEP_UP, &tris, &terrain, self.scale) {
                         if top.z > start.z + 0.5 && (top - start).dot(hstep) > along {
                             p = top;
                             v = self.vel;
@@ -684,7 +687,7 @@ impl Character {
             self.vel = v;
             // Down (or up): ground holds it, steep faces let it slide.
             self.pos.z += vstep;
-            info.contacts += resolve(&mut self.pos, &tris, &mut self.vel, &mut self.on_ground);
+            info.contacts += resolve(&mut self.pos, &tris, &mut self.vel, &mut self.on_ground, self.scale);
             if let Some(h) = terrain(self.pos.x, self.pos.y) {
                 if self.pos.z <= h {
                     self.pos.z = h;
@@ -695,7 +698,7 @@ impl Character {
         }
         // Stay on the ground going down slopes and small steps.
         if was_on_ground && !self.on_ground && self.vel.z <= 0.0 {
-            if let Some(feet) = support_below(self.pos, SNAP, &tris, &terrain) {
+            if let Some(feet) = support_below(self.pos, SNAP, &tris, &terrain, self.scale) {
                 self.pos = feet;
                 self.on_ground = true;
                 self.vel.z = 0.0;
@@ -707,7 +710,7 @@ impl Character {
         });
         // Pushed into a wall (by something moving into it: the walls cannot be walked into)?
         // Back where it was, before it falls through the hollow inside.
-        if self.pos != before && walled_in(self.pos, &tris) && !walled_in(before, &tris) {
+        if self.pos != before && walled_in(self.pos, &tris, self.scale) && !walled_in(before, &tris, self.scale) {
             info.walled = Some((before, self.pos));
             self.pos = before;
             self.vel = Vec3::new(0.0, 0.0, self.vel.z.max(0.0));
@@ -787,9 +790,9 @@ mod tests {
             tris.push([Vec3::new(-500.0, y, 0.0), Vec3::new(500.0, y, 0.0), Vec3::new(500.0, y, 300.0)]);
             tris.push([Vec3::new(-500.0, y, 0.0), Vec3::new(500.0, y, 300.0), Vec3::new(-500.0, y, 300.0)]);
         }
-        assert!(walled_in(Vec3::new(0.0, 17.0, 0.0), &tris));
-        assert!(!walled_in(Vec3::new(0.0, -20.0, 0.0), &tris));
-        assert!(!walled_in(Vec3::new(0.0, 54.0, 0.0), &tris));
+        assert!(walled_in(Vec3::new(0.0, 17.0, 0.0), &tris, 1.0));
+        assert!(!walled_in(Vec3::new(0.0, -20.0, 0.0), &tris, 1.0));
+        assert!(!walled_in(Vec3::new(0.0, 54.0, 0.0), &tris, 1.0));
     }
 
     #[test]

@@ -35,3 +35,4 @@
 - 12-06 @SC02 FO3 script functions: FunctionTable::load_for_schema merges fo3_functions.json for schemas/fo3 (FO3-only opcodes decode); registered Sin/Cos/Tan/Log + WhichServiceMenu (no-op CHOICE); FO3 masters+DLC: 39597/39597 script calls resolve (was 39581), 0 unhandled CTDA (was 1); game.snap needs re-cook (nvv-gamesnap) to carry it
 - 12-06 handoff refreshed (~18:10).
 - 12-06 @TL05 fnvtool esm xref (--pattern regex over SCTX, --zones XEZN) + ESM columns in gnr_news/followers/radio_switch/encounters_zones/side_gating (MS13 15/25/35/45, HD02 100 corrected).
+- 12-06 @VA05 player size = race height (younger race under SetPCYoung, RACE DATA via creator.txt raceheight lines) x SetScale -> eye, capsule, pace (CG01 baby 0.32, eye 38, verified in Vita3K); @VA06 input recording (record-input.txt -> autoinput-recorded.txt, V3K_RECORD=1), RSTICK in autoinput; Reflectron needs TRIANGLE then CROSS in fo3_opening.txt.

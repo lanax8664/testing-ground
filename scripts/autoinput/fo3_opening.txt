@@ -5,10 +5,12 @@
 30 CROSS
 # CG00 birth: the Boy/Girl box (stage 20): CROSS = Boy.
 CG00:20+3 CROSS
-# Name menu (stage 40), the Reflectron (60): TRIANGLE = Done.
+# Name menu (stage 40): TRIANGLE = Done. Reflectron (60): TRIANGLE = Done, CROSS = Yes in its confirmation.
 CG00:40+3 TRIANGLE
 CG00:60+4 TRIANGLE
-CG00:60+8 TRIANGLE
+CG00:60+5 CROSS
+CG00:60+9 TRIANGLE
+CG00:60+10 CROSS
 # CG01 baby steps: walk to Dad (10); open the crib gate (20); exit the crib (30); the book (40).
 # Owner tip: forward alone sticks on the playpen fence; steer LEFT 3-4 times on the way, then forward.
 CG01:10+2 LEFT

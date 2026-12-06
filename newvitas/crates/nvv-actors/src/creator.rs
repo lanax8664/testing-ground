@@ -170,6 +170,13 @@ pub fn cook(actors: &ActorForms, forms: &FormStore, resolver: &Resolver, out: &m
     let is_beard = |id: &FormId| actors.head_parts.get(id).is_some_and(|h| h.model.as_deref().map(part_kind) == Some(PartKind::FacialHair) || (h.model.is_none() && !h.extra.is_empty()));
     let (mut presets, mut eyes_n, mut hairs_n) = (0, 0, 0);
     let mut hairs_done: HashSet<(u32, bool)> = HashSet::new();
+    // Every race's height (RACE DATA male/female height) and younger race (YNAM): the
+    // player's size in the FO3 opening (SetPCYoung: the child race, 0.8) (@VA05).
+    let mut all_races: Vec<_> = actors.races.values().collect();
+    all_races.sort_by_key(|r| r.id.0);
+    for r in all_races {
+        text += &format!("raceheight {:08X} {:.3} {:.3} {}\n", r.id.0, r.height[0], r.height[1], r.younger.map_or("-".to_string(), |y| format!("{:08X}", y.0)));
+    }
     for race in &cat.races {
         for female in [false, true] {
             let sex = female as usize;
