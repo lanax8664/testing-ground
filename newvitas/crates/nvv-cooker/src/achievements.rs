@@ -143,3 +143,61 @@ pub fn write(schema: &Path, cooked: &Path) -> Result<String, String> {
     std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(format!("{} achievements -> {}", found.len(), out.display()))
 }
+
+/// The numbers `AddAchievement N` a script's text names, in order.
+fn achievement_calls(text: &str) -> Vec<u32> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut rest = lower.as_str();
+    while let Some(i) = rest.find("addachievement") {
+        let after = &rest[i + "addachievement".len()..];
+        let digits: String = after.trim_start_matches([' ', '\t']).chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(n) = digits.parse() {
+            out.push(n);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// Fallout 3 has no Steam schema in the game's files and its achievements are numbers the
+/// scripts give (`AddAchievement N`): the catalogue is made from the plugins' own scripts, each
+/// number with the records that give it. CHOICE: the names are the neutral "Achievement N"
+/// (the game's files hold no text for them); the app reads only `names`.
+pub fn write_from_scripts(data: &Path, plugins: &[&str], cooked: &Path) -> Result<String, String> {
+    let mut found: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for name in plugins {
+        let p = fnv_esm::Plugin::open(data.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        fnv_esm::raw::visit_records(&p.nodes[1..], &mut |r: &fnv_esm::Record, _stack: &[&fnv_esm::GroupHeader]| {
+            let Ok(subs) = r.subrecords() else { return };
+            let mut calls = Vec::new();
+            for s in subs.iter().filter(|s| &s.sig == b"SCTX") {
+                calls.extend(achievement_calls(&String::from_utf8_lossy(&s.data)));
+            }
+            if calls.is_empty() {
+                return;
+            }
+            let edid = subs.iter().find(|s| &s.sig == b"EDID").map(|s| String::from_utf8_lossy(&s.data).trim_end_matches('\0').to_string());
+            let who = edid.unwrap_or_else(|| format!("{}:{:08X}", String::from_utf8_lossy(&r.header.sig), r.header.form_id));
+            for n in calls {
+                let v = found.entry(n).or_default();
+                if !v.contains(&who) {
+                    v.push(who.clone());
+                }
+            }
+        });
+    }
+    if found.is_empty() {
+        return Err("no script gives an achievement".into());
+    }
+    let entries: Vec<String> = found
+        .iter()
+        .map(|(n, who)| {
+            let by: Vec<String> = who.iter().map(|w| json(w)).collect();
+            format!("\"{n}\":{{\"names\":{{\"english\":{}}},\"given_by\":[{}]}}", json(&format!("Achievement {n}")), by.join(","))
+        })
+        .collect();
+    let out = cooked.join("achievements.json");
+    std::fs::write(&out, format!("{{{}}}", entries.join(","))).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(format!("{} achievements (from the scripts, names CHOICE) -> {}", found.len(), out.display()))
+}

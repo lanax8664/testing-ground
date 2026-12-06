@@ -723,6 +723,34 @@ fn main() {
     let text: String = tips.values().map(|t| format!("{t}\n")).collect();
     std::fs::write(out.join("tips.txt"), &text).expect("tips.txt");
     cook_icons(&vfs, &lo, &out.parent().expect("ui").join("icons"));
+    // Fallout 3 has no loading_desktopNN: each loading screen record (LSCR ICON) names its own
+    // picture. The app shows up to 30 screenNN.dds: the distinct pictures, spread evenly over
+    // the list when there are more (CHOICE: which 30).
+    if screens == 0 {
+        if let Some(schema_dir) = menu_schema.as_ref() {
+            let schema = fnv_esm::Schema::load_dir(std::path::Path::new(schema_dir)).expect("schema");
+            let mut seen = std::collections::BTreeSet::new();
+            let mut found: Vec<Vec<u8>> = Vec::new();
+            for s in fnv_world::loadscreen::load_screens(&lo, &schema) {
+                let Some(p) = s.texture else { continue };
+                let p = p.to_ascii_lowercase().replace('/', "\\");
+                let path = format!("textures\\{}", p.trim_start_matches("textures\\"));
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                if let Some(Ok(b)) = vfs.read(&path) {
+                    found.push(b);
+                }
+            }
+            let n = found.len();
+            let take = n.min(30);
+            for k in 0..take {
+                screens += 1;
+                std::fs::write(out.join(format!("screen{screens:02}.dds")), &found[k * n / take]).expect("screen");
+            }
+            println!("loading screens from LSCR pictures: {take} of {n} distinct");
+        }
+    }
     println!("loading screens: {screens} pictures, icon {icon}, {} texts", tips.len());
     if let Some(schema_dir) = menu_schema {
         let schema = fnv_esm::Schema::load_dir(std::path::Path::new(&schema_dir)).expect("schema");

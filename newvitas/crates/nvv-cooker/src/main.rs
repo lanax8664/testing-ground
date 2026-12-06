@@ -246,9 +246,14 @@ mods {}
         note(&mut log, &format!("== step {} ({} {})", s.name, s.tool, args.join(" ")));
         let t = Instant::now();
         let ok = if s.tool == "@achievements" {
-            let res = achievements::schema_file(&steam_dirs())
-                .ok_or_else(|| "Steam's copy of the game's achievement list is not on this PC".to_string())
-                .and_then(|f| achievements::write(&f, &out));
+            let res = if game_of(&data) == nvv_cooked::game_profile::Game::Fo3 {
+                // The Steam schema found is Fallout: New Vegas's: Fallout 3 gets its own from its scripts.
+                achievements::write_from_scripts(&data, &plugins, &out)
+            } else {
+                achievements::schema_file(&steam_dirs())
+                    .ok_or_else(|| "Steam's copy of the game's achievement list is not on this PC".to_string())
+                    .and_then(|f| achievements::write(&f, &out))
+            };
             match res {
                 Ok(l) => {
                     println!("  {l}");
