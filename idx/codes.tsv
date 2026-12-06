@@ -112,3 +112,8 @@
 @HR38	llm2llm/queue/C10_fo3_sneak_detection.md	C10 Sneak and detection formula
 @HR39	llm2llm/queue/D1_fo3_encounter_zones_levlists.md	D1 Encounter zones and levelled-list rules
 @HR40	llm2llm/queue/D2_fo3_wasteland_encounters.md	D2 Wasteland random encounters
+@VA04	newvitas/src/input.rs	test input automation (autoinput.txt)
+@HR41	llm2llm/current/E4_fo3_fact_ctda_schema.md	E4 FACT.DATA + CTDA field-meaning request
+@HR42	llm2llm/current/E5_fo3_wasteland_encounters.md	E5 wasteland encounters request
+@HR43	llm2llm/current/E6_fo3_dlc_entry.md	E6 DLC entry flow request
+@HR44	llm2llm/current/E7_fo3_sneak_formula.md	E7 sneak formula request

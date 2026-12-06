@@ -88,6 +88,10 @@
 @HR38 C10 Sneak and detection formula — `llm2llm/queue/C10_fo3_sneak_detection.md`
 @HR39 D1 Encounter zones and levelled-list rules — `llm2llm/queue/D1_fo3_encounter_zones_levlists.md`
 @HR40 D2 Wasteland random encounters — `llm2llm/queue/D2_fo3_wasteland_encounters.md`
+@HR41 E4 FACT.DATA + CTDA field-meaning request — `llm2llm/current/E4_fo3_fact_ctda_schema.md`
+@HR42 E5 wasteland encounters request — `llm2llm/current/E5_fo3_wasteland_encounters.md`
+@HR43 E6 DLC entry flow request — `llm2llm/current/E6_fo3_dlc_entry.md`
+@HR44 E7 sneak formula request — `llm2llm/current/E7_fo3_sneak_formula.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
@@ -149,3 +153,4 @@
 @VA01 crate newvitas: New Vitas boot test (Rust): memory budget (DMR), cores (CapUnlocker), vitaGL at  — `newvitas`
 @VA02 Vita VPK build (Linux-native, no Python) — `newvitas/build-vpk.sh`
 @VA03 Vita3K install + run + log capture — `scripts/vita3k-run.sh`
+@VA04 test input automation (autoinput.txt) — `newvitas/src/input.rs`

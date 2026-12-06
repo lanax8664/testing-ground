@@ -41,7 +41,7 @@ B7 lockpicking + hacking (Rust + tests)
 B8 crime/ownership/stealing (Rust + tests)
 B9 creature types + AI combat styles (TOML)
 B10 chems/rads/addiction/explosives (Rust + tests)
-C2 DLC entry: ADOPTED w/ UNVERIFIED (data/fo3/dlc_entry.toml): 40/40 EDIDs verify, WRLD/markers empty, stages unchecked -> queue/D5
+C2 DLC entry: ADOPTED w/ UNVERIFIED (data/fo3/dlc_entry.toml): 40/40 EDIDs verify, WRLD/markers empty, stages unchecked -> re-asked as E6
 A3 karma: ADOPTED (nvv-game/src/fo3_karma.rs; 12 tests, tiers +-250/+-750 ok; GMST EDIDs not grepped in ESM)
 A10 rest: ADOPTED with fixes (fo3_rest.rs; Well Rested needs >=6 h sleep, lasts 8 h; EDIDs unverified); fo3_ tests 45 pass
 F12 script functions: PARTLY (nvforever/schemas/script/fo3_functions.json; opcodes now right, 221/223 shared match FNV; only 254 entries, 222 in_fnv null) -> queue/C1
@@ -53,19 +53,23 @@ A6 pipboy layout: ADOPTED (data/fo3/pipboy_layout.toml): no ESM IDs; pixel rects
 A7 HUD: ADOPTED (data/fo3/hud.toml): no ESM IDs; coordinates are estimates
 A8 workbench: ADOPTED (data/fo3/workbench.toml): 42/43 verify (8/8 id+edid pairs); NV perk ID marked UNVERIFIED
 A9 bobbleheads: ADOPTED (data/fo3/bobbleheads.toml): 130 IDs, 127 verify + BookSkillGuns fixed to BookSkillSmallGuns; 2 alternates marked UNVERIFIED
+E4 FACT.DATA + CTDA field meanings (JSON delta) - queued (re-ask of D3)
+E5 wasteland encounters from real LVLC/LVLN/ECZN IDs (TOML) - queued (re-ask of D4)
+E6 DLC entry flow, real QUST/WRLD IDs (TOML) - queued (re-ask of D5)
+E7 sneak formula on the 15 real GMSTs (Rust + tests) - queued (re-ask of D6)
 C5 Megaton bomb quest stage logic (fo3_megaton.toml) - queued
 C6 GNR / Three Dog radio quest flags (fo3_gnr_flags.toml) - queued
 C7 Limb condition and crippled effects (fo3_limbs.rs) - queued
 C8 Item condition and repair formulas (fo3_condition.rs) - queued
 C9 Barter / price formula (fo3_barter.rs) - queued
-C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> queue/D6
+C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> re-asked as E7
 D1 levlists: ADOPTED (nvv-game fo3_levels.rs; 10 tests; iLevItemLevelDifferenceMax not in ESM, UNSURE)
-D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> queue/D4
+D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> re-asked as E5
 B7 lock/hack: ADOPTED (nvv-game/src/fo3_lockhack.rs; 11 tests; lock 0/25/50/75/100, 4 hack attempts ok; fixed const-fn compile error; GMSTs hardcoded in exe, not in ESM)
 B8 crime: ADOPTED (fo3_crime.rs; 10 tests; crime GMST names (iCrimeGold*) not in ESM, unverified, gold values UNSURE)
 B10 chems: ADOPTED (fo3_chems.rs; 7 tests; rad tiers 200/400/600/800 ok; fixed EDID FragGrenadeExplosion->FragExplosion; Med-X/MedX naming unchecked)
 B1 companions: ADOPTED (data/fo3/companions.toml): 48 EDIDs/34 hex IDs verify; iXPBase unverified (marked)
-B2 CLAS/FACT/CTDA: REJECTED again: CLAS no change, FACT +35 errors (real DATA is 4 or 1 byte), CTDA +2422 errors -> queue/D3
+B2 CLAS/FACT/CTDA: REJECTED again: CLAS no change, FACT +35 errors (real DATA is 4 or 1 byte), CTDA +2422 errors -> re-asked as E4
 B3 vats: ADOPTED (data/fo3/vats.toml): parses; 7 invented fVATS* GMST names marked UNVERIFIED
 B4 dialogue rules: ADOPTED (data/fo3/dialogue.toml): parses; 15 non-existent GMST names marked UNVERIFIED, rest is documented structure
 B5 loading screens: ADOPTED (data/fo3/loadscreens.toml): helper had no IDs (0 verified); lead appended 171 real LSCR records (150+6+15) from the ESMs; GMST names unverified
