@@ -45,6 +45,7 @@
 
 ## GP
 @GP01 game profile (cook side): master, main world, LOD name — `newvitas/crates/nvv-cook/src/game_profile.rs`
+@GP02 runtime game profile — `newvitas/crates/nvv-cooked/src/game_profile.rs`
 
 ## HR
 @HR01 F1 FO3 script function table — `llm2llm/current/01_PASTE_F1_script_functions.md`

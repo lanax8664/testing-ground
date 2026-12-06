@@ -1,0 +1,198 @@
+// @GP02 runtime game profile
+//! fo3 branch: which game the cooked data is for (Fallout: New Vegas or Fallout 3), and the
+//! values New Vitas hard-coded for New Vegas. Shared by the app and the cook tools (`nvv-cook`
+//! re-exports it as @GP01). The cook writes the game into `game.txt` (`fnv` / `fo3`) in the
+//! cooked folder; the app reads it at boot ([`load`]) and sets the process-wide current game.
+//! Values are the games' own form IDs / editor IDs [observed in the masters].
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// File in the cooked folder naming the game: one line, `fnv` or `fo3`.
+pub const FILE: &str = "game.txt";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Game {
+    Fnv,
+    Fo3,
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the process-wide current game (default New Vegas).
+pub fn set(game: Game) {
+    CURRENT.store(game as u8, Ordering::Relaxed);
+}
+
+/// The process-wide current game.
+pub fn current() -> Game {
+    if CURRENT.load(Ordering::Relaxed) == Game::Fo3 as u8 { Game::Fo3 } else { Game::Fnv }
+}
+
+/// The game a cooked folder is for (`game.txt`; New Vegas when it is missing or unknown).
+pub fn read(dir: &std::path::Path) -> Game {
+    std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| Game::parse(&t)).unwrap_or(Game::Fnv)
+}
+
+/// Reads a cooked folder's game and makes it the current one.
+pub fn load(dir: &std::path::Path) -> Game {
+    let g = read(dir);
+    set(g);
+    g
+}
+
+/// Writes a cooked folder's `game.txt`.
+pub fn write(dir: &std::path::Path, game: Game) -> std::io::Result<()> {
+    std::fs::write(dir.join(FILE), format!("{}\n", game.tag()))
+}
+
+impl Game {
+    /// The game whose master leads `plugins` (New Vegas when neither is there).
+    pub fn from_plugins<S: AsRef<str>>(plugins: &[S]) -> Game {
+        if plugins.iter().any(|p| p.as_ref().eq_ignore_ascii_case("Fallout3.esm")) { Game::Fo3 } else { Game::Fnv }
+    }
+
+    /// `fnv` / `fo3` (the text of `game.txt`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Game::Fnv => "fnv",
+            Game::Fo3 => "fo3",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Game> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "fnv" => Some(Game::Fnv),
+            "fo3" => Some(Game::Fo3),
+            _ => None,
+        }
+    }
+
+    /// The main exterior worldspace: WastelandNV (000DA726) / Wasteland (0000003C).
+    pub fn main_world(self) -> u32 {
+        match self {
+            Game::Fnv => 0x000D_A726,
+            Game::Fo3 => 0x0000_003C,
+        }
+    }
+
+    /// The main worldspace's folder name under meshes\landscape\lod and textures\landscapelod.
+    pub fn main_world_lod_name(self) -> &'static str {
+        match self {
+            Game::Fnv => "wastelandnv",
+            Game::Fo3 => "wasteland",
+        }
+    }
+
+    /// The exterior cell (of [`Game::main_world`]) a new game's first cells load around:
+    /// Goodsprings (-18, 0) / Vault101Exterior (000010C1, grid -4, -4: the cell outside Vault
+    /// 101's door) [observed: Fallout3.esm CELL XCLC].
+    pub fn start_cell(self) -> (i32, i32) {
+        match self {
+            Game::Fnv => (-18, 0),
+            Game::Fo3 => (-4, -4),
+        }
+    }
+
+    /// The start cell's name (the fly-mode place list when no map markers are cooked).
+    pub fn start_place_name(self) -> &'static str {
+        match self {
+            Game::Fnv => "Goodsprings",
+            Game::Fo3 => "Vault 101",
+        }
+    }
+
+    /// The script lines a new game runs (as the player) to put the player where the game
+    /// starts, before [`Game::chargen_quest`] starts.
+    ///
+    /// New Vegas: the start marker in Doc Mitchell's house (VCG00 stage 0 moves the player
+    /// there [observed by NVForever, runner.rs NEW_GAME_START]).
+    ///
+    /// Fallout 3 (debug start at the Vault 101 exit; the opening in the vault comes later):
+    /// - The player lands where the vault cave's door out puts them: `Vault101CaveDoorInterior`
+    ///   (00024720, cell Vault101a) has XTEL door 00018612 `Vault101CaveDoorExterior`,
+    ///   arrival (-14940.13, -13917.43, 14344.79), heading 1.403; that door stands at
+    ///   (-15047.11, -13942.58, 14349.41) in Vault101Exterior (-4, -4) [observed:
+    ///   Fallout3.esm, fnvtool esm decode]. MoveTo the door plus the difference = the arrival
+    ///   (the heading comes out the door's 1.342, 3.5 degrees off; CHOICE).
+    /// - The Pip-Boy and its glove, as the game's own lines give them back after the
+    ///   simulation (MQ04 script: `Player.Additem Pipboy 1 1`, `Player.EquipItem Pipboy 1 1`,
+    ///   `player.AddItem PipboyGlove 1 1`, `Player.EquipItem PipboyGlove 1 1`) [observed].
+    ///   The rest of the vault's gifts (10mm pistol, BB gun, vault suit) are left out: CHOICE.
+    /// - `SetStage CG04 200`: what the game does when the player leaves Vault 101 (CG04's quest
+    ///   script: `if getStage CG04 >= 10 && getStage MQ01 < 10` and the player not in Vault101,
+    ///   `setstage CG04 200`); its result script completes CG04, gives 200 XP, starts MS16,
+    ///   `SetInCharGen 0`, `addachievement 3`, `stopQuest CG04`, `setstage MQ01 10` [observed].
+    pub fn new_game_script(self) -> &'static [&'static str] {
+        match self {
+            Game::Fnv => &["player.moveto VCG01PlayerStartMarkerREF"],
+            Game::Fo3 => &[
+                "player.moveto Vault101CaveDoorExterior 106.98 25.16 -4.62",
+                "player.additem Pipboy 1 1",
+                "player.equipitem Pipboy 1 1",
+                "player.additem PipboyGlove 1 1",
+                "player.equipitem PipboyGlove 1 1",
+                "SetStage CG04 200",
+            ],
+        }
+    }
+
+    /// The character-generation quest a new game starts as the New Game menu does: VCG00
+    /// (New Vegas). None for Fallout 3's debug start (its CG00, Fallout.ini
+    /// `SCharGenQuest=0001F388`, opens with the birth; not wired yet).
+    pub fn chargen_quest(self) -> Option<&'static str> {
+        match self {
+            Game::Fnv => Some("VCG00"),
+            Game::Fo3 => None,
+        }
+    }
+
+    /// The master plugin's file name.
+    pub fn master(self) -> &'static str {
+        match self {
+            Game::Fnv => "FalloutNV.esm",
+            Game::Fo3 => "Fallout3.esm",
+        }
+    }
+
+    /// The plugins the game plays, in their load order: the master, its add-ons, the packs.
+    /// Only the master is required.
+    pub fn load_order(self) -> &'static [&'static str] {
+        match self {
+            Game::Fnv => &LOAD_ORDER_FNV,
+            Game::Fo3 => &LOAD_ORDER_FO3,
+        }
+    }
+}
+
+const LOAD_ORDER_FNV: [&str; 10] = [
+    "FalloutNV.esm",
+    "DeadMoney.esm",
+    "HonestHearts.esm",
+    "OldWorldBlues.esm",
+    "LonesomeRoad.esm",
+    "GunRunnersArsenal.esm",
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+    "CaravanPack.esm",
+];
+
+/// Fallout 3 (GOTY): the master, then the add-ons in the order the game loads them.
+const LOAD_ORDER_FO3: [&str; 6] = ["Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_txt_round_trip() {
+        let dir = std::env::temp_dir().join(format!("nvv-gp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read(&dir), Game::Fnv, "missing file = New Vegas");
+        write(&dir, Game::Fo3).unwrap();
+        assert_eq!(read(&dir), Game::Fo3);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(Game::from_plugins(&Game::Fo3.load_order()[..1]), Game::Fo3);
+        assert_eq!(Game::Fo3.main_world(), 0x3C);
+    }
+}

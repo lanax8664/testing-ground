@@ -79,3 +79,4 @@
 @PC14	nvforever/engine/nvf-rtgi-live	crate nvf-rtgi-live: A cell's bounce light, solved on the GPU with ray queries as nvf-rtgi solves it 
 @PC15	nvforever/engine/nvf-shader-tests	crate nvf-shader-tests: ?
 @PC16	nvforever/engine/nvf-viewer	crate nvf-viewer: nvf-viewer — Layer 2 asset viewer for NVForever.
+@GP02	newvitas/crates/nvv-cooked/src/game_profile.rs	runtime game profile

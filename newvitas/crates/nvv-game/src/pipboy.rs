@@ -520,17 +520,19 @@ impl PipBoy {
     /// From the worldspace's map markers (name, position); the same name at the same spot
     /// once.
     pub fn new(places: &[(String, Vec3)]) -> PipBoy {
+        // The main worldspace of the current game (@GP02).
+        let main = nvv_cooked::game_profile::current().main_world();
         let mut markers: Vec<MapMarker> = Vec::new();
         for (name, pos) in places {
             let name = name.trim();
             if name.is_empty() || markers.iter().any(|m| m.name == name && m.pos.distance(*pos) < 10.0) {
                 continue;
             }
-            markers.push(MapMarker { name: name.to_string(), pos: *pos, world: MOJAVE, map: *pos, root: MOJAVE, kind: 0 });
+            markers.push(MapMarker { name: name.to_string(), pos: *pos, world: main, map: *pos, root: main, kind: 0 });
         }
         markers.sort_by(|a, b| a.name.cmp(&b.name));
         let found = vec![false; markers.len()];
-        PipBoy { open: false, tab: Tab::Stats, sub: [0, 0, 1], markers, family: MOJAVE, found, sel: 0, radio: Vec::new(), weapons: Vec::new(), quests: Vec::new(), inv: Vec::new(), perks: Vec::new(), notes: Vec::new(), general: GeneralPage::default(), general_reputations: true, card: None, active_quest: None, repair: None, msg: String::new(), limb: None, mods: None, moddable: false, status_page: StatusPage::default(), stat: None, wave: 0.0, map: None, local_view: None, world_view: None, drawn_view: [None; 2], art: Art::default(), hits: Vec::new() }
+        PipBoy { open: false, tab: Tab::Stats, sub: [0, 0, 1], markers, family: main, found, sel: 0, radio: Vec::new(), weapons: Vec::new(), quests: Vec::new(), inv: Vec::new(), perks: Vec::new(), notes: Vec::new(), general: GeneralPage::default(), general_reputations: true, card: None, active_quest: None, repair: None, msg: String::new(), limb: None, mods: None, moddable: false, status_page: StatusPage::default(), stat: None, wave: 0.0, map: None, local_view: None, world_view: None, drawn_view: [None; 2], art: Art::default(), hits: Vec::new() }
     }
 
     /// Marks the markers within [`DISCOVER`] of `pos` (horizontally) found; returns the

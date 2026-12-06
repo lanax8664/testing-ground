@@ -18,21 +18,10 @@ use std::path::{Path, PathBuf};
 /// NVForever's game data as `nvv-gamesnap` writes it (`cooked/game.snap`).
 pub type State = (fnv_sim::FormStore, fnv_sim::RefTable, fnv_game::GameData);
 
-/// The load order New Vitas cooks and the Vita's game runs (`nvv-cooker`'s LOAD_ORDER).
-pub const LOAD_ORDER: [&str; 10] = [
-    "FalloutNV.esm",
-    "DeadMoney.esm",
-    "HonestHearts.esm",
-    "OldWorldBlues.esm",
-    "LonesomeRoad.esm",
-    "GunRunnersArsenal.esm",
-    "ClassicPack.esm",
-    "MercenaryPack.esm",
-    "TribalPack.esm",
-    "CaravanPack.esm",
-];
-/// WastelandNV, the Mojave's worldspace.
-const WASTELAND_NV: u32 = 0x000D_A726;
+/// The load order New Vitas cooks and the Vita's game runs: the current game's (@GP02).
+fn load_order() -> &'static [&'static str] {
+    nvv_cooked::game_profile::current().load_order()
+}
 const CAPS: FormId = FormId(0x0000_000F);
 const STIMPAK: FormId = FormId(0x0001_5169);
 const BOBBY_PINS: FormId = FormId(0x0000_000A);
@@ -82,7 +71,7 @@ pub fn import(bytes: &[u8], cosave: Option<&[u8]>, state: &State, cooked: &Path,
     lines.push(format!("save: {} (level {}, {}, played {})", fos.header.player_name, fos.header.level, fos.header.location, fos.header.play_time));
 
     // Only the base game and its add-ons: a save made with mods holds forms the Vita has not.
-    let known: Vec<String> = LOAD_ORDER.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let known: Vec<String> = load_order().iter().map(|s| s.to_ascii_lowercase()).collect();
     let extra: Vec<&String> = fos.plugins.iter().filter(|p| !known.contains(&p.to_ascii_lowercase())).collect();
     if !extra.is_empty() {
         lines.push(format!("warning: the save was made with plugins New Vitas does not have; what they added is left out: {extra:?}"));
@@ -96,7 +85,7 @@ pub fn import(bytes: &[u8], cosave: Option<&[u8]>, state: &State, cooked: &Path,
         None => None,
     };
 
-    let plugins: Vec<PluginEntry> = LOAD_ORDER.iter().map(|n| PluginEntry { name: n.to_string(), size: plugin_size(n) }).collect();
+    let plugins: Vec<PluginEntry> = load_order().iter().map(|n| PluginEntry { name: n.to_string(), size: plugin_size(n) }).collect();
     let opts = fnv_game::fos_convert::ConvertOptions { kind: SaveKind::Manual, plugins, include_thumbnail: false, cosave_present: cosave.is_some() };
     let converted = fnv_game::fos_convert::convert_fos_with_cosave(&fos, cosave.as_ref(), &state.2, &state.0, &state.1, &opts).map_err(|e| format!("conversion: {e}"))?;
     let r = &converted.report;
@@ -136,7 +125,7 @@ pub fn import(bytes: &[u8], cosave: Option<&[u8]>, state: &State, cooked: &Path,
             .values()
             .filter(|r| r.cell == Some(FormId(cell)))
             .filter_map(|r| r.teleport.as_ref())
-            .find(|t| state.1.refs.get(&t.door).and_then(|d| d.cell).and_then(|c| state.1.world_of(c)) == Some(FormId(WASTELAND_NV)))
+            .find(|t| state.1.refs.get(&t.door).and_then(|d| d.cell).and_then(|c| state.1.world_of(c)) == Some(FormId(nvv_cooked::game_profile::current().main_world())))
             .map_or(feet, |t| glam::Vec3::from(t.pos)),
     };
     let yaw = std::f32::consts::FRAC_PI_2 - player.rot[2];
@@ -168,7 +157,7 @@ pub fn import(bytes: &[u8], cosave: Option<&[u8]>, state: &State, cooked: &Path,
     let loaded = mags.iter().filter(|m| m.1 > 0).count();
     lines.push(format!("ammunition: {loaded} of {} weapons loaded; in hand {held_mag} in the magazine, {} more", carried.len(), held_rounds - held_mag));
     // The map markers found, by their rounded place (`Pipboy::set_found`).
-    let remap = fnv_save::PluginRemap::new(&fos.plugins.iter().map(|n| PluginEntry { name: n.clone(), size: 0 }).collect::<Vec<_>>(), &LOAD_ORDER.iter().map(|n| PluginEntry { name: n.to_string(), size: 0 }).collect::<Vec<_>>());
+    let remap = fnv_save::PluginRemap::new(&fos.plugins.iter().map(|n| PluginEntry { name: n.clone(), size: 0 }).collect::<Vec<_>>(), &load_order().iter().map(|n| PluginEntry { name: n.to_string(), size: 0 }).collect::<Vec<_>>());
     let mut found: Vec<(i32, i32)> = fos
         .map_markers()
         .into_iter()

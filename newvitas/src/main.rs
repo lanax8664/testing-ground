@@ -149,6 +149,8 @@ fn main() {
     // NVForever's game layer is linked in (brought to the Vita): its build hook is unset.
     info!("Game layer: NVForever fnv-game linked (build hook set: {})", fnv_game::data::BUILD_LAP_HOOK.get().is_some());
     cpu::pin_current_thread(0);
+    // The game the cooked data is for (@GP02): New Vegas, or Fallout 3 when the cook says so.
+    info!("Game: {:?} (cooked data {})", { config::cooked_dir(); nvv_cooked::game_profile::current() }, config::cooked_dir());
 
     // 1. Memory budget.
     let start = mem::query_free();

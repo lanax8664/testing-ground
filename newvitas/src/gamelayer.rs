@@ -66,8 +66,6 @@ fn off(why: String) -> GameLayer {
     GameLayer::Off
 }
 
-/// The Mojave (WastelandNV).
-const WASTELAND_NV: u32 = 0x000D_A726;
 
 /// Where a script moved the player: an interior (or the Mojave), the feet, the turn
 /// (radians clockwise from north, as placements).
@@ -197,24 +195,27 @@ impl GameLayer {
                         let mut g = fnv_game::Game::new(&state.2, world(), cfg());
                         g.voice = Some(voices.clone());
                         g.new_game();
-                        // The game's own opening: the player in Doc Mitchell's house at the
-                        // start marker (VCG00 stage 0 moves the player there [observed by
-                        // NVForever, runner.rs NEW_GAME_START]), and the character-
-                        // generation quest started as the New Game menu does
+                        // The game's own opening (@GP02, `Game::new_game_script`): New Vegas'
+                        // player in Doc Mitchell's house at the start marker and the
+                        // character-generation quest started as the New Game menu does
                         // (`Game::start_chargen_quest`, VCG00 by the original's defaults):
                         // Doc Mitchell wakes the player, then the name, the Vigor Tester,
-                        // the tag skills and the traits (`crate::gamechargen`).
+                        // the tag skills and the traits (`crate::gamechargen`). Fallout 3:
+                        // the debug start at the Vault 101 exit, no chargen yet.
+                        let game = nvv_cooked::game_profile::current();
                         let ctx = fnv_game::game::RunCtx { self_ref: Some(fnv_sim::FormId::PLAYER_REF), action_ref: None, quest: None };
-                        if let Err(e) = g.run_source("player.moveto VCG01PlayerStartMarkerREF", ctx) {
-                            crate::warn!("Game layer: the opening's start marker: {e}");
+                        for line in game.new_game_script() {
+                            if let Err(e) = g.run_source(line, ctx) {
+                                crate::warn!("Game layer: the opening's `{line}`: {e}");
+                            }
                         }
-                        let vcg00 = state.2.quests.iter().find(|(_, d)| d.edid.as_deref() == Some("VCG00")).map(|(id, _)| *id);
-                        let started = vcg00.is_some_and(|q| g.start_chargen_quest(q));
+                        let chargen = game.chargen_quest().and_then(|q| state.2.quests.iter().find(|(_, d)| d.edid.as_deref() == Some(q)).map(|(id, _)| *id));
+                        let started = chargen.is_some_and(|q| g.start_chargen_quest(q));
                         for _ in 0..10 {
                             g.tick();
                         }
                         let at = g.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
-                        crate::info!("Game layer: the opening (VCG00 started: {started}); the player at {at:?}");
+                        crate::info!("Game layer: the opening ({game:?}, chargen quest started: {started}); the player at {at:?}");
                         let line = format!(
                             "Game layer: NVForever's new game running (in {:.0} ms); {} quests, {} running",
                             (crate::now_us() - t) as f32 / 1000.0,
@@ -445,7 +446,7 @@ impl GameLayer {
                 let world = cell.and_then(|c| g.world.placed.world_of(fnv_sim::FormId(c)));
                 // New Vitas goes there when it has the place cooked (`World::enter`).
                 let to = match world {
-                    None => Some(Moved { interior: cell, world: WASTELAND_NV, feet: glam::Vec3::from(now), rot_z: p.rot[2] }),
+                    None => Some(Moved { interior: cell, world: nvv_cooked::game_profile::current().main_world(), feet: glam::Vec3::from(now), rot_z: p.rot[2] }),
                     Some(w) => Some(Moved { interior: None, world: w.0, feet: glam::Vec3::from(now), rot_z: p.rot[2] }),
                 };
                 sync.written = Some((now, cell));

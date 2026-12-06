@@ -116,12 +116,17 @@ pub fn active_profile() -> Option<&'static str> {
         .as_deref()
 }
 
-/// The cooked data played this run: the active mod profile's, else the plain game's.
+/// The cooked data played this run: the active mod profile's, else the plain game's. The
+/// first call also sets the game profile from its `game.txt` (@GP02; none = New Vegas).
 pub fn cooked_dir() -> &'static str {
     static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| match active_profile() {
-        Some(p) => format!("{PROFILES_DIR}/{p}/cooked"),
-        None => BASE_COOKED_DIR.to_string(),
+    DIR.get_or_init(|| {
+        let dir = match active_profile() {
+            Some(p) => format!("{PROFILES_DIR}/{p}/cooked"),
+            None => BASE_COOKED_DIR.to_string(),
+        };
+        nvv_cooked::game_profile::load(std::path::Path::new(&dir));
+        dir
     })
 }
 

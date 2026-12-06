@@ -319,6 +319,7 @@ pub mod lips;
 pub mod face;
 pub mod water;
 pub mod worlds;
+pub mod game_profile;
 
 #[cfg(test)]
 mod tests {

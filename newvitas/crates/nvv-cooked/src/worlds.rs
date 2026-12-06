@@ -69,11 +69,13 @@ pub fn read(text: &str) -> io::Result<Vec<WorldInfo>> {
                 }
             }
         };
+        // (an older file: the current game's main worldspace, @GP02)
+        let main = crate::game_profile::current().main_world();
         // The map's root, when the line names it (older files: the Mojave's).
         let (root, name) = match name.split_once(' ') {
-            Some((r, n)) if r.starts_with('R') && u32::from_str_radix(&r[1..], 16).is_ok() => (u32::from_str_radix(&r[1..], 16).unwrap_or(MOJAVE), n.trim().to_string()),
-            _ if name.starts_with('R') && !name.contains(' ') && u32::from_str_radix(&name[1..], 16).is_ok() => (u32::from_str_radix(&name[1..], 16).unwrap_or(MOJAVE), String::new()),
-            _ => (MOJAVE, name),
+            Some((r, n)) if r.starts_with('R') && u32::from_str_radix(&r[1..], 16).is_ok() => (u32::from_str_radix(&r[1..], 16).unwrap_or(main), n.trim().to_string()),
+            _ if name.starts_with('R') && !name.contains(' ') && u32::from_str_radix(&name[1..], 16).is_ok() => (u32::from_str_radix(&name[1..], 16).unwrap_or(main), String::new()),
+            _ => (main, name),
         };
         out.push(WorldInfo { id, edid, name, map, root });
     }

@@ -2,3 +2,4 @@
 - 12-06 fork set up: New Vitas + NVForever folded in; Linux cooker built (capped); FO3 load order + @GP01; coverage 97.7 %; cook steps 1–13 pass on FO3; @HR01–@HR03 written; index system @IX01/@IX02; rules @IX03.
 - 12-06 FO3 cook: all 47 steps pass (old-clone binary), 8.4 GB in fo3cook/cooked; achievements left out.
 - 12-06 judged F1 (rejected, off-by-one opcodes; F12 queued), F3 (adopted notes in STATE.md), F8 (adopted fo3_progression.rs, tests pass); requests moved to llm2llm/done/.
+- 12-06 @GP02 runtime game profile (nvv-cooked::game_profile, game.txt written by nvv-cooker, read at boot): app/fos/pipboy/worlds use the current game's main world + load order; FO3 new game = debug start at the Vault 101 exit (Vault101CaveDoorExterior + offset, Pip-Boy, SetStage CG04 200); fo3cook/cooked/game.txt = fo3.

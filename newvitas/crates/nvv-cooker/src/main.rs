@@ -42,27 +42,15 @@ use std::time::Instant;
 /// The steps, built in (`--steps` reads another list).
 const STEPS: &str = include_str!("steps.txt");
 
-/// The plugins New Vitas plays, in their load order: the game, its add-ons, the packs. Only
-/// `FalloutNV.esm` is required; the others are used when the copy has them.
-const LOAD_ORDER: [&str; 10] = [
-    "FalloutNV.esm",
-    "DeadMoney.esm",
-    "HonestHearts.esm",
-    "OldWorldBlues.esm",
-    "LonesomeRoad.esm",
-    "GunRunnersArsenal.esm",
-    "ClassicPack.esm",
-    "MercenaryPack.esm",
-    "TribalPack.esm",
-    "CaravanPack.esm",
-];
+/// The game in `data`: Fallout 3 when its master is there (and New Vegas's is not), else New Vegas (@GP02).
+fn game_of(data: &Path) -> nvv_cooked::game_profile::Game {
+    use nvv_cooked::game_profile::Game;
+    if data.join(Game::Fo3.master()).is_file() && !data.join(Game::Fnv.master()).is_file() { Game::Fo3 } else { Game::Fnv }
+}
 
-/// Fallout 3 (GOTY): the master, then the add-ons in the order the game loads them (fo3 branch).
-const LOAD_ORDER_FO3: [&str; 6] = ["Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"];
-
-/// The load order of the game in `data`: Fallout 3's when its master is there, else New Vegas's.
+/// The load order of the game in `data` (the master, its add-ons, the packs; only the master is required).
 fn load_order(data: &Path) -> &'static [&'static str] {
-    if data.join("Fallout3.esm").is_file() && !data.join("FalloutNV.esm").is_file() { &LOAD_ORDER_FO3 } else { &LOAD_ORDER }
+    game_of(data).load_order()
 }
 
 /// About how much room the cooked folder takes (bytes), and the work files besides.
@@ -200,6 +188,8 @@ mods {}
     std::fs::write(out.join("cook-manifest.txt"), &manifest).unwrap_or_else(|e| fail(&format!("cannot write the manifest: {e}")));
     // The Vita reads its text in the same code page.
     nvv_cooked::text::write(&out, page).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", nvv_cooked::text::FILE)));
+    // The Vita picks its game profile from it (@GP02); every run writes it, so `--only <any step>` adds it to an older cook.
+    nvv_cooked::game_profile::write(&out, game_of(&data)).unwrap_or_else(|e| fail(&format!("cannot write {}: {e}", nvv_cooked::game_profile::FILE)));
 
     let from = opt("--from");
     let only = opt("--only");
