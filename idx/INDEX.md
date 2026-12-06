@@ -78,7 +78,7 @@
 @HR29 B8 crime/ownership (Rust) — `llm2llm/queue/B8_fo3_crime_ownership.md`
 @HR30 B9 creatures AI — `llm2llm/queue/B9_fo3_creatures_ai.md`
 @HR31 B10 chems/explosives (Rust) — `llm2llm/queue/B10_fo3_chems_explosives.md`
-@HR32 B11 DLC entry points — `llm2llm/queue/B11_fo3_dlc_entry.md`
+@HR32 B11 DLC entry points — `llm2llm/queue/C2_fo3_dlc_entry.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`

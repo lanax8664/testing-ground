@@ -1,4 +1,4 @@
-# Request B11 — FO3 DLC quest entry points as a data table (TOML)
+# Request C2 — FO3 DLC quest entry points as a data table (TOML)
 
 ## Project (context only)
 We are porting **Fallout 3 (GOTY)** to the PS Vita on top of the open-source New Vitas / NVForever engine (Rust, written for Fallout: New Vegas). Code (read freely): https://github.com/lanax8664/testing-ground/tree/fo3-vita — `newvitas/` = Vita app + cooker, `nvforever/` = game logic (e.g. `nvv-game/src/fo3_combat.rs`, `fo3_karma`-style modules as format models). Behaviour must match the original FO3 exe/ESM; we only need the data and rules, not new design.

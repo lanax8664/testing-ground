@@ -41,7 +41,7 @@ B7 lockpicking + hacking (Rust + tests)
 B8 crime/ownership/stealing (Rust + tests)
 B9 creature types + AI combat styles (TOML)
 B10 chems/rads/addiction/explosives (Rust + tests)
-C1 GOTY DLC entry points (TOML) - Anchorage, Pitt, Broken Steel, Point Lookout, Zeta
+C2 GOTY DLC entry points (TOML) - Anchorage, Pitt, Broken Steel, Point Lookout, Zeta
 A3 karma: ADOPTED (nvv-game/src/fo3_karma.rs; 12 tests, tiers +-250/+-750 ok; GMST EDIDs not grepped in ESM)
 A10 rest: ADOPTED with fixes (fo3_rest.rs; Well Rested needs >=6 h sleep, lasts 8 h; EDIDs unverified); fo3_ tests 45 pass
 F12 script functions: PARTLY (nvforever/schemas/script/fo3_functions.json; opcodes now right, 221/223 shared match FNV; only 254 entries, 222 in_fnv null) -> queue/C1
