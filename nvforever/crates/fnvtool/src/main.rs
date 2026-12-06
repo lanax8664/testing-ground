@@ -37,6 +37,7 @@ mod dialogue_cmd;
 mod spt_cmd;
 mod esm_cmd;
 mod esm_fields;
+mod esm_xref;
 mod ext_cmd;
 mod install_cmd;
 mod nav_cmd;
@@ -1104,6 +1105,16 @@ pub enum EsmCmd {
         lo: LoadOrderArgs,
         #[arg(long)]
         schema: PathBuf,
+    },
+    /// Grep script sources (SCTX) for a regex: record, EDID, stage/topic, code line. `--zones`
+    /// lists records with an encounter zone (XEZN) per zone instead.
+    Xref {
+        #[command(flatten)]
+        lo: LoadOrderArgs,
+        #[arg(long, default_value = "")]
+        pattern: String,
+        #[arg(long)]
+        zones: bool,
     },
 }
 

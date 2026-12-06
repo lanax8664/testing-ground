@@ -34,3 +34,4 @@
 - 12-06 judge F10,G1,G3-G10: adopted ms11_ms12/gnr_news/encounters_zones/mq06_08/mq09_12/side_gating/followers/radio_switch data + fo3_hit_squads.rs (3 tests) + 54 fo3_functions.json returns/notes; ESM ids all match, many meanings UNVERIFIED (G1/G8/G9 weak)
 - 12-06 @SC02 FO3 script functions: FunctionTable::load_for_schema merges fo3_functions.json for schemas/fo3 (FO3-only opcodes decode); registered Sin/Cos/Tan/Log + WhichServiceMenu (no-op CHOICE); FO3 masters+DLC: 39597/39597 script calls resolve (was 39581), 0 unhandled CTDA (was 1); game.snap needs re-cook (nvv-gamesnap) to carry it
 - 12-06 handoff refreshed (~18:10).
+- 12-06 @TL05 fnvtool esm xref (--pattern regex over SCTX, --zones XEZN) + ESM columns in gnr_news/followers/radio_switch/encounters_zones/side_gating (MS13 15/25/35/45, HD02 100 corrected).

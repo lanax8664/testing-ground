@@ -187,6 +187,7 @@
 @TL02 crate fnv-install: Keeps NVForever and the original game apart. — `nvforever/crates/fnv-install`
 @TL03 crate fnvtool: fnvtool — the parity lab's candidate CLI. Every command prints one JSON — `nvforever/crates/fnvtool`
 @TL04 crate fnv-util: Shared helpers: — `nvforever/crates/fnv-util`
+@TL05 fnvtool esm xref: grep script SCTX / XEZN zones — `nvforever/crates/fnvtool/src/esm_xref.rs`
 
 ## UI
 @UI01 crate fnv-ui: The menu engine's tile tree (docs/design/ui-tile-tree.md): the game's menu files — `nvforever/crates/fnv-ui`

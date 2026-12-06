@@ -35,6 +35,7 @@ fnv-ai = { path = "../fnv-ai" }
 fnv-voice = { path = "../fnv-voice" }
 fnv-ui = { path = "../fnv-ui" }
 anyhow = "1"
+fancy-regex = "0.14"
 rand_core = "0.9"
 rand_chacha = "0.9"
 clap = { version = "4", features = ["derive"] }

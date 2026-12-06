@@ -161,3 +161,4 @@
 @HR83	llm2llm/queue/H9_fo3_skill_books.md	H9 skill books + Comprehension (Rust)
 @HR84	llm2llm/queue/H10_fo3_achievements.md	H10 achievements AddAchievement ids
 @HR85	llm2llm/queue/I1_fo3_death_rules.md	I1 death rules (Rust)
+@TL05	nvforever/crates/fnvtool/src/esm_xref.rs	fnvtool esm xref: grep script SCTX / XEZN zones

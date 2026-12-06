@@ -1,4 +1,4 @@
-# G7 (judged Dec 6): stage lists for MS06 (5..200), MS08, MS13 (1..250 incl. 240) and HD02 (0,100) match Fallout3.esm. Gate column UNVERIFIED helper walkthrough text. KNOWN WRONG/DOUBTFUL: MS13 15/25/35/45 script runs SetStage MS13 200 (not 'continue sequence'); MS13 20/30/40 rows are copies of 10; HD02 100 gate 'Megaton detonation' is doubtful (HD02 is the purchasable suite). MS06 100/110 karma +-400 and 300 XP per request data.
+# G7 (judged Dec 6): stage lists for MS06 (5..200), MS08, MS13 (1..250 incl. 240) and HD02 (0,100) match Fallout3.esm. Gate column checked vs ESM for MS13 and HD02 helper walkthrough text. KNOWN WRONG/DOUBTFUL: MS13 15/25/35/45 script runs SetStage MS13 200 (not 'continue sequence'); MS13 20/30/40 rows are copies of 10; HD02 100 gate 'Megaton detonation' is doubtful (HD02 is the purchasable suite). MS06 100/110 karma +-400 and 300 XP per request data.
 # Format: quest_edid | stage | meaning | gate | source_url
 MS06 | 5 | initial abolitionist objective begins | Speak with Hannibal Hamlin at Temple of the Union | https://fallout.fandom.com/wiki/Head_of_State
 MS06 | 10 | Temple assistance and Lincoln Memorial scouting | Accept Hannibal's request; quest setup enables Temple actors | https://fallout.fandom.com/wiki/Head_of_State
@@ -22,21 +22,21 @@ MS08 | 20 | learn what Pinkerton knows | Find and question Horace Pinkerton in R
 MS08 | 100 | report to Zimmer or warn Harkness | Reach final confrontation branch after identifying Harkness as android | https://fallout.fandom.com/wiki/The_Replicated_Man
 MS08 | 200 | quest finished | Resolve final Zimmer/Harkness confrontation or choose dead-android report | https://fallout.fandom.com/wiki/The_Replicated_Man
 MS13 | 1 | enslave listed VIPs | First approach Paradise Falls and accept Grouse's capture offer | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 10 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 11 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
-MS13 | 15 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 20 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 21 |  | ?: death of Susan Lancaster can set MS13 stage 21; other gate detail unknown | https://fallout.fandom.com/wiki/SusanLancasterScript
-MS13 | 25 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 30 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 31 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
-MS13 | 35 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 40 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 41 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
-MS13 | 45 | return-to-Grouse sequence | Finish preceding VIP capture and report to Grouse | https://fallout.fandom.com/wiki/Strictly_Business
-MS13 | 100 |  | ?: stage has no decoded functions and no public stage description | ?: no public source identifies this stage
-MS13 | 200 |  | ?: failure-stage gate not documented by public quest walkthrough | ?: no public source identifies this stage
-MS13 | 240 |  | ?: added item is not identified by public quest-stage documentation | ?: no public source identifies this stage
-MS13 | 250 | quest failure or terminal failure message | ?: exact failure condition for this stage not publicly documented | ?: no public source identifies this stage
-HD02 | 0 | house ownership quest initialized | ?: suite purchase gate not established by public sources; see stage 100 | ?: no public source identifies this stage
-HD02 | 100 | Tenpenny suite ownership awarded | Complete The Power of the Atom by detonating Megaton; Burke awards suite | https://fallout.fandom.com/wiki/Tenpenny_Tower_suite
+MS13 | 10 | SetObjectiveCompleted MS13 1; setstage MS13 15; ArkansasRef removed from faction MS13AlwaysMez, added to MS13CantMez | target 1 captured (mesmetron + collar; set by dialogue/script) | ESM (fnvtool esm xref + decode)
+MS13 | 11 | target 11 failed (target stage 10 skipped): result sets MS13 15, and MS13 250 (quest failed) if conditions hold | entry conditions GetStageDone MS13 for 21, 31, 41 == 1 (all other targets failed) for the 250 path | ESM (fnvtool esm xref + decode)
+MS13 | 15 | result script: setstage MS13 200 (quest complete; CompleteAllObjectives) | only when the log entry conditions hold: GetStageDone MS13 for each of stages 25, 35, 45 == 1 (i.e. all four VIP captures done; the last one to finish completes the quest) | ESM (fnvtool esm xref + decode)
+MS13 | 20 | SetObjectiveCompleted MS13 2; setstage MS13 25; SusanLancasterRef removed from faction MS13AlwaysMez, added to MS13CantMez | target 2 captured (mesmetron + collar; set by dialogue/script) | ESM (fnvtool esm xref + decode)
+MS13 | 21 | target 21 failed (target stage 20 skipped): result sets MS13 25, and MS13 250 (quest failed) if conditions hold | entry conditions GetStageDone MS13 for 11, 31, 41 == 1 (all other targets failed) for the 250 path | ESM (fnvtool esm xref + decode)
+MS13 | 25 | result script: setstage MS13 200 (quest complete; CompleteAllObjectives) | only when the log entry conditions hold: GetStageDone MS13 for each of stages 15, 35, 45 == 1 (i.e. all four VIP captures done; the last one to finish completes the quest) | ESM (fnvtool esm xref + decode)
+MS13 | 30 | SetObjectiveCompleted MS13 3; setstage MS13 35; RedRef removed from faction MS13AlwaysMez, added to MS13CantMez | target 3 captured (mesmetron + collar; set by dialogue/script) | ESM (fnvtool esm xref + decode)
+MS13 | 31 | target 31 failed (target stage 30 skipped): result sets MS13 35, and MS13 250 (quest failed) if conditions hold | entry conditions GetStageDone MS13 for 11, 21, 41 == 1 (all other targets failed) for the 250 path | ESM (fnvtool esm xref + decode)
+MS13 | 35 | result script: setstage MS13 200 (quest complete; CompleteAllObjectives) | only when the log entry conditions hold: GetStageDone MS13 for each of stages 15, 25, 45 == 1 (i.e. all four VIP captures done; the last one to finish completes the quest) | ESM (fnvtool esm xref + decode)
+MS13 | 40 | SetObjectiveCompleted MS13 4; setstage MS13 45; FlakRef removed from faction MS13AlwaysMez, added to MS13CantMez | target 4 captured (mesmetron + collar; set by dialogue/script) | ESM (fnvtool esm xref + decode)
+MS13 | 41 | target 41 failed (target stage 40 skipped): result sets MS13 45, and MS13 250 (quest failed) if conditions hold | entry conditions GetStageDone MS13 for 11, 21, 31 == 1 (all other targets failed) for the 250 path | ESM (fnvtool esm xref + decode)
+MS13 | 45 | result script: setstage MS13 200 (quest complete; CompleteAllObjectives) | only when the log entry conditions hold: GetStageDone MS13 for each of stages 15, 25, 35 == 1 (i.e. all four VIP captures done; the last one to finish completes the quest) | ESM (fnvtool esm xref + decode)
+MS13 | 100 | no result script/functions | set by dialogue INFO result scripts (setstage MS13 100 at topics 000000C8, 0002D666, 0002D96E, 0008C731) | ESM (fnvtool esm xref + decode)
+MS13 | 200 | CompleteAllObjectives MS13 (quest done) | reached via stage 15/25/35/45 result scripts | ESM (fnvtool esm xref + decode)
+MS13 | 240 | showMessage MS13QuestFailedGrouseMessage; CompleteAllObjectives; GrouseRef.additem MS13MesmatronManual 1 | Grouse-failed branch | ESM (fnvtool esm xref + decode)
+MS13 | 250 | CompleteAllObjectives; showMessage MS13QuestFailedMessage (quest failed) | set by result scripts of stages 11/21/31/41 when every target failed | ESM (fnvtool esm xref + decode)
+HD02 | 0 | quest started: StartQuest HD02 from a dialogue INFO result (topic 000000C8) | HD02QuestScript then runs (RoomClear/ThemeClean/MerchSetup vars) | ESM (fnvtool esm xref + decode)
+HD02 | 100 | no result script, no conditions: marker stage (suite owned) | no script in Fallout3.esm or DLCs calls setstage HD02 100 (not found by xref; set by engine-side quest-stage item or dialogue not using SetStage text) | ESM (fnvtool esm xref + decode)

@@ -1,4 +1,4 @@
-# G9 (judged Dec 6): all 19 stations of the request present, ref/flag facts only from the request. enabled_when/disabled_when are generic or guessed, UNVERIFIED; 13 rows use the same boilerplate; several source URLs are truncated (fallout.fandom.com, /wiki/) = invalid; true switching needs the station's scripts/quest stages (RadioEnclave enable not found).
+# G9 (judged Dec 6): all 19 stations of the request present, ref/flag facts only from the request. enabled_when/disabled_when are generic or guessed, see ESM section at end; 13 rows use the same boilerplate; several source URLs are truncated (fallout.fandom.com, /wiki/) = invalid; true switching needs the station's scripts/quest stages (RadioEnclave enable not found).
 # Format: station_edid | enabled_when | disabled_when | notes | source_url
 RadioEnclave | available after leaving Vault 101; speeches vary with MQ05 and MQ09 | Raven Rock destroyed during The American Dream or Broken Steel | ref starts disabled; range Everywhere; later broadcasts depend on story | https://fallout.fandom.com/wiki/Enclave_Radio
 FFRadioSignal03 | when its local radio signal is discovered or receiver activated | ?: no documented disabling event found | ref starts disabled; Radius means local reception range | https://fallout.fandom.com/wiki/Fallout_3_radio_stations
@@ -20,3 +20,23 @@ MS16Vault101ExternalRadio | after The Waters of Life, near Vault 101 | after the
 MS18RadioSignal | ?: no activation event confirmed for this record | ?: no disabling event confirmed for this record | ref uses Radius; cell unknown; quest MS18Radio | ?: no public source confirms this record's reference behavior
 MS17AgathasRadio | after completing Agatha's Song | ?: no documented disabling event found | ref starts disabled; range Everywhere | https://fallout.fandom.com/wiki/Agatha%27s_Station
 FFRadioSignal02 | when its local radio signal is discovered or receiver activated | ?: no documented disabling event found | ref starts disabled; Radius means local reception range | https://fallout.fandom.com/wiki/Fallout_3_radio_stations
+
+# === from ESM (fnvtool esm xref, Fallout3.esm + 5 DLC; real enable/disable of the station refs; ref names are EDIDs of placed refs) ===
+# Format: station_ref | action | where (quest stage / script)
+RadioEnclaveRef | enable | CG04sunBlindSCRIPT (leaving Vault 101); QUST DLC02OA1 stage 0; MQ04PlayerContainerScript; DLC04LookoutDuchessTravelActivatorSCRIPT; DLC05TeleporterDoorMasterScript; DLC01TunnelHandcartPittSCRIPT; DLC02PlayerContainerScript
+RadioEnclaveRef | disable | QUST DLC03BS1 stage 0; MQ04Script; RavenRockExteriorControlTriggerSCRIPT (Raven Rock destroyed); DLC05MZ1QuestScript; DLC05HomingBeaconScript; DLC01TunnelHandcartDCSCRIPT; DLC04CapitalDuchessTravelActivatorSCRIPT; DLC02OA1QuestScript
+RadioGalaxyNewsRef01 | disable | MQ02RelayBeforeScript (dish repaired); MQ04Script; DLC05 scripts; travel-activator scripts (DLC01/02/04 swap stations in and out)
+RadioGalaxyNewsRef02 | enable | MQ02RelayBeforeScript (everywhere signal after dish); MQ04PlayerContainerScript; DLC05TeleporterDoorMasterScript; DLC04LookoutDuchessTravelActivatorSCRIPT
+RadioVault101REF | enable | QUST CG02 stage 12; CG03 stage 5; CG04 stage 0 (+SetBroadcastState 0; CG04Script StartRadioConversation CG04EmergencyBroadcast)
+RadioVault101REF | disable | QUST MS16 stage 0
+MS16Vault101ExternalRadioREF | enable | QUST MS16 stage 0 (SetBroadcastState 1)
+MS16Vault101ExternalRadioREF | disable | QUST MS16 stages 210, 215, 230, 240 (SetBroadcastState 0); travel/DLC scripts
+MS17RadioRef | enable | QUST MS17 stage 100; INFO result topic 00070CF8
+MS18RadioRef | disable | MS18RadioQuestScript
+CitBaileyRadioENCRef | enable | QUST MQ09 stage 60
+CitBaileyRadioGNRRef | disable | QUST MQ09 stage 60
+DLC01RadioStationREF | enable QUST DLC01Quest01 stage 10; disable stages 50, 51 | DLC01RadioTunnelMapMarker enable at stage 100
+DLC02OutcastRadioSignalRef | enable/disable + StartRadioConversation | DLC02OA1QuestScript (var RadioEnabled 1/2)
+DLC05AlienRadioBeaconRef | enable QUST DLC05MZ1 stage 10; disable DLC05Post stage 10 | AlienRadioBeaconSCRIPT StartRadioConversation
+FFEU07RadioBeaconREF | enable DLC04LookoutDuchessTravelActivatorSCRIPT; disable DLC04CapitalDuchessTravelActivatorSCRIPT | -
+# FFRadioSignal01-09, MamaDolceRadioBeacon, RadioEnclavePASystem, MS16Radio101: no script enables/disables them (refs placed initially enabled/disabled in the cell; Pip-Boy discovery is by range). Radio-conversation start uses ref.StartRadioConversation / SetBroadcastState.
