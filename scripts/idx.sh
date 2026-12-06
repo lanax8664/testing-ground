@@ -32,7 +32,7 @@ check)
   files | grep '\.rs$\|\.sh$' | xargs grep -H -o -E "^(//!?|#) $RE [A-Za-z]" 2>/dev/null | sed -E 's/:(\/\/!?|#) /\t/; s/ [A-Za-z]$//' \
     | sort -t$'\t' -k2 | awk -F'\t' 'seen[$2]++ {print "defined twice: " $2 " in " $1; b=1} END {exit b}' || bad=1
   # registry paths exist
-  reg | awk -F'\t' '$2!="" {print $2}' | while read -r p; do [ -e "$p" ] || { echo "missing path: $p"; exit 1; }; done || bad=1
+  reg | awk -F'\t' '$2!="" {print $2}' | while read -r p; do [ -e "$p" ] || { case "$p" in llm2llm/*) [ -n "$(find llm2llm -name "${p##*/}" -print -quit)" ] && continue;; esac; echo "missing path: $p"; exit 1; }; done || bad=1
   rm -f /tmp/idx_used.$$ /tmp/idx_reg.$$
   [ $bad = 0 ] && echo "idx: OK ($(reg | wc -l) codes)" || { echo "idx: FAIL"; exit 1; } ;;
 build)

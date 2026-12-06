@@ -117,3 +117,5 @@
 
 ## VA
 @VA01 crate newvitas: New Vitas boot test (Rust): memory budget (DMR), cores (CapUnlocker), vitaGL at  — `newvitas`
+@VA02 Vita VPK build (Linux-native, no Python) — `newvitas/build-vpk.sh`
+@VA03 Vita3K install + run + log capture — `scripts/vita3k-run.sh`
