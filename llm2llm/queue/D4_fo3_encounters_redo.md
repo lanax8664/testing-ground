@@ -1,0 +1,2 @@
+# Request: encounters redo (follow-up to D2)
+Task: write newvitas/data/fo3/encounters.toml content (one TOML file). Previous answer had only 2 verified EDIDs (lvlMirelurk, lvlRaiderGun). Use the real Fallout3.esm records: list ECZN (encounter zone) and LVLN/LVLC EDIDs with form IDs from the attached 'fnvtool esm inventory' EDID list; map zones to worldspace regions. Mark anything not in the list unsure=true. No invented EDIDs.

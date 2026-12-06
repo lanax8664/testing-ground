@@ -1,0 +1,2 @@
+# Request: sneak GMST redo (follow-up to C10)
+Task: one Rust file edit of nvv-game/src/fo3_sneak.rs. Replace invented GMSTs (fSneakPerceptionSkillMin/Max, AlertMod, SleepBonus, CombatMod) with the real ESM ones: fSneakBaseValue -35, SkillMult 0.5, ActionMult 2, ExteriorDistanceMult 2, MaxDistance 2500, SoundLosMult 0.1, LightMult 1.4, BootWeightBase 12, BootWeightMult 0.5, RunningMult 1.5, AmbushNonTargetMod 0, fCombatSneakAttackBonusMult 100. Model distance/light/sound/boot weight with them (GECK Detection page); keep tests.

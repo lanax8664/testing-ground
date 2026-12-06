@@ -58,9 +58,9 @@ C6 GNR / Three Dog radio quest flags (fo3_gnr_flags.toml) - queued
 C7 Limb condition and crippled effects (fo3_limbs.rs) - queued
 C8 Item condition and repair formulas (fo3_condition.rs) - queued
 C9 Barter / price formula (fo3_barter.rs) - queued
-C10 Sneak and detection formula (fo3_sneak.rs) - queued
-D1 Encounter zones and levelled-list rules (fo3_levels.rs) - queued
-D2 Wasteland random encounters (fo3_encounters.toml) - queued
+C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> queue/D6
+D1 levlists: ADOPTED (nvv-game fo3_levels.rs; 10 tests; iLevItemLevelDifferenceMax not in ESM, UNSURE)
+D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> queue/D4
 B7 lock/hack: ADOPTED (nvv-game/src/fo3_lockhack.rs; 11 tests; lock 0/25/50/75/100, 4 hack attempts ok; fixed const-fn compile error; GMSTs hardcoded in exe, not in ESM)
 B8 crime: ADOPTED (fo3_crime.rs; 10 tests; crime GMST names (iCrimeGold*) not in ESM, unverified, gold values UNSURE)
 B10 chems: ADOPTED (fo3_chems.rs; 7 tests; rad tiers 200/400/600/800 ok; fixed EDID FragGrenadeExplosion->FragExplosion; Med-X/MedX naming unchecked)

@@ -1,0 +1,139 @@
+# UNVERIFIED: only lvlMirelurk and lvlRaiderGun EDIDs verified in Fallout3.esm (2/2); all other rows empty placeholders (unsure = true).
+# Fallout 3 (vanilla) wasteland encounter notes.
+# Scope: sourced partial inventory; not a claim that all placed references or
+# leveled-list records have been enumerated. Blank IDs are deliberately unknown.
+# Counts: 2 editor IDs verified from GECK documentation; 0 FormIDs verified;
+# 12 encounter/GMST rows marked unsure (record-level verification requires ESM).
+
+format = "fo3.wasteland.encounters/1"
+
+# Runtime model (documented, not inferred from Fallout 1/2's world-map scripts):
+# - Fallout 3 random encounters are attached to predetermined encounter areas.
+# - Areas are divided into location groups A and B; not every encounter is valid
+#   in both groups. A triggered area does not roll a different random event on
+#   every subsequent visit; unique encounters are one-time, repeatable events
+#   may recur. This is separate from ordinary placed/respawning creatures.
+# - Therefore do not implement Fallout 1/2 RndDesrt/RNDCOAST/RNDCITY/RNDMTN
+#   tables or assume one global random-spawn chance.
+# Sources: https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+#          https://fallout-archive.fandom.com/wiki/Fallout_3_random_encounters
+
+[gmst]
+# GECK documents fLevelScalingMult as the amount of player-level scaling used
+# when an encounter zone's stored level is below the current player level.
+# It is not a random encounter spawn-distance/chance/time setting.
+fLevelScalingMult = { value = "", source = "GECK Encounter Zone: https://geckwiki.com/index.php?title=Encounter_Zone", unsure = true, note = "GMST value not verified against Fallout3.esm" }
+
+# No FO3 random-encounter spawn-distance, spawn-time, or spawn-chance GMST
+# was verified in the cited material. Do not substitute similarly named FNV
+# settings or generic engine settings.
+spawn_distance = { value = "", source = "No verified Fallout3.esm/xEdit record", unsure = true }
+spawn_time = { value = "", source = "No verified Fallout3.esm/xEdit record", unsure = true }
+spawn_chance = { value = "", source = "No verified Fallout3.esm/xEdit record", unsure = true }
+
+[[encounter]]
+editor_id = "lvlMirelurk"
+form_id = ""
+kind = "leveled_creature_list"
+condition = "Encounter-zone level selects the closest eligible list entry; GECK example tiers: Mirelurk at 1, Mirelurk Hunter at 9, Mirelurk King at 16."
+source = "GECK Bethsoft Tutorial NPC population: https://geckwiki.com/index.php/Bethsoft_Tutorial_NPC_population"
+unsure = true # EDID verified by GECK; FormID and Fallout3.esm ownership not checked against the ESM.
+
+[[encounter]]
+editor_id = "lvlRaiderGun"
+form_id = ""
+kind = "leveled_npc_list"
+condition = "Generic raider NPC leveled list used for placed leveled NPC markers; actual actor depends on reference level and encounter-zone level."
+source = "GECK Bethsoft Tutorial NPC population: https://geckwiki.com/index.php/Bethsoft_Tutorial_NPC_population"
+unsure = true # EDID verified by GECK; FormID and Fallout3.esm ownership not checked against the ESM.
+
+# Encounter group records below are deliberately left without guessed EDIDs or
+# FormIDs. These are documented event categories, not proof that each category
+# is driven by a single LVLN/LVLC record.
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "karma_hit_squad_regulators"
+condition = "Repeatable encounter in groups A and B; Evil or Very Evil karma."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Exact quest/script/list record IDs not identified.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "karma_hit_squad_talon_company"
+condition = "Repeatable encounter in groups A and B; Good or Very Good karma."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Exact quest/script/list record IDs not identified.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "repeatable_brotherhood_outcast_patrol"
+condition = "Outcast patrol spawn points are shown separately from random encounter locations; patrol encounters are not evidence of a REGN-driven roll."
+source = "Fallout 3 random encounters map and Outcast patrol points: https://fallout-archive.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Exact marker/base/list records not identified.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "repeatable_trader_wanderer"
+condition = "Trader and wastelander events appear among repeatable encounter categories; individual events may have quest-state conditions."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Exact LVLN/LVLC records and conditions not identified.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "repeatable_raider_or_super_mutant_event"
+condition = "Some raider and super mutant events at named locations are scripted/static rather than random encounter events; keep these out of the random pool unless the placed reference proves otherwise."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Exact split between placed, scripted, and random list records requires ESM/reference inspection.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "regional_creature_spawn"
+condition = "Ordinary creature spawns can be drawn from leveled lists and may be region/location dependent; this is distinct from the predetermined special-encounter locations."
+source = "GECK Bethsoft Tutorial NPC population: https://geckwiki.com/index.php/Bethsoft_Tutorial_NPC_population ; Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Per-region creature lists and exact record IDs not established.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "unique_special_encounter"
+condition = "Unique encounters can occur only once per playthrough and are partitioned into location groups; some are restricted to one group."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Individual event-to-record mapping not established.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "repeatable_special_encounter"
+condition = "Repeatable encounters may occur at multiple eligible encounter locations; an activated location does not continuously reroll on every visit."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters"
+unsure = true # Individual event-to-record mapping not established.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "quest_conditioned_encounter"
+condition = "Some listed encounters depend on prior quest outcomes or state; exact quest-stage gates require script/quest record inspection."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters ; Fallout 3 random encounter field guide: https://www.nexusmods.com/fallout3/mods/20520"
+unsure = true # No exact quest IDs or stages asserted.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "broken_steel_added_encounter"
+condition = "Broken Steel adds/changes some fixed-location hostile encounters; these should not automatically be treated as random encounter list entries."
+source = "Broken Steel encounters: https://fallout-archive.fandom.com/wiki/Broken_Steel_encounters"
+unsure = true # Add-on plugin records intentionally not enumerated in this Fallout3.esm-only partial inventory.
+
+[[encounter]]
+editor_id = ""
+form_id = ""
+kind = "random_encounter_location_marker"
+condition = "Predetermined trigger areas are split into groups A and B; first activation determines the encounter at that location. Unique-event trigger state persists."
+source = "Fallout 3 random encounters: https://fallout.fandom.com/wiki/Fallout_3_random_encounters ; Random Encounters Field Guide: https://www.nexusmods.com/fallout3/mods/20520"
+unsure = true # Marker reference EDIDs/FormIDs require ESM reference scan.
