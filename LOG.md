@@ -13,3 +13,4 @@
 - 12-06 scripts/next-id.sh (@IX09) hands out request ids; legacy F1–F12 archived in llm2llm/cycle0/.
 - 12-06 FIRST FO3 BOOT in Vita3K: Vault 101 exit, MQ01 started, 30 FPS; vita3k-run.sh V3K_SHOTS screenshots.
 - 12-06 cook tools nvv-music/navcook/actors/navpieces take main world + master from the game profile (plugins -> Game); FO3 redo: navpieces Vault 101 area 65 navmeshes (was 0); music still 0 (FO3 MUSC/REGN decode, not world).
+- 12-06 FO3 music: nvv-music `fo3()` (MUSC folders/XCMO/RDMD/ZNAM -> one-stem sets, place markers, DefaultBattle bsets; case-insensitive Music\ paths) + fnv-world sky RDAT FO3 enum/flags: FO3 redo music 0->344 markers, 0->28 sets/7 battle sets, 48 files 158 MiB; regions 0->31 lines; weatherfx 0 rainy (correct: FO3 WTHR none rainy/thunder).

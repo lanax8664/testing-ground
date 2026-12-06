@@ -430,6 +430,15 @@ impl RegionWeather {
     }
 }
 
+/// RDAT `type`: a number (FNV schema) or the FO3 schema's enum name.
+fn rdat_type(h: &Value) -> Option<u64> {
+    let t = h.get("type")?;
+    t.as_u64().or_else(|| {
+        let names = ["", "", "Objects", "Weather", "Map", "Land", "Grass", "Sound"];
+        names.iter().position(|n| !n.is_empty() && t.as_str() == Some(n)).map(|i| i as u64)
+    })
+}
+
 /// Every region of the load order with a weather list and at least one area, in FormID
 /// order.
 pub fn region_weathers(lo: &LoadOrder, schema: &Schema) -> Vec<RegionWeather> {
@@ -462,10 +471,12 @@ pub fn region_weathers(lo: &LoadOrder, schema: &Schema) -> Vec<RegionWeather> {
                     }
                 }
                 b"RDAT" => header = f.decode(s),
-                b"RDWT" if header.as_ref().and_then(|h| h.get("type")?.as_u64()) == Some(WEATHER_DATA) => {
+                b"RDWT" if header.as_ref().and_then(rdat_type) == Some(WEATHER_DATA) => {
                     let h = header.as_ref();
-                    rg.flags = h.and_then(|h| num(h, "flags")).unwrap_or(0.0) as u8;
-                    rg.priority = h.and_then(|h| num(h, "priority")).unwrap_or(0.0) as u8;
+                    // FO3 schema: flags as {value, set}, no priority field (its byte is unused[0];
+                    // read as FNV's priority, CHOICE).
+                    rg.flags = h.and_then(|h| num(h, "flags").or_else(|| num(h.get("flags")?, "value"))).unwrap_or(0.0) as u8;
+                    rg.priority = h.and_then(|h| num(h, "priority").or_else(|| h.get("unused")?.get(0)?.as_f64())).unwrap_or(0.0) as u8;
                     for w in f.decode(s).as_ref().and_then(|v| v.as_array()).into_iter().flatten() {
                         if let Some(id) = w.get("weather").and_then(formid_of).and_then(|l| global(lo, pi, l)) {
                             rg.weathers.push(WeatherChoice {
