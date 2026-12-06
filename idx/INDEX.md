@@ -100,6 +100,17 @@
 @HR50 helper request E2 condition repair — `llm2llm/current/E2_fo3_condition_repair.md`
 @HR51 helper request E3 barter — `llm2llm/current/E3_fo3_barter_price.md`
 @HR52 E8 FO3-only script functions: returns + meaning — `llm2llm/current/E8_fo3_only_functions.md`
+@HR53 helper request E9 fo3_opening_a — `llm2llm/current/E9_fo3_opening_a.md`
+@HR54 helper request E10 fo3_opening_b — `llm2llm/current/E10_fo3_opening_b.md`
+@HR55 helper request F1 fo3_armor_repair — `llm2llm/current/F1_fo3_armor_repair.md`
+@HR56 helper request F2 fo3_mq03_05 — `llm2llm/current/F2_fo3_mq03_05.md`
+@HR57 helper request F3 fo3_speech_chance — `llm2llm/current/F3_fo3_speech_chance.md`
+@HR58 helper request F4 fo3_ai_package_types — `llm2llm/current/F4_fo3_ai_package_types.md`
+@HR59 helper request F5 fo3_vats_real_gmst — `llm2llm/current/F5_fo3_vats_real_gmst.md`
+@HR60 helper request F6 fo3_radiation — `llm2llm/current/F6_fo3_radiation.md`
+@HR61 helper request F7 fo3_worldmap_coords — `llm2llm/current/F7_fo3_worldmap_coords.md`
+@HR62 helper request F8 fo3_combat_style — `llm2llm/current/F8_fo3_combat_style.md`
+@HR63 helper request F9 fo3_broken_steel — `llm2llm/current/F9_fo3_broken_steel.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
