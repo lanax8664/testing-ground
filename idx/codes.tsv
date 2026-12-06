@@ -150,3 +150,14 @@
 @HR73	llm2llm/queue/G9_fo3_radio_switching.md	G9 fo3 radio switching
 @HR74	llm2llm/queue/G10_fo3_hit_squads.md	G10 fo3 hit squads
 @SC02	nvforever/crates/fnv-script/src/table.rs	FO3 command table merge (fo3_functions.json into FunctionTable)
+@HR75	llm2llm/queue/H1_fo3_ai_package_gaps.md	H1 AI package gaps (Flee Not Combat, Use Item At, Use Weapon)
+@HR76	llm2llm/queue/H2_fo3_anchorage_stages.md	H2 Operation Anchorage stage meanings
+@HR77	llm2llm/queue/H3_fo3_pitt_stages.md	H3 The Pitt stage meanings
+@HR78	llm2llm/queue/H4_fo3_lookout_stages.md	H4 Point Lookout main quest stage meanings
+@HR79	llm2llm/queue/H5_fo3_zeta_stages.md	H5 Mothership Zeta stage meanings
+@HR80	llm2llm/queue/H6_fo3_side_stages.md	H6 side quests MS04/MS03/MS17/MS10 stage meanings
+@HR81	llm2llm/queue/H7_fo3_bptd_limbs.md	H7 BPTD limb hit chance/damage (Rust)
+@HR82	llm2llm/queue/H8_fo3_unique_weapons.md	H8 unique weapons base + effect
+@HR83	llm2llm/queue/H9_fo3_skill_books.md	H9 skill books + Comprehension (Rust)
+@HR84	llm2llm/queue/H10_fo3_achievements.md	H10 achievements AddAchievement ids
+@HR85	llm2llm/queue/I1_fo3_death_rules.md	I1 death rules (Rust)

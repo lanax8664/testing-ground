@@ -122,6 +122,17 @@
 @HR72 G8 fo3 follower hire — `llm2llm/queue/G8_fo3_follower_hire.md`
 @HR73 G9 fo3 radio switching — `llm2llm/queue/G9_fo3_radio_switching.md`
 @HR74 G10 fo3 hit squads — `llm2llm/queue/G10_fo3_hit_squads.md`
+@HR75 H1 AI package gaps (Flee Not Combat, Use Item At, Use Weapon) — `llm2llm/queue/H1_fo3_ai_package_gaps.md`
+@HR76 H2 Operation Anchorage stage meanings — `llm2llm/queue/H2_fo3_anchorage_stages.md`
+@HR77 H3 The Pitt stage meanings — `llm2llm/queue/H3_fo3_pitt_stages.md`
+@HR78 H4 Point Lookout main quest stage meanings — `llm2llm/queue/H4_fo3_lookout_stages.md`
+@HR79 H5 Mothership Zeta stage meanings — `llm2llm/queue/H5_fo3_zeta_stages.md`
+@HR80 H6 side quests MS04/MS03/MS17/MS10 stage meanings — `llm2llm/queue/H6_fo3_side_stages.md`
+@HR81 H7 BPTD limb hit chance/damage (Rust) — `llm2llm/queue/H7_fo3_bptd_limbs.md`
+@HR82 H8 unique weapons base + effect — `llm2llm/queue/H8_fo3_unique_weapons.md`
+@HR83 H9 skill books + Comprehension (Rust) — `llm2llm/queue/H9_fo3_skill_books.md`
+@HR84 H10 achievements AddAchievement ids — `llm2llm/queue/H10_fo3_achievements.md`
+@HR85 I1 death rules (Rust) — `llm2llm/queue/I1_fo3_death_rules.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`

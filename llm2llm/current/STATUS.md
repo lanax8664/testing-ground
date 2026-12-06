@@ -113,3 +113,16 @@ G7 side quests MS06/MS08/MS13 + HD02 gating (fo3_side_gating.txt) - ANSWERED, AD
 G8 follower hire/fire variables and calls (fo3_followers.txt) - ANSWERED, ADOPTED weak: 25 vars match, meanings tautological; real set/clear points missing -> followers.txt
 G9 Pip-Boy radio station enable/disable + Enclave Radio switch (fo3_radio_switch.txt) - ANSWERED, ADOPTED weak: 19 stations, mostly boilerplate, truncated URLs; enable conditions missing -> radio_switch.txt
 G10 karma hit squads Regulators/Talon (Rust fo3_hit_squads.rs) - ANSWERED, ADOPTED: fo3_hit_squads.rs, 3 tests pass (karma <=-250/>=250, level>=6, perk, dist<=4000, DoOnce)
+
+## Run H1–I1 (queued, in llm2llm/queue/)
+H1 AI package gaps: Flee Not Combat / Use Item At / Use Weapon fields+flags (fo3_ai_package_gaps.txt) - queued
+H2 Operation Anchorage stages OA1-OA4+Fin (fo3_anchorage_stages.txt) - queued
+H3 The Pitt stages Quest01-03 (fo3_pitt_stages.txt) - queued
+H4 Point Lookout main quest stages MQ01-MQ05b (fo3_lookout_stages.txt) - queued
+H5 Mothership Zeta stages MZ1-MZ3 (fo3_zeta_stages.txt) - queued
+H6 side quests MS04/MS03/MS17/MS10 stages (fo3_side_stages.txt) - queued
+H7 BPTD per-limb hit chance/damage/cripple on real BPND data (Rust fo3_bptd.rs) - queued
+H8 unique weapons: base weapon + effect for 52 WeapUnique* (fo3_unique_weapons.txt) - queued
+H9 skill books + Comprehension entry point (Rust fo3_skill_books.rs) - queued
+H10 AddAchievement ids to meaning (fo3_achievements.txt) - queued
+I1 death/knockdown/XP-on-death GMSTs + respawn rules (Rust fo3_death.rs) - queued; workbench (recipes) and fast travel already in workbench.toml / map_rules.toml, skipped
