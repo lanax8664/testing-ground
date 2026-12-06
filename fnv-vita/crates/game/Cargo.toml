@@ -5,3 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
+
+[dev-dependencies]
+ui = { path = "../ui" } # c-357: real-data tests read gmst.gms1 like the app

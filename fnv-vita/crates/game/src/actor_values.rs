@@ -663,3 +663,26 @@ mod tests {
         assert_eq!(layers.current_value(5), Some(6.0));
     }
 }
+
+#[cfg(test)]
+mod k2_real_data {
+    use super::*;
+    /// c-357 K2 oracle (GECK derived-settings formulas, exe GMSTs): all SPECIAL 5, level 1 player →
+    /// skills 15, HP 200, AP 80, carry weight 200. Reads the baked GMSTs (skips without the bake).
+    #[test]
+    fn all_five_level_one_player_matches_the_original() {
+        let Ok(bytes) = std::fs::read("../../../logs/bake/quests.qpk") else { return; };
+        let pack = Qpack::parse(&bytes).unwrap();
+        let gms = std::fs::read("../../../logs/bake/gmst.gms1").unwrap_or_default();
+        let view = ui::gmst::GmstView::parse(&gms).ok();
+        let lookup = |name: &str| pack.gmst_f32(name).or_else(|| view.as_ref().and_then(|v| v.get_f32(name)));
+        let settings = ActorValueSettings::from_lookup(&lookup).unwrap(); // as the app (QPK, then GMS1)
+        let record = ActorBaseRecord { form_id: 7, level: 1, flags: NPC_FLAG_AUTO_CALC_STATS, base_health: 100,
+            special: [5; 7], skills: [0; 14], skill_offsets: [0; 14] };
+        let v = derive_base_values(&record, &settings);
+        for skill in AV_FIRST_SKILL..=AV_LAST_SKILL { if skill != 41 { assert_eq!(v[skill], 15.0, "skill AV {skill}"); } }
+        assert_eq!(v[AV_HEALTH], 200.0);
+        assert_eq!(v[AV_ACTION_POINTS], 80.0);
+        assert_eq!(v[AV_CARRY_WEIGHT], 200.0);
+    }
+}

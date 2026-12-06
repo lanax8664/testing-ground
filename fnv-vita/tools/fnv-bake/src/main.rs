@@ -191,7 +191,7 @@ fn main() {
                 println!("{} {:08X} flags={:08X} eid={eid} top={}", ent.header.kind, ent.header.form_id.0, ent.header.flags, ent.top_group);
                 for s in &rec.subrecords {
                     let k = s.kind.0;
-                    let txt = if text_only_len.iter().any(|t| **t == k) { format!("<text {} bytes>", s.data.len()) }
+                    let txt = if std::env::var("FNV_DUMP_TEXT").is_ok() && &k == b"SCTX" { format!("\n{}", String::from_utf8_lossy(&s.data)) } else if text_only_len.iter().any(|t| **t == k) { format!("<text {} bytes>", s.data.len()) }
                         else if &k == b"CTDA" && s.data.len() >= 24 {
                             let u = |o: usize| u32::from_le_bytes([s.data[o], s.data[o + 1], s.data[o + 2], s.data[o + 3]]);
                             format!("type={:02X} comp={} func={} p1={:08X} p2={:08X} runon={}", s.data[0], f32::from_bits(u(4)), u(8) & 0xFFFF, u(12), u(16), if s.data.len() >= 24 { u(20) } else { 0 })
@@ -201,6 +201,17 @@ fn main() {
                     println!("  {} {:>4} {txt}", s.kind, s.data.len());
                 }
             };
+            // c-356: "cond:FUNC:PARAM1" lists every INFO with that condition (e.g. cond:79:00104C1C).
+            if let Some(spec) = arg1.strip_prefix("cond:") {
+                let mut it = spec.split(':');
+                let func: u32 = it.next().and_then(|s| s.parse().ok()).ok_or("cond:FUNC:PARAM1")?;
+                let p1 = it.next().and_then(|s| u32::from_str_radix(s, 16).ok()).ok_or("cond:FUNC:PARAM1")?;
+                for ent in plugin.records_of_type(esm::FourCC::new(b"INFO")) {
+                    let Ok(rec) = plugin.record(ent) else { continue };
+                    if rec.get_all(esm::FourCC::new(b"CTDA")).any(|s| s.data.len() >= 16 && u32::from_le_bytes([s.data[8], s.data[9], s.data[10], s.data[11]]) & 0xFFFF == func && u32::from_le_bytes([s.data[12], s.data[13], s.data[14], s.data[15]]) == p1) { dump(ent); }
+                }
+                return Ok(());
+            }
             if let Some(npc) = arg1.strip_prefix("npc-info:") {
                 let n = plugin.find_by_editor_id(npc, None).map_err(|e| e.to_string())?.ok_or("npc not found")?;
                 let fid = n.header.form_id.0;

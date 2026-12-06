@@ -1814,3 +1814,212 @@ mod tests {
         assert_eq!(bytes, reencoded);
     }
 }
+/// Version of the payload schema used by the first v3 chunk definitions.
+pub const SAVE_V3_CHUNK_VERSION_1: u16 = 1;
+
+pub const SAVE_V3_TAG_PLYR: [u8; 4] = *b"PLYR";
+pub const SAVE_V3_TAG_QST: [u8; 4] = *b"QST ";
+pub const SAVE_V3_TAG_GLOB: [u8; 4] = *b"GLOB";
+pub const SAVE_V3_TAG_TIME: [u8; 4] = *b"TIME";
+pub const SAVE_V3_TAG_REPU: [u8; 4] = *b"RPU1";
+pub const SAVE_V3_TAG_FURN: [u8; 4] = *b"FURN";
+
+const SAVE_V3_CHUNK_HEADER_LEN: usize = 10;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveV3ChunkError {
+    TruncatedHeader,
+    TruncatedPayload,
+    PayloadTooLarge,
+    LengthOverflow,
+}
+
+/// A borrowed chunk. Unknown tags and versions are retained by the framing
+/// reader so the caller can skip them without understanding their payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SaveV3Chunk<'a> {
+    pub tag: [u8; 4],
+    pub version: u16,
+    pub payload: &'a [u8],
+}
+
+/// Writes the concatenated v3 chunk stream. The outer save header and checksum
+/// remain the responsibility of the existing save envelope code.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SaveV3ChunkWriter {
+    bytes: Vec<u8>,
+}
+
+impl SaveV3ChunkWriter {
+    pub fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    /// Appends one chunk. `length` counts payload bytes only.
+    pub fn push_chunk(
+        &mut self,
+        tag: [u8; 4],
+        version: u16,
+        payload: &[u8],
+    ) -> Result<(), SaveV3ChunkError> {
+        let payload_len = u32::try_from(payload.len())
+            .map_err(|_| SaveV3ChunkError::PayloadTooLarge)?;
+
+        self.bytes.extend_from_slice(&tag);
+        self.bytes.extend_from_slice(&payload_len.to_le_bytes());
+        self.bytes.extend_from_slice(&version.to_le_bytes());
+        self.bytes.extend_from_slice(payload);
+        Ok(())
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+/// Iterates a v3 chunk stream. Advancing past a chunk consumes its complete
+/// payload, so callers may ignore unrecognised tags or unsupported versions.
+#[derive(Clone, Copy, Debug)]
+pub struct SaveV3ChunkReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> SaveV3ChunkReader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn next_chunk(&mut self) -> Result<Option<SaveV3Chunk<'a>>, SaveV3ChunkError> {
+        if self.offset == self.bytes.len() {
+            return Ok(None);
+        }
+
+        let remaining = self.bytes.len().saturating_sub(self.offset);
+        if remaining < SAVE_V3_CHUNK_HEADER_LEN {
+            return Err(SaveV3ChunkError::TruncatedHeader);
+        }
+
+        let header_end = self
+            .offset
+            .checked_add(SAVE_V3_CHUNK_HEADER_LEN)
+            .ok_or(SaveV3ChunkError::LengthOverflow)?;
+        let header = &self.bytes[self.offset..header_end];
+
+        let mut tag = [0u8; 4];
+        tag.copy_from_slice(&header[0..4]);
+        let payload_len = u32::from_le_bytes([
+            header[4], header[5], header[6], header[7],
+        ]) as usize;
+        let version = u16::from_le_bytes([header[8], header[9]]);
+
+        let payload_end = header_end
+            .checked_add(payload_len)
+            .ok_or(SaveV3ChunkError::LengthOverflow)?;
+        if payload_end > self.bytes.len() {
+            return Err(SaveV3ChunkError::TruncatedPayload);
+        }
+
+        let payload = &self.bytes[header_end..payload_end];
+        self.offset = payload_end;
+        Ok(Some(SaveV3Chunk {
+            tag,
+            version,
+            payload,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod save_v3_chunk_codec_tests {
+    use super::{
+        SaveV3ChunkError, SaveV3ChunkReader, SaveV3ChunkWriter,
+        SAVE_V3_CHUNK_VERSION_1, SAVE_V3_TAG_FURN, SAVE_V3_TAG_GLOB,
+        SAVE_V3_TAG_PLYR, SAVE_V3_TAG_QST, SAVE_V3_TAG_REPU, SAVE_V3_TAG_TIME,
+    };
+
+    #[test]
+    fn writer_reader_round_trip_known_and_unknown_chunks() {
+        let mut writer = SaveV3ChunkWriter::new();
+        writer
+            .push_chunk(SAVE_V3_TAG_PLYR, SAVE_V3_CHUNK_VERSION_1, b"player")
+            .unwrap();
+        writer
+            .push_chunk(SAVE_V3_TAG_QST, SAVE_V3_CHUNK_VERSION_1, b"quest-state")
+            .unwrap();
+        writer
+            .push_chunk(SAVE_V3_TAG_GLOB, SAVE_V3_CHUNK_VERSION_1, b"globals")
+            .unwrap();
+        writer
+            .push_chunk(SAVE_V3_TAG_TIME, SAVE_V3_CHUNK_VERSION_1, b"time")
+            .unwrap();
+        writer
+            .push_chunk(SAVE_V3_TAG_REPU, SAVE_V3_CHUNK_VERSION_1, b"reputation")
+            .unwrap();
+        writer
+            .push_chunk(SAVE_V3_TAG_FURN, SAVE_V3_CHUNK_VERSION_1, b"")
+            .unwrap();
+        writer
+            .push_chunk(*b"XTRA", 77, b"future payload")
+            .unwrap();
+
+        let bytes = writer.into_bytes();
+        let mut reader = SaveV3ChunkReader::new(&bytes);
+        let mut seen = Vec::new();
+        while let Some(chunk) = reader.next_chunk().unwrap() {
+            seen.push((chunk.tag, chunk.version, chunk.payload.to_vec()));
+        }
+
+        assert_eq!(seen.len(), 7);
+        assert_eq!(seen[0], (SAVE_V3_TAG_PLYR, 1, b"player".to_vec()));
+        assert_eq!(seen[1], (SAVE_V3_TAG_QST, 1, b"quest-state".to_vec()));
+        assert_eq!(seen[2], (SAVE_V3_TAG_GLOB, 1, b"globals".to_vec()));
+        assert_eq!(seen[3], (SAVE_V3_TAG_TIME, 1, b"time".to_vec()));
+        assert_eq!(seen[4], (SAVE_V3_TAG_REPU, 1, b"reputation".to_vec()));
+        assert_eq!(seen[5], (SAVE_V3_TAG_FURN, 1, Vec::new()));
+        assert_eq!(seen[6], (*b"XTRA", 77, b"future payload".to_vec()));
+        assert_eq!(reader.offset(), bytes.len());
+        assert!(reader.next_chunk().unwrap().is_none());
+    }
+
+    #[test]
+    fn hand_built_empty_chunk_has_tag_length_version_order() {
+        let bytes = [b'T', b'E', b'S', b'T', 0, 0, 0, 0, 3, 0];
+        let mut reader = SaveV3ChunkReader::new(&bytes);
+        let chunk = reader.next_chunk().unwrap().unwrap();
+
+        assert_eq!(chunk.tag, *b"TEST");
+        assert_eq!(chunk.version, 3);
+        assert!(chunk.payload.is_empty());
+        assert_eq!(reader.offset(), bytes.len());
+    }
+
+    #[test]
+    fn rejects_partial_chunk_header() {
+        let bytes = [b'P', b'L', b'Y', b'R', 0, 0, 0];
+        let mut reader = SaveV3ChunkReader::new(&bytes);
+        assert_eq!(
+            reader.next_chunk(),
+            Err(SaveV3ChunkError::TruncatedHeader)
+        );
+    }
+
+    #[test]
+    fn rejects_payload_length_past_end_without_advancing() {
+        let bytes = [b'P', b'L', b'Y', b'R', 4, 0, 0, 0, 1, 0, b'x'];
+        let mut reader = SaveV3ChunkReader::new(&bytes);
+        assert_eq!(
+            reader.next_chunk(),
+            Err(SaveV3ChunkError::TruncatedPayload)
+        );
+        assert_eq!(reader.offset(), 0);
+    }
+}

@@ -2,7 +2,7 @@
 //! PackDecoder is the seam for the sidecar formats omitted from the interface
 //! brief. It must copy every borrowed Pak byte range into owned Vecs.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
@@ -10,6 +10,80 @@ use std::time::Duration;
 
 use crate::{Cell, Door, Gl, GpuChunk, GC_FRAMES};
 use crate::timing::{CellLoadTimings, StepTimer};
+
+/// The FNV interior MRU buffer. `active_name` represents the currently loaded
+/// interior, so it consumes one of the executable's configured buffer slots
+/// without moving the active `Cell` out of the app's normal owner.
+pub struct InteriorCellBuffer {
+    capacity: usize,
+    active_name: Option<String>,
+    cells: VecDeque<Cell>,
+}
+
+impl InteriorCellBuffer {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            active_name: None,
+            cells: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// Mark the current interior. The active cell counts toward `capacity`;
+    /// if it takes a slot from the inactive MRU list, the oldest inactive cell
+    /// is returned to the caller for GL deletion.
+    pub fn set_active(&mut self, name: Option<&str>) -> Option<Cell> {
+        self.active_name = name.map(str::to_owned);
+        let active_slots = if self.active_name.is_some() { 1 } else { 0 };
+        let inactive_limit = self.capacity.saturating_sub(active_slots);
+        if self.cells.len() > inactive_limit {
+            self.cells.pop_back()
+        } else {
+            None
+        }
+    }
+
+    /// Insert a cell that was the active interior. An already-cached copy of
+    /// the same name is replaced; otherwise the least-recently-used tail is
+    /// returned when the configured capacity is exceeded.
+    pub fn insert(&mut self, cell: Cell) -> Option<Cell> {
+        if self.active_name.as_deref() == Some(cell.name.as_str()) {
+            self.active_name = None;
+        }
+        let existing = self.cells.iter().position(|cached| cached.name == cell.name);
+        let replaced = existing.and_then(|index| self.cells.remove(index));
+        self.cells.push_front(cell);
+        if let Some(old) = replaced {
+            return Some(old);
+        }
+        let active_slots = if self.active_name.is_some() { 1 } else { 0 };
+        let inactive_limit = self.capacity.saturating_sub(active_slots);
+        if self.cells.len() > inactive_limit {
+            self.cells.pop_back()
+        } else {
+            None
+        }
+    }
+
+    /// Remove a cached interior for activation. The caller must then call
+    /// `set_active(Some(name))` so the active cell is counted in the capacity.
+    pub fn take(&mut self, name: &str) -> Option<Cell> {
+        let index = self.cells.iter().position(|cached| cached.name == name)?;
+        self.cells.remove(index)
+    }
+
+    pub fn active_name(&self) -> Option<&str> {
+        self.active_name.as_deref()
+    }
+
+    pub fn inactive_len(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn resident_len(&self) -> usize {
+        self.cells.len() + if self.active_name.is_some() { 1 } else { 0 }
+    }
+}
 
 const MAX_WANTED_CELLS: usize = 4;
 const MAX_HEADING_CANDIDATES: usize = 9 + 2; // c-327 O2
@@ -626,6 +700,7 @@ pub struct ExteriorStreamer {
     missing: [Option<Key>; MISSING_CACHE],
     missing_next: usize,
     exclude: Option<Key>,
+    suspended: bool,
     frame: u32,
     worker: Worker,
     upload_queue: Vec<UploadJob>,
@@ -653,6 +728,7 @@ pub fn new(dir: &str, world: &str, max_cells: usize,
         missing: [None; MISSING_CACHE],
         missing_next: 0,
         exclude: None,
+        suspended: false,
         frame: 0,
         upload_queue: Vec::new(),
         upload_budget: AdaptiveUploadBudget::new(upload_config.max_bytes_per_frame),
@@ -1109,6 +1185,10 @@ pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
                        budget: StreamBudget, log: &mut dyn FnMut(&str)) -> StreamFrameTimings {
     let update_started = StepTimer::start();
     let mut timings = StreamFrameTimings::default();
+    if self.suspended {
+        timings.update_total = update_started.elapsed();
+        return timings;
+    }
     self.frame = self.frame.wrapping_add(1);
     self.make_wanted(player);
     let timer = StepTimer::start();
@@ -1119,7 +1199,6 @@ pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
     self.collect_retired(gl);
     timings.gl_delete += timer.elapsed();
     self.schedule_one(log);
-
     let upload = self.upload(gl, player, budget, log);
     timings.gl_rgba = upload.gl_rgba;
     timings.gl_dxt = upload.gl_dxt;
@@ -1127,7 +1206,6 @@ pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
     timings.upload_total = upload.upload_total;
     timings.bytes_uploaded = upload.bytes_uploaded;
     timings.upload_queue_len = upload.upload_queue_len;
-
     if self.frame % 60 == 0 {
         log(&format!(
             "stream-upload frame={} bytes={} queue={} byte_cap={} measured_Bps={:.0}",
@@ -1138,7 +1216,6 @@ pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
             self.upload_budget.bytes_per_second,
         ));
     }
-
     let timer = StepTimer::start();
     self.cleanup_failed(gl);
     timings.gl_delete += timer.elapsed();
@@ -1156,10 +1233,22 @@ pub fn update_profiled(&mut self, gl: &mut dyn Gl, player: [f32; 3],
         }
     }
 
-    pub fn cells(&self) -> impl Iterator<Item = &Cell> {
-        self.slots.iter().filter(|s| s.retire_at.is_none())
-            .filter_map(|s| s.ready.as_ref())
-    }
+/// Retain all ready/partial slots while indoors, but stop selecting new
+/// exterior cells, retiring existing ones, receiving worker results or uploads.
+pub fn set_suspended(&mut self, suspended: bool) {
+    self.suspended = suspended;
+}
+
+pub fn is_suspended(&self) -> bool {
+    self.suspended
+}
+
+pub fn cells(&self) -> impl Iterator<Item = &Cell> {
+    let visible = !self.suspended;
+    self.slots.iter()
+        .filter(move |slot| visible && slot.retire_at.is_none())
+        .filter_map(|slot| slot.ready.as_ref())
+}
     /// Ready cells retained for the GC grace period, including cells marked for retirement.
     pub fn resident_cells(&self) -> impl Iterator<Item = &Cell> {
         self.slots.iter().filter_map(|s| s.ready.as_ref())
@@ -1520,5 +1609,67 @@ mod tests_upload_budget {
 
         assert!(allowed > 0);
         assert!(allowed < DEFAULT_UPLOAD_BYTES_PER_FRAME);
+    }
+}
+#[cfg(test)]
+mod tests_interior_cell_buffer {
+    use super::*;
+
+    fn cell(name: &str, marker: u8) -> Cell {
+        Cell {
+            name: name.to_owned(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            actor_data: vec![marker],
+            chunks: Vec::new(),
+            world: None,
+            spawn: None,
+            doors: Vec::new(),
+            aabb: ([0.0; 3], [0.0; 3]),
+        }
+    }
+
+    #[test]
+    fn active_interior_counts_toward_three_and_oldest_inactive_is_evicted() {
+        let mut buffer = InteriorCellBuffer::new(3);
+
+        buffer.set_active(Some("A"));
+        assert_eq!(buffer.resident_len(), 1);
+        assert!(buffer.insert(cell("A", 1)).is_none());
+
+        buffer.set_active(Some("B"));
+        assert!(buffer.insert(cell("B", 2)).is_none());
+        buffer.set_active(Some("C"));
+        assert!(buffer.insert(cell("C", 3)).is_none());
+        assert_eq!(buffer.inactive_len(), 3);
+
+        let evicted = buffer.set_active(Some("D")).expect("oldest interior must leave the buffer");
+        assert_eq!(evicted.name, "A");
+        assert_eq!(buffer.active_name(), Some("D"));
+        assert_eq!(buffer.resident_len(), 3);
+
+        assert!(buffer.insert(cell("D", 4)).is_none());
+        let reentered = buffer.take("B").expect("B remains cached");
+        assert_eq!(reentered.name, "B");
+        let evicted = buffer.set_active(Some("B"));
+        assert!(evicted.is_none());
+        assert_eq!(buffer.active_name(), Some("B"));
+        assert_eq!(buffer.resident_len(), 3);
+    }
+
+    #[test]
+    fn reinserting_an_existing_cell_replaces_it_and_moves_it_to_mru_front() {
+        let mut buffer = InteriorCellBuffer::new(3);
+        let old = buffer.insert(cell("A", 1));
+        assert!(old.is_none());
+        buffer.insert(cell("B", 2));
+        let replaced = buffer.insert(cell("A", 9)).expect("the old A payload is replaced");
+        assert_eq!(replaced.actor_data, vec![1]);
+
+        buffer.insert(cell("C", 3));
+        let evicted = buffer.set_active(Some("D")).expect("least-recent B is now the tail");
+        assert_eq!(evicted.name, "B");
+        let active_again = buffer.take("A").expect("refreshed A remains cached");
+        assert_eq!(active_again.actor_data, vec![9]);
     }
 }

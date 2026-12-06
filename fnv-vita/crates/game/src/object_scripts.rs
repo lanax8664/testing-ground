@@ -21,6 +21,9 @@ struct RefScript {
     reference: u32,
     script_id: u32,
     locals: ScriptLocals,
+    /// c-356: game time of the last GameMode run (GetSecondsPassed = time since then, like the
+    /// original's per-ScriptEventList timer; event blocks read it without resetting it).
+    last_game_mode: Option<f64>,
 }
 
 #[derive(Default)]
@@ -31,6 +34,10 @@ pub struct ReferenceScripts {
 
 impl ReferenceScripts {
     pub fn new() -> Self { Self::default() }
+    /// c-356: (local id, value) of a reference's script locals (debug harnesses).
+    pub fn locals_of(&self, reference: u32) -> Vec<(u32, f64)> {
+        self.entries.iter().filter(|e| e.reference == reference).flat_map(|e| e.locals.as_slice().iter().map(|l| (l.id, l.value))).collect()
+    }
 
     /// Run `script_id` on `reference` for one event. `action` = the actor that caused it
     /// (IsActionRef; the block's `Begin OnTriggerEnter player` argument must match it).
@@ -55,7 +62,7 @@ impl ReferenceScripts {
             None => {
                 let definitions = script.runtime_locals().map_err(|e| format!("SCPT {script_id:08X}: locals: {e:?}"))?;
                 let locals = ScriptLocals::from_definitions(&definitions).map_err(|e| format!("SCPT {script_id:08X}: locals: {e:?}"))?;
-                self.entries.push(RefScript { reference, script_id, locals });
+                self.entries.push(RefScript { reference, script_id, locals, last_game_mode: None });
                 self.entries.len() - 1
             }
         };
@@ -77,9 +84,14 @@ impl ReferenceScripts {
         state.set_active_event(event_id, action);
         let program = ScriptProgram { form_id: script.form_id, code: script.code(), references: &references };
         let context = ScriptRunContext { default_reference: Some(ScriptReference::from_scro(reference)) };
+        let now = state.game_seconds();
+        let elapsed = entry.last_game_mode.map_or(0.0, |last| (now - last).max(0.0));
+        if event_id == EVENT_GAME_MODE { entry.last_game_mode = Some(now); }
+        let previous_elapsed = state.swap_script_elapsed_seconds(elapsed);
         let mut vm = ScriptVm::new();
         let registry = self.registry.as_mut().expect("registry built above");
         let result = vm.run_with_context(&program, &mut entry.locals, state, registry, context);
+        state.swap_script_elapsed_seconds(previous_elapsed);
         state.clear_active_event();
         for local in entry.locals.as_slice() {
             state.store_reference_variable(reference, local.id, local.value);

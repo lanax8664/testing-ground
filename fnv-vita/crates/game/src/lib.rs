@@ -38,3 +38,5 @@ pub mod far_process; // c-342 T3 part 2
 pub mod sky_colors; // c-340 S10 (provisional blend; exact FillColorBlend = S10b)
 pub mod respawn; // c-322 round N
 pub mod weapon_fire; // c-322 round N
+pub mod move_anim; // c-357 A1 movement anim group selection (NVForever locomotion approach; exe parity unverified)
+pub mod target_select; // c-357 C1 actor-to-actor hostility + target selection

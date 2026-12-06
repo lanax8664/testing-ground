@@ -6,7 +6,7 @@ use game::conditions::World;
 struct W<'a>(&'a game::quests::QuestLog);
 impl World for W<'_> {
     fn quest_stage(&self, q: u32) -> u8 { self.0.get_stage(q).min(255) as u8 }
-    fn quest_var(&self, _: u32, _: u32) -> f32 { 0.0 }
+    fn quest_var(&self, q: u32, v: u32) -> f32 { self.0.get(q).map(|q| q.get_var(v as usize)).unwrap_or(0.0) } // c-356: as the app
     fn actor_value(&self, _: u32, _: u32) -> f32 { 0.0 }
     fn item_count(&self, _: u32, _: u32) -> i32 { 0 }
     fn is_sex(&self, _: u32) -> u8 { 0 }
@@ -42,6 +42,17 @@ fn main() {
     let mut walk_at: Option<f64> = None;
     let mut activated = false;
     let mut stage60_at: Option<f64> = None;
+    // c-356: TALK=1 → from VCG01 80 (Doc sat down) the player talks to Doc: first offered topic each turn
+    // (PICK=2,0,1 picks menu slots in order), Begin+End results run, until the conversation ends.
+    struct Said(Vec<u32>);
+    impl game::dialogue::DialogueHooks for Said { fn on_info_said(&mut self, info: u32) { self.0.push(info); } }
+    let talk = std::env::var("TALK").is_ok();
+    let picks: Vec<usize> = std::env::var("PICK").unwrap_or_default().split(',').filter_map(|s| s.parse().ok()).collect();
+    let mut pick_i = 0usize;
+    let mut session = game::dialogue::DialogueSession::new();
+    let mut talk_at: Option<f64> = None;
+    let mut turns = 0usize;
+    let mut seated = false;
     let dt = 1.0 / 30.0;
     let (mut t, mut line_end, mut menu_end) = (0.0f64, None::<(f64, u32, u32)>, None::<f64>);
     while t < seconds {
@@ -50,7 +61,17 @@ fn main() {
         if stage >= 55 && walk_at.is_none() { walk_at = Some(t); }
         let player = match walk_at { Some(start) => walk[(((t - start) / 3.0) as usize).min(walk.len() - 1)], None => [1300.0, 1600.0, 7400.0] };
         events.clear();
-        triggers.update(&[(0x14, player, 128.0)], &mut events);
+        // c-356: from 80 Doc sits in his exam chair (package + furniture: SIT=0 skips) and the player on the couch.
+        let sit = stage >= 80 && std::env::var("SIT").as_deref() != Ok("0");
+        if sit && !seated { seated = true;
+            let fs = |r: u32, b: u32| game::host::FurnitureState { sitting_state: 3, marker_id: 11, furniture_ref_id: r, furniture_obj_id: b };
+            state.set_furniture_state(0x0010_4C0F, fs(0x0010_55B8, 0x0006_B55D));
+            state.set_furniture_state(0x14, fs(0x0010_3E55, 0x0012_429A));
+            println!("t={t:.1} sit: Doc in DocMitchellChairREF, player on DocMitchellCouchREF");
+        }
+        let player = if sit { [1295.9, 1877.4, 7426.5] } else { player };
+        let actors: Vec<(u32, [f32; 3], f32)> = if sit { vec![(0x14, player, 64.0), (0x0010_4C0F, [1185.3, 1945.0, 7426.4], 64.0)] } else { vec![(0x14, player, 128.0)] };
+        triggers.update(&actors, &mut events);
         for v in triggers.active().map(|v| (v.reference, v.script_id)).collect::<Vec<_>>() {
             if let Err(e) = ref_scripts.run_event(&mut state, &pack, v.0, v.1, game::object_scripts::EVENT_GAME_MODE, None) { println!("t={t:.1} {e}"); }
         }
@@ -66,6 +87,33 @@ fn main() {
             println!("t={t:.1} activate 00104C13 (Vigor Tester)");
             if let Some(q) = state.quest(0x0010_4C1C) { let o: Vec<String> = q.objectives[..q.objective_count].iter().map(|o| format!("{}{}{}", o.objective_id, if o.displayed {"d"} else {""}, if o.completed {"c"} else {""})).collect(); println!("t={t:.1} VCG01 objectives {}", o.join(" ")); }
             if let Err(e) = ref_scripts.run_event(&mut state, &pack, 0x0010_4C13, 0x0010_4C03, game::object_scripts::EVENT_ON_ACTIVATE, Some(0x14)) { println!("t={t:.1} {e}"); }
+        }
+        if talk && stage >= 80 && line_end.is_none() && menu_end.is_none() && turns < 60 {
+            if !session.active && talk_at.is_none() { if let Some(m) = state.pop_conversation_message() { println!("t={t:.1} conversation request {:?}", m.kind); talk_at = Some(t); } }
+            if talk_at.is_some_and(|at| t >= at) {
+                let mut hooks = Said(Vec::new());
+                let world = W(&state.quests);
+                let progressed = if !session.active {
+                    session.start_conversation(&doc, &world, &mut hooks, 0x14, doc.npc_form_id)
+                } else if session.available_topic_count > 0 && !session.ended {
+                    for s in 0..session.available_topic_count { println!("    menu {s}: {}", session.menu_label(&doc, s)); }
+                    let slot = picks.get(pick_i).copied().unwrap_or(0).min(session.available_topic_count - 1);
+                    pick_i += 1;
+                    println!("t={t:.1} choose slot {slot}/{}: {}", session.available_topic_count, session.menu_label(&doc, slot));
+                    session.choose_menu_slot(&doc, slot, &world, &mut hooks, 0x14, doc.npc_form_id)
+                } else { false };
+                for info in hooks.0 {
+                    println!("t={t:.1} talk info {info:08X}");
+                    if let Err(e) = game::info_run::run_info_result_script(&mut state, &pack, info, true, Some(0x0010_4C0F)) { println!("t={t:.1} BEGIN {e}"); }
+                    if let Err(e) = game::info_run::run_info_result_script(&mut state, &pack, info, false, Some(0x0010_4C0F)) { println!("t={t:.1} END {e}"); }
+                }
+                turns += 1;
+                if !progressed || session.ended || session.available_topic_count == 0 {
+                    println!("t={t:.1} conversation ends (progressed={progressed} ended={} topics={})", session.ended, session.available_topic_count);
+                    session = game::dialogue::DialogueSession::new();
+                    talk_at = None;
+                } else { talk_at = Some(t + 0.5); }
+            }
         }
         if let Some((end, info, speaker)) = line_end { if t >= end {
             line_end = None;
@@ -89,6 +137,7 @@ fn main() {
             println!("t={t:.1} menu {r:?} ({ty})");
             state.set_menu_mode_open(true); state.set_open_menu_type(ty); menu_end = Some(t + 1.0);
         } }
+        if std::env::var("LOCALS").is_ok() && ((t * 30.0) as u64) % 90 == 0 && stage >= 80 { println!("t={t:.1} couch {:?} chair {:?} doc_furn {:?} player_furn {:?}", ref_scripts.locals_of(0x0010_55B9), ref_scripts.locals_of(0x0010_5BCE), state.furniture_state(0x0010_4C0F).furniture_ref_id, state.furniture_state(0x14).furniture_ref_id); }
         for (q, s) in state.take_stage_changes() { println!("t={t:.1} stage {q:08X} -> {s}"); }
         while let Some(e) = state.pop_quest_script_error() { println!("t={t:.1} quest error {:08X} {:?}", e.quest_id, e.error); }
         t += dt;

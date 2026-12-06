@@ -1705,6 +1705,10 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
 
     /// Returns seconds since this quest's previous script execution and marks
     /// the beginning of its next execution.
+    /// c-356: game seconds so far (reference scripts measure GetSecondsPassed from it).
+    pub fn game_seconds(&self) -> f64 { self.game_time_seconds }
+    /// c-356: GetSecondsPassed for the script about to run; returns the previous value to restore.
+    pub fn swap_script_elapsed_seconds(&mut self, seconds: f64) -> f64 { core::mem::replace(&mut self.active_script_elapsed_seconds, seconds) }
     pub fn begin_script_run(&mut self, quest_id: u32) -> f64 {
         let Ok(index) = self.quest_runtimes[..self.quest_runtime_count]
             .binary_search_by_key(&quest_id, |entry| entry.quest_id) else { return 0.0; };
@@ -4220,7 +4224,7 @@ OP_COMPLETE_QUEST => {
             OP_START_CONVERSATION => {
                 let source = Self::target_form_id(call.target)?;
                 let target = param_form(&params, 0)?;
-                let topic = param_form(&params, 1)?;
+                let topic = optional_form(&params, 1, 0)?; // c-356: optional (VCG01DocMitchellCouchTriggerSCRIPT calls `StartConversation Player`)
                 let speaker_location = optional_form(&params, 2, 0)?;
                 let target_location = optional_form(&params, 3, 0)?;
                 let head_track = optional_i32(&params, 4, 0)? != 0;

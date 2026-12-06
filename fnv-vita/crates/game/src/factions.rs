@@ -318,6 +318,53 @@ impl FactionTable {
         self.set_actor_faction_rank(npc_base, actor_ref, faction, next)
     }
 
+    /// Fill the actor's active faction IDs in executable order: base NPC_ rows,
+    /// then reference-only additions. The EXE leaves removed slots null in its
+    /// temporary array; this API omits nulls because its reaction loop skips them.
+    /// Output storage is caller-owned and capped by the caller (normally 128).
+    pub fn fill_actor_faction_ids(
+        &self,
+        actor_ref: u32,
+        npc_base: u32,
+        out: &mut [u32],
+    ) -> usize {
+        if actor_ref == 0 || npc_base == 0 || out.is_empty() {
+            return 0;
+        }
+
+        let mut count = 0usize;
+        for entry in &self.ranks[..self.rank_count] {
+            if !entry.used || entry.actor_id != npc_base {
+                continue;
+            }
+            if self.effective_rank(actor_ref, npc_base, entry.faction_id).unwrap_or(-1) < 0 {
+                continue;
+            }
+            if out[..count].contains(&entry.faction_id) {
+                continue;
+            }
+            if count == out.len() {
+                return count;
+            }
+            out[count] = entry.faction_id;
+            count += 1;
+        }
+
+        for entry in &self.ranks[..self.rank_count] {
+            if !entry.used || !entry.runtime || entry.actor_id != actor_ref || entry.rank < 0 {
+                continue;
+            }
+            if out[..count].contains(&entry.faction_id) {
+                continue;
+            }
+            if count == out.len() {
+                return count;
+            }
+            out[count] = entry.faction_id;
+            count += 1;
+        }
+        count
+    }
     /// GetFactionRelation for two actor references. Each actor's memberships
     /// are taken from its live reference overrides plus its NPC_ base SNAMs.
     ///

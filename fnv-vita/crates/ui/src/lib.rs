@@ -51,6 +51,7 @@ pub mod dialog_driver;
 pub mod stats_driver; // c-289: Pip-Boy STATS page (native StatsMenu writes)
 pub mod text_edit_driver; // c-298 K1: TextEditMenu (name entry)
 pub mod race_sex_driver; // c-298 K3: RaceSexMenu part 1
+pub mod tag_skills_driver; // c-357 K1: CharGenMenu tag skills
 pub mod love_tester_driver;
 pub mod computers_driver; // c-308 L3
 pub mod message_driver; // c-308 L7

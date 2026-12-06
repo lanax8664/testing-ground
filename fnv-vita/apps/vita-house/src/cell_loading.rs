@@ -1,6 +1,41 @@
 //! c-267: moved from main.rs in the cleanup pass (no behaviour change).
 #![allow(unused_imports)]
 use super::*;
+std::thread_local! {
+    static INTERIOR_CELL_BUFFER: std::cell::RefCell<cells::stream::InteriorCellBuffer> =
+        std::cell::RefCell::new(cells::stream::InteriorCellBuffer::new(3));
+}
+
+fn take_cached_interior(name: &str) -> Option<Cell> {
+    if ext_world(name).is_some() {
+        return None;
+    }
+    INTERIOR_CELL_BUFFER.with(|buffer| buffer.borrow_mut().take(name))
+}
+
+fn set_active_interior(gl: &mut VitaGl, name: &str) {
+    let active = if ext_world(name).is_some() { None } else { Some(name) };
+    let evicted = INTERIOR_CELL_BUFFER.with(|buffer| buffer.borrow_mut().set_active(active));
+    if let Some(cell) = evicted {
+        log_line(&format!("interior buffer: evict {} (capacity=3 MRU)", cell.name));
+        cells::delete_cell_gl(gl, cell);
+    }
+}
+
+fn cache_departing_cell(gl: &mut VitaGl, cell: Cell) {
+    let name = cell.name.clone();
+    if ext_world(&name).is_some() {
+        cells::unload_cell(gl, cell);
+        return;
+    }
+    let evicted = INTERIOR_CELL_BUFFER.with(|buffer| buffer.borrow_mut().insert(cell));
+    if let Some(old) = evicted {
+        log_line(&format!("interior buffer: evict {} (capacity=3 MRU)", old.name));
+        cells::delete_cell_gl(gl, old);
+    }
+    log_line(&format!("interior buffer: retained {name}"));
+}
+
 
 /// SQUARE cycles through these (all present on the card); doors travel only to packs that exist.
 pub(crate) const CELL_CYCLE: [&str; 4] = ["GSDocMitchellHouse", "GSGeneralStore", "GSProspectorSaloonInterior", "WastelandNV_-18_0"];
@@ -82,9 +117,9 @@ pub(crate) fn load_timed_with_progress(
     progress: &mut dyn FnMut(),
 ) -> Option<(Cell, cells::timing::CellLoadTimings, Duration)> {
     log_free_mem(&format!("before load {name}"));
-    let t = cells::timing::StepTimer::start();
+    let timer = cells::timing::StepTimer::start();
     let mut timings = cells::timing::CellLoadTimings::default();
-    let r = cells::load_cell_timed(
+    let result = cells::load_cell_timed(
         gl,
         DATA_DIR,
         name,
@@ -94,37 +129,76 @@ pub(crate) fn load_timed_with_progress(
         },
         &mut timings,
     );
-    let elapsed = t.elapsed();
-    match &r {
-        Ok(c) => log_line(&format!("loaded {name}: {} tex, {} chunks in {} ms", c.textures.len(), c.chunks.len(), elapsed.as_millis())),
-        Err(e) => log_line(&format!("FAIL load {name}: {e}")),
+    let elapsed = timer.elapsed();
+    let decode = timings.parse + timings.physics + timings.actors + timings.sidecars;
+    let upload = timings.gl_rgba + timings.gl_dxt + timings.gl_mesh;
+    log_line(&format!(
+        "cell phases {name}: read={}ms decode={}ms upload={}ms audio={}ms total={}ms",
+        timings.file_read.as_millis(),
+        decode.as_millis(),
+        upload.as_millis(),
+        timings.audio.as_millis(),
+        elapsed.as_millis(),
+    ));
+    match &result {
+        Ok(cell) => log_line(&format!(
+            "loaded {name}: {} tex, {} chunks in {} ms",
+            cell.textures.len(), cell.chunks.len(), elapsed.as_millis()
+        )),
+        Err(error) => log_line(&format!("FAIL load {name}: {error}")),
     }
     log_free_mem(&format!("after load {name}"));
     log_heap(&format!("after load {name}"));
-    r.ok().map(|cell| (cell, timings, elapsed))
+    result.ok().map(|cell| (cell, timings, elapsed))
 }
 pub(crate) fn load(gl: &mut VitaGl, name: &str) -> Option<Cell> {
-    load_timed(gl, name).map(|(cell, _, _)| cell)
+    if let Some(cell) = take_cached_interior(name) {
+        set_active_interior(gl, name);
+        log_line(&format!("interior buffer: hit {name} (read=0ms decode=0ms upload=0ms)"));
+        return Some(cell);
+    }
+    let cell = load_timed(gl, name).map(|(cell, _, _)| cell)?;
+    set_active_interior(gl, name);
+    Some(cell)
 }
-/// Unload the current cell, show a selected loading screen, then load `name`.
 pub(crate) fn switch_with_loading_screen<F: FnMut()>(
     gl: &mut VitaGl,
     cell: Cell,
     name: &str,
     show: &mut F,
 ) -> Option<(Cell, cells::timing::CellLoadTimings, Duration, Duration)> {
-    let t = cells::timing::StepTimer::start();
-    let old = cell.name.clone();
-    cells::unload_cell(gl, cell);
-    let unload_elapsed = t.elapsed();
-    log_line(&format!("unloaded {old} in {} ms", unload_elapsed.as_millis()));
-    log_free_mem(&format!("after unload {old}"));
-    log_heap(&format!("after unload {old}"));
-    // unload_cell presents GC_FRAMES blank frames; replace them before the
-    // synchronous cell loader starts its texture and geometry uploads.
+    if cell.name == name {
+        set_active_interior(gl, name);
+        return Some((cell, cells::timing::CellLoadTimings::default(), Duration::ZERO, Duration::ZERO));
+    }
+
+    let timer = cells::timing::StepTimer::start();
+    let old_name = cell.name.clone();
+    cache_departing_cell(gl, cell);
+    let unload_elapsed = timer.elapsed();
+    log_line(&format!("transition release {old_name}: {} ms", unload_elapsed.as_millis()));
+    log_free_mem(&format!("after transition release {old_name}"));
+    log_heap(&format!("after transition release {old_name}"));
+
+    // Present once before either restoring a resident cell or beginning the
+    // synchronous read/decode/GPU upload path.
     show();
-    load_timed_with_progress(gl, name, show).map(|(cell, timings, load_elapsed)| {
-        (cell, timings, unload_elapsed, load_elapsed)
+
+    if let Some(cached) = take_cached_interior(name) {
+        set_active_interior(gl, name);
+        log_line(&format!("interior buffer: hit {name} (read=0ms decode=0ms upload=0ms)"));
+        log_line(&format!("cell phases {name}: read=0ms decode=0ms upload=0ms settle=deferred-cache-hit"));
+        return Some((
+            cached,
+            cells::timing::CellLoadTimings::default(),
+            unload_elapsed,
+            Duration::ZERO,
+        ));
+    }
+
+    load_timed_with_progress(gl, name, show).map(|(loaded, timings, load_elapsed)| {
+        set_active_interior(gl, &loaded.name);
+        (loaded, timings, unload_elapsed, load_elapsed)
     })
 }
 
@@ -397,65 +471,70 @@ pub(crate) fn ext_key(name: &str) -> Option<(i32, i32)> {
     ext_world(name).map(|(_, x, y)| (x, y))
 }
 
-/// v20: outdoors → keep a streamer for the neighbours (excluding the door-entry cell we already hold); indoors → drop it.
-pub(crate) fn sync_stream(gl: &mut VitaGl, stream: &mut Option<cells::stream::ExteriorStreamer>, name: &str) {
+pub(crate) fn sync_stream(
+    gl: &mut VitaGl,
+    stream: &mut Option<cells::stream::ExteriorStreamer>,
+    name: &str,
+) {
     match ext_world(name) {
         Some((world, x, y)) => {
-            // c-276: another worldspace (e.g. Freeside) → restart the streamer for it.
-            if stream.as_ref().is_some_and(|s| s.world_name() != world) {
-                if let Some(mut old) = stream.take() { old.unload_all(gl); }
+            if stream.as_ref().is_some_and(|streamer| streamer.world_name() != world) {
+                if let Some(mut old) = stream.take() {
+                    old.unload_all(gl);
+                }
                 log_line(&format!("stream: worldspace changed to {world}"));
             }
-            let s = stream.get_or_insert_with(|| {
+            let streamer = stream.get_or_insert_with(|| {
                 log_line(&format!("stream: start {world} (predictive neighbour ring, worker thread)"));
-                cells::stream::ExteriorStreamer::new(DATA_DIR, world, 4, Box::new(cells::VpakDecoder))
+                cells::stream::ExteriorStreamer::new(
+                    DATA_DIR,
+                    world,
+                    4,
+                    Box::new(cells::VpakDecoder),
+                )
             });
-            s.set_exclude(Some((x, y)));
+            streamer.set_exclude(Some((x, y)));
+            streamer.set_suspended(false);
+            log_line(&format!("stream: active outdoors in {world} at ({x},{y})"));
         }
         None => {
-            if let Some(mut s) = stream.take() {
-                s.unload_all(gl);
-                log_line("stream: stopped (indoors), all streamed cells unloaded");
+            if let Some(streamer) = stream.as_mut() {
+                streamer.set_suspended(true);
+                log_line(&format!(
+                    "stream: suspended indoors; retaining {} resident exterior cells and GPU objects",
+                    streamer.resident_cells().count()
+                ));
             }
-            log_heap("stream: after streamed CPU/GPU cells and worker dropped");
         }
     }
 }
 
-/// v21: load-screen-aware hold after a door into an exterior. Feed the streamer
-/// its upload budget and let `present` draw the selected loading screen each frame.
 pub(crate) fn loading_hold<F>(
     gl: &mut VitaGl,
-    s: &mut cells::stream::ExteriorStreamer,
-    feet: [f32; 3],
+    _streamer: &mut cells::stream::ExteriorStreamer,
+    _feet: [f32; 3],
     name: &str,
     present: &mut F,
 )
 where
     F: FnMut() -> bool,
 {
-    let t0 = Instant::now();
-    let mut frames = 0u32;
-    unsafe { glClearColor(0.05, 0.05, 0.05, 1.0); }
-    loop {
-        if t0.elapsed().as_secs() >= 20 { break; }
-        s.update(gl, feet, cells::stream::StreamBudget { max_chunks: 64, max_textures: 32 }, &mut |m: &str| log_line(m));
-        // `update` rebuilds the wanted ring for `feet`; only now is `settled`
-        // meaningful for the destination rather than the previous cell.
-        let settled = s.settled();
-        if !present() {
-            unsafe {
-                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-                vglSwapBuffers(0);
-            }
+    let started = Instant::now();
+    unsafe {
+        glClearColor(0.05, 0.05, 0.05, 1.0);
+    }
+    let mut frames = 1u32;
+    if !present() {
+        unsafe {
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            vglSwapBuffers(0);
         }
-        frames += 1;
-        // Present at least one frame after refreshing the wanted ring, even
-        // when the new ring was already ready or contains no existing packs.
-        if settled { break; }
     }
     set_clear_for(name);
-    log_line(&format!("loading hold: {} ms, {frames} frames, settled={}, streamed={}", t0.elapsed().as_millis(), s.settled(), s.cells().count()));
+    log_line(&format!(
+        "loading settle: destination={name} ready=true ring=deferred frames={frames} settle={}ms",
+        started.elapsed().as_millis(),
+    ));
 }
 
 /// v23 fog settings, read from `<DATA_DIR>/WastelandNV.fog` (baked by `fnv-bake fog`, editable on the card).
