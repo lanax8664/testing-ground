@@ -12,7 +12,7 @@
 Day 1
 - [x] Linux cooker builds + runs on FO3
 - [x] Record coverage FO3 vs FNV layout
-- [ ] Cook finishes all 47 steps (fix FNV hard-codes as they fail)
+- [x] Cook finishes all 47 steps (12-06, 37 min, 8.4 GB, 0 failed models; achievements left out)
 - [ ] Game profile in the Vita app (@GP): start world/cell, master, FNV-only systems off for FO3 (38 files hard-code FNV)
 - [ ] Debug start at the Vault 101 exit (from @HR02)
 Day 2
@@ -35,3 +35,21 @@ Later: performance (GL state cache, batching, multicore), polish.
 5. Helper requests @HR01–@HR03 are with the owner; answers will arrive in `llm2llm/answers/`.
 6. GitLab (`origin`) refuses the key until the owner adds `~/.ssh/fo3-vita.pub`; then `scripts/push.sh`.
 7. Data disk must be mounted (`sudo mount /dev/nvme1n1 /mnt/internal-dsk`, owner) after a reboot.
+
+## FO3 engine differences to act on (from F3)
+(F3 answer: llm2llm/answers/F3_r1.md; mod-sourced claims unverified, check against exe/ESM.)
+- Disable FNV-only runtime paths for FO3 (not just menus): Hardcore -> src/gameloot.rs, src/gamestatus.rs, nvv-game/src/settings.rs
+- Faction reputation (REPU) off; Karma stays -> src/gamecrime.rs, src/gamegeneral.rs
+- Caravan (CCRD/CDCK) off -> src/gamecaravan.rs; casinos (CSNO/CHIP) off -> src/gamecasino.rs
+- Companion wheel off; FO3 commands go through dialogue -> src/gamewheel.rs
+- Weapon mods (IMOD) and alt-ammo (AMEF) off -> src/gamemods.rs, src/gamecombat.rs, src/gameitems.rs
+- Challenges (CHAL) off -> src/gameachievements.rs
+- Armour is DR (percentage), no DT -> src/gamecombat.rs (damage resolution; F9 will give formulas)
+- Level cap 20 (30 with Broken Steel), perk EVERY level, skill pts 10+INT (Educated +3) -> use nvv-game/src/fo3_progression.rs (adopted); wire into src/gamechargen.rs / gamestatus.rs
+- Combat skills Small Guns/Big Guns/Energy/Melee/Unarmed (not Guns/Explosives) -> src/gamecombat.rs, src/gamechargen.rs (see F7)
+- Old FO3 spread/aim model, no ADS (FNV ADS/controller path off) -> src/gamecombat.rs
+- Bobbleheads (SPECIAL/skill permanent bonus) are script-driven data; no engine change expected
+- Pip-Boy 3000 green default colour, no DT/REPU/mod pages -> nvv-game/src/pipboy.rs, src/gameterm.rs
+- VATS: fVATSDistanceFactor exists in FO3, not FNV; AP 65+2*AG (FNV 3*AG) -> src/gamecombat.rs
+- Sneak/detection uses older formula (no level/armour penalties) -> src/gameai.rs
+- Doubtful claims: "Pip-Boy 3000A" for FNV and amber default (FNV is Pip-Boy 3000, green->amber is unverified); many rows cite wiki/fandom, not exe, so mark all as UNSURE until read from the exe or GMSTs.
