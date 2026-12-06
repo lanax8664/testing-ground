@@ -801,7 +801,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: disease query semantics not confirmed for FO3"
     },
     {
       "opcode": "0x1028",
@@ -2154,10 +2154,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true when actor has shield equipped and visibly held [https://cs.uesp.net/wiki/IsShieldOut]"
     },
     {
       "opcode": "0x1068",
@@ -2400,10 +2400,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests whether actor has violated its aggro radius [https://geckwiki.com/index.php?title=GetActorAggroRadiusViolated]"
     },
     {
       "opcode": "0x1077",
@@ -2432,10 +2432,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if calling actor knows specified crime occurred [https://cs.uesp.net/wiki/GetCrimeKnown]"
     },
     {
       "opcode": "0x1078",
@@ -2534,10 +2534,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: tests whether caller knows criminal committed specified crime against it [https://cs.uesp.net/wiki/GetCrime]"
     },
     {
       "opcode": "0x107B",
@@ -2549,7 +2549,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: greeting-state condition semantics not confirmed"
     },
     {
       "opcode": "0x107C",
@@ -2578,10 +2578,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: true if actor is a guard [https://geckwiki.com/index.php?title=IsGuard]"
     },
     {
       "opcode": "0x107E",
@@ -3034,10 +3034,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if object supports attached flame nodes [https://cs.uesp.net/wiki/CanHaveFlames]"
     },
     {
       "opcode": "0x109A",
@@ -3046,10 +3046,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if flame-node objects are attached to object [https://cs.uesp.net/wiki/HasFlames]"
     },
     {
       "opcode": "0x109B",
@@ -3058,10 +3058,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: attaches flame-node objects to object [https://cs.uesp.net/wiki/AddFlames]"
     },
     {
       "opcode": "0x109C",
@@ -3070,10 +3070,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: removes flame-node objects from object [https://cs.uesp.net/wiki/RemoveFlames]"
     },
     {
       "opcode": "0x109D",
@@ -3566,10 +3566,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if calling actor is detected by another actor [https://cs.uesp.net/wiki/IsActorDetected]"
     },
     {
       "opcode": "0x10B6",
@@ -3740,10 +3740,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: modifies player's cumulative value of stolen goods sold [https://cs.uesp.net/wiki/ModAmountSoldStolen]"
     },
     {
       "opcode": "0x10C0",
@@ -3798,10 +3798,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: sets or clears player's expelled flag for faction [https://cs.uesp.net/wiki/SetPCExpelled]"
     },
     {
       "opcode": "0x10C3",
@@ -3818,10 +3818,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if player murdered a member of faction [https://cs.uesp.net/wiki/GetPCFactionMurder]"
     },
     {
       "opcode": "0x10C4",
@@ -3844,10 +3844,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: sets or clears player's faction-murder flag [https://cs.uesp.net/wiki/SetPCFactionMurder]"
     },
     {
       "opcode": "0x10C5",
@@ -3910,10 +3910,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if player attacked a member of faction [https://cs.uesp.net/wiki/GetPCFactionAttack]"
     },
     {
       "opcode": "0x10C8",
@@ -3936,10 +3936,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: sets or clears player's faction-attack flag [https://cs.uesp.net/wiki/SetPCFactionAttack]"
     },
     {
       "opcode": "0x10C9",
@@ -4040,10 +4040,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: returns whether actor is currently forced to run [https://cs.uesp.net/wiki/GetForceRun]"
     },
     {
       "opcode": "0x10D1",
@@ -4060,10 +4060,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: enables or disables actor's forced-running state [https://cs.uesp.net/wiki/SetForceRun]"
     },
     {
       "opcode": "0x10D2",
@@ -4194,10 +4194,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: opens player class-selection menu [https://cs.uesp.net/wiki/ShowClassMenu]"
     },
     {
       "opcode": "0x10DA",
@@ -4230,10 +4230,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: opens player name-entry menu [https://cs.uesp.net/wiki/ShowNameMenu]"
     },
     {
       "opcode": "0x10DD",
@@ -4306,10 +4306,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: returns current persuasion wheel number [https://cs.uesp.net/wiki/GetPersuasionNumber]"
     },
     {
       "opcode": "0x10E2",
@@ -4350,10 +4350,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if player's default class matches specified class [https://cs.uesp.net/wiki/GetIsClassDefault]"
     },
     {
       "opcode": "0x10E5",
@@ -4362,10 +4362,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: returns degree of match between current and default class [https://cs.uesp.net/wiki/GetClassDefaultMatch]"
     },
     {
       "opcode": "0x10E6",
@@ -4444,10 +4444,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: opens spell-making menu [?: no verified public function page located]"
     },
     {
       "opcode": "0x10EB",
@@ -4845,7 +4845,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: used-item level query semantics not confirmed"
     },
     {
       "opcode": "0x1103",
@@ -5325,7 +5325,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: ?: exact function semantics not confirmed by located public page []"
     },
     {
       "opcode": "0x111B",
@@ -5686,10 +5686,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if calling actor's AI has been turned off [https://cs.uesp.net/wiki/IsActorsAIOff]"
     },
     {
       "opcode": "0x1130",
@@ -5722,10 +5722,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if calling actor currently has a torch out [https://cs.uesp.net/wiki/IsActorUsingATorch]"
     },
     {
       "opcode": "0x1133",
@@ -5889,7 +5889,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: total-persuasion query semantics not confirmed"
     },
     {
       "opcode": "0x113C",
@@ -5941,7 +5941,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: idle completion query semantics not confirmed from public documentation"
     },
     {
       "opcode": "0x113F",
@@ -6057,7 +6057,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: unused slot"
     },
     {
       "opcode": "0x1146",
@@ -6078,10 +6078,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if actor is currently riding a horse [?: no verified public function page located]"
     },
     {
       "opcode": "0x1148",
@@ -6183,7 +6183,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: triggers essential-character death/reload handling; exact behavior unverified"
     },
     {
       "opcode": "0x114E",
@@ -6223,7 +6223,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: copies NPC statistics; exact target/default behavior unverified"
     },
     {
       "opcode": "0x1150",
@@ -6276,10 +6276,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: true if reference is player's last-ridden horse [?: no verified public function page located]"
     },
     {
       "opcode": "0x1154",
@@ -6351,7 +6351,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: opens a viewer for string data; exact interface and arguments unverified"
     },
     {
       "opcode": "0x1158",
@@ -6487,7 +6487,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: master-file seek-data diagnostic function; exact behavior unverified"
     },
     {
       "opcode": "0x1160",
@@ -6499,7 +6499,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: outputs master-file seek-data diagnostics; exact behavior unverified"
     },
     {
       "opcode": "0x1161",
@@ -6632,10 +6632,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion heritage: tests whether player has a last-ridden-horse reference [https://cs.uesp.net/wiki/GetPlayerHasLastRiddenHorse]"
     },
     {
       "opcode": "0x116B",
@@ -6864,10 +6864,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: opens hacking minigame interface [?: no verified public function page located]"
     },
     {
       "opcode": "0x1179",
@@ -6876,10 +6876,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "none",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: opens surgery/face-customization menu [?: no verified public function page located]"
     },
     {
       "opcode": "0x117A",
@@ -6903,7 +6903,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: unused slot"
     },
     {
       "opcode": "0x117C",
@@ -7399,7 +7399,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: unused slot"
     },
     {
       "opcode": "0x1195",
@@ -8381,7 +8381,7 @@
       "returns": null,
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "UNVERIFIED (G3): ?: tests whether specified idle was last played; exact condition semantics unverified"
     },
     {
       "opcode": "0x11C4",
@@ -9602,10 +9602,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests whether target's right-side VATS hit area is unobstructed [https://geckwiki.com/index.php?title=GetVATSRightAreaFree]"
     },
     {
       "opcode": "0x1207",
@@ -9622,10 +9622,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests whether target's left-side VATS hit area is unobstructed [https://geckwiki.com/index.php?title=GetVATSLeftAreaFree]"
     },
     {
       "opcode": "0x1208",
@@ -9642,10 +9642,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests whether target's rear VATS hit area is unobstructed [https://geckwiki.com/index.php?title=GetVATSBackAreaFree]"
     },
     {
       "opcode": "0x1209",
@@ -9662,10 +9662,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests whether target's front VATS hit area is unobstructed [https://geckwiki.com/index.php?title=GetVATSFrontAreaFree]"
     },
     {
       "opcode": "0x120A",
@@ -9718,10 +9718,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests visibility of target's right-side VATS hit area [https://geckwiki.com/index.php?title=GetVATSRightTargetVisible]"
     },
     {
       "opcode": "0x120E",
@@ -9738,10 +9738,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests visibility of target's left-side VATS hit area [https://geckwiki.com/index.php?title=GetVATSLeftTargetVisible]"
     },
     {
       "opcode": "0x120F",
@@ -9758,10 +9758,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests visibility of target's rear VATS hit area [https://geckwiki.com/index.php?title=GetVATSBackTargetVisible]"
     },
     {
       "opcode": "0x1210",
@@ -9778,10 +9778,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "FO3 GECK: tests visibility of target's front VATS hit area [https://geckwiki.com/index.php?title=GetVATSFrontTargetVisible]"
     },
     {
       "opcode": "0x1211",

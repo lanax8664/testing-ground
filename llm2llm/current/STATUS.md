@@ -102,14 +102,14 @@ F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - A
 F4 AI package types: PARTLY adopted -> newvitas/data/fo3/ai_packages.txt (13/16 types with type numbers matching xEdit's order, flags with sources; missing Flee Not Combat, Use Item At, Use Weapon)
 
 ## Run F10–G10 (queued, in llm2llm/queue/)
-F10 MS11/MS12 stage meanings (fo3_ms11_ms12.txt) - queued
-G1 GNR news flags per quest (fo3_gnr_news.txt) - queued
+F10 MS11/MS12 stage meanings (fo3_ms11_ms12.txt) - ANSWERED, ADOPTED: 19/19 stage numbers match ESM; meanings partly UNVERIFIED -> ms11_ms12.txt (supersedes megaton.txt MS11 40/60)
+G1 GNR news flags per quest (fo3_gnr_news.txt) - ANSWERED, ADOPTED weak: 55 rows, vars match, only ~3 set-by stages (MQ02Clear row is a template copy); meanings generic UNVERIFIED -> gnr_news.txt
 G2 The Pitt + Broken Steel start stages (fo3_dlc_start.txt) - queued
-G3 meanings of 54 undocumented FO3-only script functions (fo3_functions54.txt) - queued
-G4 encounter zones ECZN + LVLC lists (fo3_encounters.txt) - queued; XEZN cell placement not extracted, lead to dump
-G5 MQ06-MQ08 stage meanings (fo3_mq06_08.txt) - queued
-G6 MQ09-MQ12 stage meanings (fo3_mq09_11.txt) - queued
-G7 side quests MS06/MS08/MS13 + HD02 gating (fo3_side_gating.txt) - queued
-G8 follower hire/fire variables and calls (fo3_followers.txt) - queued
-G9 Pip-Boy radio station enable/disable + Enclave Radio switch (fo3_radio_switch.txt) - queued
-G10 karma hit squads Regulators/Talon (Rust fo3_hit_squads.rs) - queued
+G3 meanings of 54 undocumented FO3-only script functions (fo3_functions54.txt) - ANSWERED, ADOPTED: 54/54 names+opcodes match; 40 with meaning (UESP/GECK), 14 unknown; merged returns+note into fo3_functions.json
+G4 encounter zones ECZN + LVLC lists (fo3_encounters.txt) - ANSWERED, ADOPTED: 129 ECZN + 10 LVLC, all FormID/min/flags/LVLC ids match request+ESM; regions EDID-derived UNVERIFIED -> encounters_zones.txt; XEZN cell placement still missing
+G5 MQ06-MQ08 stage meanings (fo3_mq06_08.txt) - ANSWERED, ADOPTED: stage lists match ESM; next-stage column guessed, UNVERIFIED -> mq06_08.txt
+G6 MQ09-MQ12 stage meanings (fo3_mq09_11.txt) - ANSWERED, ADOPTED: MQ09/MQ11 stage lists match ESM; MQ10/MQ12 cut content, thin; UNVERIFIED -> mq09_12.txt
+G7 side quests MS06/MS08/MS13 + HD02 gating (fo3_side_gating.txt) - ANSWERED, ADOPTED with warnings: stage lists match ESM; MS13 15/25/35/45 and HD02 100 gate wrong/doubtful; gates UNVERIFIED -> side_gating.txt
+G8 follower hire/fire variables and calls (fo3_followers.txt) - ANSWERED, ADOPTED weak: 25 vars match, meanings tautological; real set/clear points missing -> followers.txt
+G9 Pip-Boy radio station enable/disable + Enclave Radio switch (fo3_radio_switch.txt) - ANSWERED, ADOPTED weak: 19 stations, mostly boilerplate, truncated URLs; enable conditions missing -> radio_switch.txt
+G10 karma hit squads Regulators/Talon (Rust fo3_hit_squads.rs) - ANSWERED, ADOPTED: fo3_hit_squads.rs, 3 tests pass (karma <=-250/>=250, level>=6, perk, dist<=4000, DoOnce)

@@ -1,0 +1,40 @@
+MS06 | 5 | initial abolitionist objective begins | Speak with Hannibal Hamlin at Temple of the Union | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 10 | Temple assistance and Lincoln Memorial scouting | Accept Hannibal's request; quest setup enables Temple actors | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 12 |  | ?: no public quest-stage description or documented gate found | ?: no public source identifies this stage
+MS06 | 15 | Lincoln Memorial objective displayed | ?: stage-specific trigger not documented separately | ?: no public source identifies this stage
+MS06 | 25 | Lincoln poster delivered; objective updated | Obtain Lincoln Memorial poster from Museum of History and give Caleb | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 30 | Hannibal's group begins its move | Caleb ready and Memorial scouting reported; group relocation starts | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 50 |  | ?: actor rename script effect has no documented player gate | ?: no public source identifies this stage
+MS06 | 60 |  | ?: item and ally changes not tied to a documented stage gate | ?: no public source identifies this stage
+MS06 | 100 | quest complete, karma +400, 300 XP | Complete abolitionist route; meet Hannibal at Lincoln Memorial | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 110 | quest complete, karma -400, 300 XP | Betray Temple location; complete Leroy's slaver attack route | https://fallout.fandom.com/wiki/Head_of_State
+MS06 | 200 | quest failed | ?: failure condition for this internal stage not specified publicly | ?: no public source identifies this stage
+MS08 | 1 | quest clue acquisition begins | Speak with Dr. Zimmer or discover a Replicated Man holotape | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 2 | clue-start branch advances | ?: exact trigger for this internal setup stage is undocumented | ?: no public source identifies this stage
+MS08 | 3 | learn more about escaped android | Begin investigation through Zimmer, holotapes, or clue sources | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 4 |  | ?: enable/EVP script stage has no documented player gate | ?: no public source identifies this stage
+MS08 | 5 | visit Rivet City for android clues | Discover initial clue or follow Zimmer lead to Rivet City | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 10 | search for clues about missing android | Gather sufficient clues from holotapes or knowledgeable wastelanders | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 15 | continue clues or report android dead | Obtain further clues; alternatively tell Zimmer android is dead | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 20 | learn what Pinkerton knows | Find and question Horace Pinkerton in Rivet City's Broken Bow | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 100 | report to Zimmer or warn Harkness | Reach final confrontation branch after identifying Harkness as android | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS08 | 200 | quest finished | Resolve final Zimmer/Harkness confrontation or choose dead-android report | https://fallout.fandom.com/wiki/The_Replicated_Man
+MS13 | 1 | enslave listed VIPs | First approach Paradise Falls and accept Grouse's capture offer | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 10 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 11 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
+MS13 | 15 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 20 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 21 |  | ?: death of Susan Lancaster can set MS13 stage 21; other gate detail unknown | https://fallout.fandom.com/wiki/SusanLancasterScript
+MS13 | 25 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 30 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 31 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
+MS13 | 35 | continue capture sequence | Complete preceding VIP capture and advance to next target | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 40 | one VIP capture credited, 75 XP | Mesmetron a listed VIP, attach Grouse's slave collar, return safely | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 41 |  | ?: exact target-specific failure trigger for this branch not documented | ?: no public source identifies this stage
+MS13 | 45 | return-to-Grouse sequence | Finish preceding VIP capture and report to Grouse | https://fallout.fandom.com/wiki/Strictly_Business
+MS13 | 100 |  | ?: stage has no decoded functions and no public stage description | ?: no public source identifies this stage
+MS13 | 200 |  | ?: failure-stage gate not documented by public quest walkthrough | ?: no public source identifies this stage
+MS13 | 240 |  | ?: added item is not identified by public quest-stage documentation | ?: no public source identifies this stage
+MS13 | 250 | quest failure or terminal failure message | ?: exact failure condition for this stage not publicly documented | ?: no public source identifies this stage
+HD02 | 0 | house ownership quest initialized | ?: suite purchase gate not established by public sources; see stage 100 | ?: no public source identifies this stage
+HD02 | 100 | Tenpenny suite ownership awarded | Complete The Power of the Atom by detonating Megaton; Burke awards suite | https://fallout.fandom.com/wiki/Tenpenny_Tower_suite

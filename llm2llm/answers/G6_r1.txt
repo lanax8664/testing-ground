@@ -1,0 +1,28 @@
+MQ09 | 0 |  | 1 | ?: no stage objective documented
+MQ09 | 1 |  | 10 | ?: setup script only; no public objective mapping
+MQ09 | 10 | Get free from the chair. | 20 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 20 | Retrieve equipment from the locker. | 30 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 30 | Meet President Eden in his office. | 40 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 40 | Take the vial of the modified FEV. | 50 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 50 | Escape the Enclave base. | 60 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 60 | Report to Elder Lyons; starts MQ11 stage 1. | MQ11:1 | https://fallout.fandom.com/wiki/The_American_Dream
+MQ09 | 200 | Quest complete; awards completion XP and achievement. | end | https://fallout.fandom.com/wiki/The_American_Dream
+MQ10 | 0 |  | 10 | ?: cut quest stage has no documented objective
+MQ10 | 10 | Enter Rivet City through the underwater hatch; objective-only. | 20 | https://fallout-archive.fandom.com/wiki/Infiltration_%28quest%29
+MQ10 | 20 | Obtain the prototype power source; objective-only. | 30 | https://fallout-archive.fandom.com/wiki/Infiltration_%28quest%29
+MQ10 | 30 | Return the prototype power source to Scribe Rothchild; objective-only. | 40 | https://fallout-archive.fandom.com/wiki/Infiltration_%28quest%29
+MQ10 | 40 | Meet Elder Lyons in his study; objective-only. | 100 | https://fallout-archive.fandom.com/wiki/Infiltration_%28quest%29
+MQ10 | 100 | Cut quest completion stage; no stage script actions. | end | https://fallout-archive.fandom.com/wiki/Infiltration_%28quest%29
+MQ11 | 0 |  | 1 | ?: no stage objective documented
+MQ11 | 1 | Follow Elder Lyons to the Citadel Lab. | 2 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 2 |  | 10 | ?: StopLook function only; no public objective mapping
+MQ11 | 10 | Speak with Sarah Lyons for the mission briefing. | 20 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 20 | Prepare for battle, then report to Sarah Lyons. | 25 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 25 |  | 30 | ?: EVP animation-package call only; no public objective mapping
+MQ11 | 30 | Follow Liberty Prime toward Project Purity. | 40 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 40 | Reach the Project Purity Control Room. | 50 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 50 | Secure the Project Purity Control Room. | 60 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 60 | Activate Project Purity; ending choice sequence. | 61 or 200 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 61 | Cycle the airlock for Sarah. | 200 | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ11 | 200 | Starts EndingBinks ending-slideshow quest. | end | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ12 |  |  | end | ?: Last Rites is identified as cut content, but no stage number or stage meaning is documented

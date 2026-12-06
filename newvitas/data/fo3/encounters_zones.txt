@@ -1,0 +1,148 @@
+# G4 (judged Dec 6): 129 ECZN + 10 LVLC rows; every FormID/min/flags matches the request's ESM dump (spot-checked HitSquadZone, WastelandZone, DefaultSupermutant vs Fallout3.esm; LVLC entries for EncWastelandMoleRat/EncRobotTalon). Purposes are EDID-derived, region labels UNVERIFIED (no XEZN cell data). Format: kind | edid | purpose (FormID/min/flags inline) | region | source_url
+# Fallout 3 encounter zones (ECZN) and leveled creature lists (LVLC).
+# ECZN: min is Minimum Level; flags: bit 0x01 Never Resets, bit 0x02 Match PC Below Minimum.
+# Zone level is fixed when first loaded; LVLC selection uses that stored level.
+# Reset: Never Resets prevents cell reset; otherwise respawn timing uses iHoursToRespawnCell (72h default).
+# ECZN FormIDs/min/flags and LVLC FormIDs are transcribed from the decoded input supplied with this request.
+# Region labels below are cautious EDID-derived labels, not verified XEZN cell membership.
+# Sources: GECK Encounter Zone + SetZoneRespawns; fopdoc ECZN schema; Fallout Wiki random encounters.
+# Unknown cell mappings and record-specific placements are not asserted as verified.
+ECZN | RepDaveZone | Dave-related encounter zone; record-specific spawn use not publicly documented; FormID=0x0007E700; min=3; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | EnclaveNoRespawn | Enclave encounter zone; never-reset cell state; FormID=0x0007D7A5; min=5; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RaiderRespawn | Raider encounter zone; cells may reset; FormID=0x0007D7A4; min=3; flags=0 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RaiderNoRespawn | Raider encounter zone; never-reset cell state; FormID=0x0007D785; min=3; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | EvergreenMillsZoneRespawn | Evergreen Mills encounter zone; respawning cells; FormID=0x0007D3F5; min=3; flags=0 | Evergreen Mills | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | HitSquadZone | Hit-squad encounter zone; high minimum and match-below flag; FormID=0x0007D2C2; min=20; flags=3 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ProjectPurityExteriorMutantsZone | Exterior mutant encounter zone; never-reset cell state; FormID=0x00076307; min=0; flags=1 | Project Purity exterior | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCLenfantPlazaRespawn | L'Enfant Plaza encounter zone; never-reset cell state; FormID=0x00072781; min=7; flags=1 | L'Enfant Plaza | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCGeorgetownRespawn | Georgetown encounter zone; cells may reset; FormID=0x00072780; min=7; flags=0 | Georgetown | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCDupontCircleRespawn | Dupont Circle encounter zone; cells may reset; FormID=0x00071F65; min=3; flags=0 | Dupont Circle | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCVernonSquareRespawn | Vernon Square encounter zone; cells may reset; FormID=0x00071F64; min=7; flags=0 | Vernon Square | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RivetCityForeZone | Rivet City encounter zone; cells may reset; FormID=0x00071989; min=5; flags=0 | Rivet City | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCLangleyOaksRespawn | Langley Oaks encounter zone; cells may reset; FormID=0x00070C75; min=7; flags=0 | Langley Oaks | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCSewardParkRespawn | Seward Park encounter zone; never-reset cell state; FormID=0x00070BCD; min=7; flags=1 | Seward Park | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FortConstantineZone | Fort Constantine encounter zone; never-reset cell state; FormID=0x00070BCC; min=5; flags=1 | Fort Constantine | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FortBannisterZone | Fort Bannister encounter zone; never-reset cell state; FormID=0x00070BCA; min=5; flags=1 | Fort Bannister | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCFallsChurchRespawn | Falls Church encounter zone; cells may reset; FormID=0x00070AC2; min=7; flags=0 | Falls Church | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCPennsylvaniaAveRespawn | Pennsylvania Avenue encounter zone; cells may reset; FormID=0x00070AC1; min=7; flags=0 | Pennsylvania Avenue | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCTakomaParkRespawn | Takoma Park encounter zone; cells may reset; FormID=0x00070ABF; min=7; flags=0 | Takoma Park | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | TempleOftheUnionZone | Temple of the Union encounter zone; zero minimum; FormID=0x0006AB7D; min=0; flags=0 | Temple of the Union | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCTheMallRespawn | The Mall encounter zone; cells may reset; FormID=0x00064BF8; min=7; flags=0 | The Mall | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | WastelandZone | Wasteland zone; match-player-below-minimum flag; min 100; FormID=0x00057513; min=100; flags=2 | Capital Wasteland | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RCGuardZone | Rivet City guard encounter zone; cells may reset; FormID=0x000C0CBF; min=3; flags=0 | Rivet City | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FollowerEncounterZone | Follower-related encounter zone; specific users undocumented; FormID=0x000A53F6; min=2; flags=0 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Shalebridge02 | Shalebridge encounter zone; cells may reset; FormID=0x0003E5EB; min=7; flags=0 | Shalebridge | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultEnclave | Default Enclave spawn zone; never-reset cell state; FormID=0x000A86FD; min=3; flags=1 | generic Enclave placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultMirelurk | Default mirelurk spawn zone; never-reset cell state; FormID=0x000A86FB; min=8; flags=1 | generic mirelurk placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultRaider | Default raider spawn zone; never-reset cell state; FormID=0x000A86F7; min=3; flags=1 | generic raider placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultTalonCompany | Default Talon Company spawn zone; never-reset cell state; FormID=0x000A86F5; min=7; flags=1 | generic Talon Company placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultFeralGhoul | Default feral ghoul spawn zone; never-reset cell state; FormID=0x000A86F3; min=5; flags=1 | generic feral ghoul placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultRobot | Default robot spawn zone; never-reset cell state; FormID=0x000A86F1; min=7; flags=1 | generic robot placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultSupermutant | Default super mutant spawn zone; never-reset cell state; FormID=0x000A86EF; min=6; flags=1 | generic super mutant placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DefaultAnt | Default ant spawn zone; never-reset cell state; FormID=0x000A86ED; min=7; flags=1 | generic ant placements | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FortIndependence | Fort Independence encounter zone; never-reset cell state; FormID=0x00056FFA; min=5; flags=1 | Fort Independence | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCAlexandria | Alexandria encounter zone; never-reset cell state; FormID=0x00035AC8; min=7; flags=1 | Alexandria | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCMonticelloPark | Monticello Park encounter zone; never-reset cell state; FormID=0x00035AC7; min=7; flags=1 | Monticello Park | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCAnnandale | Annandale encounter zone; never-reset cell state; FormID=0x00035AC6; min=7; flags=1 | Annandale | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCHolmesRun | Holmes Run encounter zone; never-reset cell state; FormID=0x00035AC5; min=5; flags=1 | Holmes Run | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCJeffersonDistrict | Jefferson District encounter zone; never-reset cell state; FormID=0x00035AC4; min=7; flags=1 | Jefferson District | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCSevenCorners | Seven Corners encounter zone; never-reset cell state; FormID=0x00035AC3; min=3; flags=1 | Seven Corners | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCCrystalCity | Crystal City encounter zone; never-reset cell state; FormID=0x00035AC2; min=3; flags=1 | Crystal City | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCArlingtonCemetary | Arlington Cemetery encounter zone; never-reset cell state; FormID=0x00035AC1; min=1; flags=1 | Arlington Cemetery | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCFallsChurch | Falls Church encounter zone; never-reset cell state; FormID=0x00035AC0; min=7; flags=1 | Falls Church | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCLangleyOaks | Langley Oaks encounter zone; never-reset cell state; FormID=0x00035ABE; min=7; flags=1 | Langley Oaks | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCBuzzardPoint | Buzzard Point encounter zone; never-reset cell state; FormID=0x00035ABD; min=5; flags=1 | Buzzard Point | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCSouthwestWaterfront | Southwest Waterfront encounter zone; never-reset cell state; FormID=0x00035ABC; min=5; flags=1 | Southwest Waterfront | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCSewardPark | Seward Park encounter zone; never-reset cell state; FormID=0x00035ABB; min=7; flags=1 | Seward Park | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCGeorgetown | Georgetown encounter zone; never-reset cell state; FormID=0x00035ABA; min=7; flags=1 | Georgetown | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCLenfantPlaza | L'Enfant Plaza encounter zone; cells may reset; FormID=0x00035AB9; min=7; flags=0 | L'Enfant Plaza | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCTheMall | The Mall encounter zone; never-reset cell state; FormID=0x00035AB8; min=7; flags=1 | The Mall | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCPennsylvaniaAve | Pennsylvania Avenue encounter zone; never-reset cell state; FormID=0x00035AB7; min=7; flags=1 | Pennsylvania Avenue | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCFreedomStreet | Freedom Street encounter zone; never-reset cell state; FormID=0x00035AB6; min=7; flags=1 | Freedom Street | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCVernonSquare | Vernon Square encounter zone; never-reset cell state; FormID=0x00035AB5; min=7; flags=1 | Vernon Square | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCTakomaPark | Takoma Park encounter zone; never-reset cell state; FormID=0x00035AB4; min=7; flags=1 | Takoma Park | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCRockCreekEstates | Rock Creek Estates encounter zone; never-reset cell state; FormID=0x00035AB3; min=7; flags=1 | Rock Creek Estates | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCDupontCircle | Dupont Circle encounter zone; never-reset cell state; FormID=0x00035AB2; min=3; flags=1 | Dupont Circle | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCAdamsMorgan | Adams Morgan encounter zone; never-reset cell state; FormID=0x00035AB1; min=7; flags=1 | Adams Morgan | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DCChevyChase | Chevy Chase encounter zone; never-reset cell state; FormID=0x00035AB0; min=6; flags=1 | Chevy Chase | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | BigTownZone | Big Town encounter zone; cells may reset; FormID=0x00035AAF; min=6; flags=0 | Big Town | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | LittleLamplightZone | Little Lamplight encounter zone; never-reset cell state; FormID=0x00035AAE; min=4; flags=1 | Little Lamplight | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | UnderworldZone | Underworld encounter zone; cells may reset; FormID=0x00035AAD; min=5; flags=0 | Underworld | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | OasisZone | Oasis encounter zone; never-reset cell state; FormID=0x00035AAC; min=8; flags=1 | Oasis | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RivetCityZone | Rivet City encounter zone; cells may reset; FormID=0x00035AAB; min=5; flags=0 | Rivet City | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MegatonZone | Megaton encounter zone; cells may reset; FormID=0x00035AAA; min=1; flags=0 | Megaton | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ParadiseFallsZone | Paradise Falls encounter zone; never-reset cell state; FormID=0x00035AA9; min=5; flags=1 | Paradise Falls | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | CitadelZone | Citadel encounter zone; cells may reset; FormID=0x00035AA8; min=5; flags=0 | Citadel | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | TaftTunnel | Taft Tunnel encounter zone; never-reset cell state; FormID=0x00035AA7; min=5; flags=1 | Taft Tunnel | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | yInfestedSewer | Infested sewer encounter zone; never-reset cell state; FormID=0x00035AA6; min=1; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | yFreedomStreetSewers | Freedom Street sewers encounter zone; never-reset cell state; FormID=0x00035AA5; min=1; flags=1 | Freedom Street sewers | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | CliffsideCave | Cliffside Cave encounter zone; never-reset cell state; FormID=0x00035AA3; min=3; flags=1 | Cliffside Cave | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | YaoGuaiDen | Yao guai den encounter zone; never-reset cell state; FormID=0x00035AA2; min=9; flags=1 | Yao Guai Den | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | WheatonArmory | Wheaton Armory encounter zone; never-reset cell state; FormID=0x00035AA1; min=5; flags=1 | Wheaton Armory | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | WashingtonMonument | Washington Monument encounter zone; cells may reset; FormID=0x00035AA0; min=1; flags=0 | Washington Monument | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | WarringtonMetro | Warrington Metro encounter zone; never-reset cell state; FormID=0x00035A9F; min=5; flags=1 | Warrington Metro | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | VaultTecHQ | Vault-Tec HQ encounter zone; never-reset cell state; FormID=0x00035A9E; min=7; flags=1 | Vault-Tec HQ | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault92Zone | Vault 92 encounter zone; never-reset cell state; FormID=0x00035A9D; min=9; flags=1 | Vault 92 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault87 | Vault 87 encounter zone; never-reset cell state; FormID=0x00035A9C; min=6; flags=1 | Vault 87 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault112 | Vault 112 encounter zone; never-reset cell state; FormID=0x00035A9B; min=9; flags=1 | Vault 112 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault108 | Vault 108 encounter zone; never-reset cell state; FormID=0x00035A9A; min=5; flags=1 | Vault 108 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault106 | Vault 106 encounter zone; never-reset cell state; FormID=0x00035A99; min=5; flags=1 | Vault 106 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Vault101Zone | Vault 101 encounter zone; cells may reset; FormID=0x00035A98; min=1; flags=0 | Vault 101 | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | TepidSewer | Tepid sewer encounter zone; never-reset cell state; FormID=0x00035A97; min=3; flags=1 | Tepid Sewer | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | TenpennyTowerZone | Tenpenny Tower encounter zone; never-reset cell state; FormID=0x00035A96; min=5; flags=1 | Tenpenny Tower | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | SuperDuperMartZone | Super-Duper Mart encounter zone; never-reset cell state; FormID=0x00035A95; min=3; flags=1 | Super-Duper Mart | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | SpringvaleSchool | Springvale School encounter zone; never-reset cell state; FormID=0x00035A94; min=2; flags=1 | Springvale School | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | Shalebridge01 | Shalebridge encounter zone; cells may reset; FormID=0x00035A93; min=7; flags=0 | Shalebridge | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RooseveltHS | Roosevelt High School encounter zone; never-reset cell state; FormID=0x00035A92; min=6; flags=1 | Roosevelt High School | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RockCreekCave | Rock Creek Cave encounter zone; never-reset cell state; FormID=0x00035A91; min=8; flags=1 | Rock Creek Cave | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RobcoFactory | RobCo facility encounter zone; never-reset cell state; FormID=0x00035A90; min=7; flags=1 | RobCo facility | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RedRacer | Red Racer factory encounter zone; never-reset cell state; FormID=0x00035A8F; min=5; flags=1 | Red Racer factory | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | RavenRock | Raven Rock encounter zone; never-reset cell state; FormID=0x00035A8E; min=5; flags=1 | Raven Rock | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ProjectPurity | Project Purity encounter zone; never-reset cell state; FormID=0x00035A8D; min=6; flags=1 | Project Purity | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | OurLadyHope | Our Lady of Hope encounter zone; never-reset cell state; FormID=0x00035A8C; min=6; flags=1 | Our Lady of Hope | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | NukaColaPlant | Nuka-Cola plant encounter zone; never-reset cell state; FormID=0x00035A8B; min=8; flags=1 | Nuka-Cola plant | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | NtlGuardDepot | National Guard Depot encounter zone; never-reset cell state; FormID=0x00035A8A; min=7; flags=1 | National Guard Depot | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | EvergreenMillsZone | Evergreen Mills encounter zone; never-reset cell state; FormID=0x00035A89; min=3; flags=1 | Evergreen Mills | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | NationalArchives | National Archives encounter zone; never-reset cell state; FormID=0x00035A88; min=6; flags=1 | National Archives | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MuseumTech | Museum of Technology encounter zone; never-reset cell state; FormID=0x00035A87; min=6; flags=1 | Museum of Technology | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MuseumAmerican | Museum of American History encounter zone; never-reset cell state; FormID=0x00035A86; min=5; flags=1 | Museum of American History | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MetroCenter | Metro Center encounter zone; never-reset cell state; FormID=0x00035A85; min=5; flags=1 | Metro Center | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MerestiMetro | Meresti Metro encounter zone; never-reset cell state; FormID=0x00035A84; min=5; flags=1 | Meresti Metro | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MirelurkNestingHole | Mirelurk nesting encounter zone; never-reset cell state; FormID=0x00035A83; min=8; flags=1 | Mirelurk nesting hole | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | AnchorageMemorial | Anchorage Memorial encounter zone; never-reset cell state; FormID=0x00035A82; min=8; flags=1 | Anchorage Memorial | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MariposaStation | Mariposa Station encounter zone; never-reset cell state; FormID=0x00035A81; min=7; flags=1 | Mariposa Station | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | MamaDolce | Mama Dolce's encounter zone; never-reset cell state; FormID=0x00035A80; min=5; flags=1 | Mama Dolce's | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | LOBEnterprises | L.O.B. Enterprises encounter zone; never-reset cell state; FormID=0x00035A7F; min=7; flags=1 | L.O.B. Enterprises | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | LincolnMemorialZone | Lincoln Memorial encounter zone; never-reset cell state; FormID=0x00035A7E; min=5; flags=1 | Lincoln Memorial | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | HasmatDisposalZone | Hazmat disposal encounter zone; never-reset cell state; FormID=0x00035A7D; min=5; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | LairAntAgonizerZone | AntAgonizer lair encounter zone; never-reset cell state; FormID=0x00035A7C; min=7; flags=1 | AntAgonizer's lair | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | JuryMetro | Jury Street Metro encounter zone; never-reset cell state; FormID=0x00035A7B; min=3; flags=1 | Jury Street Metro | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | IrradiatedSewer | Irradiated sewer encounter zone; never-reset cell state; FormID=0x00035A7A; min=5; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | HubrisComics | Hubris Comics encounter zone; never-reset cell state; FormID=0x00035A79; min=5; flags=1 | Hubris Comics | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | HamiltonsHideaway | Hamilton's Hideaway encounter zone; never-reset cell state; FormID=0x00035A78; min=11; flags=1 | Hamilton's Hideaway | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | GermPoliceHQZone | Germantown police HQ encounter zone; never-reset cell state; FormID=0x00035A77; min=6; flags=1 | Germantown police HQ | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FriendshipMetro | Friendship Metro encounter zone; never-reset cell state; FormID=0x00035A76; min=5; flags=1 | Friendship Metro | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ForgeZone | Forge encounter zone; never-reset cell state; FormID=0x00035A75; min=7; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FloodedSewer | Flooded sewer encounter zone; never-reset cell state; FormID=0x00035A74; min=8; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | StatesmanHotel | Statesman Hotel encounter zone; never-reset cell state; FormID=0x00035A73; min=6; flags=1 | Statesman Hotel | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | EasternMarket | Eastern Market encounter zone; never-reset cell state; FormID=0x00035A72; min=3; flags=1 | Eastern Market | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DunwichBuilding | Dunwich Building encounter zone; never-reset cell state; FormID=0x00035A71; min=5; flags=1 | Dunwich Building | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | DeathclawSanctuary | Deathclaw Sanctuary encounter zone; never-reset cell state; FormID=0x00035A70; min=14; flags=1 | Deathclaw Sanctuary | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | CorvegaFactory | Corvega factory encounter zone; never-reset cell state; FormID=0x00035A6F; min=7; flags=1 | Corvega factory | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ArlingtonLibrary | Arlington Library encounter zone; never-reset cell state; FormID=0x00035A6E; min=5; flags=1 | Arlington Library | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | zcConnectivity | Connectivity encounter zone; match-below-minimum and never-reset flags; FormID=0x00035A6D; min=5; flags=3 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | AlexandriaArms | Alexandria Arms encounter zone; never-reset cell state; FormID=0x00035A6C; min=3; flags=1 | Alexandria Arms | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | ChryslusBuilding | Chryslus Building encounter zone; never-reset cell state; FormID=0x00035A6B; min=6; flags=1 | Chryslus Building | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | CapitolBuilding | Capitol Building encounter zone; never-reset cell state; FormID=0x00035A6A; min=7; flags=1 | Capitol Building | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | FranklinMetro | Franklin Metro encounter zone; never-reset cell state; FormID=0x00035A69; min=5; flags=1 | Franklin Metro | https://geckwiki.com/index.php?title=Encounter_Zone
+ECZN | AbandonedSewer | Abandoned sewer encounter zone; never-reset cell state; FormID=0x00035A68; min=8; flags=1 |  | https://geckwiki.com/index.php?title=Encounter_Zone
+LVLC | EncWastelandWeak | weak low-tier wasteland creature selector; three one-entry references; FormID=0x00070ED8 | wasteland generic placements | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncWastelandTough | tougher wasteland creature selector; two one-entry references; FormID=0x00070ED9 | wasteland generic placements | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncWastelandMoleRat | mole-rat encounter list with level-gated upgrades; FormID=0x000C48EF | wasteland creature spawns | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncWastelandBloatfly | bloatfly encounter list with level-gated upgrades; FormID=0x000C48EE | wasteland creature spawns | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncWastelandDog | dog encounter list with level-gated upgrades; FormID=0x000C48ED | wasteland creature spawns | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncWasteland | general wasteland creature list; escalates through leveled sublists; FormID=0x0002359E | wasteland creature spawns | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncSuperMutantGunOrMelee | selects super-mutant ranged or melee group; FormID=0x000A86EC | super mutant placements | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncRobotArmyWasteland | robot army encounter list with level-gated references; FormID=0x00071897 | wasteland robot spawns | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | EncRobotTalon | Talon-associated robot encounter list with level-gated references; FormID=0x00070ECF | robot/Talon placements | https://fallout.fandom.com/wiki/Fallout_3_random_encounters
+LVLC | FFSuperMutantRandom | scripted/random super-mutant group selector; repeated references; FormID=0x000A86EA | unspecified scripted placements | https://fallout.fandom.com/wiki/Fallout_3_random_encounters

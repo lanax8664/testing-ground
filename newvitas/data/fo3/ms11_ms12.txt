@@ -1,0 +1,21 @@
+# F10 (judged Dec 6): MS11/MS12/MS11Fin/MS12Fin stage rows. All 19 stage numbers match Fallout3.esm (checked MS12 stages 10,20,100,120,200,250 incl. [C] 200 + stage scripts). MS11 40 'hand-off sets 50' and 255 fail come from the request's ESM data; other meanings = helper reading of public pages, UNVERIFIED.
+# Supersedes megaton.txt rows MS11 40/60. Format: quest_edid | stage | meaning | branch | source_url
+MS11 | 0 |  | neutral | ?: no result script and public walkthroughs do not describe this internal stage; https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 10 | disarm Megaton's atomic bomb | disarm | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 15 | rig Megaton's bomb with a fusion pulse charge | detonate | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 30 | report to Lucas Simms after disarming; award 200 Karma | disarm | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 40 | hand-off stage, immediately sets stage 50 | detonate | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 50 | activate the detonator at Tenpenny Tower | detonate | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 60 | Megaton is destroyed; Moira becomes a ghoul and relocates | detonate | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 200 | quest complete, 300 XP | disarm | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 210 | quest complete, 300 XP; disable Burke and lower Simms disposition | detonate | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 255 | quest failed | neutral | https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html
+MS12 | 10 | kill Roy Phillips and his followers | kill-ghoul | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 20 | report back to Chief Gustavo after killing Roy | kill-ghoul | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 100 | help the ghouls get into Tenpenny Tower | ghoul | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 120 | tell Roy Phillips the ghouls can move in | ghoul | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 200 | complete Tenpenny Tower; award 300 XP | neutral | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 250 | start follower-relocation finalizer and stop MS12 | neutral | https://geckwiki.com/index.php/Quest_scripts
+MS11Fin | 1 | add a note to the player's Pip-Boy inventory | neutral | https://geckwiki.com/index.php/AddNote
+MS12Fin | 1 | move all current followers to the player's location | neutral | https://geckwiki.com/index.php/MoveTo
+MS12Fin | 2 | move all current followers to the player's location | neutral | https://geckwiki.com/index.php/MoveTo

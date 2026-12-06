@@ -1,0 +1,36 @@
+All companions | Followers.PlayerHasFollower | Tracks whether player currently has a follower | Changes when follower is recruited or dismissed | ?: exact script assignment semantics not confirmed in public docs
+All companions | Followers.FollowerWaitingLeaveDay | Tracks general follower wait/leave timing | Changes when follower is told to wait or leave | ?: exact script assignment semantics not confirmed in public docs
+Dogmeat | DogmeatWaitingLeaveDay | Tracks Dogmeat wait/leave timing | Changes when Dogmeat is told to wait or leave | https://fallout.fandom.com/wiki/Dogmeat
+All companions | Followers.PlayerOwnsContract | Tracks ownership of a follower contract | Changes when contract ownership is acquired or relinquished | ?: exact script assignment semantics not confirmed in public docs
+Charon | Followers.CharonHired | Tracks Charon's hired state | Changes when Charon joins the player | https://fallout.fandom.com/wiki/Charon
+Charon | Followers.CharonFired | Tracks Charon's fired state | Changes when Charon is dismissed | https://fallout.fandom.com/wiki/Charon
+Fawkes | Followers.FawkesHired | Tracks Fawkes's hired state | Changes when Fawkes joins the player | https://fallout.fandom.com/wiki/Fawkes
+Fawkes | Followers.FawkesFired | Tracks Fawkes's fired state | Changes when Fawkes is dismissed | https://fallout.fandom.com/wiki/Fawkes
+Jericho | Followers.JerichoConvince | Tracks Jericho recruitment-conversation progress | Changes during Jericho's recruitment process | https://fallout.fandom.com/wiki/Jericho
+Jericho | Followers.JerichoHired | Tracks Jericho's hired state | Changes when Jericho joins the player | https://fallout.fandom.com/wiki/Jericho
+Jericho | Followers.JerichoFired | Tracks Jericho's fired state | Changes when Jericho is dismissed | https://fallout.fandom.com/wiki/Jericho
+Cross | Followers.CrossDismissedPlayer | Tracks whether Cross was dismissed by player | Changes when player dismisses Cross | https://fallout.fandom.com/wiki/Star_Paladin_Cross
+Cross | Followers.StarPaladinCrossHasBeenHired | Tracks whether Cross has ever been hired | Changes when Cross is first recruited | https://fallout.fandom.com/wiki/Star_Paladin_Cross
+Cross | Followers.StarPaladinCrossHired | Tracks Cross's hired state | Changes when Cross joins the player | https://fallout.fandom.com/wiki/Star_Paladin_Cross
+Cross | Followers.StarPaladinCrossFired | Tracks Cross's fired state | Changes when Cross is dismissed | https://fallout.fandom.com/wiki/Star_Paladin_Cross
+Butch | Followers.ButchHired | Tracks Butch's hired state | Changes when Butch joins the player | https://fallout.fandom.com/wiki/Butch_DeLoria
+Butch | Followers.ButchFired | Tracks Butch's fired state | Changes when Butch is dismissed | https://fallout.fandom.com/wiki/Butch_DeLoria
+RL-3 | Followers.RL3Hired | Tracks RL-3's hired state | Changes when RL-3 joins the player | https://fallout.fandom.com/wiki/Sergeant_RL-3
+RL-3 | Followers.RL3Fired | Tracks RL-3's fired state | Changes when RL-3 is dismissed | https://fallout.fandom.com/wiki/Sergeant_RL-3
+Clover | Followers.CloverHired | Tracks Clover's hired state | Changes when Clover joins the player | https://fallout.fandom.com/wiki/Clover
+Clover | Followers.CloverFired | Tracks Clover's fired state | Changes when Clover is dismissed | https://fallout.fandom.com/wiki/Clover
+Dogmeat | Followers.DogmeatHired | Tracks Dogmeat's hired state | Changes when Dogmeat joins the player | https://fallout.fandom.com/wiki/Dogmeat
+Dogmeat | Followers.DogmeatFired | Tracks Dogmeat's fired state | Changes when Dogmeat is dismissed | https://fallout.fandom.com/wiki/Dogmeat
+Manager quest | FollowersQuestSCRIPT | Central follower manager coordinates follower state | Runs shared hire, dismiss, wait and follow logic | https://geckwiki.com/index.php?title=Quest
+Charon | FollowersCharonContractSCRIPT | Handles Charon contract-specific follower logic | Changes contract-related state during Charon recruitment or dismissal | https://fallout.fandom.com/wiki/Charon
+Jericho | FollowersJerichoQuestSCRIPT | Handles Jericho-specific recruitment and follower logic | Changes Jericho recruitment and follower state | https://fallout.fandom.com/wiki/Jericho
+RL-3 | FollowersHireRL3SCRIPT | Handles RL-3 hire-quest logic | Runs when RL-3 recruitment is processed | https://fallout.fandom.com/wiki/Sergeant_RL-3
+Dogmeat | FollowersHireDogmeat | Script-driven Dogmeat hire quest | Runs during Dogmeat recruitment and follower-state updates | https://fallout.fandom.com/wiki/Dogmeat
+Charon | FollowersHireCharon | Script-driven Charon hire quest | Runs during Charon recruitment and follower-state updates | https://fallout.fandom.com/wiki/Charon
+Clover | FollowersHireClover | Script-driven Clover hire quest | Runs during Clover recruitment and follower-state updates | https://fallout.fandom.com/wiki/Clover
+Butch | FollowersHireButch | Script-driven Butch hire quest | Runs during Butch recruitment and follower-state updates | https://fallout.fandom.com/wiki/Butch_DeLoria
+Fawkes | FollowersHireFawkes | Script-driven Fawkes hire quest | Runs during Fawkes recruitment and follower-state updates | https://fallout.fandom.com/wiki/Fawkes
+Jericho | FollowersHireJericho | Script-driven Jericho hire quest | Runs during Jericho recruitment and follower-state updates | https://fallout.fandom.com/wiki/Jericho
+Cross | FollowersHireCross | Script-driven Cross hire quest | Runs during Cross recruitment and follower-state updates | https://fallout.fandom.com/wiki/Star_Paladin_Cross
+RL-3 | FollowersHireRL3 | Script-driven RL-3 hire quest | Runs during RL-3 recruitment and follower-state updates | https://fallout.fandom.com/wiki/Sergeant_RL-3
+All followers | MS12Fin stages 1 and 2 | Moves listed follower references to shared marker | Changes when MS12Fin reaches either listed stage | ?: quest-stage script target details supplied in input; public citation not independently verified

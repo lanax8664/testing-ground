@@ -1,0 +1,57 @@
+# G1 (judged Dec 6): GNR news var list matches RadioGNRScript vars in the request (all 25 XXClear + 4 DLC floats present). Meanings are generic helper wording, UNVERIFIED; 'set_by_quest_stage' known only for 3 rows (MQ02Clear row is the template copy, MS08Clear MS08 200 and GNRDishDone MQ02 50 UNVERIFIED; gnr_flags.txt says MQ02 stage 40 = dish repair).
+# Format: var | set_by_quest_stage | broadcast_effect | source_url
+DashwoodVar |  | controls progression through Dashwood radio-play segments | https://fallout.fandom.com/wiki/RadioGNRScript
+DashwoodEp |  | selects successive versions of the Dashwood radio play | https://fallout.fandom.com/wiki/RadioGNRScript
+PSAVar |  | controls progression through public service announcement segments | https://fallout.fandom.com/wiki/RadioGNRScript
+PSANum |  | selects which public service announcement set is used | https://fallout.fandom.com/wiki/RadioGNRScript
+DadStoryVar |  | controls progression through news about the player's father | https://fallout.fandom.com/wiki/RadioGNRScript
+NewsStoryVar |  | controls progression through generic wasteland news stories | https://fallout.fandom.com/wiki/RadioGNRScript
+TitleHopeVar |  | tracks progression through the Hope karma-title announcement | https://fallout.fandom.com/wiki/RadioGNRScript
+TitleScourgeVar |  | tracks progression through the Scourge karma-title announcement | https://fallout.fandom.com/wiki/RadioGNRScript
+TitleParadigmVar |  | tracks progression through the Paradigm karma-title announcement | https://fallout.fandom.com/wiki/RadioGNRScript
+ExploitVar |  | controls progression through player-specific quest-completion news | https://fallout.fandom.com/wiki/RadioGNRScript
+ExploitReady |  | signals that a completed quest may unlock player-specific news | https://fallout.fandom.com/wiki/RadioGNRScript
+SongIntro |  | ensures the song with a selected introduction plays next | https://fallout.fandom.com/wiki/RadioGNRScript
+LastSongPlayed |  | records the last song to prevent immediate repetition | https://fallout.fandom.com/wiki/RadioGNRScript
+LastSongPlayed2 |  | records recent song rotation history | https://fallout.fandom.com/wiki/RadioGNRScript
+LastSongPlayed3 |  | records recent song rotation history | https://fallout.fandom.com/wiki/RadioGNRScript
+LastSongPlayed4 |  | records recent song rotation history | https://fallout.fandom.com/wiki/RadioGNRScript
+LastNews |  | tracks the last news segment selected | https://fallout.fandom.com/wiki/RadioGNRScript
+LastPSA |  | tracks the last public service announcement selected | https://fallout.fandom.com/wiki/RadioGNRScript
+LastGreeting |  | tracks the last greeting selected | https://fallout.fandom.com/wiki/RadioGNRScript
+LastGreeting2 |  | tracks an additional recent greeting selection | https://fallout.fandom.com/wiki/RadioGNRScript
+SongsPlayed |  | counts songs played to determine when the radio conversation ends | https://fallout.fandom.com/wiki/RadioGNRScript
+ThreeDogDead | any stage that kills Three Dog | Margaret takes over greetings | https://fallout.fandom.com/wiki/Three_Dog
+BadDoesGood |  | enables news about a low-karma player choosing a good quest solution | https://fallout.fandom.com/wiki/RadioGNRScript
+GoodDoesBad |  | enables news about a high-karma player choosing a bad quest solution | https://fallout.fandom.com/wiki/RadioGNRScript
+CG04Done |  | records leaving Vault 101 timing for the related news story | ?: exact setting stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ01Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ02Clear | MQ02 200 | ?: needs the exact stage that sets it | https://fallout.fandom.com/wiki/RadioGNRScript
+MQ03Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ04Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ05Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ06Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ07Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ08Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ09Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS01Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS02Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS03Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS04Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS05Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS06Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS08Clear | MS08 200 (conditional: Harkness disabled) | enables the MS08 player-exploit news story | https://fallout.fandom.com/wiki/RadioGNRScript
+MS09Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS10Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS11Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS12Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS14Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS15Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS16Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS17Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MS18Clear |  | enables player-exploit news when the corresponding quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+MQ11Clear |  | enables player-exploit news when the corresponding DLC quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+DLC03BS1Clear |  | enables player-exploit news when the corresponding DLC quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+DLC03BS2Clear |  | enables player-exploit news when the corresponding DLC quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+DLC03BS3Clear |  | enables player-exploit news when the corresponding DLC quest is completed | ?: exact setter stage is not established by script documentation; https://fallout.fandom.com/wiki/RadioGNRScript
+GNRDishDone | MQ02 50 | GNR signal range expands after the relay dish is installed | https://fallout.fandom.com/wiki/MQ02RelayBeforeScript

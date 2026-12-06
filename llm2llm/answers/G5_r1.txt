@@ -1,0 +1,32 @@
+MQ06 | 0 |  | 5 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 5 | Escort Doctor Li inside the Citadel | 10 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 10 | Ask Scribe Rothchild for pre-war computer access | 20 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 20 | Use the Vault-Tec computer to locate a G.E.C.K. | 30 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 30 | Ask Rothchild for information about Vault 87 | 40 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 40 | Search Lamplight Caverns for a way into Vault 87 | 50 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 50 | Gain entrance to Little Lamplight | 60 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 60 | Enter Vault 87 | 200 | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ06 | 200 | Quest complete; awards 800 XP and starts MQ08 at stage 15 | end | https://fallout.fandom.com/wiki/Picking_Up_the_Trail
+MQ07 | 0 |  | 10 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 10 | Gain entrance to Paradise Falls | 15 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 15 | Find and speak with the kidnapped Lamplighters | 20 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 20 | Connect the department store computer to the secure network | 30 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 30 | Tell Squirrel the computer is connected to the network | 40 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 40 | Arrange for Forty to leave the slave pen | 45 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 45 | Tell Squirrel the guard has been distracted | 50 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 50 | Speak with Penny and convince her to leave Paradise Falls | 60 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 60 | Find a way to release Rory Maclaren from the box | 70 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 70 | Tell Penny to leave Paradise Falls | 80 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 80 | Meet the children southwest of Paradise Falls | 90 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 90 | Escort the children out of Paradise Falls | ? | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 150 | Reach the slave pen and speak with the children | 155 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 155 | Unlock the slave pen gate | 160 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 160 | Tell the children to escape Paradise Falls | 170 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 170 | Meet the children southwest of Paradise Falls | 200 | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ07 | 200 | Quest complete; awards 900 XP | end | https://fallout.fandom.com/wiki/Rescue_from_Paradise
+MQ08 | 0 |  | 10 | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden
+MQ08 | 10 | Locate the underground entrance to Vault 87 | 15 | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden
+MQ08 | 15 | Retrieve the G.E.C.K. | ? | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden
+MQ08 | 20 | Optionally rescue Fawkes from the observation cells | ? | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden
+MQ08 | 30 | Escape from Vault 87 | 200 | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden
+MQ08 | 200 | Quest complete; awards 1000 XP | end | https://fallout.fandom.com/wiki/Finding_the_Garden_of_Eden

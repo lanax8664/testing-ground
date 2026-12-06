@@ -1,4 +1,5 @@
 # Megaton / Tenpenny (D9, judged Dec 6). Stage IDs + EDIDs/FormIDs: 100% match Fallout3.esm (MS11 0x14E9E, MS11Fin 0x3DA2A, MS12 0x14E9F, MS12Fin 0x1CE93; 3 GLOBs ok).
+# NOTE: MS11/MS12 rows superseded where they differ by ms11_ms12.txt (F10).
 # Meanings: ESM-confirmed only for MS11 50 (activate detonator, log entry); 200/210 = quest-complete variants (flags). Rest are helper reading of public walkthroughs, UNVERIFIED (stage numbers differ from wiki numbering).
 # MS11 255 = Fail stage, MS12 200 = Complete stage (ESM flags); MS12 meanings 10..120 UNVERIFIED.
 # D9 — Megaton bomb / Tenpenny Tower quest stage meanings

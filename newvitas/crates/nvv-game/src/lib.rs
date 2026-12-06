@@ -49,6 +49,7 @@ pub mod fo3_lockhack;
 pub mod fo3_crime;
 pub mod fo3_chems;
 pub mod fo3_karma;
+pub mod fo3_hit_squads;
 pub mod fo3_rest;
 pub mod fo3_limbs;
 pub mod fo3_condition;

@@ -1,0 +1,59 @@
+# fo3_functions54.txt
+# Fields: name | opcode | meaning (max 15 words) | returns (int/float/ref/none) | source_url
+# Heritage labels are included in meanings where the public reference is TES4/Oblivion.
+# FO3 opcode values are reproduced from the supplied function table; not independently re-derived here.
+
+GetDisease | 0x1027 | ?: disease query semantics not confirmed for FO3 | | ?: no verified public function page located
+IsShieldOut | 0x1067 | Oblivion heritage: true when actor has shield equipped and visibly held | int | https://cs.uesp.net/wiki/IsShieldOut
+GetActorAggroRadiusViolated | 0x1076 | FO3 GECK: tests whether actor has violated its aggro radius | int | https://geckwiki.com/index.php?title=GetActorAggroRadiusViolated
+GetCrimeKnown | 0x1077 | Oblivion heritage: true if calling actor knows specified crime occurred | int | https://cs.uesp.net/wiki/GetCrimeKnown
+GetCrime | 0x107A | Oblivion heritage: tests whether caller knows criminal committed specified crime against it | int | https://cs.uesp.net/wiki/GetCrime
+IsGreetingPlayer | 0x107B | ?: greeting-state condition semantics not confirmed | | ?: no verified public function page located
+IsGuard | 0x107D | FO3 GECK: true if actor is a guard | int | https://geckwiki.com/index.php?title=IsGuard
+CanHaveFlames | 0x1099 | Oblivion heritage: true if object supports attached flame nodes | int | https://cs.uesp.net/wiki/CanHaveFlames
+HasFlames | 0x109A | Oblivion heritage: true if flame-node objects are attached to object | int | https://cs.uesp.net/wiki/HasFlames
+AddFlames | 0x109B | Oblivion heritage: attaches flame-node objects to object | none | https://cs.uesp.net/wiki/AddFlames
+RemoveFlames | 0x109C | Oblivion heritage: removes flame-node objects from object | none | https://cs.uesp.net/wiki/RemoveFlames
+IsActorDetected | 0x10B5 | Oblivion heritage: true if calling actor is detected by another actor | int | https://cs.uesp.net/wiki/IsActorDetected
+ModAmountSoldStolen | 0x10BF | Oblivion heritage: modifies player's cumulative value of stolen goods sold | none | https://cs.uesp.net/wiki/ModAmountSoldStolen
+SetPCExpelled | 0x10C2 | Oblivion heritage: sets or clears player's expelled flag for faction | none | https://cs.uesp.net/wiki/SetPCExpelled
+GetPCFactionMurder | 0x10C3 | Oblivion heritage: true if player murdered a member of faction | int | https://cs.uesp.net/wiki/GetPCFactionMurder
+SetPCFactionMurder | 0x10C4 | Oblivion heritage: sets or clears player's faction-murder flag | none | https://cs.uesp.net/wiki/SetPCFactionMurder
+GetPCFactionAttack | 0x10C7 | Oblivion heritage: true if player attacked a member of faction | int | https://cs.uesp.net/wiki/GetPCFactionAttack
+SetPCFactionAttack | 0x10C8 | Oblivion heritage: sets or clears player's faction-attack flag | none | https://cs.uesp.net/wiki/SetPCFactionAttack
+GetForceRun | 0x10D0 | Oblivion heritage: returns whether actor is currently forced to run | int | https://cs.uesp.net/wiki/GetForceRun
+SetForceRun | 0x10D1 | Oblivion heritage: enables or disables actor's forced-running state | none | https://cs.uesp.net/wiki/SetForceRun
+ShowClassMenu | 0x10D9 | Oblivion heritage: opens player class-selection menu | none | https://cs.uesp.net/wiki/ShowClassMenu
+ShowNameMenu | 0x10DC | Oblivion heritage: opens player name-entry menu | none | https://cs.uesp.net/wiki/ShowNameMenu
+GetPersuasionNumber | 0x10E1 | Oblivion heritage: returns current persuasion wheel number | int | https://cs.uesp.net/wiki/GetPersuasionNumber
+GetIsClassDefault | 0x10E4 | Oblivion heritage: true if player's default class matches specified class | int | https://cs.uesp.net/wiki/GetIsClassDefault
+GetClassDefaultMatch | 0x10E5 | Oblivion heritage: returns degree of match between current and default class | int | https://cs.uesp.net/wiki/GetClassDefaultMatch
+ShowSpellMaking | 0x10EA | Oblivion heritage: opens spell-making menu | none | ?: no verified public function page located
+GetUsedItemLevel | 0x1102 | ?: used-item level query semantics not confirmed | | ?: no verified public function page located
+IsHorseStolen | 0x111A | Oblivion heritage: ?: exact function semantics not confirmed by located public page | | ?: no verified public function page located
+IsActorsAIOff | 0x112F | Oblivion heritage: true if calling actor's AI has been turned off | int | https://cs.uesp.net/wiki/IsActorsAIOff
+IsActorUsingATorch | 0x1132 | Oblivion heritage: true if calling actor currently has a torch out | int | https://cs.uesp.net/wiki/IsActorUsingATorch
+GetTotalPersuasionNumber | 0x113B | ?: total-persuasion query semantics not confirmed | | ?: no verified public function page located
+GetIdleDoneOnce | 0x113E | ?: idle completion query semantics not confirmed from public documentation | | ?: no verified public function page located
+FunctionUnused16 | 0x1145 | ?: unused slot | | ?: explicitly designated unused slot in supplied table
+IsRidingHorse | 0x1147 | Oblivion heritage: true if actor is currently riding a horse | int | ?: no verified public function page located
+EssentialDeathReload | 0x114D | ?: triggers essential-character death/reload handling; exact behavior unverified | | ?: no verified public function page located
+DuplicateNPCStats | 0x114F | ?: copies NPC statistics; exact target/default behavior unverified | | ?: no verified public function page located
+IsPlayersLastRiddenHorse | 0x1153 | Oblivion heritage: true if reference is player's last-ridden horse | int | ?: no verified public function page located
+ShowViewerStrings | 0x1157 | ?: opens a viewer for string data; exact interface and arguments unverified | | ?: no verified public function page located
+StartMasterFileSeekData | 0x115F | ?: master-file seek-data diagnostic function; exact behavior unverified | | ?: no verified public function page located
+DumpMasterFileSeekData | 0x1160 | ?: outputs master-file seek-data diagnostics; exact behavior unverified | | ?: no verified public function page located
+GetPlayerHasLastRiddenHorse | 0x116A | Oblivion heritage: tests whether player has a last-ridden-horse reference | int | https://cs.uesp.net/wiki/GetPlayerHasLastRiddenHorse
+ShowHackingMiniGame | 0x1178 | FO3 GECK: opens hacking minigame interface | none | ?: no verified public function page located
+ShowSurgeryMenu | 0x1179 | FO3 GECK: opens surgery/face-customization menu | none | ?: no verified public function page located
+FunctionUnused19 | 0x117B | ?: unused slot | | ?: explicitly designated unused slot in supplied table
+FunctionUnused20 | 0x1194 | ?: unused slot | | ?: explicitly designated unused slot in supplied table
+IsLastIdlePlayed | 0x11C3 | ?: tests whether specified idle was last played; exact condition semantics unverified | | ?: no verified public function page located
+GetVATSRightAreaFree | 0x1206 | FO3 GECK: tests whether target's right-side VATS hit area is unobstructed | int | https://geckwiki.com/index.php?title=GetVATSRightAreaFree
+GetVATSLeftAreaFree | 0x1207 | FO3 GECK: tests whether target's left-side VATS hit area is unobstructed | int | https://geckwiki.com/index.php?title=GetVATSLeftAreaFree
+GetVATSBackAreaFree | 0x1208 | FO3 GECK: tests whether target's rear VATS hit area is unobstructed | int | https://geckwiki.com/index.php?title=GetVATSBackAreaFree
+GetVATSFrontAreaFree | 0x1209 | FO3 GECK: tests whether target's front VATS hit area is unobstructed | int | https://geckwiki.com/index.php?title=GetVATSFrontAreaFree
+GetVATSRightTargetVisible | 0x120D | FO3 GECK: tests visibility of target's right-side VATS hit area | int | https://geckwiki.com/index.php?title=GetVATSRightTargetVisible
+GetVATSLeftTargetVisible | 0x120E | FO3 GECK: tests visibility of target's left-side VATS hit area | int | https://geckwiki.com/index.php?title=GetVATSLeftTargetVisible
+GetVATSBackTargetVisible | 0x120F | FO3 GECK: tests visibility of target's rear VATS hit area | int | https://geckwiki.com/index.php?title=GetVATSBackTargetVisible
+GetVATSFrontTargetVisible | 0x1210 | FO3 GECK: tests visibility of target's front VATS hit area | int | https://geckwiki.com/index.php?title=GetVATSFrontTargetVisible
