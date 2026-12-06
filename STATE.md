@@ -29,6 +29,13 @@ Day 3–4
 - [ ] Rough release: new game, Capital Wasteland, quests/dialogue/combat on New Vitas systems
 Later: performance (GL state cache, batching, multicore), polish.
 
+
+## Record a playthrough (@VA06)
+1. Remove the emulator's save so the game starts fresh: `rm -rf ~/.local/share/Vita3K/Vita3K/ux0/data/newvitas/saves/auto`.
+2. Run `V3K_RECORD=1 bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk` (no time limit) and play with the pad; in the name menu use the game's own keys (TRIANGLE = Done; the system keyboard stays off while recording).
+3. Close the emulator window when done: the recording is copied to `scripts/autoinput/recorded_<date>.txt` (times `+s` from the new game, last quest stage as a comment).
+4. Replay: `rm -rf .../saves/auto` again, then `V3K_INPUT=scripts/autoinput/recorded_<date>.txt bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk <secs>`.
+5. If a replay drifts, change a line's time to a stage anchor (`CG01:20+3 CROSS`) using the comment beside it.
 ## Open questions
 - Wasteland cooked size vs card budget (FNV comparison pending).
 
@@ -57,9 +64,10 @@ Card: `~/.local/share/Vita3K/Vita3K/ux0/data/newvitas/cooked` → symlink to fo3
 - Empty popup ~60 s: not reproduced on the 12-06 rerun; no app menu/IME/trophy dialog logged then. The first run had Vita3K font errors (initialize_codepage, no firmware font) at that moment and an 8 s app stall = a Vita3K-drawn overlay (likely its own menu/key press) with no fonts installed, not the app. Install the Vita3K firmware font package if it recurs.
 - Music 0 markers; ~~loading screens 0 pictures~~ (30 of 68 distinct LSCR pictures, 12-06); ~~no achievements.json~~ (72 from scripts, names CHOICE, 12-06).
 
-## Next session starts here (handoff 12-06 evening)
-- DONE today: FO3 cook 47/47 (8.4 GB, fo3cook/cooked, game.txt=fo3); runtime game profile @GP02; FO3 boots in Vita3K at the Vault 101 exit (MQ01 started, 30 FPS); VPK builds on Linux (`NVV_VITA_LTO=thin NVV_VITA_CGU=16 CARGO_BUILD_JOBS=4 bash newvitas/build-vpk.sh`, ~5 min incremental); run `V3K_SHOTS="60 75" bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk 90` (log + shots /tmp/vita3k-run/); FO3 skills/start kit; FO3 music/weather cook; schema overlay schemas/fo3 (97.97 %); cook tools use the profile; many FO3 rule modules adopted (nvv-game fo3_*.rs, newvitas/data/fo3/*.toml).
-- Vita3K card: ux0/data/newvitas/cooked → symlink to fo3cook/cooked (old FNV data in cooked.fnv-old).
-- WERE RUNNING at handoff (check `git log` for their commits; redo if missing): (1) real FO3 opening CG00→CG04 in gamechargen/gamelayer (debug vault-exit start kept); (2) FO3 script function table extracted from Fallout3.exe via a new `fnvtool exe commands` → nvforever/schemas/script/fo3_functions.json (C1); (3) judge of helper answers B1–B6, B9 (answers in llm2llm/answers/).
-- Helpers: ids via `scripts/next-id.sh` (A1–A10, B1… ; file starts with the id; 11 per run). Next run = the 11 files in llm2llm/queue/ (C2–C10, D1, D2): move them into current/ once the B files are judged and moved to done/. Answers arrive in ~/Downloads: archive into llm2llm/answers/<id>_r1.<ext> (raw, never edit), then remove the Downloads copies.
-- Next work: finish the opening; walk Vault 101 → Megaton in Vita3K; FNV-only leftovers (fos saves, Big Guns hotkey icon, "Loading the Mojave", "Courier"); achievements.json for FO3; loading-screen pictures (0).
+
+## Next session starts here (handoff 12-06 ~18:10)
+- App = "FO3 Vita" (FO3V00001), card data ux0:data/fo3-vita/ (separate from New Vitas). Real FO3 opening is the default new game; debug vault-exit start = empty file ux0:data/fo3-vita/debug-vault-exit.txt.
+- Device test kit: /mnt/internal-dsk/fo-nv-vita-data/fo3-release/ (fo3-vita.vpk once built from a clean worktree at scratchpad/rel, CHECKLIST.txt); data = fo3cook/cooked (skip _work). game.snap re-cooked after the FO3 script-function fix (redo_gamesnap.log).
+- Done today (see LOG.md): FO3 cook + profile, Vita3K boot, opening CG00→, FO3 skills/start kit, music/weather/loading screens/achievements cooks, schema overlay, FO3 function table from the exe (100 % of script calls resolve), ~40 FO3 rule modules/data tables (nvv-game fo3_*.rs, newvitas/data/fo3/), FNV UI leftovers.
+- MAY STILL BE RUNNING / resume or redo if not in git log: (1) opening agent: autoinput replay + input RECORDING (V3K_RECORD=1), opening fixes (DLC quests during chargen, HUD in birth scene, baby weapon, roaches), player height as baby/child (SetPCToddler/SetPCYoung → race height → camera); (2) fnvtool `esm xref` script search filling gnr_news/followers/radio_switch/encounters_zones/side_gating from the ESM; (3) helper batch H1–I1 being written into llm2llm/queue/ (move into current/ when written); G2 (DLC start stages) still unanswered in current/.
+- Helper loop: answers in ~/Downloads → llm2llm/answers/<id>_r1.<ext> (raw), remove Downloads copies, judge with cheap agents, 11 per run, ids from scripts/next-id.sh, redo misunderstood ones short with real IDs embedded.
