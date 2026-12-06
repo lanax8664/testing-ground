@@ -1,0 +1,924 @@
+# Fallout 3 GOTY loading-screen reference table.
+# Scope: Fallout3.esm LSCR structure and loading-screen selection/configuration.
+# No in-game description text is reproduced.
+
+[meta]
+format = "fo3-loadscreens/1"
+game = "Fallout 3 GOTY"
+primary_plugin = "Fallout3.esm"
+record_signature = "LSCR"
+coverage = "documented structure and INI behaviour; vanilla LSCR editor-ID/FormID inventory remains unverified"
+# UNSURE: the actual Fallout3.esm was not available for enumeration in this task.
+# Public format documentation describes the record layout, but does not publish
+# Fallout3.esm's complete LSCR record inventory or its FormIDs.
+
+[record_layout]
+record = "LSCR"
+subrecords_in_documented_order = ["EDID", "ICON", "MICO", "DESC", "LNAM*"]
+required_subrecords = ["EDID", "ICON", "MICO", "DESC"]
+repeatable_subrecords = ["LNAM"]
+subrecord_types = { EDID = "cstring", ICON = "cstring", MICO = "cstring", DESC = "cstring", LNAM = "struct(12)" }
+# Source: xEdit Core/wbDefinitionsFO3.pas, RegisterRecordDef(LSCR) and
+# wbICONReq; fopdoc Fallout3/Records/LSCR.
+source_xedit_fo3 = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+source_fopdoc_fo3 = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[record_layout.lnam]
+size_bytes = 12
+field_0 = "Cell"
+field_0_type = "formid"
+field_0_targets = ["CELL", "WRLD"]
+field_1 = "Unused"
+field_1_type = "byte[8]"
+# This is the FO3 layout: a direct CELL/WRLD FormID followed by eight unused
+# bytes. Do not decode it as FNV's indirect worldspace + grid-Y + grid-X fields.
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[record_layout.fnv_difference]
+fo3_has_mico = true
+fo3_has_wmi1 = false
+fo3_has_lsct_record_type = false
+fo3_lnam_layout = "CELL-or-WRLD FormID + 8 unused bytes"
+fnv_lnam_layout = "Direct FormID + indirect WRLD FormID + signed grid Y + signed grid X"
+fnv_added_subrecord = "WMI1: LSCT FormID"
+# Source: compare fopdoc FO3 LSCR and FNV LSCR pages; xEdit FO3/FNV
+# RegisterRecordDef(LSCR). LSCT is present in FNV, not FO3.
+source_fopdoc_fnv = "https://tes5edit.github.io/fopdoc/FalloutNV/Records/LSCR.html"
+source_xedit_fnv = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas"
+
+[record_layout.header_flags]
+displays_in_main_menu_bit = 10
+displays_in_main_menu_mask = 0x00000400
+# Source: xEdit wbDefinitionsFO3.pas LSCR flag list: bit 10, "Displays In Main Menu".
+
+[selection]
+random_selection = true
+selection_description = "Loading screens are selected at random for the main menu and while saved games load."
+per_record_weight_field = "none"
+per_record_weighted_selection = false
+# No WEIGHT/DATA/CTDA field is defined for FO3 LSCR by xEdit or fopdoc.
+# UNSURE: the exact engine sampling distribution and duplicate suppression are
+# not documented in the public record definitions; do not assume weighted RNG.
+random_distribution = "UNSURE: no per-record weight exists; uniform sampling is a reasonable model, not verified executable behaviour"
+source_random_selection = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+source_geck = "https://geckwiki.com/index.php?title=Loading_Screens"
+source_xedit = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+
+[selection.conditions]
+ctda_present = false
+ctda_semantics = "No CTDA array is part of the FO3 LSCR definition. The location restriction is represented by LNAM form links."
+location_link_subrecord = "LNAM"
+location_link_targets = ["CELL", "WRLD"]
+# GECK describes this field as the forms/cells that must be loading for a
+# screen to be selected. Exact matching logic for multiple LNAM entries is
+# not documented in the cited public material.
+multiple_lnam_logic = "UNSURE: likely any matching location link; verify in FO3 executable"
+no_lnam_behavior = "UNSURE: treated as generic/unrestricted by convention; verify in executable"
+source = "https://geckwiki.com/index.php?title=Loading_Screens"
+
+[selection.location_scope]
+interior_location_link = "LNAM -> CELL FormID"
+exterior_location_link = "LNAM -> WRLD FormID for worldspace-wide association"
+cell_link_note = "CELL links identify a particular cell; CELL is not itself an interior-only record type."
+worldspace_link_note = "WRLD links associate the screen with a worldspace rather than a single cell."
+# The FO3 fopdoc LNAM type explicitly accepts CELL or WRLD. The exact runtime
+# precedence between a cell-specific screen and a worldspace-linked screen is
+# UNSURE and is intentionally not fabricated here.
+precedence = "UNSURE: cell-vs-worldspace priority is not established by format documentation"
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[selection.main_menu]
+flag_name = "Displays In Main Menu"
+flag_bit = 10
+flag_mask = 0x00000400
+meaning = "Marks an LSCR as eligible for the main-menu background cycle."
+source = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+
+[hint_text]
+record_type = "LSCR"
+field = "DESC"
+field_type = "cstring"
+role = "Loading-screen description / hint text associated with the selected slide."
+include_text = false
+# Source: fopdoc Fallout3/Records/LSCR labels DESC as Description; the FO3
+# loading-screen gallery states that each slide is accompanied by a hint.
+source_record = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+source_usage = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[minimum_display_time]
+gmsts = []
+minimum_display_time_seconds = "UNSURE / not established"
+status = "No FO3 minimum-display-time GMST name or value was verified in the cited LSCR format sources or published Loading INI settings. Update intervals below are not minimum display times."
+# Do not substitute fLoadingInitUpdateInterval for a minimum display time: the
+# INI reference describes that variable's effect as unknown.
+source_xedit_gmst_definitions = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+source_loading_ini_reference = "https://fallout.fandom.com/wiki/Fallout.ini_(Gamebryo)"
+
+[loading_ui]
+progress_bar = false
+progress_bar_status = "No percent-complete bar documented for FO3's slide presentation."
+loading_indicator = "A minimal clock face shows loading time rather than loading progress."
+presentation_style = "Projector-slide frame / Vault Dweller's Survival Guide visual treatment."
+# UNSURE: exact clock-hand animation, easing, and frame timings are not exposed
+# by LSCR records or the cited public INI descriptions.
+animation_timing = "UNSURE: no exact clock animation constants verified"
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[loading_ini]
+section = "Loading"
+# These are INI keys, not GMSTs and not LSCR subrecords.
+fLoadingBkgdUpdateInterval = 10.0
+fLoadingInitUpdateInterval = 5.0
+fLoadingTextUpdateInterval = 10.0
+fMainMenuBkgdUpdateInterval = 10.0
+iMaxScreens_MainMenu = 20
+iMaxScreens = 4
+iNumLocationSpecificScreens = 1
+sInitialSound = "fx\\ui\\loadscreen\\initial\\ui_loadscreen_initial.wav"
+sMainMenuBackground = "main_background"
+sTitleMusic = "MainTitle"
+sWelcomeScreen1 = "loading_screen01"
+sWelcomeScreen2 = "loading_screen_bethsoft"
+sWelcomeScreen3 = "loading_screen_BGS"
+sWelcomeScreen4 = "loading_screen_legal"
+# fLoadingInitUpdateInterval is reported as 5.0 in the Fallout 3 column of the
+# Fallout.ini reference, but its effect is explicitly marked unknown. Other
+# generic GECK INI summaries show 3; verify against the target PC installation.
+# iMaxScreens=4 is listed with unknown effect. iNumLocationSpecificScreens=1
+# is described as the count of consecutive location-specific screens.
+source_ini_values = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+source_ini_descriptions = "https://fallout.fandom.com/wiki/Fallout.ini_(Gamebryo)"
+source_geck_ini = "https://geckwiki.com/index.php?title=INI_Settings"
+
+[startup_assets]
+# These are Fallout.ini texture/resource basenames, not LSCR Editor IDs and not
+# FormIDs. They are kept separate so the cooker does not mistake them for ESM
+# record identifiers.
+resource_kind = "INI asset reference"
+welcome_screen_keys = ["sWelcomeScreen1", "sWelcomeScreen2", "sWelcomeScreen3", "sWelcomeScreen4"]
+welcome_screen_assets = ["loading_screen01", "loading_screen_bethsoft", "loading_screen_BGS", "loading_screen_legal"]
+main_menu_background_key = "sMainMenuBackground"
+main_menu_background_asset = "main_background"
+initial_sound_key = "sInitialSound"
+initial_sound_asset = "fx\\ui\\loadscreen\\initial\\ui_loadscreen_initial.wav"
+# UNSURE: no verified mapping from these standalone INI asset basenames to
+# Fallout3.esm LSCR editor IDs. They must not be added to the LSCR table.
+source = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+# Vanilla LSCR inventory. Empty lists mean no IDs are asserted, not that the
+# corresponding category has no records. Public format pages and the loading-
+# screen gallery do not publish the ESM EDID/FormID pairs. Populate these arrays
+# from an owner-side fnvtool/xEdit inventory before using them as record data.
+
+[[screen_groups]]
+use = "generic"
+plugin = "Fallout3.esm"
+link_scope = "no LNAM or non-location-specific pool"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: requires enumeration of Fallout3.esm LSCR records; no IDs guessed.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[[screen_groups]]
+use = "per_worldspace"
+plugin = "Fallout3.esm"
+link_scope = "LNAM references WRLD"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: derive exact LSCR EDIDs/FormIDs and target WRLD names from Fallout3.esm.
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[[screen_groups]]
+use = "interior_or_cell_specific"
+plugin = "Fallout3.esm"
+link_scope = "LNAM references CELL"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: derive exact LSCR EDIDs/FormIDs and target CELLs from Fallout3.esm.
+source = "https://geckwiki.com/index.php?title=Loading_Screens"
+
+[[screen_groups]]
+use = "dlc_specific"
+plugins = ["Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"]
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: DLC LSCR records are owned by their respective add-on plugins and
+# cannot be enumerated from Fallout3.esm alone. The public gallery documents
+# Operation: Anchorage and Point Lookout loading-screen groups, but not IDs.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[[screen_groups]]
+use = "startup_vault_intro"
+plugin = "Fallout3.esm"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: startup welcome assets are INI resource names (listed above), not
+# proven LSCR records. Any Vault 101-linked LSCR must be extracted from ESM.
+source = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[public_gallery_index]
+# This is only a content-category index, not an ESM record list.
+# No slide descriptions, book text, or other in-game text are reproduced.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+base_game_categories = ["skill_books_and_newspapers", "advertising", "propaganda", "G.O.A.T.", "other"]
+dlc_categories_documented = ["operation_anchorage", "point_lookout"]
+editor_id_mapping_available = false
+
+[verification]
+valid_formids_listed = 0
+formids_listed = 0
+formid_match_ratio = "not applicable: no FormIDs asserted"
+required_next_check = "Run fnvtool esm inventory on the owner's Fallout3.esm and all five add-on ESMs; collect LSCR EDID, FormID, ICON, MICO, DESC-presence, and LNAM target type/value. Replace the empty screen_groups arrays only with those extracted identifiers."
+# The acceptance target (>=80% of listed FormIDs exist) is not meaningfully
+# testable until IDs are populated; this file deliberately avoids fabricated IDs.
+
+# LSCR inventory read from the ESMs by the lead (fnvtool esm inventory): plugin, form id, editor id
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C206"
+editor_id = "GeneralLoadScreen08"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00075BE4"
+editor_id = "GeneralLoadScreen07"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00051DF1"
+editor_id = "GeneralLoadScreen06"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00070602"
+editor_id = "CombatLoadScreen12"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0006123B"
+editor_id = "PerkLoadScreen49"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0006123A"
+editor_id = "StealthLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00061237"
+editor_id = "RivetCityLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00061236"
+editor_id = "RepairLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0006120F"
+editor_id = "PerkLoadScreen01a"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0006120E"
+editor_id = "PerceptionLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00061205"
+editor_id = "MegatonLoadScreen07"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00061204"
+editor_id = "MedicineLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000611F9"
+editor_id = "IntelligenceLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000611F8"
+editor_id = "GeneralLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000611AF"
+editor_id = "CrimeLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000610FE"
+editor_id = "CreatureLoadScreen19"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000610FD"
+editor_id = "CreatureLoadScreen18"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000610FC"
+editor_id = "AgilityLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000C9ADD"
+editor_id = "TranqLaneLoadScreen4"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000C9ADC"
+editor_id = "TranqLaneLoadScreen3"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000C9ADB"
+editor_id = "TranqLaneLoadScreen2"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000C9ADA"
+editor_id = "TranqLaneLoadScreen1"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000C73CC"
+editor_id = "CreatureLoadScreen17"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000A3424"
+editor_id = "StealthLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000A3423"
+editor_id = "GeneralLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000A9CF6"
+editor_id = "CreatureLoadScreen16"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000A9CF5"
+editor_id = "CreatureLoadScreen15"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "000A9CF4"
+editor_id = "CreatureLoadScreen14"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00088498"
+editor_id = "CombatLoadScreen11"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0008198B"
+editor_id = "Vault101LoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0008198A"
+editor_id = "Vault101LoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00081989"
+editor_id = "Vault101LoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00081988"
+editor_id = "Vault101LoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00081987"
+editor_id = "Vault101LoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D80"
+editor_id = "CreatureLoadScreen13"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7F"
+editor_id = "CreatureLoadScreen12"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7E"
+editor_id = "CreatureLoadScreen11"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7D"
+editor_id = "CreatureLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7C"
+editor_id = "CreatureLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7B"
+editor_id = "CreatureLoadScreen08"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D7A"
+editor_id = "CreatureLoadScreen07"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D79"
+editor_id = "CreatureLoadScreen06"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D78"
+editor_id = "CreatureLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D77"
+editor_id = "CreatureLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00080D76"
+editor_id = "CreatureLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007F5B3"
+editor_id = "CreatureLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007F5B2"
+editor_id = "CreatureLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC9"
+editor_id = "PerkLoadScreen48"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC8"
+editor_id = "PerkLoadScreen47"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC7"
+editor_id = "PerkLoadScreen46"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC6"
+editor_id = "PerkLoadScreen45"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC5"
+editor_id = "PerkLoadScreen44"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC4"
+editor_id = "PerkLoadScreen43"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC3"
+editor_id = "PerkLoadScreen42"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC2"
+editor_id = "PerkLoadScreen41"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC1"
+editor_id = "PerkLoadScreen40"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBC0"
+editor_id = "PerkLoadScreen39"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBBF"
+editor_id = "PerkLoadScreen38"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBBE"
+editor_id = "PerkLoadScreen37"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBBC"
+editor_id = "PerkLoadScreen35"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBBB"
+editor_id = "PerkLoadScreen34"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBBA"
+editor_id = "PerkLoadScreen33"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB9"
+editor_id = "PerkLoadScreen32"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB8"
+editor_id = "PerkLoadScreen31"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB7"
+editor_id = "PerkLoadScreen30"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB6"
+editor_id = "PerkLoadScreen29"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB5"
+editor_id = "PerkLoadScreen28"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB4"
+editor_id = "PerkLoadScreen27"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB3"
+editor_id = "PerkLoadScreen26"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007CBB2"
+editor_id = "PerkLoadScreen25"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C346"
+editor_id = "PerkLoadScreen24"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C345"
+editor_id = "PerkLoadScreen23"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C344"
+editor_id = "PerkLoadScreen22"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C343"
+editor_id = "PerkLoadScreen21"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C342"
+editor_id = "PerkLoadScreen20"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C341"
+editor_id = "PerkLoadScreen19"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C340"
+editor_id = "PerkLoadScreen18"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33F"
+editor_id = "PerkLoadScreen17"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33E"
+editor_id = "PerkLoadScreen16"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33D"
+editor_id = "PerkLoadScreen15"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33C"
+editor_id = "PerkLoadScreen14"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33B"
+editor_id = "PerkLoadScreen13"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C33A"
+editor_id = "PerkLoadScreen12"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C339"
+editor_id = "PerkLoadScreen11"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C338"
+editor_id = "PerkLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C337"
+editor_id = "PerkLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C336"
+editor_id = "PerkLoadScreen08"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C335"
+editor_id = "PerkLoadScreen07"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C334"
+editor_id = "PerkLoadScreen06"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007C333"
+editor_id = "PerkLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE9D"
+editor_id = "PerkLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE9C"
+editor_id = "PerkLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE9B"
+editor_id = "PerkLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE9A"
+editor_id = "PerkLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE99"
+editor_id = "StealthLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE98"
+editor_id = "CrimeLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AE97"
+editor_id = "CombatLoadScreen10"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC70"
+editor_id = "UnderworldLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6F"
+editor_id = "UnderworldLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6E"
+editor_id = "UnderworldLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6D"
+editor_id = "RivetCityLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6C"
+editor_id = "RivetCityLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6B"
+editor_id = "RivetCityLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC6A"
+editor_id = "RivetCityLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC69"
+editor_id = "MegatonLoadScreen06"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC68"
+editor_id = "MegatonLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC67"
+editor_id = "MegatonLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC66"
+editor_id = "MegatonLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC65"
+editor_id = "MegatonLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007AC64"
+editor_id = "MegatonLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A501"
+editor_id = "CantCommonsLoadingScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A500"
+editor_id = "CantCommonsLoadingScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4FF"
+editor_id = "CantCommonsLoadingScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4FD"
+editor_id = "BigtownLoadingScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4FC"
+editor_id = "BigtownLoadingScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4FB"
+editor_id = "BigtownLoadingScreen"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4FA"
+editor_id = "TenpennyLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007A4F9"
+editor_id = "TenpennyLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00075D20"
+editor_id = "CombatLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007385B"
+editor_id = "StealthLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0007385A"
+editor_id = "GeneralLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073859"
+editor_id = "GeneralLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073858"
+editor_id = "CombatLoadScreen08"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073857"
+editor_id = "GeneralLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073856"
+editor_id = "CombatLoadScreen06"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073855"
+editor_id = "CombatLoadScreen05"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073854"
+editor_id = "CombatLoadScreen04"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073853"
+editor_id = "CombatLoadScreen03"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073852"
+editor_id = "CombatLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00073851"
+editor_id = "CombatLoadScreen01"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3CA"
+editor_id = "StrengthLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3C6"
+editor_id = "SpeechLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3C2"
+editor_id = "SneakLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3BE"
+editor_id = "SmallGunsLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3BA"
+editor_id = "ScienceLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3B6"
+editor_id = "RepairLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3AE"
+editor_id = "PerceptionLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3AA"
+editor_id = "MeleeWeaponsLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3A6"
+editor_id = "MedicineLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B3A1"
+editor_id = "UnarmedLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B39D"
+editor_id = "LuckLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B399"
+editor_id = "LockpickLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B395"
+editor_id = "IntelligenceLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002B389"
+editor_id = "EnduranceLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002AE47"
+editor_id = "CharismaLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002AE38"
+editor_id = "AgilityLoadScreen09"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00021876"
+editor_id = "ExplosivesLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "00021872"
+editor_id = "EnergyWeaponsLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002186E"
+editor_id = "BigGunsLoadScreen02"
+[[lscr]]
+plugin = "Fallout3.esm"
+form_id = "0002186A"
+editor_id = "BarterLoadScreen02"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0F0"
+editor_id = "DLC02LoadScreenAnchorage4"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0EF"
+editor_id = "DLC02LoadScreenVSS2"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0EE"
+editor_id = "DLC02LoadScreenVSS1"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0ED"
+editor_id = "DLC02LoadScreenAnchorage3"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0EC"
+editor_id = "DLC02LoadScreenAnchorage1"
+[[lscr]]
+plugin = "Anchorage.esm"
+form_id = "0100C0EB"
+editor_id = "DLC02LoadScreenAnchorage2"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010629"
+editor_id = "DLC04LoadScreenHistory09"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010628"
+editor_id = "DLC04LoadScreenEcology02"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010627"
+editor_id = "DLC04LoadScreenEcology01"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010626"
+editor_id = "DLC04LoadScreenFactions02"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010625"
+editor_id = "DLC04LoadScreenEcology05"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010624"
+editor_id = "DLC04LoadScreenFactions03"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010623"
+editor_id = "DLC04LoadScreenFactions01"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010622"
+editor_id = "DLC04LoadScreenHistory02"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010621"
+editor_id = "DLC04LoadScreenHistory03"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010620"
+editor_id = "DLC04LoadScreenHistory04"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "0101061F"
+editor_id = "DLC04LoadScreenHistory05"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "0101061E"
+editor_id = "DLC04LoadScreenHistory06"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "0101061D"
+editor_id = "DLC04LoadScreenHistory07"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "0101061C"
+editor_id = "DLC04LoadScreenEcology03"
+[[lscr]]
+plugin = "PointLookout.esm"
+form_id = "01010055"
+editor_id = "DLC04LoadScreenHistory01"

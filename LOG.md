@@ -17,3 +17,4 @@
 - 12-06 FO3 player side: level-up/Pip-Boy skills from fo3_actor_values (13, Big+Small Guns), FO3 skill points (11+INT-1) + perk every level (gameitems/gamechargen); start kit 10mm pistol+36 ammo+Vault suit via new_game_script, Game::start_weapon (no Fat Man); empty popup = Vita3K overlay w/o fonts, not reproduced (@GP02).
 - B7/B8/B10 judged+adopted: nvv-game fo3_lockhack/fo3_crime/fo3_chems (28 tests, fo3_ 73 pass); small fixes (const fn, FragExplosion EDID); no follow-ups needed
 - 12-06 handoff written (session end: token limit).
+- 2026-12-06 judge B1-B6,B9: 6 adopted (data/fo3/*.toml, invented GMSTs marked UNVERIFIED), B2 rejected -> queue/D3

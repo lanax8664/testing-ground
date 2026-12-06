@@ -1,0 +1,366 @@
+format = "fo3.dialogue_rules/1"
+game = "Fallout 3 GOTY"
+content = "mechanics_only"
+
+[[rules]]
+id = "info_record_layout"
+summary = "FO3 INFO is the dialog-response record; CTDA conditions, choices, link-from topics, scripts, prompt and speech-challenge metadata belong to the INFO."
+source = [
+  "xEdit wbDefinitionsFO3.pas, RegisterRecordDef(INFO), lines 5528-5628: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5528-L5628",
+  "fopdoc FO3 INFO: https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html"
+]
+info_fields = ["DATA", "QSTI", "TPIC", "PNAM", "NAME*", "TRDT/NAM1/NAM2/NAM3/SNAM/LNAM response collection", "CTDA*", "TCLT*", "TCLF*", "SCRO/embedded begin-end scripts", "SNDD", "RNAM", "ANAM", "KNAM", "DNAM"]
+not_in_fo3_info = ["TCFU"]
+
+[[rules]]
+id = "info_data_values"
+summary = "INFO DATA contains Type (u8), Next Speaker (u8), Flags 1 (u8), Flags 2 (u8)."
+source = [
+  "xEdit wbDefinitionsFO3.pas, INFO DATA structure: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5532-L5564",
+  "fopdoc FO3 INFO: https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html"
+]
+type_values = { Topic = 0, Conversation = 1, Combat = 2, Persuasion = 3, Detection = 4, Service = 5, Miscellaneous = 6, Radio = 7 }
+next_speaker_values = { Target = 0, Self = 1, Either = 2 }
+fo3_persuasion_type_xedit_normalization = "xEdit's FO3 INFO after-load callback changes Type=3 (Persuasion) to Type=0 (Topic) in its in-memory model. This is xEdit normalization, not standalone proof that the game executable rewrites the stored byte."
+source_after_load = "xEdit wbDefinitionsFO3.pas, wbINFOAfterLoad: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L2082-L2099"
+
+[[rules]]
+id = "info_data_flag_bits"
+summary = "FO3 INFO DATA flags are split into Flags 1 and Flags 2 bytes. Flags 2 has only two named FO3 bits; do not import the FNV low/high-intelligence labels."
+source = [
+  "xEdit wbDefinitionsFO3.pas, INFO DATA flags: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5544-L5563",
+  "xEdit wbDefinitionsFNV.pas, INFO DATA flags for comparison: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas#L6133-L6155",
+  "fopdoc FO3 INFO: https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html"
+]
+flags = [
+  { name = "Goodbye", mask = 1, byte = "Flags 1", meaning = "Ends the current player-facing dialogue branch; the GOODBYE topic is also the normal exit response." },
+  { name = "Random", mask = 2, byte = "Flags 1", meaning = "Marks the INFO for random selection where the dialogue system uses random responses." },
+  { name = "Say Once", mask = 4, byte = "Flags 1", meaning = "This INFO may be spoken only once by a given actor." },
+  { name = "Run Immediately", mask = 8, byte = "Flags 1", meaning = "Run result behavior when the conversation is generated rather than waiting for the response to be spoken." },
+  { name = "Info Refusal", mask = 16, byte = "Flags 1", meaning = "INFO refusal flag; the similarly named FO3 InfoRefusal topic is documented as unused." },
+  { name = "Random End", mask = 32, byte = "Flags 1", meaning = "Random conversation-end selection flag." },
+  { name = "Run for Rumors", mask = 64, byte = "Flags 1", meaning = "Present in the record flag layout; rumor behavior is unused in Fallout 3." },
+  { name = "Speech Challenge", mask = 128, byte = "Flags 1", meaning = "Enables the Speech Challenge metadata and percentage label." },
+  { name = "Say Once a Day", mask = 256, byte = "Flags 2", meaning = "This INFO may be spoken once per actor per game day." },
+  { name = "Always Darken", mask = 512, byte = "Flags 2", meaning = "Applies the INFO's always-darken presentation flag." }
+]
+fnv_flags2_extensions_not_named_in_fo3 = [1024, 2048, 4096, 8192]
+fnv_named_flags2_extensions = [
+  { name = "Low Intelligence", mask = 4096 },
+  { name = "High Intelligence", mask = 8192 }
+]
+
+[[rules]]
+id = "info_enam_absence_and_response_animation"
+summary = "There is no ENAM subrecord in the FO3 INFO definition. Response emotion-animation state is stored in TRDT as the Use Emotion Animation u8 flag (bit 0)."
+source = [
+  "xEdit wbDefinitionsFO3.pas, INFO response TRDT structure and complete INFO field list: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5569-L5628",
+  "fopdoc FO3 INFO, Response Subrecord Collection/TRDT: https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html"
+]
+enam_subrecord_present = false
+trdt_use_emotion_animation_mask = 1
+trdt_use_emotion_animation_type = "uint8 boolean flag"
+fo3_info_record_header_flag_bit_13 = "xEdit labels this record-header flag Unknown 13; do not assign dialogue semantics without executable verification."
+
+[[rules]]
+id = "speech_challenge_metadata"
+summary = "DNAM values select the Speech Challenge difficulty. DNAM is meaningful only when INFO DATA Flags 1 bit 7 (0x80) is set; xEdit's FO3 after-load callback removes DNAM when that flag is clear."
+source = [
+  "xEdit wbDefinitionsFO3.pas, INFO KNAM/DNAM and wbINFOAfterLoad: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L2082-L2099 and https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5616-L5628",
+  "fopdoc FO3 INFO, Speech Challenge Values: https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html",
+  "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+]
+dnam_values = { None = 0, VeryEasy = 1, Easy = 2, Average = 3, Hard = 4, VeryHard = 5 }
+knam_form_types = ["AVIF", "PERK"]
+knam_semantics = "ActorValue/Perk reference; preserve the referenced form and use its editor ID for the corresponding non-Speech requirement label where applicable."
+
+[[rules]]
+id = "speech_success_chance_formula"
+summary = "FO3 Speech Challenge chance combines disposition, Speech skill and the INFO DNAM difficulty."
+source = [
+  "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29",
+  "xEdit wbDefinitionsFO3.pas, INFO Speech Challenge flag and DNAM enum: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5545-L5555 and https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5616-L5626"
+]
+formula = "PassChance = DispositionValue * SpeechValue * DifficultyValue"
+disposition_value = "((CharismaValue + KarmaValue + (IsWeaponOut * fDispTargetWeaponBase) + ActorDisposition - fSpeechChallengeDispositionBase) * fSpeechChallengeDispositionMultiplier / 100) + 1" # UNVERIFIED
+charisma_value = "(PlayerCharisma - fDispTargetCharOffset) * fDispTargetCharMult + fDispTargetCharBase" # UNVERIFIED
+karma_value = "(ActorResponsibility * fDispActorRespMult + fDispActorRespBase) * (PlayerKarma * fDispTargetKarmaMult)" # UNVERIFIED
+speech_value = "(PlayerSpeech - fSpeechChallengeSpeechBase) * fSpeechChallengeMultiplier / 100 + 1" # UNVERIFIED
+difficulty_value = "(100 - Difficulty) / 100"
+result_range = "0.0..1.0"
+auto_success_rule = "If PassChance is greater than fSpeechAutoSuccessThreshold, the challenge is treated as an automatic success. The documented comparison is greater-than, not greater-than-or-equal."
+displayed_percent = "PassChance multiplied by 100, formatted as a whole-number percentage in the displayed Speech tag; exact rounding behavior is UNSURE."
+actor_responsibility_rule = "Responsibility above 50 makes good karma improve the chance; responsibility below 50 reverses that relationship, favoring evil karma."
+weapon_drawn_rule = "A drawn weapon adds IsWeaponOut * fDispTargetWeaponBase to disposition; default fDispTargetWeaponBase is negative." # UNVERIFIED
+
+[[rules]]
+id = "dialogue_choice_check_labels"
+summary = "Speech challenges show a percentage. Other requirement-gated options show the checked attribute, skill or perk name without a Speech percentage; Karma checks use the Karma label."
+source = [
+  "Fallout 3 manual, Dialogue section and displayed [Strength]/[Speech] option: https://www.gamesdatabase.org/Media/SYSTEM/Microsoft_Xbox_360/Manual/formated/Fallout_3_-_2008_-_Bethesda_Softworks.pdf#page=39",
+  "Fallout Wiki, Speech (Fallout 3), challenge tag descriptions: https://fallout.fandom.com/wiki/Speech_%28Fallout_3%29",
+  "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+]
+speech_tag_format = "[Speech, NN%]"
+non_percentage_tag_examples = ["[Strength]", "[Karma]", "[Lady Killer]", "[Black Widow]", "[Child at Heart]"]
+non_percentage_check_rule = "SPECIAL, perk and Karma-gated dialogue options are displayed by the checked requirement label rather than a Speech percentage. These gates are not random Speech rolls."
+barter_rule = "Barter remains an actor-value/CTDA gate, not an input to the FO3 Speech percentage formula. The FO3 INFO schema allows KNAM to reference an AVIF or PERK."
+ctda_skill_gate = "Use the INFO CTDA conditions to decide whether the option is available; an actor-value requirement can use GetActorValue with the relevant AVIF and compare it to the condition threshold. Barter uses this gate, not DNAM Speech difficulty or the Speech percentage formula."
+ctda_skill_gate_source = "xEdit wbDefinitionsFO3.pas, GetActorValue condition function and INFO CTDA field: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L153-L165 and https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5604-L5606"
+barter_visible_tag_format = "[Barter]"
+barter_visible_tag_confidence = "hypothesis"
+barter_visible_tag_reason = "The format and metadata support an actor-value gate, but the reviewed FO3-specific references did not explicitly document the literal vanilla Barter tag rendering. Do not calculate a Speech percentage for Barter."
+
+[[rules]]
+id = "dialogue_tag_colors"
+summary = "No distinct FO3 vanilla color mapping for Speech, Barter, SPECIAL, Karma and perk tags, and no corresponding per-tag GMST editor IDs, were verified."
+source = [
+  "GECK Category:Dialogue documents Speech Challenge presentation but does not specify tag-specific colors: https://geckwiki.com/index.php?title=Category%3ADialogue",
+  "Fallout 3 manual, Dialogue section: https://www.gamesdatabase.org/Media/SYSTEM/Microsoft_Xbox_360/Manual/formated/Fallout_3_-_2008_-_Bethesda_Softworks.pdf#page=39"
+]
+status = "unverified"
+color_gmst_editor_ids = []
+implementation_rule = "Do not invent separate color values for the requirement labels. Keep the tag in the normal dialogue-option text style unless a verified FO3 menu asset or executable trace supplies a per-tag color rule."
+
+[[rules]]
+id = "topic_types_and_top_level_order"
+summary = "DIAL stores topic type, top-level/rumors flags and a floating-point priority. INFO entries provide response conditions, choices and links."
+source = [
+  "xEdit wbDefinitionsFO3.pas, DIAL and INFO records: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5528-L5628",
+  "fopdoc FO3 DIAL: https://tes5edit.github.io/fopdoc/Fallout3/Records/DIAL.html",
+  "GECK Category:Dialogue: https://geckwiki.com/index.php?title=Category%3ADialogue",
+  "GECK Topics Tab: https://geckwiki.com/index.php?title=Topics_Tab",
+  "GECK Quest Data Tab: https://geckwiki.com/index.php?title=Quest_Data_Tab"
+]
+dial_data_type_values = { Topic = 0, Conversation = 1, Combat = 2, Persuasion = 3, Detection = 4, Service = 5, Miscellaneous = 6, Radio = 7 }
+dial_data_flags = [
+  { name = "Rumors", mask = 1, description = "The field exists, but rumors are documented as unused in Fallout 3." },
+  { name = "Top-Level", mask = 2, description = "Makes this topic eligible for the default topic list rather than requiring it to be reached only through a link." }
+]
+topic_priority_field = "DIAL.PNAM (float32)"
+topic_priority_order = "Higher priority appears earlier/higher in the available topic list; GECK gives priority 100 as an example that appears at the top."
+quest_priority_order = "Dialogue from higher-priority quests takes precedence over dialogue from lower-priority quests."
+info_choice_link_fields = ["INFO.NAME (add topic)", "INFO.TCLT (choice topic)", "INFO.TCLF (link from topic)", "INFO.PNAM (previous INFO)", "INFO.TPIC (previous topic)"]
+
+[[rules]]
+id = "goodbye_and_once_flags"
+summary = "Goodbye, Say Once and Say Once a Day are INFO DATA flags, not independent FNV dialogue features."
+source = [
+  "xEdit wbDefinitionsFO3.pas, INFO DATA flags: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5545-L5563",
+  "GECK Conversation Tab: https://geckwiki.com/index.php?title=Conversation_Tab",
+  "GECK Category:Dialogue: https://geckwiki.com/index.php?title=Category%3ADialogue",
+  "GECK ResetDialogueFlags: https://geckwiki.com/index.php?title=ResetDialogueFlags"
+]
+goodbye_flag_mask = 1
+goodbye_behavior = "Ends the current response chain. GOODBYE is also the default conversation-ending topic and is used when the player exits dialogue unless another INFO ends the chain with its Goodbye flag."
+say_once_flag_mask = 4
+say_once_behavior = "After this INFO is spoken by an actor, that actor does not say that same INFO again; another qualifying actor may still say it."
+say_once_a_day_flag_mask = 256
+say_once_a_day_behavior = "After this INFO is spoken by an actor, that actor does not say it again during the current game day; it can become eligible again on a later day."
+reset_function = "ResetDialogueFlags"
+reset_function_behavior = "Clears the dialogue Say Once and Say Once a Day state, restoring those INFOs to eligible state."
+
+[[rules]]
+id = "dialogue_camera_and_zoom_settings"
+summary = "The documented fDialogue* entries are Fallout.ini settings, not GMST records. They control dialogue audio fades and head-motion exaggeration; they are not documented camera-zoom controls."
+source = [
+  "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini",
+  "Fallout.ini (Gamebryo) setting reference: https://fallout.fandom.com/wiki/Fallout.ini_%28Gamebryo%29"
+]
+camera_zoom_gmst_editor_ids = []
+status_camera_zoom = "No FO3 ESM fDialogue* GMST that controls dialogue camera zoom was verified. Do not add a guessed fDialogueCameraZoom or similar EDID."
+
+[[ini_settings]]
+editor_id = "fDialogMinDistance" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 125.0
+purpose = "Distance at which dialogue voice is heard at full magnitude; not a camera zoom distance."
+source = "Fallout.ini (Gamebryo) setting reference: https://fallout.fandom.com/wiki/Fallout.ini_%28Gamebryo%29"
+
+[[ini_settings]]
+editor_id = "fDialogMaxDistance" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 1800.0
+purpose = "Maximum distance at which dialogue speech can be heard; not a camera zoom distance."
+source = "Fallout.ini (Gamebryo) setting reference: https://fallout.fandom.com/wiki/Fallout.ini_%28Gamebryo%29"
+
+[[ini_settings]]
+editor_id = "fDialogueFadeDecibels" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 6.0
+purpose = "Dialogue audio fade parameter; exact low-level engine application not independently verified."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[ini_settings]]
+editor_id = "fDialogueFadeSecondsIn" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 2.0
+purpose = "Dialogue audio fade-in duration."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[ini_settings]]
+editor_id = "fDialogueFadeSecondsOut" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 1.0
+purpose = "Dialogue audio fade-out duration."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[ini_settings]]
+editor_id = "fDialogueHeadPitchExaggeration" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 2.0
+purpose = "Exaggeration multiplier for dialogue head pitch animation; not camera pitch or zoom."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[ini_settings]]
+editor_id = "fDialogueHeadRollExaggeration" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 2.0
+purpose = "Exaggeration multiplier for dialogue head roll animation; not camera roll."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[ini_settings]]
+editor_id = "fDialogueHeadYawExaggeration" # UNVERIFIED
+kind = "Fallout.ini setting, not GMST"
+fo3_default = 2.0
+purpose = "Exaggeration multiplier for dialogue head yaw animation; not camera yaw or zoom."
+source = "Fallout 3 Preferences Fallout.ini sample: https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[[gmsts]]
+editor_id = "fSpeechAutoSuccessThreshold"
+value = 0.9
+value_type = "float"
+purpose = "Pass chances above this threshold are treated as automatic success."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispTargetCharOffset" # UNVERIFIED
+value = 5.0
+value_type = "float"
+purpose = "Player Charisma offset in the Charisma Value term."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispTargetCharMult"
+value = 10.0
+value_type = "float"
+purpose = "Multiplier for player Charisma contribution to actor disposition."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispTargetCharBase" # UNVERIFIED
+value = 0.0
+value_type = "float"
+purpose = "Base Charisma-to-disposition value."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispActorRespMult" # UNVERIFIED
+value = 1.0
+value_type = "float"
+purpose = "Multiplier for the speaking actor's Responsibility in the karma term."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispActorRespBase" # UNVERIFIED
+value = -50.0
+value_type = "float"
+purpose = "Offset for the speaking actor's Responsibility in the karma term."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispTargetKarmaMult" # UNVERIFIED
+value = 0.002
+value_type = "float"
+purpose = "Multiplier for player Karma in the speech disposition term."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fDispTargetWeaponBase" # UNVERIFIED
+value = -10.0
+value_type = "float"
+purpose = "Disposition adjustment when the player has a weapon drawn."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fSpeechChallengeDispositionBase"
+value = 30.0
+value_type = "float"
+purpose = "Disposition baseline subtracted before applying the challenge multiplier."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fSpeechChallengeDispositionMultiplier"
+value = 1.0
+value_type = "float"
+purpose = "Multiplier for the adjusted disposition contribution."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fSpeechChallengeSpeechBase" # UNVERIFIED
+value = 50.0
+value_type = "float"
+purpose = "Player Speech skill baseline in the Speech Value term."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "fSpeechChallengeMultiplier"
+value = 2.0
+value_type = "float"
+purpose = "Multiplier for player Speech skill above or below the baseline."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "iSpeechChallengeDifficultyVeryEasy"
+value = 10
+value_type = "integer"
+purpose = "Very Easy Speech Challenge difficulty adjustment."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "iSpeechChallengeDifficultyEasy"
+value = 40
+value_type = "integer"
+purpose = "Easy Speech Challenge difficulty adjustment."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "iSpeechChallengeDifficultyAverage"
+value = 55
+value_type = "integer"
+purpose = "Average Speech Challenge difficulty adjustment."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "iSpeechChallengeDifficultyHard"
+value = 70
+value_type = "integer"
+purpose = "Hard Speech Challenge difficulty adjustment."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[gmsts]]
+editor_id = "iSpeechChallengeDifficultyVeryHard"
+value = 80
+value_type = "integer"
+purpose = "Very Hard Speech Challenge difficulty adjustment."
+source = "GECK Speech Formula (Fallout 3): https://geckwiki.com/index.php?title=Speech_Formula_%28Fallout_3%29"
+
+[[rules]]
+id = "disable_fnv_only_dialogue_features"
+summary = "Do not enable New Vegas reputation or companion-wheel behavior in Fallout 3 dialogue."
+source = [
+  "xEdit wbDefinitionsFO3.pas condition parameter/function definitions: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L95-L153",
+  "xEdit wbDefinitionsFNV.pas reputation parameter and GetReputation* condition functions: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas#L111-L175 and https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas#L416-L419",
+  "GECK MenuMode, Companion Wheel is labeled New Vegas: https://geckwiki.com/MenuMode",
+  "GECK SetPlayerTeammate notes, Companion Wheel is New Vegas-only: https://geckwiki.com/index.php/SetPlayerTeammate",
+  "xEdit wbDefinitionsFO3.pas INFO field list (no TCFU): https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas#L5604-L5628",
+  "xEdit wbDefinitionsFNV.pas INFO Follow Up field: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas#L6195-L6220"
+]
+disable = [
+  { feature = "Companion Wheel", reason = "New Vegas-specific menu mode (MenuMode 1075); FO3 teammate behavior does not enable the New Vegas wheel." },
+  { feature = "REPU reputation conditions", reason = "FO3 xEdit condition parameter types do not define ptReputation; FNV adds ptReputation and the GetReputation, GetReputationPct and GetReputationThreshold condition functions." },
+  { feature = "INFO.TCFU Follow Up", reason = "Present in the FNV INFO schema but absent from the FO3 INFO definition." },
+  { feature = "INFO Flags 2 Low Intelligence / High Intelligence", reason = "FNV labels these at combined masks 0x1000 and 0x2000; FO3 names only Say Once a Day and Always Darken in Flags 2." }
+]
+fnv_condition_functions_not_supported_by_fo3 = ["GetReputation", "GetReputationPct", "GetReputationThreshold"]
+fnv_menu_mode_not_supported_by_fo3 = 1075

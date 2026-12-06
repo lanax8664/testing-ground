@@ -64,3 +64,10 @@ D2 Wasteland random encounters (fo3_encounters.toml) - queued
 B7 lock/hack: ADOPTED (nvv-game/src/fo3_lockhack.rs; 11 tests; lock 0/25/50/75/100, 4 hack attempts ok; fixed const-fn compile error; GMSTs hardcoded in exe, not in ESM)
 B8 crime: ADOPTED (fo3_crime.rs; 10 tests; crime GMST names (iCrimeGold*) not in ESM, unverified, gold values UNSURE)
 B10 chems: ADOPTED (fo3_chems.rs; 7 tests; rad tiers 200/400/600/800 ok; fixed EDID FragGrenadeExplosion->FragExplosion; Med-X/MedX naming unchecked)
+B1 companions: ADOPTED (data/fo3/companions.toml): 48 EDIDs/34 hex IDs verify; iXPBase unverified (marked)
+B2 CLAS/FACT/CTDA: REJECTED again: CLAS no change, FACT +35 errors (real DATA is 4 or 1 byte), CTDA +2422 errors -> queue/D3
+B3 vats: ADOPTED (data/fo3/vats.toml): parses; 7 invented fVATS* GMST names marked UNVERIFIED
+B4 dialogue rules: ADOPTED (data/fo3/dialogue.toml): parses; 15 non-existent GMST names marked UNVERIFIED, rest is documented structure
+B5 loading screens: ADOPTED (data/fo3/loadscreens.toml): helper had no IDs (0 verified); lead appended 171 real LSCR records (150+6+15) from the ESMs; GMST names unverified
+B6 map rules: ADOPTED (data/fo3/map_rules.toml): parses; 2 invented iMapMarker* GMSTs marked UNVERIFIED
+B9 creatures/AI: ADOPTED (data/fo3/creatures_ai.toml): 15 EDIDs + 4 hex IDs verify; 6 invented GMSTs marked UNVERIFIED

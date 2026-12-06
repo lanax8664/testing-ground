@@ -1,0 +1,296 @@
+format = "fo3.map-rules/1"
+game = "Fallout 3 GOTY"
+
+# Sources: xEdit fopdoc Fallout 3 REFR record; GECK Reference and map-marker
+# functions; Fallout 3 PC manual, Data and Compass sections.
+[map_marker.record_layout]
+record = "REFR"
+marker_header = "XMRK"          # null subrecord; presence marks this REFR as a map marker
+flags_subrecord = "FNAM"        # uint8 bitfield
+name_subrecord = "FULL"         # cstring; display name, no game text included here
+icon_subrecord = "TNAM"         # 2 bytes: type:uint8, unused:uint8
+extra_radius_subrecord = "XRDS" # float32; reference Extra > Radius
+
+[map_marker.flags]
+subrecord = "FNAM"
+width_bytes = 1
+visible = 0x01
+can_travel_to = 0x02
+show_all_hidden = 0x04
+unknown_bits_preserve = true
+can_travel_requires_visible = true
+visible_only_icon_state = "shown_but_not_fast_travel_enabled"
+visible_and_can_travel_icon_state = "shown_and_fast_travel_enabled"
+show_all_hidden_semantics = "skip when ShowAllMapMarkers(skipHidden=1); not a general-purpose hide bit"
+# Source: https://tes5edit.github.io/fopdoc/Fallout3/Records/REFR.html
+# Source: https://geckwiki.com/index.php/Reference
+# Source: https://geckwiki.com/index.php/ShowAllMapMarkers
+
+# Covers the complete documented TNAM enum (0..14); therefore any valid TNAM
+# value in Fallout3.esm is represented. The Fallout3.esm type-value histogram
+# itself was not available for a direct scan in this session.
+[[map_marker.types]]
+id = 0
+icon = "none"
+
+[[map_marker.types]]
+id = 1
+icon = "city"
+
+[[map_marker.types]]
+id = 2
+icon = "settlement"
+
+[[map_marker.types]]
+id = 3
+icon = "encampment"
+
+[[map_marker.types]]
+id = 4
+icon = "natural_landmark"
+
+[[map_marker.types]]
+id = 5
+icon = "cave"
+
+[[map_marker.types]]
+id = 6
+icon = "factory"
+
+[[map_marker.types]]
+id = 7
+icon = "monument"
+
+[[map_marker.types]]
+id = 8
+icon = "military"
+
+[[map_marker.types]]
+id = 9
+icon = "office"
+
+[[map_marker.types]]
+id = 10
+icon = "town_ruins"
+
+[[map_marker.types]]
+id = 11
+icon = "urban_ruins"
+
+[[map_marker.types]]
+id = 12
+icon = "sewer_ruins"
+
+[[map_marker.types]]
+id = 13
+icon = "metro"
+
+[[map_marker.types]]
+id = 14
+icon = "vault"
+
+[discovery]
+# Marker discovery is a persistent map/UI state; it is not identical to
+# activating the marker's world-space REFR.
+per_reference_radius_field = "REFR.XRDS"
+per_reference_radius_unit = "game_units"
+per_reference_radius_meaning = "minimum player-to-marker distance before the marker is revealed"
+
+[discovery.engine_settings.iMapMarkerRevealDistance] # UNVERIFIED
+# UNSURE: GECK lists this integer engine setting, but FO3's exact default and
+# whether the setting is overridden by a GMST record in Fallout3.esm are unverified.
+record_type = "GMST"
+value_type = "int32"
+fo3_default_value = "unverified"
+unit = "game_units"
+role = "global map-marker reveal-distance setting"
+esm_record_presence = "unverified; do not assume a GMST record exists in Fallout3.esm"
+sources = ["https://geckwiki.com/index.php/Settings", "https://tes5edit.github.io/docs/10-fo3edit-faq.html"]
+
+
+[discovery.engine_settings.iMapMarkerVisibleDistance] # UNVERIFIED
+# UNSURE: GECK lists this integer engine setting, but FO3's exact default and
+# whether the setting is overridden by a GMST record in Fallout3.esm are unverified.
+record_type = "GMST"
+value_type = "int32"
+fo3_default_value = "unverified"
+unit = "game_units"
+role = "world-marker visibility/compass-distance setting; exact consumer path not traced"
+esm_record_presence = "unverified; do not assume a GMST record exists in Fallout3.esm"
+sources = ["https://geckwiki.com/index.php/Settings", "https://tes5edit.github.io/docs/10-fo3edit-faq.html"]
+
+
+[discovery.rules]
+initial_visible_flag = "FNAM bit 0x01"
+initial_fast_travel_flag = "FNAM bit 0x02; requires visible"
+proximity_reveal_field = "REFR.XRDS"
+global_reveal_setting = "iMapMarkerRevealDistance" # UNVERIFIED
+compass_visibility_setting = "iMapMarkerVisibleDistance" # UNVERIFIED
+# UNSURE: xEdit identifies XRDS as the generic reference Radius; GECK maps the
+# Reference Extra > Radius field to map-marker reveal distance. The global and
+# per-reference threshold precedence is not documented; preserve both separately.
+
+radius_precedence = "unverified; preserve XRDS and the global setting separately until FO3 executable behavior is traced"
+on_cell_enter = "re-evaluate the distance threshold after worldspace/cell transitions; exact native callback timing is unverified"
+
+[discovery.script_functions]
+# FO3 GECK native function signatures and effects.
+show_map = "ShowMap markerRef:ref canTravel:bool"
+show_map_default_can_travel = false
+show_map_effect = "adds one marker to world map; optional canTravel enables travel immediately"
+set_map_marker_visible = "markerRef.SetMapMarkerVisible visible:bool"
+set_map_marker_visible_effect = "changes visibility only; does not enable fast travel"
+get_map_marker_visible = "markerRef.GetMapMarkerVisible"
+get_map_marker_visible_states = { hidden = 0, visible_no_travel = 1, visible_travel = 2 }
+show_all_map_markers = "ShowAllMapMarkers showMarkers:bool canTravel:bool skipHidden:bool"
+show_all_map_markers_default_args = [true, true, true]
+show_all_map_markers_effect = "bulk add/remove map markers; skipHidden skips references carrying FNAM 0x04"
+show_all_map_markers_remove_all_args = [false, false, false]
+set_visible_permanence = "SetMapMarkerVisible alone may be session-only until ShowMap or ShowAllMapMarkers has initialized the marker; persist marker state through save data"
+pipboy_refresh = "ShowAllMapMarkers called while Pip-Boy is open may not refresh the map until the Pip-Boy is closed and reopened"
+# Sources: https://geckwiki.com/index.php/ShowMap
+# https://geckwiki.com/index.php/SetMapMarkerVisible
+# https://geckwiki.com/index.php/GetMapMarkerVisible
+# https://geckwiki.com/index.php/ShowAllMapMarkers
+
+[discovery.explorer_perk]
+form_id = "00031DE5"
+# UNSURE: form ID is documented; EDID spelling is intentionally omitted because
+# it was not independently verified against Fallout3.esm in this pass.
+reveals_existing_markers = true
+enables_fast_travel = false
+late_script_created_markers_revealed = false
+# Source: https://fallout.fandom.com/wiki/Explorer_(Fallout_3)
+
+[fast_travel]
+entry_point = "Pip-Boy Data > World Map"
+requires_marker_state = 2
+requires_world_map_marker = true
+requires_marker_discovered_or_pre_enabled = true
+travel_time_minutes = 60
+travel_time_distance_dependent = false
+travel_formula = "add exactly 60 in-game minutes for each successful fast-travel operation; do not scale by world distance"
+calendar_update = "advance the ordinary game clock by 60 minutes; apply normal hour/day/month/year rollover"
+fast_travel_gmst_edids = []
+# No FO3 fFastTravel* GMST controlling duration was verified; do not import
+# New Vegas distance-based travel-time rules/settings.
+
+# Sources: https://fallout.fandom.com/wiki/Fast_travel
+# https://geckwiki.com/index.php?title=EnableFastTravel
+
+[fast_travel.blockers]
+interior_cell = true
+player_airborne_or_falling = true
+overencumbered = true
+hostile_actors_nearby = true
+in_combat = true
+undiscovered_marker = true
+marker_visible_but_not_travelable = true
+script_disabled = true
+# Sources: https://fallout.fandom.com/wiki/Fast_travel
+# https://geckwiki.com/index.php?title=EnableFastTravel
+
+[fast_travel.script_control]
+function = "EnableFastTravel canFastTravel:bool"
+fo3_argument_count = 1
+allow_value = true
+disable_value = false
+# UNSURE: the GECK page shows three arguments in its shared syntax block, but
+# explicitly says canWait and keepOnCellChange were added in New Vegas and do
+# not exist in Fallout 3. FO3 runtime must accept only the single bool above.
+cell_change_behavior = "GECK documents interior-to-exterior transition as restoring travel permission when keepOnCellChange is not set; FO3 has no keepOnCellChange argument"
+script_override_bypasses_normal_blockers = false
+# Source: https://geckwiki.com/index.php?title=EnableFastTravel
+
+[map_views.local]
+map_scope = "overhead map of current location/cell"
+shows = ["current local area", "nearby doors", "door destination information when highlighted", "active quest targets when present", "player-placed map pin"]
+fast_travel = false
+# Source: Fallout 3 PC manual, Data > Local Map, p. 13:
+# https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+
+[map_views.world]
+map_scope = "overhead map of Capital Wasteland/worldspace"
+shows = ["discovered location markers", "active quest targets when present", "route to active quest target when available", "player-placed map pin"]
+fast_travel = "select a marker whose GetMapMarkerVisible state is 2 and pass all global travel checks"
+quest_route = "dotted route to active quest target; route may traverse multiple world/cell areas"
+# Source: Fallout 3 PC manual, Data > World Map, p. 13:
+# https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+
+[compass]
+undiscovered_location_glyph = "clear_triangle"
+discovered_location_glyph = "filled_triangle"
+quest_target_glyph = "solid_arrow"
+quest_target_animation = "flashes faster as player approaches"
+player_placed_map_marker_glyph = "transparent_arrow"
+friend_glyph = "vertical_bar_green"
+foe_glyph = "vertical_bar_red"
+friend_foe_detection_depends_on = "Perception"
+# Source: Fallout 3 PC manual, Compass and Activation Icons, p. 5:
+# https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+# iMapMarkerVisibleDistance is recorded above with unverified exact ESM GMST presence. # UNVERIFIED
+
+[quest_markers]
+source_system = "active quest's currently displayed objective target references"
+requires_active_quest = true
+requires_objective_target = true
+requires_target_conditions = true
+shown_on = ["compass", "local_map", "world_map"]
+world_map_route = "draw dotted path to selected active objective target when route data is available"
+not_every_objective_has_target = true
+known_location_required_for_world_map_focus = true
+# UNSURE: GECK's Quest Objectives documentation describes objective targets
+# and target conditions; the exact ordering of objective-index activation and
+# condition refresh is owned by quest/UI runtime and must be matched from FO3.
+# Sources: https://geckwiki.com/index.php/Quest_Objectives_Tab
+# Fallout 3 PC manual, Quests and Data > World Map, p. 13:
+# https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+
+[player_map_pin]
+input_behavior = "player places, moves, or removes a custom marker on the local or world map"
+compass_glyph = "transparent_arrow"
+# Source: Fallout 3 PC manual, Data > World Map, p. 13 and Compass and Activation
+# Icons, p. 5: https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+
+[engine]
+# Minimum FO3 runtime steps. Preserve raw flags and unknown bits; use the script
+# function rules above when scripts mutate marker state.
+steps = [
+  "1. Parse each REFR; detect map-marker references by XMRK presence.",
+  "2. Read FNAM as uint8: bit 0x01 is visible, bit 0x02 is can-travel-to (valid only with visible), bit 0x04 is skipped by ShowAllMapMarkers when skipHidden=true; retain all other bits.",
+  "3. Read TNAM as two bytes; dispatch the first byte through map_marker.types (0..14); preserve the second unused byte.",
+  "4. Read optional XRDS as the marker-specific minimum reveal radius; keep iMapMarkerRevealDistance as a distinct integer engine setting and do not assume undocumented precedence.", # UNVERIFIED
+  "5. Maintain runtime marker state with the three states returned by GetMapMarkerVisible: 0 hidden, 1 visible/no travel, 2 visible/travel.",
+  "6. Implement ShowMap(ref, canTravel), SetMapMarkerVisible(bool), ShowAllMapMarkers(show, canTravel, skipHidden), and FO3 EnableFastTravel(bool) with the semantics in the sections above.",
+  "7. Re-evaluate marker discovery on player movement and after cell/worldspace transitions; compare distance with the marker XRDS radius and the global iMapMarkerRevealDistance setting without assuming unverified precedence. When native discovery fires, set visible state and award any discovery effect through original quest/game logic.", # UNVERIFIED
+  "8. Build the local map from the current cell and nearby doors; build the world map from discovered/pre-enabled markers; present current active quest targets on both when supplied by quest objectives.",
+  "9. Build compass location, quest, player-pin, and friend/foe indicators using the glyph/state rules above; apply Perception to friend/foe detection and the visible-distance setting to location compass visibility.",
+  "10. Permit fast travel only from the world map to marker state 2 when outdoors, grounded, not overencumbered, not in combat/near hostile actors, and not script-disabled.",
+  "11. On successful FO3 fast travel, move the player to the destination reference/arrival point and advance the game clock by exactly 60 in-game minutes, independent of distance."
+]
+
+[sources]
+# Format and flag/type definitions:
+# https://tes5edit.github.io/fopdoc/Fallout3/Records/REFR.html
+# GECK marker fields and radius:
+# https://geckwiki.com/index.php/Reference
+# GECK map marker script functions:
+# https://geckwiki.com/index.php/ShowMap
+# https://geckwiki.com/index.php/SetMapMarkerVisible
+# https://geckwiki.com/index.php/GetMapMarkerVisible
+# https://geckwiki.com/index.php/ShowAllMapMarkers
+# https://geckwiki.com/index.php?title=EnableFastTravel
+# Game setting names/types (FO3 default values and actual presence as Fallout3.esm
+# GMST records unverified):
+# https://geckwiki.com/index.php/Settings
+
+# Why an engine setting may not have a GMST record in Fallout3.esm:
+# https://tes5edit.github.io/docs/10-fo3edit-faq.html
+# FO3 manual, Data and Compass sections:
+# https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+# FO3 fast-travel time and restrictions:
+# https://fallout.fandom.com/wiki/Fast_travel
+# Explorer perk:
+# https://fallout.fandom.com/wiki/Explorer_(Fallout_3)
+# Quest objective targets:
+# https://geckwiki.com/index.php/Quest_Objectives_Tab
