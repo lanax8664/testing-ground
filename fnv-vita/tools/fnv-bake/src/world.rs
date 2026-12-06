@@ -99,8 +99,12 @@ fn read_world_listing(plugin: &Plugin, worldspace_edid: &str) -> Result<WorldLis
         let grid_x = i32::from_le_bytes(xclc.data[0..4].try_into().unwrap());
         let grid_y = i32::from_le_bytes(xclc.data[4..8].try_into().unwrap());
         if !seen_grids.insert((grid_x, grid_y)) {
-            // c-184: the real ESM has such duplicates; keep the first, warn, continue (owner rule: never abort the world)
-            eprintln!("warning: worldspace {worldspace_edid}: second CELL {} at grid {grid_x},{grid_y} ignored (flags {:#x})", entry.header.form_id, entry.header.flags);
+            // c-184: the real ESM has such duplicates; never abort the world. c-369: keep the one load_exterior selects.
+            if let Some(kept) = cells.iter_mut().find(|c: &&mut WorldCell| c.grid_x == grid_x && c.grid_y == grid_y) {
+                let pick = crate::exterior::preferred_grid_cell(plugin, &[kept.form_id, entry.header.form_id]).unwrap_or(kept.form_id);
+                eprintln!("warning: worldspace {worldspace_edid}: two CELLs at grid {grid_x},{grid_y} ({} and {}): using {pick}", kept.form_id, entry.header.form_id);
+                kept.form_id = pick;
+            }
             continue;
         }
         cells.push(WorldCell { grid_x, grid_y, form_id: entry.header.form_id });

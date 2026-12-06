@@ -94,9 +94,12 @@ impl RunOn {
 /// - bit 0 (0x01): run on target (legacy flag)
 /// - bit 1 (0x02): use global (comparison_value bits are a GLOB form_id)
 /// - bit 7 (0x80): OR with next/previous in disjunction group
-pub const CTDA_FLAG_TARGET: u8 = 0x01;
-pub const CTDA_FLAG_USE_GLOBAL: u8 = 0x02;
-pub const CTDA_FLAG_OR: u8 = 0x80;
+// c-359: ESM CTDA byte 0 = op<<5 | flags (TESConditionItem Data.iFlags; nv-rs tesconditionitem.rs: bit 2 global,
+// bits 5-7 operator; 0x02 run on target; GECK/fopdoc 0x01 OR). Byte 1-3 are padding. Was OR 0x80 / TARGET 0x01 / GLOBAL 0x02 with the op read
+// from padding byte 1, so every condition compared with ==.
+pub const CTDA_FLAG_OR: u8 = 0x01;
+pub const CTDA_FLAG_TARGET: u8 = 0x02;
+pub const CTDA_FLAG_USE_GLOBAL: u8 = 0x04;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CtdaRow {
@@ -112,7 +115,7 @@ pub struct CtdaRow {
 impl CtdaRow {
     pub fn from_bytes(b: &[u8; CTDA_SIZE]) -> Self {
         let kind_flags = b[0];
-        let comp_raw = b[1];
+        let comp_raw = b[0] & 0xE0;
         let comparison_value = f32::from_le_bytes([b[4], b[5], b[6], b[7]]);
         let function_index = u16::from_le_bytes([b[8], b[9]]);
         let param1 = u32::from_le_bytes([b[12], b[13], b[14], b[15]]);
@@ -239,7 +242,7 @@ pub fn eval_conditions<W: World + ?Sized>(
     for raw in raw_rows {
         let row = CtdaRow::from_bytes(raw);
         let is_or = (row.kind_flags & CTDA_FLAG_OR) != 0;
-        let known_mask = CTDA_FLAG_OR | CTDA_FLAG_USE_GLOBAL | CTDA_FLAG_TARGET;
+        let known_mask = CTDA_FLAG_OR | CTDA_FLAG_USE_GLOBAL | CTDA_FLAG_TARGET | 0xE0 | 0x08 | 0x10;
         if (row.kind_flags & !known_mask) != 0 {
             diag.unknown_flags += 1;
         }
@@ -318,8 +321,7 @@ mod tests {
 
     fn make_ctda(flags: u8, op_code: u8, val_bits: u32, func: u16, p1: u32, run_on: u32) -> [u8; CTDA_SIZE] {
         let mut b = [0u8; CTDA_SIZE];
-        b[0] = flags;
-        b[1] = op_code << 5;
+        b[0] = flags | (op_code << 5);
         b[4..8].copy_from_slice(&val_bits.to_le_bytes());
         b[8..10].copy_from_slice(&func.to_le_bytes());
         b[12..16].copy_from_slice(&p1.to_le_bytes());

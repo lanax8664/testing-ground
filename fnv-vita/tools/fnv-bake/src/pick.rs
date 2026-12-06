@@ -24,7 +24,7 @@ pub fn from_local_aabb(
     rotation: [[f32; 3]; 3],
     scale: f32,
 ) -> Option<PickBox> {
-    if !(1..=6).contains(&kind)
+    if !(1..=7).contains(&kind) // c-361: 7 = furniture
         || !scale.is_finite() || scale.abs() <= 1.0e-6
         || local_min.iter().chain(local_max.iter()).chain(position.iter()).any(|v| !v.is_finite())
         || rotation.iter().flatten().any(|v| !v.is_finite())
@@ -69,7 +69,7 @@ pub fn encode(boxes: &[PickBox]) -> Result<Vec<u8>, String> {
     out.extend_from_slice(&(RECORD_BYTES as u16).to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
     for bounds in boxes {
-        if !(1..=6).contains(&bounds.kind)
+        if !(1..=7).contains(&bounds.kind)
             || bounds.center.iter().chain(bounds.half_axes.iter().flatten()).any(|v| !v.is_finite())
             || bounds.half_axes.iter().any(|axis| length(*axis) <= 1.0e-5)
         {

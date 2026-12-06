@@ -993,6 +993,17 @@ pub struct GameState<'ct1, 'hooks> {
     menu_request_head: usize,
     menu_request_count: usize,
     pub auto_display_objectives: bool,
+    /// c-359: player class tag-skill slots (TESClass, 4 slots; -1 = empty). SetPlayerTagSkill 0x005d95d0 writes, IsPlayerTagSkill 0x005d9670 reads.
+    pub player_tag_skills: [i32; 4],
+    /// c-359: SwapTextureOnRef 0x1269 requests (reference, geometry name, texture path without Textures\\ and .dds) for the renderer to apply.
+    pub texture_swaps: Vec<(u32, String, String)>,
+    /// c-359: Activate 0x100D requests (target reference, action reference, run OnActivate block only). The app/harness
+    /// drains them into the reference's OnActivate (object_scripts) like a player activation.
+    pub activation_requests: Vec<(u32, u32, bool)>,
+    /// c-359: SetHardcore 0x124B (player hardcore mode).
+    pub hardcore: bool,
+    /// c-359: ResetPipboyManager 0x1201 raised (the Pip-Boy UI rebuilds its pages).
+    pub pipboy_reset: bool,
 reference_runtime: Vec<ReferenceRuntimeState>,
 reference_runtime_count: usize,
 stopped_quests: Vec<u32>,
@@ -1098,6 +1109,11 @@ impl<'ct1, 'hooks> GameState<'ct1, 'hooks> {
             menu_request_head: 0,
             menu_request_count: 0,
             auto_display_objectives: false,
+            player_tag_skills: [-1; 4],
+            texture_swaps: Vec::new(),
+            activation_requests: Vec::new(),
+            hardcore: false,
+            pipboy_reset: false,
             reference_runtime: vec![ReferenceRuntimeState::EMPTY; cap.reference_runtime],
             reference_runtime_count: 0,
             stopped_quests: vec![0; cap.stopped_quests],
@@ -3183,6 +3199,10 @@ pub fn pop_animation_request(&mut self) -> Option<AnimationRequest> {
                 // false when the calling actor has not detected the target.
                 Ok(0.0)
             }
+0x11CE => { // IsPlayerTagSkill skill (0x005d9670)
+    let skill = param_i32(&params, 0)?;
+    Ok(if (32..=45).contains(&skill) && self.player_tag_skills.contains(&skill) { 1.0 } else { 0.0 })
+}
 0x11E1 => { // GetPlayerName
     self.queue_menu_request(MenuRequest::PlayerName);
     Ok(0.0)
@@ -4156,6 +4176,30 @@ OP_COMPLETE_QUEST => {
                 self.queue_menu_request(MenuRequest::TagSkills { total, show_initial });
                 Ok(())
             }
+            0x100D => { // Activate [actionRef] [runOnActivateBlockOnly] (on the target reference)
+                let target = Self::target_form_id(call.target)?;
+                let action = optional_form(&params, 0, self.player_reference_id)?;
+                let block_only = optional_i32(&params, 1, 0)? != 0;
+                if self.activation_requests.len() < 32 { self.activation_requests.push((target, action, block_only)); }
+                Ok(())
+            }
+            0x1201 => { self.pipboy_reset = true; Ok(()) } // ResetPipboyManager
+            0x124B => { self.hardcore = param_i32(&params, 0)? != 0; Ok(()) } // SetHardcore
+            0x11CD => { // SetPlayerTagSkill skill index (0x005d95d0: skill AV 32..=45, index 0..4)
+                let skill = param_i32(&params, 0)?;
+                let index = param_i32(&params, 1)?;
+                if (32..=45).contains(&skill) && (0..4).contains(&index) { self.player_tag_skills[index as usize] = skill; }
+                Ok(())
+            }
+            0x1269 => { // SwapTextureOnRef ref geometry texture (0x1269; exe: Textures\\<tex>.dds on the named geometry)
+                let r = param_form(&params, 0)?;
+                let geom = String::from_utf8_lossy(param_string(&params, 1)?).into_owned();
+                let tex = String::from_utf8_lossy(param_string(&params, 2)?).into_owned();
+                if geom.is_empty() || tex.is_empty() { return Ok(()); }
+                if self.texture_swaps.len() >= 64 { self.texture_swaps.remove(0); }
+                self.texture_swaps.push((r, geom, tex));
+                Ok(())
+            }
             0x1225 => { self.auto_display_objectives = param_i32(&params, 0)? != 0; Ok(()) } // AutoDisplayObjectives
             0x1268 => { self.queue_menu_request(MenuRequest::Traits); Ok(()) } // ShowTraitMenu
             0x1244 => { self.queue_menu_request(MenuRequest::LoveTester { points: None }); Ok(()) } // ShowLoveTesterMenu (005cf5e0)
@@ -4811,6 +4855,11 @@ fn is_statement_command_implemented(opcode: u16) -> bool {
             | 0x1097 // AddScriptPackage
             | 0x10CC // SetDestroyed
             | 0x10DA // ShowRaceMenu
+            | 0x11CD // SetPlayerTagSkill
+            | 0x100D // Activate
+            | 0x1201 // ResetPipboyManager
+            | 0x124B // SetHardcore
+            | 0x1269 // SwapTextureOnRef
             | 0x1190 // PlayIdle
             | OP_ADD_ITEM
             | OP_REMOVE_ITEM

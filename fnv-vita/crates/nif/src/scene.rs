@@ -1263,6 +1263,15 @@ pub fn bind_pose_mesh(
 ) -> Result<Mesh, NifError> {
     bind_pose_mesh_with_root_transform(nif, bytes, scene, shape_index, external_bones, false)
 }
+thread_local! {
+    /// c-364 (S3): per-part source-vertex morph (FaceGen EGM × the NPC's FGGS/FGGA), applied to a shape's
+    /// source positions before skinning or node transforms. Set by the actor bake around one part only.
+    static SOURCE_MORPH: std::cell::RefCell<Option<Box<dyn Fn(&mut [[f32; 3]])>>> = std::cell::RefCell::new(None);
+}
+/// c-364: install (Some) or clear (None) the source-vertex morph for the current thread.
+pub fn set_source_morph(morph: Option<Box<dyn Fn(&mut [[f32; 3]])>>) { SOURCE_MORPH.with(|m| *m.borrow_mut() = morph); }
+/// c-364: apply the installed source-vertex morph (no-op when none is set).
+pub fn apply_source_morph(positions: &mut [[f32; 3]]) { SOURCE_MORPH.with(|m| if let Some(f) = m.borrow().as_ref() { f(positions) }); }
 /// As `bind_pose_mesh`, but optionally retain the standalone root transform.
 /// Head/hand NIFs attached to actor bones have no world REFR to replace that root.
 pub fn bind_pose_mesh_with_root_transform(
@@ -1288,6 +1297,7 @@ pub fn bind_pose_mesh_with_root_transform(
             mesh.positions = positions;
         }
     }
+    apply_source_morph(&mut mesh.positions); // c-364 FaceGen
     let instance = parse_skin_instance(nif, bytes, shape.skin as usize)?;
     if instance.data_ref < 0 {
         return Err(skin_error("NiSkinInstance has no NiSkinData"));

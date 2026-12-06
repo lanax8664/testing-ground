@@ -159,6 +159,17 @@ impl Egm {
     }
 }
 
+impl Egm {
+    /// c-364: the shape's vertices are the EGM's first ones, in order (vanilla headhuman: NIF 1,211 = TRI vertices,
+    /// EGM 1,449 = those + 238 statistical vertices; NVForever actors.md §4 [observed]). Applies when the EGM
+    /// covers the shape (positions.len() <= vertex_count); a shape larger than the EGM is left alone.
+    pub fn apply_prefix(&self, positions: &mut [[f32; 3]], fggs: &[f32; SYMMETRIC_MODES], fgga: &[f32; ASYMMETRIC_MODES]) {
+        if positions.len() > self.vertex_count { return; }
+        apply_modes(positions, &self.symmetric, fggs);
+        apply_modes(positions, &self.asymmetric, fgga);
+    }
+}
+
 fn apply_modes<const N: usize>(
     positions: &mut [[f32; 3]],
     modes: &[MorphMode],
@@ -297,6 +308,21 @@ mod tests {
             Egm::parse(&trailing),
             Err("unexpected trailing bytes in EGM file")
         ));
+    }
+
+    #[test]
+    fn prefix_applies_to_the_first_vertices_only_when_covered() {
+        let egm = Egm::parse(&two_vertex_egm()).unwrap();
+        let mut symmetric = [0.0; SYMMETRIC_MODES];
+        symmetric[0] = 1.0;
+        let mut full = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+        egm.apply(&mut full, &symmetric, &[0.0; ASYMMETRIC_MODES]);
+        let mut one = [[1.0, 2.0, 3.0]];
+        egm.apply_prefix(&mut one, &symmetric, &[0.0; ASYMMETRIC_MODES]);
+        assert_eq!(one[0], full[0]);
+        let mut three = [[0.0; 3]; 3];
+        egm.apply_prefix(&mut three, &symmetric, &[0.0; ASYMMETRIC_MODES]);
+        assert_eq!(three, [[0.0; 3]; 3]);
     }
 
     #[test]

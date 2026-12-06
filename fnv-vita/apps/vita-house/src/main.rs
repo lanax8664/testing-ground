@@ -14,6 +14,7 @@ mod loadscreen;
 mod hud_menu;
 mod ui;
 mod phys; // c-199 (55-B2): dynamic objects simulated with crates/physics
+mod actor_shadows; // S9 (c-371): nearest-two runtime ground blobs
 mod npc_runtime;
 mod nav;
 mod skinning;
@@ -100,6 +101,9 @@ static HEAP_SIZE: u32 = 160 << 20; // c-217: 96 → 160 MiB: saloon crashed out 
 
 // M-16 walk mode (FNV values: walk 77, run x4 = 308 u/s, jump 64 → v0 = sqrt(2*687*64) ≈ 297; round 10 S-1)
 const EYE_HEIGHT: f32 = 112.0;
+/// c-361 CHOICE (fallback for rows without a seat, c-365): first-person eye height while sitting (the original attaches the camera to the sit clip's head; no
+/// player body/clips here yet). Lying in a bed uses the same hold for now. Owner checks on the Vita.
+const SEATED_EYE_HEIGHT: f32 = 72.0;
 const RUN_SPEED: f32 = 308.0;
 const WALK_SPEED: f32 = 150.0;
 const GRAVITY: f32 = 687.0;
@@ -408,6 +412,8 @@ fn real_main() {
     RENDER_WIDTH.store(render.width, Ordering::Relaxed);
     RENDER_HEIGHT.store(render.height, Ordering::Relaxed);
     log_line(&format!("render resolution: {}x{}", render.width, render.height));
+    let actor_shadow_cap = actor_shadows::load_cap(&Path::new(DATA_DIR).join("actor_shadows.txt"));
+    log_line(&format!("actor shadow blob cap: {actor_shadow_cap} (ux0:data/fnvhouse/actor_shadows.txt)"));
     // 2. vitaGL init
     // vglInit* returns GL_FALSE on SUCCESS ("resolution fell back"; hardware-verified by open-thunder):
     // call once, log the value, never treat it as failure.
@@ -495,6 +501,12 @@ fn real_main() {
     .unwrap();
 
     let program = unsafe { build_program(&vs_src, &fs_src).0 };
+    let actor_shadow_renderer = if actor_shadow_cap == 0 { None } else {
+        match actor_shadows::BlobRenderer::new() {
+            Ok(renderer) => { log_line("actor shadow blobs: radial texture and shader ready"); Some(renderer) }
+            Err(error) => { log_line(&format!("actor shadow blobs disabled: {error}")); None }
+        }
+    };
     let u_mvp = unsafe {
         glGetUniformLocation(program, CString::new("u_mvp").unwrap().as_ptr())
     };
@@ -1538,6 +1550,20 @@ fn real_main() {
     let mut love_tester: Option<(::ui::love_tester_driver::LoveTester, [i32; 7])> = None; // c-300
     let mut player_name_ime: Option<ime::ImeDialog> = None; // c-354 Q5
     let mut race_menu: Option<hud_menu::RaceSexMenuView> = None; // c-355 RaceSexMenu
+    let mut tag_menu: Option<hud_menu::TagSkillsMenuView> = None; // c-363 K1 CharGenMenu tag skills
+    // c-359: MessageMenu for message boxes (ShowMessage of a MESG with DNAM bit 0); buttons from msgbuttons.txt (one read, lookup table).
+    let mut message_box: Option<hud_menu::MessageMenuView> = None;
+    // c-361: furniture holding the player (NVForever PlayerSeat approach): (furniture ref, feet to return to).
+    let mut seated: Option<(u32, [f32; 3])> = None;
+    let mut seated_eye = SEATED_EYE_HEIGHT;
+    // c-361: each button = (its CTDA rows, label); rows that fail hide the button (BGSMessage button conditions).
+    let msg_buttons: std::collections::HashMap<u32, Vec<(Vec<[u8; 28]>, String)>> = std::fs::read_to_string(format!("{DATA_DIR}/msgbuttons.txt")).unwrap_or_default()
+        .lines().filter(|l| !l.starts_with('#')).filter_map(|l| { let mut f = l.split('\t'); let id = u32::from_str_radix(f.next()?, 16).ok()?; let _flags = f.next()?;
+            Some((id, f.map(|b| { let (hex, label) = b.split_once(';').unwrap_or(("", b));
+                let rows = hex.as_bytes().chunks(56).filter(|c| c.len() == 56).map(|c| { let mut r = [0u8; 28]; for k in 0..28 { r[k] = u8::from_str_radix(std::str::from_utf8(&c[k * 2..k * 2 + 2]).unwrap_or("00"), 16).unwrap_or(0); } r }).collect();
+                (rows, label.to_owned()) }).collect())) }).collect();
+    // c-361: visible message-box row → original button index (GetButtonPressed reports the original index).
+    let mut message_slots: Vec<i32> = Vec::new();
     // c-296 trigger volumes (logs/bake/triggers.txt on the card) + reference scripts
     let mut triggers = game::triggers::TriggerSet::parse(&fs::read_to_string(format!("{DATA_DIR}/triggers.txt")).unwrap_or_default());
     log_line(&format!("triggers: {} volumes loaded", triggers.len()));
@@ -1578,6 +1604,7 @@ fn real_main() {
         debug_snapshot::advance_tick();
         let frame_start = Instant::now();
         reset_frame_gl_counts();
+        actor_shadows::reset_frame_draws();
         prof.start();
         // input
         let mut pad = SceCtrlData {
@@ -1665,6 +1692,11 @@ fn real_main() {
                 log_line(&format!("race menu: choice {:?} done={}", view.choice(), view.done));
             }
         }
+        // c-363: tag-skill sheet pad (Up/Down highlight, X tag/untag, Triangle or Start = Done).
+        if let Some(view) = tag_menu.as_mut() {
+            let edge = |mask: u32| raw_buttons & mask != 0 && prev_buttons & mask == 0;
+            let _ = view.input(edge(SCE_CTRL_UP), edge(SCE_CTRL_DOWN), edge(SCE_CTRL_CROSS), edge(SCE_CTRL_TRIANGLE) || edge(SCE_CTRL_START));
+        }
         // c-300: LoveTesterMenu input (DoClick ids: RIGHT 0 next, LEFT 1 back, UP/DOWN raise/lower via
         // DoKey rules, X 4 finish); while it is open the game sees no buttons.
         if let Some((machine, special)) = love_tester.as_mut() {
@@ -1683,7 +1715,18 @@ fn real_main() {
                 }
             }
         }
-        let buttons = if love_tester.is_some() || player_name_ime.is_some() || race_menu.is_some() { 0 } else { raw_buttons };
+        // c-359: MessageMenu pad: Up/Down highlight, X = DoClick → GetButtonPressed; the game sees no buttons meanwhile.
+        if let Some(view) = message_box.as_mut() {
+            let edge = |mask: u32| raw_buttons & mask != 0 && prev_buttons & mask == 0;
+            if let Some(slot) = view.input(edge(SCE_CTRL_UP), edge(SCE_CTRL_DOWN), edge(SCE_CTRL_CROSS)) {
+                let slot = message_slots.get(slot as usize).copied().unwrap_or(slot); // c-361: visible row → original button
+                log_line(&format!("message box: button {slot}"));
+                view.close();
+                message_box = None;
+                if let Some(state) = quest_game.as_mut() { state.press_message_button(slot); state.set_menu_mode_open(false); }
+            }
+        }
+        let buttons = if love_tester.is_some() || player_name_ime.is_some() || race_menu.is_some() || message_box.is_some() || tag_menu.is_some() { 0 } else { raw_buttons };
         let snapshot_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
         let snapshot_active = buttons & snapshot_chord == snapshot_chord;
         if snapshot_active
@@ -1875,7 +1918,7 @@ fn real_main() {
             active_container_idx = None;
             dialogue_speaker_ref = None;
             pending_info_end = None;
-            dlg_session = DialogueSession::new();
+            { let old = std::mem::replace(&mut dlg_session, DialogueSession::new()); dlg_session.carry_said_from(&old); } // c-359: say-once persists
             for event in &mut pending_dialogue_events { *event = None; }
             pending_dialogue_count = 0;
             voice_key = (None, 0);
@@ -2064,6 +2107,15 @@ fn real_main() {
                 state.set_open_menu_type(0);
                 state.set_menu_mode_open(false);
             }
+            // c-363: Done → the player class tag slots (CharGenMenu close: tagged AVs in list order; IsPlayerTagSkill reads them).
+            if tag_menu.as_ref().is_some_and(|view| view.commit.is_some()) {
+                if let Some(commit) = tag_menu.take().and_then(|view| view.commit) {
+                    for slot in 0..4 { state.player_tag_skills[slot] = commit.tagged_at(slot).map_or(-1, i32::from); }
+                    log_line(&format!("tag skills closed: {:?}", state.player_tag_skills));
+                }
+                state.set_open_menu_type(0);
+                state.set_menu_mode_open(false);
+            }
             // c-300: the machine closed with all points spent → SetActorBaseValue, MenuMode 0x432 ends.
             if love_tester.as_ref().is_some_and(|(machine, _)| machine.closed) {
                 if let Some((_, special)) = love_tester.take() {
@@ -2073,8 +2125,23 @@ fn real_main() {
                 state.set_open_menu_type(0);
                 state.set_menu_mode_open(false);
             }
-            if stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() {
+            if stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() && tag_menu.is_none() {
                 if let Some(request) = state.pop_menu_request() {
+                    let tag_request = match request { game::host::MenuRequest::TagSkills { total, show_initial } if hud.is_some() && auto.is_empty() => Some((total, show_initial)), _ => None };
+                    if let Some((total, show_initial)) = tag_request {
+                        let initial: Vec<u16> = state.player_tag_skills.iter().filter(|s| **s >= 32).map(|s| *s as u16).collect();
+                        match hud_menu::TagSkillsMenuView::load(DATA_DIR, state.player_special_base(), total, &initial, show_initial) {
+                            Ok((mut view, warnings)) => {
+                                for warning in warnings.iter().take(8) { log_line(&format!("tag menu: {warning}")); }
+                                if let Some(renderer) = hud.as_mut() { if let Err(error) = view.open(renderer) { log_line(&format!("tag menu: textures: {error}")); } }
+                                log_line(&format!("menu request {request:?}: CharGenMenu tag skills open"));
+                                tag_menu = Some(view);
+                            }
+                            Err(error) => { log_line(&format!("tag menu: {error}; using 1 s stand-in")); stand_in_menu = Some((0, 1.0)); }
+                        }
+                        state.set_menu_mode_open(true);
+                        state.set_open_menu_type(0);
+                    } else
                     if request == game::host::MenuRequest::Race && hud.is_some() {
                         let female = world_targets::PLAYER_FEMALE.load(std::sync::atomic::Ordering::Relaxed);
                         let current = match world_targets::PLAYER_RACE.load(std::sync::atomic::Ordering::Relaxed) { 0 => player_name.race, r => r };
@@ -2250,6 +2317,10 @@ fn real_main() {
                     )),
                 },
             );
+            // c-361: NPC furniture changes → scripts (GetSitting, IsCurrentFurnitureRef).
+            for (actor, furniture) in actor_set.furniture_events.drain(..) {
+                if let Some(state) = quest_game.as_mut() { state.set_furniture_state(actor, furniture); }
+            }
             let (nav_us, package_us) = actor_set.update_times_us();
             nav_us_acc += nav_us;
             package_us_acc += package_us;
@@ -2365,7 +2436,7 @@ fn real_main() {
             trigger_cells = trigger_cells_now;
         }
         if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() {
+            if ui_mode == UiMode::None && stand_in_menu.is_none() && love_tester.is_none() && player_name_ime.is_none() && race_menu.is_none() && message_box.is_none() && tag_menu.is_none() {
                 // Test hook (file only on test setups): place the player once at "x y z" when VCG01 reaches 55.
                 if let Some(point) = trigger_walk.filter(|_| state.quest(0x0010_4C1C).map_or(false, |q| q.current_stage >= 55)) {
                     trigger_walk = None;
@@ -2378,6 +2449,19 @@ fn real_main() {
                 trigger_events.clear();
                 triggers.update(&trigger_actors, &mut trigger_events);
                 for (reference, script_id) in triggers.active().map(|v| (v.reference, v.script_id)).collect::<Vec<_>>() {
+                    if let Err(error) = ref_scripts.run_event(state, pack, reference, script_id, game::object_scripts::EVENT_GAME_MODE, None) {
+                        log_once_line(&mut trigger_errors, error);
+                    }
+                }
+                // c-359: script `Activate` requests → OnActivate of the reference's script; scripted activators of the
+                // cell get their GameMode block each frame like every scripted reference in a loaded cell.
+                for (reference, action, _) in std::mem::take(&mut state.activation_requests) {
+                    match pick_cache.activators().iter().find(|a| a.reference == reference && a.script_id != 0) {
+                        Some(a) => { log_line(&format!("script activate {reference:08X} (script {:08X}) by {action:08X}", a.script_id)); if let Err(error) = ref_scripts.run_event(state, pack, reference, a.script_id, game::object_scripts::EVENT_ON_ACTIVATE, Some(action)) { log_once_line(&mut trigger_errors, error); } }
+                        None => log_line(&format!("script activate {reference:08X}: not a scripted activator in this cell")),
+                    }
+                }
+                for (reference, script_id) in pick_cache.activators().iter().filter(|a| a.script_id != 0).map(|a| (a.reference, a.script_id)).collect::<Vec<_>>() {
                     if let Err(error) = ref_scripts.run_event(state, pack, reference, script_id, game::object_scripts::EVENT_GAME_MODE, None) {
                         log_once_line(&mut trigger_errors, error);
                     }
@@ -2426,8 +2510,11 @@ fn real_main() {
                             DialogueLineAdvance::TopicList => {
                                 if let Some(info_id) = pending_info_end.take() {
                                     if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                        if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, dialogue_speaker_ref) {
-                                            log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                        // c-359: End script, then the TCFU follow-up plays at once (DialogMenu / FindFollowupTopicInfo).
+                                        if let Some(follow) = finish_info_and_follow_up(&mut dlg_session, dlg_table, state, pack, info_id, dialogue_speaker_ref, &inventory, actor_bases.as_ref()) {
+                                            pending_info_end = Some(follow);
+                                            voice_key = (None, 0);
+                                            line_timer.cancel();
                                         }
                                         if let Some(source_inventory) = state.player_inventory() {
                                             copy_inventory(&mut inventory, source_inventory);
@@ -2506,6 +2593,8 @@ fn real_main() {
             if let Some(error) = pick_cache.load_for_cells(Path::new(DATA_DIR), &cell.name, &npc_pick_cells, &loot_offsets) {
                 log_line(&error);
             }
+            actor_set.set_furniture(pick_cache.activators()); // c-361: NPC furniture use (cheap key check)
+            actor_set.set_ref_positions(pick_cache.ref_positions()); // c-367
             find_look_target(
                 &cam,
                 cell.world.as_ref(),
@@ -2537,8 +2626,11 @@ fn real_main() {
                                 Some(DialogueLineAdvance::TopicList) => {
                                     if let Some(info_id) = pending_info_end.take() {
                                         if let (Some(pack), Some(state)) = (quest_pack.as_ref(), quest_game.as_mut()) {
-                                            if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, dialogue_speaker_ref) {
-                                                log_line(&format!("quest-runtime: INFO End failed: {error}"));
+                                            // c-359: End script, then the TCFU follow-up plays at once (DialogMenu / FindFollowupTopicInfo).
+                                            if let Some(follow) = finish_info_and_follow_up(&mut dlg_session, dlg_table, state, pack, info_id, dialogue_speaker_ref, &inventory, actor_bases.as_ref()) {
+                                                pending_info_end = Some(follow);
+                                                voice_key = (None, 0);
+                                                line_timer.cancel();
                                             }
                                             if let Some(source_inventory) = state.player_inventory() {
                                                 copy_inventory(&mut inventory, source_inventory);
@@ -2903,6 +2995,25 @@ fn real_main() {
                         log_line(&format!("door → {dest}: pack not on the card (exterior not baked yet)"));
                     }
                 }
+                Some(LookTarget::Activator(activator)) if activator.seat.is_some() => {
+                    // c-361: sit / lie down at the nearest enabled marker; scripts see it (GetSitting, IsCurrentFurnitureRef).
+                    if let Some((world, heading, marker_id, seat_point, seat_dz)) = activator.seat.as_deref().and_then(|s| s.nearest_marker(feet)) {
+                        seated = Some((activator.reference, feet));
+                        // c-365: the body ends where the getting-on clip leaves it; the eye drops by its pelvis change.
+                        feet = seat_point;
+                        seated_eye = if seat_dz < 0.0 { EYE_HEIGHT + seat_dz } else { SEATED_EYE_HEIGHT };
+                        vz = 0.0;
+                        on_ground = true;
+                        cam.yaw = std::f32::consts::FRAC_PI_2 - heading;
+                        cam.pos = [feet[0], feet[1], feet[2] + seated_eye];
+                        if let Some(state) = quest_game.as_mut() {
+                            state.set_furniture_state(0x14, game::host::FurnitureState { sitting_state: 3, marker_id, furniture_ref_id: activator.reference, furniture_obj_id: activator.base_id });
+                        }
+                        log_line(&format!("furniture: player on {:08X} (base {:08X}) marker {marker_id} at {world:?}", activator.reference, activator.base_id));
+                    } else {
+                        log_line(&format!("furniture {:08X}: no enabled marker", activator.reference));
+                    }
+                }
                 Some(LookTarget::Activator(activator)) if activator.terminal => {
                     // c-320: terminal (PCK1 kind 6). ComputersMenu view = request P1; until then log its menu.
                     let bytes = terminal_bytes.get_or_insert_with(|| cells::read_file(std::path::Path::new(&format!("{DATA_DIR}/terminals.trm1"))).unwrap_or_default());
@@ -3024,6 +3135,18 @@ fn real_main() {
                 }
             }
             if let Some(w) = w_here {
+                // c-361: seated: a movement control gets up (NVForever: how the original ends sitting is not captured; moving
+                // is what players know) back to where the player stood; otherwise the furniture holds the player.
+                let stick = lx.abs() > dead || ly.abs() > dead;
+                if let Some((furniture, back)) = seated.filter(|_| stick) {
+                    seated = None;
+                    feet = back;
+                    if let Some(state) = quest_game.as_mut() { state.set_furniture_state(0x14, game::host::FurnitureState { sitting_state: 0, marker_id: 0, furniture_ref_id: 0, furniture_obj_id: 0 }); }
+                    log_line(&format!("furniture: player gets up from {furniture:08X}"));
+                }
+                if seated.is_some() {
+                    cam.pos = [feet[0], feet[1], feet[2] + seated_eye];
+                } else {
                 // flat forward/right from yaw; L held = walk, otherwise run (FNV default)
                 let (fx, fy) = (cam.yaw.cos(), cam.yaw.sin());
                 let (rxv, ryv) = (fy, -fx);
@@ -3048,6 +3171,7 @@ fn real_main() {
                     scene.bump_player(old_feet, feet, dt, capsule.radius, capsule.height);
                 }
                 cam.pos = [feet[0], feet[1], feet[2] + EYE_HEIGHT];
+                }
             }
         } else if ui_mode == UiMode::None && !dialogue_camera.running() && (lx.abs() > dead || ly.abs() > dead) {
             let f = cam.forward();
@@ -3165,8 +3289,8 @@ fn real_main() {
         translucent.reserve_for_resident_chunks(resident_chunks); // allocates only when residency grows (cell load)
         translucent.clear();
         // These caches cover all world draws in this frame, including dynamic and translucent meshes.
-        let mut bound_texture: Option<u32> = None;
-        let mut cull_enabled: Option<bool> = None;
+        let bound_texture = std::cell::Cell::new(None::<u32>); // S9: Cells so the blob pass can read them
+        let cull_enabled = std::cell::Cell::new(None::<bool>);
         let mut front_face: Option<c_uint> = None;
         let mut cull_face_initialized = false;
         let draw_cache = DrawCache::default(); // c-298: skip redundant GL calls (same output)
@@ -3186,10 +3310,10 @@ fn real_main() {
             if draw_cache.resist.replace(Some(resist.to_bits())) != Some(resist.to_bits()) {
                 glUniform1f(locs.u_resist, resist);
             }
-            if bound_texture != Some(tex_id) {
+            if bound_texture.get() != Some(tex_id) {
                 count_gl_bind_texture();
                 glBindTexture(GL_TEXTURE_2D, tex_id);
-                bound_texture = Some(tex_id);
+                bound_texture.set(Some(tex_id));
             }
             // v18: blended materials discard nearly transparent texels (ref 8/255) so they do not hide what is behind them
             let (at, aref) = if alpha_blend && !alpha_test { (true, 8.0 / 255.0) } else { (alpha_test, mat.alpha_ref as f32 / 255.0) };
@@ -3221,9 +3345,9 @@ fn real_main() {
             }
             // v2: cull_mode 0 = off (default), 1 = front CW (D3D convention), 2 = front CCW; TRIANGLE cycles
             let want_cull = !two_sided && cull_mode != 0;
-            if cull_enabled != Some(want_cull) {
+            if cull_enabled.get() != Some(want_cull) {
                 if want_cull { glEnable(GL_CULL_FACE); } else { glDisable(GL_CULL_FACE); }
-                cull_enabled = Some(want_cull);
+                cull_enabled.set(Some(want_cull));
             }
             if want_cull {
                 if !cull_face_initialized {
@@ -3344,6 +3468,15 @@ fn real_main() {
             }
         }
         unsafe { glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); } // c-205
+        // S9: actor ground blobs after the opaque world, before every transparent pass.
+        let blob_draws = if let Some(renderer) = actor_shadow_renderer.as_ref() {
+            actor_shadows::draw_actor_blobs(renderer, &actor_set.actors, &cell, stream.as_ref(), cam.pos, cam.forward(), cam.right(),
+                camera_fov, render.projection_aspect(), &mvp, actor_shadow_cap, bound_texture.get(), cull_enabled.get())
+        } else { 0 };
+        if blob_draws != 0 {
+            unsafe { glUseProgram(program); glUniformMatrix4fv(u_mvp, 1, 0, mvp.as_ptr()); glUniform3f(u_cam, cam.pos[0], cam.pos[1], cam.pos[2]); }
+            draw_cache.invalidate();
+        }
         translucent.sort_back_to_front(cam.pos);
         for it in translucent.as_slice() {
             let Some(dc) = dcells[it.cell_slot as usize] else { continue };
@@ -3452,7 +3585,7 @@ fn real_main() {
             .or_else(|| hud_menu.as_ref().map(hud_menu::HudMenu::player_inputs));
         if ui_mode == UiMode::None {
             if let Some(menu) = hud_menu.as_mut() {
-                while let Some(event) = quest_game.as_mut().and_then(|state| state.pop_hud_message()) {
+                while let Some(event) = quest_game.as_mut().filter(|_| message_box.is_none()).and_then(|state| state.pop_hud_message()) {
                 match event.kind {
                     game::host::MessageKind::ShowMessage => {
                         let Some(message) = quest_pack.as_ref().and_then(|pack| pack.message(event.form_id)) else {
@@ -3460,7 +3593,28 @@ fn real_main() {
                             continue;
                         };
                         if message.flags & 1 != 0 {
-                            log_line(&format!("HUD message {:08X}: message-box flag set; skipped", event.form_id));
+                            // c-359: message box → MessageMenu (one at a time; later ones wait in the queue as in ClearMessageQueueHead).
+                            let body = format_hud_message(&message.text, &event.variables, event.variable_count);
+                            // c-361 CHOICE: button conditions run with the player as subject (no calling ref is kept with the message event).
+                            let (mut labels, mut slots): (Vec<&str>, Vec<i32>) = (Vec::new(), Vec::new());
+                            if let (Some(buttons), Some(state)) = (msg_buttons.get(&event.form_id), quest_game.as_ref()) {
+                                let world = VitaGameWorld { quests: &state.quests, inv: &inventory, cell_id: 0, bases: actor_bases.as_ref() };
+                                for (index, (rows, label)) in buttons.iter().enumerate() {
+                                    let mut diag = game::conditions::EvalDiagnostics::default();
+                                    if game::conditions::eval_conditions(&world, rows, 0x14, 0x14, 0, &mut diag) { labels.push(label.as_str()); slots.push(index as i32); }
+                                }
+                            }
+                            message_slots = slots;
+                            match hud_menu::MessageMenuView::load(DATA_DIR, message.title, &body, &labels) {
+                                Ok(mut view) => {
+                                    if let Some(renderer) = hud.as_mut() { if let Err(error) = view.open(renderer) { log_line(&format!("message box {:08X}: {error}", event.form_id)); } }
+                                    log_line(&format!("message box {:08X}: {} buttons", event.form_id, labels.len()));
+                                    message_box = Some(view);
+                                    if let Some(state) = quest_game.as_mut() { state.set_menu_mode_open(true); }
+                                    break;
+                                }
+                                Err(error) => log_line(&format!("message box {:08X}: {error}", event.form_id)),
+                            }
                             continue;
                         }
                         let text = format_hud_message(&message.text, &event.variables, event.variable_count);
@@ -3782,6 +3936,8 @@ fn real_main() {
             }
         }
         if let (Some(view), Some(renderer)) = (race_menu.as_mut(), hud.as_mut()) { view.draw(renderer); } // c-355
+        if let (Some(view), Some(renderer)) = (tag_menu.as_mut(), hud.as_mut()) { view.draw(renderer); } // c-363
+        if let (Some(view), Some(renderer)) = (message_box.as_mut(), hud.as_mut()) { view.draw(renderer); } // c-359
         if let Some(until) = save_notice_until {
             if Instant::now() < until {
                 ui_batch.push_rect(390.0, 470.0, 180.0, 44.0, [20, 20, 28, 220]);
@@ -3844,7 +4000,7 @@ fn real_main() {
             let res_w = logged_render_size.width;
             let res_h = logged_render_size.height;
             log_line(&format!(
-                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} draws={draws} tex_binds={tex_binds} res={res_w}x{res_h} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} skin_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, move_us_acc / 60.0, skin_us_acc as f64 / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
+                "frame={frame} fps={last_fps:.1} ms={frame_ms:.1} submit_ms={:.1} chunks={chunks_drawn} tris={tris_drawn} draws={draws} blob_draws={} tex_binds={tex_binds} res={res_w}x{res_h} cull={cull_mode} frustum={frustum_cull} walk={walk} ground={on_ground} move_us={:.0} skin_us={:.0} feet=[{:.0},{:.0},{:.0}] cell={} streamed={} translucent={} fog_culled={} fog_far={} lod_hidden={} budget_lod1={} tris_SMLX_far_none={}/{}/{}/{}/{}/{} vgl_vram={}K mhz={}", submit_ms_acc / 60.0, actor_shadows::frame_draws(), move_us_acc / 60.0, skin_us_acc as f64 / 60.0, feet[0], feet[1], feet[2], cell.name, stream.as_ref().map_or(0, |s| s.cells().count()), translucent_drawn_acc / 60, fog_culled_acc / 60, if fog.enabled { fog.far } else { 0.0 }, lod_hidden_acc / 60, budget_lod1_acc / 60, class_tris_acc[0] / 60, class_tris_acc[1] / 60, class_tris_acc[2] / 60, class_tris_acc[3] / 60, class_tris_acc[4] / 60, class_tris_acc[5] / 60, unsafe { vglMemFree(0) } / 1024, clocks()
             ));
         }
         if frame % 60 == 0 { submit_ms_acc = 0.0; move_us_acc = 0.0; skin_us_acc = 0; translucent_drawn_acc = 0; fog_culled_acc = 0; lod_hidden_acc = 0; budget_lod1_acc = 0; class_tris_acc = [0; 6]; }

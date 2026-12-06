@@ -147,6 +147,8 @@ impl<'a> AnimActor<'a> {
     pub fn duration_ms(&self) -> u16 { u16_at(self.bytes, self.row + 8).unwrap_or(0) }
     /// 0 = Loop, 1 = Reverse, 2 = Clamp.
     pub fn cycle(&self) -> u8 { self.bytes.get(self.row + 14).copied().unwrap_or(0) }
+    /// c-365: clip kind (row byte 15): 0 standing idle, 1 furniture sit loop, 4 furniture sleep loop.
+    pub fn clip_kind(&self) -> u8 { self.bytes.get(self.row + 15).copied().unwrap_or(0) }
     pub fn bone_count(&self) -> usize { self.bone_count }
     pub fn frame_count(&self) -> usize { self.frame_count }
 

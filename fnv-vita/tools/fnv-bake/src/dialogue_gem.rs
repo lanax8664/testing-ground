@@ -5,7 +5,7 @@ use esm::record::Record;
 use esm::types::{sig, FormId, FourCC};
 
 pub const DLG_MAGIC: &[u8; 4] = b"DLG1";
-pub const DLG_VERSION: u32 = 2; // c-085: + INFO prompt (RNAM) off/len
+pub const DLG_VERSION: u32 = 3; // c-085: + INFO prompt (RNAM) off/len; c-359 v3: + TCFU follow-up INFO list (start/count into refs)
 pub const CTDA_LEN: usize = 28;
 
 const SIG_DIAL: FourCC = FourCC::new(b"DIAL");
@@ -53,6 +53,8 @@ pub struct InfoData {
     pub responses: Vec<ResponseData>,
     pub choices: Vec<u32>,
     pub add_topics: Vec<u32>,
+    /// c-359: TCFU follow-up INFOs (TESConversationData +0x10; DialogMenu plays the first valid one after this INFO, FindFollowupTopicInfo).
+    pub follow_ups: Vec<u32>,
     pub conditions: Vec<[u8; CTDA_LEN]>,
     pub script: ScriptSummary,
     /// c-085: INFO RNAM "prompt" — the line the player clicks (overrides the topic name in the menu)
@@ -66,6 +68,8 @@ pub struct TopicData {
     pub full_name: String,
     pub dial_type: u8,
     pub infos: Vec<InfoData>,
+    /// c-359: DIAL QSTI list in record order = the exe's topic quest-info list (TESTopic::InsertQuest 0x006195d0 AddTail; no re-sort).
+    pub quest_order: Vec<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +208,7 @@ fn parse_info_record(rec: &Record, topic_fid: u32) -> InfoData {
         responses,
         choices,
         add_topics,
+        follow_ups: rec.get_all(FourCC::new(b"TCFU")).filter(|s| s.data.len() >= 4).map(|s| read_u32_le(&s.data, 0)).collect(),
         conditions,
         script: ScriptSummary {
             has_schr,
@@ -248,6 +253,7 @@ pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBak
                 full_name: rec.full_name().unwrap_or_default(),
                 dial_type,
                 infos: Vec::new(),
+                quest_order: rec.get_all(SIG_QSTI).filter(|s| s.data.len() >= 4).map(|s| read_u32_le(&s.data, 0)).collect(),
             });
             current_topic_idx = Some(idx);
         } else if kind == SIG_INFO {
@@ -262,6 +268,7 @@ pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBak
                 .record(entry)
                 .map_err(|e| format!("failed reading INFO {:08x}: {e}", entry.header.form_id.0))?;
             let topic_fid = topics[t_idx].form_id;
+            if std::env::var("FNV_FIND_INFO").ok().and_then(|s| u32::from_str_radix(&s, 16).ok()) == Some(entry.header.form_id.0) { eprintln!("find-info {:08X}: topic {:08X} {} (entry.topic {:?})", entry.header.form_id.0, topic_fid, topics[t_idx].editor_id, entry.topic); }
             let info = parse_info_record(&rec, topic_fid);
             let matches_npc = info.conditions.iter().any(|c| {
                 let func = u16::from_le_bytes([c[8], c[9]]);
@@ -280,6 +287,11 @@ pub fn build_dialogue_data(plugin: &Plugin, npc_eid: &str) -> Result<DialogueBak
     }
 
     topics.retain(|t| !t.infos.is_empty());
+    // c-359: FindMatchingTopicInfo 0x0061a7d0 walks the INFOs quest by quest in QSTI order, ESM order inside a quest.
+    for t in &mut topics {
+        let order = t.quest_order.clone();
+        t.infos.sort_by_key(|i| order.iter().position(|&q| q == i.quest_form_id).unwrap_or(usize::MAX));
+    }
 
     Ok(DialogueBake {
         npc_form_id: npc_fid.0,
@@ -355,6 +367,10 @@ pub fn serialize_dialogue(bake: &DialogueBake) -> Vec<u8> {
         let (pr_off, pr_len) = push_str(&info.prompt); // c-085 DLG1 v2
         body.extend_from_slice(&pr_off.to_le_bytes());
         body.extend_from_slice(&pr_len.to_le_bytes());
+        let follow_start = all_refs.len() as u32; // c-359 v3
+        all_refs.extend_from_slice(&info.follow_ups);
+        body.extend_from_slice(&follow_start.to_le_bytes());
+        body.extend_from_slice(&(info.follow_ups.len() as u32).to_le_bytes());
     }
 
     body.extend_from_slice(&(all_responses.len() as u32).to_le_bytes());

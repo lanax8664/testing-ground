@@ -38,7 +38,8 @@ mod foliage;
 #[allow(dead_code)]
 mod actors;
 mod actor_instances; // 54-D part 2: separate ACT1 actor geometry
-mod anim_bake; // ANM1 per-actor idle animation sidecar
+mod anim_bake;
+mod idle_tree; // c-365 // ANM1 per-actor idle animation sidecar
 mod anim_check; // ACT1 v4 versus ANM1 shared CPU skinning validator
 mod packages_bake; // c-184 (52-A)
 mod simplify_gpt;
@@ -104,7 +105,7 @@ fn main() {
                 arg3 = args.next().unwrap_or_default();
                 break;
             }
-            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "nif-strings" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" | "pick-rebake" | "chargen" => {
+            "bake" | "bake-ext" | "bake-world" | "verify" | "fog" | "simplify-test" | "tri-count" | "prop-scan" | "actors" | "dump-rec" | "dialogue" | "dialogue-gem" | "talk" | "quests" | "items" | "containers" | "forms" | "opcode-scan" | "sound-scan" | "cmdtable" | "menus" | "menu-eval" | "gmst-bake" | "ui-bake" | "font-bake" | "questrun" | "qpack" | "voice" | "sfx" | "music" | "av-names" | "list-interiors" | "actor-base" | "dialogue-generic" | "map-markers" | "music-markers" | "ui-sounds" | "chunk-stats" | "tex-stats" | "terminals" | "loadscreens" | "title-music" | "forms-split" | "card-test" | "kf-scan" | "nif-strings" | "packages" | "physics-scan" | "items-bake" | "navmesh" | "check" | "render" | "frame-cost" | "scan-scene" | "vis-selftest" | "vis-house" | "vis-proof" | "asset-bake" | "asset-inspect" | "asset-store" | "pick-rebake" | "chargen" | "msg-buttons" | "idle-pick" => {
                 cmd = a;
                 if cmd == "pick-rebake" { // c-327 P2
                     pick_args.extend(args.by_ref());
@@ -531,6 +532,55 @@ fn main() {
             music::run_marker_probe(&p, &arg1, x, y)
         })(),
         // c-355: tiny chargen file for the Vita (player name + race, playable races in ESM order) instead of the 12 MB global forms.
+        // c-359: MESG message-box buttons (ITXT in slot order; DNAM flags bit 0 = message box) → msgbuttons.txt
+        // "FORMID\tflags\tlabel\t..." for the app's MessageMenu (ui::message_driver). Button conditions (CTDA after ITXT) not yet applied.
+        "idle-pick" => (|| -> Result<(), String> { // c-365: furniture loops the IDLE tree gives
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let tree = idle_tree::IdleTree::load(&p);
+            println!("{} IDLE records", tree.len());
+            if let Ok(list) = std::env::var("FNV_KF_ROOT") {
+                let arch = bake::ArchiveSet::open(&data, &["Update.bsa", "Fallout - Meshes.bsa", "Fallout - Misc.bsa"])?;
+                for path in list.split(',') {
+                    let Some((bytes, _)) = arch.read(&bake::norm_mesh(path)) else { println!("{path}: missing"); continue };
+                    let Ok(kf) = nif::kf::parse(&bytes) else { println!("{path}: parse failed"); continue };
+                    for t in kf.tracks.iter().filter(|t| t.bone_name == "Bip01" || t.bone_name == "Bip01 NonAccum" || t.bone_name == "Bip01 Pelvis") {
+                        println!("{path} {}: first {:?} last {:?} keys {}", t.bone_name, t.translation.first().map(|k| k.value), t.translation.last().map(|k| k.value), t.translation.len());
+                    }
+                }
+            }
+            for (label, sitting, sleeping, marker) in [("chair 11", 1, 0, 11), ("chair 14", 1, 0, 14), ("stool 15", 1, 0, 15), ("bed 1", 0, 1, 1), ("bed 2", 0, 1, 2), ("floor bed 3", 0, 1, 3), ("sit-on 11", 2, 0, 11), ("sit-off 11", 4, 0, 11), ("seated 11", 3, 0, 11)] {
+                for female in [false, true] {
+                    let ctx = idle_tree::IdleContext { sitting, sleeping, marker_id: marker, female, ..Default::default() };
+                    println!("{label:<12} female={female:<5} -> {:?}", tree.pick("FurnitureIdles", &ctx));
+                }
+            }
+            Ok(())
+        })(),
+        "msg-buttons" => (|| -> Result<(), String> {
+            let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?;
+            let mut s = String::from("# c-359 MESG buttons: form flags button... ; c-361 button = CTDAHEX;label (the button's CTDA rows after its ITXT, hex, may be empty)\n");
+            let mut n = 0usize;
+            for entry in p.records() {
+                if entry.header.kind != esm::FourCC::new(b"MESG") { continue; }
+                let rec = p.record(entry).map_err(|e| e.to_string())?;
+                let flags = rec.get(esm::FourCC::new(b"DNAM")).and_then(|d| d.data.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))).unwrap_or(0);
+                let mut labels: Vec<String> = Vec::new();
+                for sub in &rec.subrecords {
+                    if sub.kind == esm::FourCC::new(b"ITXT") { labels.push(format!(";{}", sub.zstring().replace(['\t', '\n', '\r'], " "))); }
+                    else if sub.kind == esm::FourCC::new(b"CTDA") && sub.data.len() >= 28 {
+                        if let Some(last) = labels.last_mut() { let hex: String = sub.data[..28].iter().map(|b| format!("{b:02X}")).collect(); let at = last.find(';').unwrap_or(0); last.insert_str(at, &hex); }
+                    }
+                }
+                if flags & 1 == 0 && labels.is_empty() { continue; }
+                s.push_str(&format!("{:08X}\t{flags}", entry.header.form_id.0));
+                for l in &labels { s.push('\t'); s.push_str(l); }
+                s.push('\n');
+                n += 1;
+            }
+            std::fs::write(out.join("msgbuttons.txt"), &s).map_err(|e| e.to_string())?;
+            println!("msg-buttons: {n} message boxes -> msgbuttons.txt");
+            Ok(())
+        })(),
         "chargen" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let b = forms::bake_all_forms(&p)?; let mut st = Box::new(game::forms::FormStore::new()); st.load_frm1(&b, None).map_err(|e| e.to_string())?; let mut s = String::new(); if let Some(e) = st.find(7) { s.push_str(&format!("player\t{:08X}\t{}\n", e.primary_ref, st.full_name(e))); } for e in st.entries.iter().filter(|e| e.kind == game::forms::FormKind::Race && e.num_i32 & 1 != 0) { s.push_str(&format!("race\t{:08X}\t{}\n", e.form_id, st.full_name(e))); } std::fs::write(out.join("chargen.txt"), &s).map_err(|e| e.to_string())?; print!("{s}"); Ok(()) })(),
         "forms-split" => (|| -> Result<(), String> { let p = esm::Plugin::open(crate::esm_path(&data)).map_err(|e| e.to_string())?; let o = out.join("forms"); std::fs::create_dir_all(&o).map_err(|e| e.to_string())?; forms::bake_forms_split(&p, &o) })(),
         "sound-scan" => (|| -> Result<(), String> {

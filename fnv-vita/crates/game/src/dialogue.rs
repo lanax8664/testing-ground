@@ -11,7 +11,7 @@ pub const MAX_TEXT_BYTES: usize = 131072;
 pub const DLG_SANITY_LIMIT: usize = 1 << 20;
 
 pub const DLG_MAGIC: &[u8; 4] = b"DLG1";
-pub const DLG_VERSION: u32 = 2; // c-085: + INFO prompt (RNAM)
+pub const DLG_VERSION: u32 = 3; // c-085: + INFO prompt (RNAM); c-359 v3: + TCFU follow-ups
 
 // DIAL DATA type codes in FNV/FO3
 pub const DIAL_TYPE_TOPIC: u8 = 0;
@@ -74,6 +74,9 @@ pub struct InfoEntry {
     /// c-085: INFO prompt (RNAM) in text_buf; len 0 = none
     pub prompt_off: u32,
     pub prompt_len: u32,
+    /// c-359: TCFU follow-up INFO form ids in refs (v3; 0 = none).
+    pub follow_start: u32,
+    pub follow_count: u32,
 }
 
 pub struct DialogueTable {
@@ -143,7 +146,7 @@ impl DialogueTable {
             return Err("bad DLG1 magic");
         }
         let ver = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        if ver != 1 && ver != DLG_VERSION { // c-085: v1 (no prompts) still loads
+        if !(1..=DLG_VERSION).contains(&ver) { // c-085: v1 (no prompts) still loads
             return Err("unsupported DLG1 version");
         }
         let body_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
@@ -220,6 +223,8 @@ impl DialogueTable {
             ctda_count: u32,
             prompt_off: u32,
             prompt_len: u32,
+            follow_start: u32,
+            follow_count: u32,
         }
         let mut raw_infos: Vec<Option<RawInfo>> = (0..n_infos).map(|_| None).collect();
         for slot in raw_infos.iter_mut().take(n_infos) {
@@ -240,6 +245,7 @@ impl DialogueTable {
             }
             p += 12;
             let (prompt_off, prompt_len) = if ver >= 2 { (take_u32(&mut p)?, take_u32(&mut p)?) } else { (0, 0) };
+            let (follow_start, follow_count) = if ver >= 3 { (take_u32(&mut p)?, take_u32(&mut p)?) } else { (0, 0) };
             *slot = Some(RawInfo {
                 form_id,
                 quest_id,
@@ -254,6 +260,8 @@ impl DialogueTable {
                 ctda_count,
                 prompt_off,
                 prompt_len,
+                follow_start,
+                follow_count,
             });
         }
 
@@ -349,6 +357,8 @@ impl DialogueTable {
                     ctda_count: info.ctda_count.min(n_ctda as u32) as u32,
                     prompt_off: info.prompt_off,
                     prompt_len: info.prompt_len,
+                    follow_start: info.follow_start.min(n_refs as u32),
+                    follow_count: info.follow_count.min(n_refs as u32),
                 };
             }
         }
@@ -424,6 +434,12 @@ impl DialogueSession {
                 unknown_flags: 0,
             },
         }
+    }
+
+    /// c-359: "say once" lives on the INFO in the exe (persists across conversations, saved with the game):
+    /// a new session must carry the previous session's said list.
+    pub fn carry_said_from(&mut self, previous: &DialogueSession) {
+        for &id in &previous.said_infos[..previous.said_info_count] { self.record_info_said(id); }
     }
 
     pub fn was_info_said(&self, info_id: u32) -> bool {
@@ -708,6 +724,36 @@ impl DialogueSession {
             self.active = false;
             self.available_topic_count = 0;
         }
+    }
+
+    /// c-359: DialogMenu (dialogmenu.cpp ~125): when the active INFO's responses are done and it is not a Goodbye,
+    /// after its End result script, FindFollowupTopicInfo picks the first valid INFO of its TCFU list and it
+    /// plays at once (no player choice). Returns true when a follow-up became the active INFO.
+    pub fn follow_up<W: World + ?Sized, H: DialogueHooks>(
+        &mut self,
+        table: &DialogueTable,
+        world: &W,
+        hooks: &mut H,
+        player_id: u32,
+        target_id: u32,
+    ) -> bool {
+        let Some(cur) = self.active_info_idx else { return false };
+        let info = table.infos[cur];
+        if info.flags & INFO_FLAG_GOODBYE != 0 || info.follow_count == 0 { return false; }
+        let s = info.follow_start as usize;
+        let e = (s + info.follow_count as usize).min(table.ref_count);
+        for &fid in &table.refs[s..e] {
+            let Some(idx) = table.infos[..table.info_count].iter().position(|i| i.form_id == fid) else { continue };
+            let Some(topic_idx) = table.topics[..table.topic_count].iter()
+                .position(|t| (t.info_start as usize..(t.info_start + t.info_count) as usize).contains(&idx)) else { continue };
+            let candidate = table.infos[idx];
+            if !self.info_eligible(table, &candidate, world, player_id, target_id) { continue; }
+            self.active = true;
+            self.apply_info(table, topic_idx, idx, hooks);
+            if self.active && !self.ended { self.refresh_menu(table, world, player_id, target_id); }
+            return true;
+        }
+        false
     }
 
     pub fn select_topic_with_hooks<W: World + ?Sized, H: DialogueHooks>(

@@ -213,6 +213,16 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             "menus\\options\\start_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
             |path| read_menu_file(&ui_root, path), env,
         )?,
+        // c-359: MessageMenu (FNV_MSG=hex MESG id from msgbuttons.txt; title/body placeholders).
+        "message" => MenuInstance::load(
+            ui::message_driver::MESSAGE_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), env,
+        )?,
+        // c-363: CharGenMenu tag-skill sheet (K1).
+        "tags" => MenuInstance::load(
+            "menus\\chargen\\char_gen_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |path| read_menu_file(&ui_root, path), env,
+        )?,
         // c-355: chargen RaceSexMenu (races from chargen.txt when present).
         "race" => MenuInstance::load(
             "menus\\chargen\\race_sex_menu.xml", f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
@@ -298,6 +308,32 @@ pub fn run(kind: &str, ui_dir: &Path, output_png: &Path) -> Result<(), String> {
             ui::race_sex_driver::fit_panel(&mut menu, env, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H));
             let list = std::env::var("FNV_RACE_LIST").ok().and_then(|p| p.parse().ok()).unwrap_or(1);
             for l in 1..=list { ui::race_sex_driver::set_active_list(&mut menu, &mut b, l); }
+        }
+        "tags" => {
+            use ui::tag_skills_driver as tg;
+            let text = fs::read_to_string(ui_root.parent().unwrap_or(&ui_root).join("avnames.txt")).unwrap_or_default();
+            let names: Vec<String> = text.lines().map(|l| l.split('\t').next().unwrap_or("").to_owned()).collect();
+            let mut skills: Vec<(u16, String)> = (32u16..=45).filter(|av| *av != 33).map(|av| (av, names.get(av as usize).cloned().unwrap_or_default())).collect();
+            skills.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+            let catalog: tg::TagSkillCatalog<'_> = std::array::from_fn(|i| tg::TagSkillDefinition { actor_value: skills[i].0, name: skills[i].1.as_str() });
+            let (b, warnings) = tg::TagSkillsBindings::create(&mut menu, env, &catalog)?;
+            report_warnings("tags", &warnings);
+            let mut d = tg::TagSkillsDriver::new(&catalog)?;
+            d.click_skill(skills[2].0); d.click_skill(skills[6].0);
+            let values: [f64; tg::TAG_SKILL_COUNT] = std::array::from_fn(|i| 15.0 + i as f64);
+            d.sync_tiles(&mut menu, &b, &values, &[0.0; tg::TAG_SKILL_COUNT])?;
+            b.update_highlight(&mut menu, Some(2));
+        }
+        "message" => {
+            let id = std::env::var("FNV_MSG").unwrap_or_else(|_| "0011E661".into()).to_uppercase();
+            let labels: Vec<String> = fs::read_to_string(ui_root.parent().unwrap_or(&ui_root).join("msgbuttons.txt")).unwrap_or_default()
+                .lines().find(|l| l.starts_with(&id)).map(|l| l.split('\t').skip(2).map(|b| b.split_once(';').map_or(b, |(_, label)| label).to_owned()).collect()).unwrap_or_default();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let b = ui::message_driver::create_message_menu(&mut menu, env, "Title", "Message body text for the layout check.", &refs)?;
+            if std::env::var_os("FNV_MSG_DEBUG").is_some() { for t in menu.evaluate(env) { if t.path.contains("MM_Button") || t.path.contains("Bracket") || t.path.ends_with("MM_MainRect") || t.path.ends_with("MessageText") { eprintln!("{} y={:?} h={:?} _y={:?} w={:?}", t.path, t.y, t.height, t.traits.get("_y"), t.width); } } }
+            if let (Some(list), Some(&(_, _tile))) = (menu.tile_index(ui::message_driver::BUTTON_LIST_PATH), ui::message_driver::button_tiles(&b).first()) {
+                let _ = menu.set_trait_index(list, "_enabled", MenuValue::Number(1.0));
+            }
         }
         "map" => {}
         "start" => {
@@ -564,6 +600,8 @@ fn load_textures(root: &Path, kind: &str) -> Result<HashMap<String, Pixels>, Str
         "map" => Some("map_menu.vui"),
         "container" => Some("container_menu.vui"),
         "race" => Some("race_sex_menu.vui"),
+        "tags" => Some("char_gen_menu.vui"),
+        "message" => Some("message_menu.vui"),
         _ => None,
     };
     if let Some(name) = extra {

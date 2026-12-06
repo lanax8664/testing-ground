@@ -381,3 +381,31 @@ pub(crate) fn say_wrapped(ui_batch: &mut ui::UiBatch, hud: &mut Option<hud::Hud>
     y + n as f32 * line_h
 }
 
+
+/// c-359: an INFO's responses are done → its End result script, then (exe DialogMenu → FindFollowupTopicInfo)
+/// the first valid TCFU follow-up INFO becomes active at once; its Begin script runs here.
+/// Returns the follow-up INFO id (the caller restarts the line/voice for it), or None.
+pub(crate) fn finish_info_and_follow_up(
+    session: &mut DialogueSession,
+    table: &game::dialogue::DialogueTable,
+    state: &mut game::host::GameState<'_, '_>,
+    pack: &game::qpack::Qpack<'_>,
+    info_id: u32,
+    speaker: Option<u32>,
+    inventory: &Inventory,
+    bases: Option<&game::actor_base::ActorBaseTable>,
+) -> Option<u32> {
+    if let Err(error) = run_qpack_info_result_script(state, pack, info_id, false, speaker) {
+        log_line(&format!("quest-runtime: INFO End failed: {error}"));
+    }
+    let follow = {
+        let gw = VitaGameWorld { quests: &state.quests, inv: inventory, cell_id: 0, bases };
+        let mut hooks = VitaHooks { info_said: None };
+        if session.follow_up(table, &gw, &mut hooks, 0x14, table.npc_form_id) { hooks.info_said } else { None }
+    }?;
+    log_line(&format!("dialogue follow-up {follow:08X} after {info_id:08X}"));
+    if let Err(error) = run_qpack_info_result_script(state, pack, follow, true, speaker) {
+        log_line(&format!("quest-runtime: INFO Begin failed: {error}"));
+    }
+    Some(follow)
+}

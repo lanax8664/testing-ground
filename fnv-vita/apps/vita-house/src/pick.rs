@@ -9,6 +9,8 @@ pub const PICK_KIND_DOOR: u8 = 4;
 pub const PICK_KIND_ACTIVATOR: u8 = 5;
 /// c-320 (M2): placed terminals (REFR of a TERM); rows in the cell's `.term` sidecar.
 pub const PICK_KIND_TERMINAL: u8 = 6;
+/// c-361: furniture (FURN refs), row N of the cell's `.furn` sidecar.
+pub const PICK_KIND_FURNITURE: u8 = 7;
 
 /// c-298: one `.acti` row: the REFR, its base's SCPT and display name (FULL; empty = no prompt).
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +21,64 @@ pub struct Activator {
     pub name: String,
     /// c-320: a terminal row (`.term`); X opens the ComputersMenu instead of running OnActivate.
     pub terminal: bool,
+    /// c-361: a furniture row (`.furn`): X sits/lies the player at a marker.
+    pub seat: Option<Box<Seat>>,
+}
+
+/// c-361: one `.furn` row: placement + the base's enabled-marker bits (MNAM) + the model's BSFurnitureMarker
+/// positions ([ox, oy, oz, orientation, position ref 1] in model space).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seat {
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+    pub scale: f32,
+    pub marker_flags: u32,
+    /// [ox, oy, oz, orientation, id, seat_x, seat_y, seat_dz] (`#furn2`; older rows: seat 0).
+    pub markers: Vec<[f32; 8]>,
+}
+
+impl Seat {
+    /// c-361: the enabled marker (MNAM bit i = marker i) nearest to `from`: (world root position, Bethesda heading,
+    /// marker id = position ref 1). Model → world with the bake's REFR convention (euler "xyz", angles negated,
+    /// cell.rs euler_matrix); heading = REFR rot z + orientation/1000 (NVForever furniture.md: thousandths of a radian).
+    pub fn nearest_marker(&self, from: [f32; 3]) -> Option<([f32; 3], f32, u8, [f32; 3], f32)> {
+        let [x, y, z] = [-self.rotation[0], -self.rotation[1], -self.rotation[2]];
+        let (cx, sx, cy, sy, cz, sz) = (x.cos(), x.sin(), y.cos(), y.sin(), z.cos(), z.sin());
+        let rx = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+        let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+        let rz = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0f32]];
+        let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| { let mut r = [[0.0f32; 3]; 3]; for i in 0..3 { for j in 0..3 { r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]; } } r };
+        let m = mul(mul(rx, ry), rz);
+        self.markers.iter().enumerate()
+            .filter(|(i, _)| *i >= 24 || self.marker_flags & (1 << i) != 0)
+            .map(|(_, mk)| {
+                let o = [mk[0] * self.scale, mk[1] * self.scale, mk[2] * self.scale];
+                let w = [0, 1, 2].map(|r| self.position[r] + m[r][0] * o[0] + m[r][1] * o[1] + m[r][2] * o[2]);
+                let heading = self.rotation[2] + mk[3] / 1000.0;
+                // seat = entry point + the getting-on clip's root travel in the actor's frame (forward = heading, Bethesda: +Y at 0, clockwise)
+                let (fx, fy, rx, ry) = (heading.sin(), heading.cos(), heading.cos(), -heading.sin());
+                let seat = [w[0] + rx * mk[5] + fx * mk[6], w[1] + ry * mk[5] + fy * mk[6], w[2]];
+                (w, heading, mk[4] as u8, seat, mk[7])
+            })
+            .min_by(|a, b| { let d = |p: [f32; 3]| (p[0] - from[0]).powi(2) + (p[1] - from[1]).powi(2); d(a.0).total_cmp(&d(b.0)) })
+    }
+}
+
+/// c-361: parses `.furn` rows (`REF BASE x y z rx ry rz scale MNAM n [ox oy oz orient ref1]*n name`).
+pub fn parse_furniture(text: &str) -> Vec<Activator> {
+    let stride = if text.starts_with("#furn2") { 8 } else { 5 };
+    text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|line| {
+        let f: Vec<&str> = line.split(' ').collect();
+        let num = |i: usize| f.get(i).and_then(|s| s.parse::<f32>().ok());
+        let reference = u32::from_str_radix(f.first()?, 16).ok()?;
+        let base_id = u32::from_str_radix(f.get(1)?, 16).ok()?;
+        let n = f.get(10)?.parse::<usize>().ok()?;
+        let mut markers = Vec::with_capacity(n);
+        for k in 0..n { let at = 11 + k * stride; let mut m = [0.0f32; 8]; for j in 0..stride { m[j] = num(at + j)?; } markers.push(m); }
+        let name = f[(11 + n * stride).min(f.len())..].join(" ");
+        let seat = Seat { position: [num(2)?, num(3)?, num(4)?], rotation: [num(5)?, num(6)?, num(7)?], scale: num(8)?, marker_flags: f.get(9)?.parse().ok()?, markers };
+        Some(Activator { reference, script_id: 0, base_id, name, terminal: false, seat: Some(Box::new(seat)) })
+    }).collect()
 }
 
 /// Parses `ref script base name` rows; `#` lines are comments.
@@ -29,7 +89,7 @@ pub fn parse_activators(text: &str) -> Vec<Activator> {
         let script_id = u32::from_str_radix(parts.next()?, 16).ok()?;
         let base_id = u32::from_str_radix(parts.next()?, 16).ok()?;
         let name = parts.next().unwrap_or("").trim().to_owned();
-        Some(Activator { reference, script_id, base_id, name, terminal: false })
+        Some(Activator { reference, script_id, base_id, name, terminal: false, seat: None })
     }).collect()
 }
 /// c-320: `.term` rows are `ref base name` (no script column).
@@ -39,13 +99,13 @@ pub fn parse_terminals(text: &str) -> Vec<Activator> {
         let reference = u32::from_str_radix(parts.next()?, 16).ok()?;
         let base_id = u32::from_str_radix(parts.next()?, 16).ok()?;
         let name = parts.next().unwrap_or("").trim().to_owned();
-        Some(Activator { reference, script_id: 0, base_id, name, terminal: true })
+        Some(Activator { reference, script_id: 0, base_id, name, terminal: true, seat: None })
     }).collect()
 }
 
 /// c-320: a cell's activators followed by its terminals; returns the rows and the `.acti` row count
 /// (terminal pick index N maps to row acti_count + N).
-fn read_cell_activators(dir: &str, cell: &str) -> (Vec<Activator>, usize) {
+fn read_cell_activators(dir: &str, cell: &str) -> (Vec<Activator>, usize, usize) {
     let base = cells::cell_dir(dir, cell);
     let mut rows = cells::read_file(&base.join(format!("{cell}.acti")))
         .map(|bytes| parse_activators(&String::from_utf8_lossy(&bytes))).unwrap_or_default();
@@ -53,7 +113,12 @@ fn read_cell_activators(dir: &str, cell: &str) -> (Vec<Activator>, usize) {
     if let Ok(bytes) = cells::read_file(&base.join(format!("{cell}.term"))) {
         rows.extend(parse_terminals(&String::from_utf8_lossy(&bytes)));
     }
-    (rows, acti_count)
+    // c-361: furniture rows after the terminals: pick kind 7 index N → row furn_start + N.
+    let furn_start = rows.len();
+    if let Ok(bytes) = cells::read_file(&base.join(format!("{cell}.furn"))) {
+        rows.extend(parse_furniture(&String::from_utf8_lossy(&bytes)));
+    }
+    (rows, acti_count, furn_start)
 }
 
 const HEADER_BYTES: usize = 12;
@@ -106,7 +171,7 @@ impl PickTable {
         for row in 0..count {
             let at = HEADER_BYTES + row * RECORD_BYTES;
             let kind = bytes[at];
-            if !(PICK_KIND_ITEM..=PICK_KIND_TERMINAL).contains(&kind) {
+            if !(PICK_KIND_ITEM..=PICK_KIND_FURNITURE).contains(&kind) {
                 return Err("PCK1 contains an unknown object kind");
             }
             let index = u32_at(bytes, at + 1).ok_or("PCK1 index truncated")?;
@@ -269,6 +334,7 @@ pub struct PickCache {
     present: bool,
     table: Option<PickTable>,
     activators: Vec<Activator>,
+    ref_positions: std::collections::HashMap<u32, [f32; 4]>,
     /// c-309: outdoors, the doors of the 3x3 ring around the feet (in ring order); door pick rows
     /// are rebased into this list. Empty indoors (the cell's own doors are used).
     ring_doors: Vec<cells::Door>,
@@ -303,8 +369,19 @@ impl PickCache {
         self.ring = actor_cells.len() > 1 || actor_cells.first().map_or(false, |(name, _)| name != cell_name);
         let dir = directory.to_string_lossy();
         // c-314: outdoors the activators of the ring (rebased like doors), indoors the cell's own.
-        let (primary_rows, primary_acti) = if self.ring { (Vec::new(), 0) } else { read_cell_activators(&dir, cell_name) };
+        let (primary_rows, primary_acti, primary_furn) = if self.ring { (Vec::new(), 0, 0) } else { read_cell_activators(&dir, cell_name) };
         self.activators = primary_rows;
+        // c-367: reference positions of the primary cell and every ring cell.
+        self.ref_positions.clear();
+        for name in std::iter::once(cell_name).chain(actor_cells.iter().map(|(n, _)| n.as_str())) {
+            if let Ok(text) = cells::read_string(&cells::cell_dir(&dir, name).join(format!("{name}.refs"))) {
+                for line in text.lines().filter(|l| !l.starts_with('#')) {
+                    let f: Vec<&str> = line.split(' ').collect();
+                    let num = |i: usize| f.get(i).and_then(|s| s.parse::<f32>().ok());
+                    if let (Some(id), Some(x), Some(y), Some(z), Some(r)) = (f.first().and_then(|s| u32::from_str_radix(s, 16).ok()), num(1), num(2), num(3), num(4)) { self.ref_positions.insert(id, [x, y, z, r]); }
+                }
+            }
+        }
 
         let mut merged = Vec::new();
         let mut errors: Vec<String> = Vec::new();
@@ -315,9 +392,9 @@ impl PickCache {
                 let ring = self.ring;
                 let ring_loot = !loot.is_empty();
                 merged.extend(table.boxes.into_iter().filter(|bounds| bounds.kind != PICK_KIND_ACTOR
-                    && !(ring && (bounds.kind == PICK_KIND_DOOR || bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL))
+                    && !(ring && (bounds.kind == PICK_KIND_DOOR || bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL || bounds.kind == PICK_KIND_FURNITURE))
                     && !(ring_loot && (bounds.kind == PICK_KIND_ITEM || bounds.kind == PICK_KIND_CONTAINER)))
-                    .map(|mut bounds| { if bounds.kind == PICK_KIND_TERMINAL { bounds.kind = PICK_KIND_ACTIVATOR; bounds.index += primary_acti as u32; } bounds }));
+                    .map(|mut bounds| { if bounds.kind == PICK_KIND_TERMINAL { bounds.kind = PICK_KIND_ACTIVATOR; bounds.index += primary_acti as u32; } else if bounds.kind == PICK_KIND_FURNITURE { bounds.kind = PICK_KIND_ACTIVATOR; bounds.index += primary_furn as u32; } bounds }));
             }
             Ok(None) => {}
             Err(error) => { self.present = true; errors.push(error); }
@@ -328,10 +405,12 @@ impl PickCache {
             let door_offset = self.ring_doors.len();
             let activator_offset = self.activators.len();
             let mut acti_count = 0;
+            let mut furn_start = 0;
             if self.ring {
-                let (rows, count) = read_cell_activators(&dir, actor_cell);
+                let (rows, count, furn) = read_cell_activators(&dir, actor_cell);
                 self.activators.extend(rows);
                 acti_count = count;
+                furn_start = furn;
             }
             if self.ring {
                 if let Ok(text) = cells::read_string(&cells::cell_dir(&dir, actor_cell).join(format!("{actor_cell}.doors"))) {
@@ -357,10 +436,11 @@ impl PickCache {
                             rebased.index += door_offset as u32;
                             if (rebased.index as usize) < self.ring_doors.len() { merged.push(rebased); }
                         }
-                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL) {
+                        for bounds in table.boxes.iter().filter(|bounds| bounds.kind == PICK_KIND_ACTIVATOR || bounds.kind == PICK_KIND_TERMINAL || bounds.kind == PICK_KIND_FURNITURE) {
                             let mut rebased = *bounds;
                             rebased.index += activator_offset as u32;
                             if bounds.kind == PICK_KIND_TERMINAL { rebased.kind = PICK_KIND_ACTIVATOR; rebased.index += acti_count as u32; }
+                            if bounds.kind == PICK_KIND_FURNITURE { rebased.kind = PICK_KIND_ACTIVATOR; rebased.index += furn_start as u32; }
                             if (rebased.index as usize) < self.activators.len() { merged.push(rebased); }
                         }
                     }
@@ -379,6 +459,8 @@ impl PickCache {
 
     pub fn table(&self) -> Option<&PickTable> { self.table.as_ref() }
     pub fn activators(&self) -> &[Activator] { &self.activators }
+    /// c-367: placed reference positions (`.refs`) of the loaded cell(s): form id → [x, y, z, rot_z].
+    pub fn ref_positions(&self) -> &std::collections::HashMap<u32, [f32; 4]> { &self.ref_positions }
     pub fn is_present(&self) -> bool { self.present }
 }
 

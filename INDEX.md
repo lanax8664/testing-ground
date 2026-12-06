@@ -90,12 +90,22 @@
   - Autopilot slice test (autopilot.txt) → fnv-vita/apps/vita-house/src/autopilot.rs :: struct Autopilot
   - Scene snapshot + event ring (L+R+Select) → fnv-vita/apps/vita-house/src/debug_snapshot.rs :: fn write_snapshot
   - GPU skinning (c-269): GL wiring in main.rs (SkinProg, actor draw) + npc_runtime.rs (GpuSkinMesh); re-export → fnv-vita/apps/vita-house/src/npc_gpu_skin.rs :: nif::gpu_skin
+  - Actor ground-blob shadows, nearest two (S9, c-371) → fnv-vita/apps/vita-house/src/actor_shadows.rs :: pub fn draw_actor_blobs
+  - Furniture: player sit/lie (`.furn` #furn2 seats), NPC furniture use + clip kinds (ANM1 byte 15: 0 idle, 1 sit, 2 walk, 3 seat enter, 4 sleep, 6 bed enter) → fnv-vita/apps/vita-house/src/npc_runtime.rs :: fn set_clip_kind
+  - Package locations on any placed ref (`.refs` sidecar, c-367) → fnv-vita/apps/vita-house/src/pick.rs :: pub fn ref_positions
+  - Tag-skill sheet (CharGenMenu, c-363) → fnv-vita/apps/vita-house/src/hud_menu.rs :: pub struct TagSkillsMenuView
+- IDLE tree picker (furniture sit/sleep clips, `fnv-bake idle-pick`) → fnv-vita/tools/fnv-bake/src/idle_tree.rs :: pub fn furniture_extra_clips
+- Furniture markers + seat offsets from the getting-on clips (`.furn`), `.refs` sidecar → fnv-vita/tools/fnv-bake/src/pick_bake.rs :: pub fn ref_positions_text
+- Duplicate CELLs at one world grid (one rule for bake + listing) → fnv-vita/tools/fnv-bake/src/exterior.rs :: pub fn preferred_grid_cell
+- Navmesh nearest point (goals off the mesh) → fnv-vita/crates/game/src/nav.rs :: pub fn nearest_point
+- FaceGen EGM prefix morph (head vertices ⊂ EGM) → fnv-vita/crates/nif/src/egm.rs :: pub fn apply_prefix
 - GPU skin palettes, VBO packing, shader (host-tested) → fnv-vita/crates/nif/src/gpu_skin.rs :: pub fn partition_palettes
 - Menu XML evaluator (engine truth 0/1, io() = menu root, _name_ underscore lookup) → fnv-vita/crates/ui/src/menu_eval.rs :: fn apply_operator
 - Engine text-tile sizes (TileText width/height, line pitch + padding) → fnv-vita/crates/ui/src/text_layout.rs :: pub fn layout_size
 - PC menu renders (hud, inventory, dialog, dialog-topics, container, start) → fnv-vita/tools/fnv-bake/src/menu_shot.rs :: pub fn run
 - Second semantic reference, clean-room FNV engine spec-notes (accept only [observed]/[documented]; not in git) → ref/NVForever/docs/spec-notes/menu-xml.md :: Operators
 - Build/push/pull the Vita house app (U-04) → scripts/vita_house.sh :: do_push
+- One emulator run in a cell (restores autosteps) → scripts/emu_cell.sh :: autosteps
 - Retired 2026-11-29 (not in git): Vita probe app, target-vita-test, phase-0 scripts (env/recon/probe/getdata/sdcheck), old VPKs → archive-of-development/retired-2026-11-29/README.md :: Retired
 
 ## Scripts (run from repo root)

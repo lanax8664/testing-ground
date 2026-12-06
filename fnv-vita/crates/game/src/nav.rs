@@ -281,6 +281,18 @@ impl NavMesh {
         false
     }
 
+    /// c-367: the closest point on the navmesh to `point` (3D, any triangle), for goals that lie off the mesh
+    /// (furniture entry points against walls, markers): the actor goes as near as the mesh allows.
+    pub fn nearest_point(&self, point: [f32; 3]) -> Option<[f32; 3]> {
+        let mut best: Option<([f32; 3], f32)> = None;
+        for tri in &self.triangles {
+            let [a, b, c] = tri.vertices.map(|v| self.vertices[v as usize].position);
+            let q = closest_point_on_triangle(point, a, b, c);
+            let d = distance(point, q);
+            if best.map_or(true, |(_, bd)| d < bd) { best = Some((q, d)); }
+        }
+        best.map(|(q, _)| q)
+    }
     fn find_triangle(&self, point: [f32; 3]) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         for (index, tri) in self.triangles.iter().enumerate() {
@@ -526,4 +538,29 @@ mod tests {
         bytes[first_triangle..first_triangle+4].copy_from_slice(&99u32.to_le_bytes());
         assert!(NavMesh::parse(&bytes).is_err());
     }
+}
+
+/// c-367: closest point on triangle abc to p (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let sub = |x: [f32; 3], y: [f32; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
+    let dot = |x: [f32; 3], y: [f32; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let add_scaled = |x: [f32; 3], y: [f32; 3], s: f32| [x[0] + y[0] * s, x[1] + y[1] * s, x[2] + y[2] * s];
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 { return a; }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 { return b; }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return add_scaled(a, ab, d1 / (d1 - d3)); }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 { return c; }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return add_scaled(a, ac, d2 / (d2 - d6)); }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 { return add_scaled(b, sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))); }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w]
 }

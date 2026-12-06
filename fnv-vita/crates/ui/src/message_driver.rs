@@ -27,7 +27,7 @@ use crate::menu_eval::{EvaluatedTile, MenuEnvironment, MenuInstance, MenuValue};
 pub const MESSAGE_MENU_FILE: &str = r"menus\message_menu.xml";
 
 const ROOT_PATH: &str = "MessageMenu";
-const BUTTON_LIST_PATH: &str = "MessageMenu/NOGLOW_BRANCH/MM_MainRect/MM_ButtonList";
+pub const BUTTON_LIST_PATH: &str = "MessageMenu/NOGLOW_BRANCH/MM_MainRect/MM_ButtonList";
 const BUTTON_TEMPLATE: &str = "MM_ButtonTemplate";
 const TITLE_PATH: &str = "MessageMenu/NOGLOW_BRANCH/MM_MainRect/MM_Title";
 const MESSAGE_PATH: &str = "MessageMenu/NOGLOW_BRANCH/MM_MainRect/MM_MessageText";
@@ -78,7 +78,8 @@ fn write_text(
 }
 
 fn trait_number(tile: &EvaluatedTile, name: &str) -> Option<f64> {
-    tile.traits.get(name).and_then(MenuValue::as_number)
+    // c-359: evaluated trait keys are lower-case (`_VerticalSpacing` was never found → rows 20 px short).
+    tile.traits.get(name).or_else(|| tile.traits.get(&name.to_ascii_lowercase())).and_then(MenuValue::as_number)
 }
 
 fn direct_child_named(tiles: &[EvaluatedTile], parent: usize, name: &str) -> Option<usize> {
@@ -88,6 +89,40 @@ fn direct_child_named(tiles: &[EvaluatedTile], parent: usize, name: &str) -> Opt
                 candidate.eq_ignore_ascii_case(name)
             })
     })
+}
+
+/// c-359: MessageMenu::LoadNextMessage (decomp messagemenu.cpp ~1236-1275), no-icon / uiWidth 0 path:
+/// text wrapwidth = _MaxMenuWidth - 2*_horbuf (-120 with a title); text justify 1 if it wraps, else 2;
+/// MM_MainRect width = clamp(max(2*_horbuf + text width (+120 with a title), 2*_horbuf + button-list width),
+/// _MinMenuWidth, _MaxMenuWidth) — MinMenuWidth wins last, as in the exe.
+fn layout_main_rect(
+    menu: &mut MenuInstance,
+    env: &dyn MenuEnvironment,
+    root: usize,
+    message_tile: usize,
+    button_list: usize,
+    body: &str,
+    has_title: bool,
+) -> Result<(), String> {
+    let tiles = menu.evaluate(env).to_vec();
+    let root_tile = tiles.get(root).ok_or("MessageMenu root missing")?;
+    let horbuf = trait_number(root_tile, "_horbuf").unwrap_or(0.0);
+    let max_w = trait_number(root_tile, "_MaxMenuWidth").unwrap_or(f64::MAX);
+    let min_w = trait_number(root_tile, "_MinMenuWidth").unwrap_or(0.0);
+    let buttons_w = tiles.get(button_list).and_then(|t| trait_number(t, "width")).unwrap_or(0.0) + horbuf * 2.0;
+    let title_extra = if has_title { 120.0 } else { 0.0 };
+    let wrap = max_w - horbuf * 2.0 - title_extra;
+    write_number(menu, message_tile, "wrapwidth", wrap)?;
+    let font = tiles.get(message_tile).and_then(|t| trait_number(t, "font")).unwrap_or(2.0);
+    let (text_w, text_h) = env.text_size(font, body, wrap, 0.0).unwrap_or((0.0, 0.0));
+    let line_h = env.text_size(font, "A", 0.0, 0.0).map_or(0.0, |(_, h)| h);
+    let wraps = line_h > 0.0 && text_h > line_h * 1.5;
+    write_number(menu, message_tile, "justify", if wraps { 1.0 } else { 2.0 })?;
+    let text_total = horbuf * 2.0 + text_w + title_extra;
+    let width = text_total.max(buttons_w).min(max_w).max(min_w);
+    let main = tiles.iter().position(|t| t.path.ends_with("MM_MainRect")).ok_or("MM_MainRect missing")?;
+    write_number(menu, main, "width", width)?;
+    Ok(())
 }
 
 /// Mirror ListBox::InitTilePosition and MessageMenu's button-list sizing for
@@ -233,6 +268,7 @@ pub fn create_message_menu(
     }
 
     layout_button_rows(menu, env, button_list, &button_rows)?;
+    layout_main_rect(menu, env, root, message_tile, button_list, body, !title.is_empty())?;
     // LoadNextMessage makes the message menu visible and clears its fade.
     write_number(menu, root, "fade", 0.0)?;
     write_number(menu, root, "visible", 1.0)?;
@@ -263,6 +299,11 @@ pub fn set_highlight(
     }
     bindings.highlighted = Some(index as i32);
     true
+}
+
+/// c-359: (original MESG slot, button tile index) of the shown buttons, in list order (for the list-box highlight).
+pub fn button_tiles(bindings: &MessageBindings) -> Vec<(usize, usize)> {
+    bindings.buttons.iter().map(|b| (b.slot, b.tile)).collect()
 }
 
 /// The value that the app should queue for the script's next GetButtonPressed.

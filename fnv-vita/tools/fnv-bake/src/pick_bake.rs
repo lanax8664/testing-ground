@@ -13,6 +13,8 @@ const DOOR_KIND: u8 = 4;
 const ACTIVATOR_KIND: u8 = 5;
 /// M2 (c-318): placed terminal references; rows in the cell's `.term` sidecar.
 const TERMINAL_KIND: u8 = 6;
+/// c-361: placed furniture (FURN) references; rows in the cell's `.furn` sidecar (pick kind 7).
+const FURNITURE_KIND: u8 = 7;
 const RUNTIME_ITEM_LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Debug)]
@@ -331,6 +333,55 @@ impl<'a> PickBuilder<'a> {
         }
         text
     }
+    /// c-361: every non-deleted REFR whose NAME is a FURN. Row = `REF BASE x y z rx ry rz scale MNAM n [ox oy oz orient ref1]*n name`:
+    /// MNAM = the base's enabled-marker bits, markers = the model's BSFurnitureMarker positions (nif.xml FurniturePosition:
+    /// offset, orientation, position ref 1/2; NVForever furniture.rs reads the same). Row N = pick kind 7 index N.
+    pub fn append_furniture(
+        &mut self,
+        plugin: &Plugin,
+        keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool,
+    ) -> String {
+        // c-365: `#furn2` rows carry per marker also the seat: the getting-on clip's (IDLE tree, male, state 2)
+        // final Bip01 x/y and its NonAccum height change (seated eye = standing eye + dz).
+        let mut text = String::from("#furn2 REF BASE x y z rx ry rz scale MNAM n [ox oy oz orient id seat_x seat_y seat_dz]*n name\n");
+        let mut index = 0u32;
+        let mut marker_cache: BTreeMap<String, Vec<[f32; 5]>> = BTreeMap::new();
+        let mut tree: Option<crate::idle_tree::IdleTree> = None;
+        let mut seats: BTreeMap<i32, [f32; 3]> = BTreeMap::new();
+        for entry in plugin.records() {
+            if entry.header.kind != FourCC::new(b"REFR") || entry.header.flags & 0x20 != 0 { continue; }
+            let Ok(reference) = plugin.record(entry) else { continue };
+            let Some(data) = reference.get(FourCC::new(b"DATA")) else { continue };
+            if data.data.len() < 24 { continue; }
+            let position = [f32_at(&data.data, 0), f32_at(&data.data, 4), f32_at(&data.data, 8)];
+            if !keep(entry, position) { continue; }
+            let Some(base_id) = reference.get(FourCC::new(b"NAME")).filter(|s| s.data.len() >= 4).map(|s| u32_at(&s.data, 0)) else { continue };
+            let Some(base_entry) = plugin.get(FormId(base_id)) else { continue };
+            if base_entry.header.kind != FourCC::new(b"FURN") { continue; }
+            let Ok(base) = plugin.record(base_entry) else { continue };
+            let name: String = base.full_name().unwrap_or_default().chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+            let model = base.get(FourCC::new(b"MODL")).map(|s| s.zstring()).unwrap_or_default();
+            let mnam = base.get(FourCC::new(b"MNAM")).filter(|s| s.data.len() >= 4).map(|s| u32_at(&s.data, 0)).unwrap_or(0);
+            let rotation = [f32_at(&data.data, 12), f32_at(&data.data, 16), f32_at(&data.data, 20)];
+            let scale = reference.get(FourCC::new(b"XSCL")).filter(|s| s.data.len() >= 4).map(|s| f32_at(&s.data, 0)).unwrap_or(1.0);
+            let key = norm_mesh(&model);
+            let markers = marker_cache.entry(key.clone()).or_insert_with(|| load_furniture_markers(self.archives, &key)).clone();
+            text.push_str(&format!("{:08X} {:08X} {} {} {} {} {} {} {} {} {}", entry.header.form_id.0, base_id, position[0], position[1], position[2], rotation[0], rotation[1], rotation[2], scale, mnam, markers.len()));
+            for m in &markers {
+                let id = m[4] as i32;
+                let seat = *seats.entry(id).or_insert_with(|| {
+                    let tree = tree.get_or_insert_with(|| crate::idle_tree::IdleTree::load(plugin));
+                    let ctx = if (1..=10).contains(&id) { crate::idle_tree::IdleContext { sleeping: 2, marker_id: id, ..Default::default() } } else { crate::idle_tree::IdleContext { sitting: 2, marker_id: id, ..Default::default() } };
+                    tree.pick("FurnitureIdles", &ctx).and_then(|p| seat_from_enter_clip(self.archives, &norm_mesh(&p))).unwrap_or([0.0; 3])
+                });
+                text.push_str(&format!(" {} {} {} {} {} {} {} {}", m[0], m[1], m[2], m[3], m[4], seat[0], seat[1], seat[2]));
+            }
+            text.push_str(&format!(" {name}\n"));
+            self.push_model(FURNITURE_KIND, index, &model, position, rotation, scale);
+            index = index.saturating_add(1);
+        }
+        text
+    }
     pub fn finish(mut self) -> (Vec<PickBox>, PickStats) {
         self.stats.boxes_written = self.boxes.len();
         (self.boxes, self.stats)
@@ -370,6 +421,35 @@ impl<'a> PickBuilder<'a> {
             self.stats.missing_bounds += 1;
         }
     }
+}
+
+/// c-361: BSFurnitureMarker blocks (NiExtraData name u32, count u32, then 16 B each: offset 3xf32,
+/// orientation u16, position ref 1 u8, ref 2 u8) → [ox, oy, oz, orientation, ref1] in model space.
+/// c-365: where a getting-on clip leaves the body: its Bip01 final x/y and the NonAccum z change (last − first).
+fn seat_from_enter_clip(archives: &ArchiveSet, path: &str) -> Option<[f32; 3]> {
+    let (bytes, _) = archives.read(path)?;
+    let kf = nif::kf::parse(&bytes).ok()?;
+    let root = kf.tracks.iter().find(|t| t.bone_name == "Bip01").and_then(|t| t.translation.last()).map(|k| k.value).unwrap_or([0.0; 3]);
+    let dz = kf.tracks.iter().find(|t| t.bone_name == "Bip01 NonAccum").and_then(|t| Some(t.translation.last()?.value[2] - t.translation.first()?.value[2])).unwrap_or(0.0);
+    Some([root[0], root[1], dz])
+}
+
+pub(crate) fn load_furniture_markers(archives: &ArchiveSet, normalized_path: &str) -> Vec<[f32; 5]> {
+    let mut out = Vec::new();
+    let Some((bytes, _)) = archives.read(normalized_path) else { return out };
+    let Ok(parsed) = nif::parse_header(&bytes) else { return out };
+    for (i, info) in parsed.blocks.iter().enumerate() {
+        if info.type_name != "BSFurnitureMarker" { continue; }
+        let b = nif::block_bytes(&parsed, &bytes, i);
+        if b.len() < 8 { continue; }
+        let n = u32_at(b, 4) as usize;
+        for k in 0..n {
+            let at = 8 + k * 16;
+            if at + 16 > b.len() { break; }
+            out.push([f32_at(b, at), f32_at(b, at + 4), f32_at(b, at + 8), u16::from_le_bytes([b[at + 12], b[at + 13]]) as f32, b[at + 14] as f32]);
+        }
+    }
+    out
 }
 
 fn load_nif_bounds(archives: &ArchiveSet, normalized_path: &str) -> Option<Aabb> {
@@ -445,4 +525,21 @@ mod tests {
             [None, Some(0), Some(1), None, Some(2)],
         );
     }
+}
+
+/// c-367: every placed, non-deleted REFR/ACHR/ACRE of the cell (or terrain block): `FORMID x y z rot_z` per line,
+/// so package locations / targets naming any reference (markers, furniture, statics) resolve at runtime.
+pub fn ref_positions_text(plugin: &Plugin, keep: &dyn Fn(&esm::RecordEntry, [f32; 3]) -> bool) -> String {
+    let mut text = String::from("# c-367 refs: FORMID x y z rot_z\n");
+    for entry in plugin.records() {
+        let kind = entry.header.kind;
+        if !(kind == FourCC::new(b"REFR") || kind == FourCC::new(b"ACHR") || kind == FourCC::new(b"ACRE")) || entry.header.flags & 0x20 != 0 { continue; }
+        let Ok(reference) = plugin.record(entry) else { continue };
+        let Some(data) = reference.get(FourCC::new(b"DATA")) else { continue };
+        if data.data.len() < 24 { continue; }
+        let p = [f32_at(&data.data, 0), f32_at(&data.data, 4), f32_at(&data.data, 8)];
+        if !keep(entry, p) { continue; }
+        text.push_str(&format!("{:08X} {} {} {} {}\n", entry.header.form_id.0, p[0], p[1], p[2], f32_at(&data.data, 20)));
+    }
+    text
 }

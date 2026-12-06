@@ -120,8 +120,12 @@ fn write_pick_outputs(
     editor_id: &str,
     activators: &str,
     terminals: &str,
+    furniture: &str,
     pick_boxes: &[crate::pick::PickBox],
 ) -> Result<(), String> {
+    // c-367: reference positions (written by the picks-only rebake too).
+    let furniture_path = out.join(format!("{editor_id}.furn")); // c-361
+    fs::write(&furniture_path, furniture).map_err(|error| format!("writing {}: {error}", furniture_path.display()))?;
     let activator_path = out.join(format!("{editor_id}.acti"));
     fs::write(&activator_path, activators)
         .map_err(|error| format!("writing {}: {error}", activator_path.display()))?;
@@ -294,8 +298,21 @@ pub fn write_cell_picks(
         }),
     };
 
+    // c-367: reference positions for package locations.
+    let refs = match bounds {
+        Some((min, max)) => crate::pick_bake::ref_positions_text(plugin, &|entry, p| entry.world.is_some() && p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1]),
+        None => crate::pick_bake::ref_positions_text(plugin, &|entry, _p| entry.cell == Some(cell_form_id)),
+    };
+    fs::write(out.join(format!("{editor_id}.refs")), &refs).map_err(|e| e.to_string())?;
+    // c-361: furniture (pick kind 7, `.furn` rows).
+    let furniture = match bounds {
+        Some((min, max)) => pick_builder.append_furniture(plugin, &|entry, position| {
+            entry.world.is_some() && position[0] >= min[0] && position[0] <= max[0] && position[1] >= min[1] && position[1] <= max[1]
+        }),
+        None => pick_builder.append_furniture(plugin, &|entry, _position| entry.cell == Some(cell_form_id)),
+    };
     let (pick_boxes, pick_stats) = pick_builder.finish();
-    write_pick_outputs(out, editor_id, &activators, &terminals, &pick_boxes)?;
+    write_pick_outputs(out, editor_id, &activators, &terminals, &furniture, &pick_boxes)?;
     Ok(pick_stats)
 }
 
@@ -475,6 +492,11 @@ pub fn run_pick_rebake(
                 );
             }
             Err(error) => {
+                // c-369: two CELLs at one grid share the name World_x_y; the one load_exterior does not pick is covered by the other.
+                if error.contains("resolve to CELL") && targets.iter().filter(|(name, _, _)| name == editor_id).count() > 1 {
+                    println!("{editor_id}: duplicate grid CELL {cell_form_id}: covered by the selected one");
+                    continue;
+                }
                 eprintln!("{editor_id}: FAILED: {error}");
                 failures.push(format!("{editor_id}: {error}"));
             }
@@ -2596,7 +2618,12 @@ pub fn run_bake(
                     });
                     skeleton_bind_poses.push(a.skeleton_bind_pose.as_slice());
                 }
-                actor_animation_bytes = Some(match crate::anim_bake::bake(&instances, &skeleton_bind_poses, &meshes_bsa) {
+                // c-365: interiors also get the IDLE tree's furniture loops (sit / sleep) for their actors.
+                let mut extra = if terrain.is_empty() { crate::idle_tree::furniture_extra_clips(&plugin, cell.form_id, &meshes_bsa, &instances) } else { Vec::new() };
+                // c-367: the unarmed walk-forward loop for every actor (kind 2; male locomotion set shared like mtidle).
+                extra.push((2, "meshes\\characters\\_male\\locomotion\\male\\mtforward.kf".to_owned(), None, (0..instances.len()).collect()));
+                for (kind, path, hold, who) in &extra { eprintln!("ANM1 extra kind {kind}: {path} (held pose from {hold:?}) for {} actors", who.len()); }
+                actor_animation_bytes = Some(match crate::anim_bake::bake_with_extra(&instances, &skeleton_bind_poses, &meshes_bsa, &extra) {
                     Ok(bytes) => bytes,
                     Err(error) => {
                         eprintln!("actors animation: skipped ({error})");
@@ -2788,6 +2815,22 @@ pub fn run_bake(
         pick_builder.append_terminals(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
     };
     fs::write(out.join(format!("{editor_id}.term")), &terminals).map_err(|e| e.to_string())?;
+    // c-361: furniture (pick kind 7 / `.furn` row N).
+    let furniture = if terrain.is_empty() {
+        pick_builder.append_furniture(&plugin, &|entry, _pos| entry.cell == Some(cell.form_id))
+    } else {
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for triangle in &terrain { for point in &triangle.pos { for axis in 0..2 { mn[axis] = mn[axis].min(point[axis]); mx[axis] = mx[axis].max(point[axis]); } } }
+        pick_builder.append_furniture(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
+    };
+    fs::write(out.join(format!("{editor_id}.furn")), &furniture).map_err(|e| e.to_string())?;
+    // c-367: reference positions for package locations.
+    let refs = if terrain.is_empty() { crate::pick_bake::ref_positions_text(&plugin, &|entry, _p| entry.cell == Some(cell.form_id)) } else {
+        let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for triangle in &terrain { for point in &triangle.pos { for axis in 0..2 { mn[axis] = mn[axis].min(point[axis]); mx[axis] = mx[axis].max(point[axis]); } } }
+        crate::pick_bake::ref_positions_text(&plugin, &|entry, p| entry.world.is_some() && p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1])
+    };
+    fs::write(out.join(format!("{editor_id}.refs")), &refs).map_err(|e| e.to_string())?;
     let (pick_boxes, pick_stats) = pick_builder.finish();
     write_pick_cell_sidecar(out, editor_id, &pick_boxes)?;
     eprintln!(

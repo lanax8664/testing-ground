@@ -242,6 +242,21 @@ pub fn bake_actors_where(
                     }
                 }
             }
+            // c-364 (S3): a part with a sibling FaceGen .egm gets the NPC's face shape (EGM modes × FGGS/FGGA) on its
+            // source vertices (same coefficients for head, hair, eyes, beard, headgear; each with its own basis).
+            let face = face_coefficients(plugin, &npc);
+            let egm = face.filter(|_| std::env::var_os("FNV_NO_FACEGEN").is_none()).and_then(|(s, a)| {
+                let egm_path = format!("meshes\\{}", path.rsplit_once('.').map_or(path.as_str(), |(stem, _)| stem)) + ".egm";
+                let (egm_bytes, _) = archives.read(&egm_path)?;
+                nif::egm::Egm::parse(&egm_bytes).ok().map(|e| (e, s, a))
+            });
+            let morphed = egm.is_some();
+            if morphed && std::env::var_os("FNV_FACEGEN_DEBUG").is_some() {
+                for (i, info) in nif.blocks.iter().enumerate() {
+                    if info.type_name.ends_with("Data") || info.type_name.contains("Partition") { let b = nif::block_bytes(&nif, &bytes, i); let g = nif::parse_geom_data(&info.type_name, b).map(|g| g.num_vertices).ok(); eprintln!("FACEGEN-BLOCK {path} #{i} {} verts={g:?} size={}", info.type_name, info.size); }
+                }
+            }
+            if let Some((e, s, a)) = egm { let tag = path.clone(); nif::scene::set_source_morph(Some(Box::new(move |p: &mut [[f32; 3]]| { if std::env::var_os("FNV_FACEGEN_DEBUG").is_some() { let before = p.to_vec(); let sig: f64 = before.iter().enumerate().map(|(i, v)| (i as f64 + 1.0) * f64::from(v[0] + 2.0 * v[1] + 3.0 * v[2])).sum(); eprintln!("FACEGEN-ORDER {tag} sig={sig:.0} v0={:?}", before.first()); e.apply_prefix(p, &s, &a); let m = before.iter().zip(p.iter()).map(|(b, q)| ((b[0]-q[0]).powi(2)+(b[1]-q[1]).powi(2)+(b[2]-q[2]).powi(2)).sqrt()).fold(0.0f32, f32::max); eprintln!("FACEGEN {tag} verts={} egm={} max_move={m:.2}", p.len(), e.vertex_count()); } else { e.apply_prefix(p, &s, &a); } }))); }
             if std::env::var_os("FNV_POSE_DEBUG").is_some() {
                 debug_skin_bone_pose(
                     &path, &nif, &bytes, &scene, &bone_transforms,
@@ -271,6 +286,7 @@ pub fn bake_actors_where(
                 shape_skinning.push(skinning);
                 shape_materials.push(material);
             }
+            if morphed { nif::scene::set_source_morph(None); }
         }
         if skin_diagnostics {
             let skinned_shapes = shape_skinning.iter().filter(|skin| skin.is_some()).count();
@@ -331,6 +347,22 @@ struct NpcInfo {
     head_parts: Vec<FormId>,
     inventory: Vec<(FormId, u32)>,
     template_fid: Option<FormId>,
+    /// c-364 (S3): FaceGen geometry coefficients (FGGS 50 symmetric, FGGA 30 asymmetric f32).
+    face: Option<([f32; 50], [f32; 30])>,
+}
+
+/// c-364 (S3): FaceGen geometry coefficients = the NPC's FGGS/FGGA + its race's for the NPC's sex (RACE carries
+/// male then female FaceGen data; GECK: a racial face baseline; NVForever actors.md §4.2/4.3, checked against the game).
+fn face_coefficients(plugin: &esm::Plugin, npc: &NpcInfo) -> Option<([f32; 50], [f32; 30])> {
+    let (mut s, mut a) = npc.face?;
+    let race = npc.race_fid.and_then(|fid| plugin.get(fid)).and_then(|entry| plugin.record(entry).ok());
+    if let Some(race) = race {
+        let sex = usize::from(npc.is_female);
+        let f = |d: &[u8], i: usize| d.get(i * 4..i * 4 + 4).map_or(0.0, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if let Some(rs) = race.get_all(FourCC::new(b"FGGS")).nth(sex) { for i in 0..50 { s[i] += f(&rs.data, i); } }
+        if let Some(ra) = race.get_all(FourCC::new(b"FGGA")).nth(sex) { for i in 0..30 { a[i] += f(&ra.data, i); } }
+    }
+    Some((s, a))
 }
 
 fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, String> {
@@ -346,7 +378,14 @@ fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, Str
         head_parts: Vec::new(),
         inventory: Vec::new(),
         template_fid: None,
+        face: None,
     };
+    if let (Some(s), Some(a)) = (rec.get(FourCC::new(b"FGGS")), rec.get(FourCC::new(b"FGGA"))) {
+        if s.data.len() >= 200 && a.data.len() >= 120 {
+            let f = |d: &[u8], i: usize| f32::from_le_bytes([d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3]]);
+            info.face = Some((std::array::from_fn(|i| f(&s.data, i)), std::array::from_fn(|i| f(&a.data, i))));
+        }
+    }
     if let Some(acbs) = rec.get(FourCC::new(b"ACBS")) {
         if acbs.data.len() >= 4 {
             let flags = read_u32(&acbs.data, 0).unwrap_or(0);
@@ -381,6 +420,7 @@ fn resolve_npc(plugin: &esm::Plugin, fid: FormId) -> Result<Option<NpcInfo>, Str
                 if info.eyes_fid.is_none() { info.eyes_fid = tmpl.eyes_fid; }
                 if info.head_parts.is_empty() { info.head_parts = tmpl.head_parts; }
                 if info.inventory.is_empty() { info.inventory = tmpl.inventory; }
+                if info.face.is_none() { info.face = tmpl.face; }
                 info.is_female = tmpl.is_female;
             }
         }
@@ -1171,6 +1211,7 @@ fn extract_actor_part_geometry(
             } else {
                 // body/outfit: vertices already in model space; place with the shape's own node transform
                 let Ok(mut mesh) = nif::scene::parse_mesh(nif, bytes, shape.data as usize) else { continue };
+                nif::scene::apply_source_morph(&mut mesh.positions); // c-364
                 let wx = compute_world_transform(scene, si);
                 for p in mesh.positions.iter_mut() { *p = apply_mat4(&wx, *p); }
                 for n in mesh.normals.iter_mut() { *n = apply_mat4_dir(&wx, *n); }
@@ -1181,6 +1222,7 @@ fn extract_actor_part_geometry(
             let Some((world, inherited_properties)) = static_world.get(&si) else { continue };
             properties = inherited_properties.clone();
             let Ok(mut mesh) = nif::scene::parse_mesh(nif, bytes, shape.data as usize) else { continue };
+            nif::scene::apply_source_morph(&mut mesh.positions); // c-364
             trace_actor_positions(part_path, si, "shape-local", None, &mesh.positions);
             for position in &mut mesh.positions { *position = world.transform_point(*position); }
             for normal in &mut mesh.normals { *normal = world.transform_normal(*normal); }

@@ -483,7 +483,10 @@ impl<'a> PackageTable<'a> {
             10 => game_time.day_of_week == 2 || game_time.day_of_week == 4,
             _ => false,
         };
-        if !day_matches || !(0..=23).contains(&start_hour) || duration < 0 { return false; }
+        if !day_matches || duration < 0 { return false; }
+        // c-359: PSDT hour -1 = any time (GECK "Any"); was rejected, so every any-time package (VCG01 Doc dialogue/travel) never ran.
+        if start_hour == -1 { return true; }
+        if !(0..=23).contains(&start_hour) { return false; }
         let elapsed = (game_time.hour.rem_euclid(24.0) - start_hour as f32).rem_euclid(24.0);
         duration == 0 || duration >= 24 || elapsed < duration as f32
     }

@@ -2755,3 +2755,201 @@ impl RaceSexMenuView {
         self.draw.draw(renderer)
     }
 }
+
+/// c-359: MessageMenu (menus\message_menu.xml) over ui::message_driver (MessageMenu::LoadNextMessage 0x007A92E0).
+/// Message boxes from ShowMessage (MESG DNAM bit 0): Up/Down move the list-box highlight, X picks the button →
+/// the caller queues it for GetButtonPressed (MessageMenu::DoClick 0x007AA070). Buttons from msgbuttons.txt (fnv-bake msg-buttons).
+pub struct MessageMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    bindings: ui::message_driver::MessageBindings,
+    list_tile: Option<usize>,
+    buttons: Vec<(usize, usize)>,
+    cursor: usize,
+    vui_path: PathBuf,
+    vui_loaded: bool,
+    texture_lease: Vec<u32>,
+    draw: XmlMenuDraw,
+    dirty: bool,
+    highlight_dirty: bool,
+}
+
+impl MessageMenuView {
+    pub fn load(data_dir: &str, title: &str, body: &str, buttons: &[&str]) -> Result<Self, String> {
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(ui::message_driver::MESSAGE_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested), &environment)?;
+        let mut bindings = ui::message_driver::create_message_menu(&mut menu, &environment, title, body, buttons)?;
+        let buttons = ui::message_driver::button_tiles(&bindings);
+        if let Some(&(slot, _)) = buttons.first() { ui::message_driver::set_highlight(&mut menu, &mut bindings, slot); }
+        let list_tile = menu.tile_index(ui::message_driver::BUTTON_LIST_PATH);
+        Ok(Self {
+            menu, gmst_bytes, bindings, list_tile, buttons, cursor: 0,
+            vui_path: root.join("ui").join("message_menu.vui"),
+            vui_loaded: false, texture_lease: Vec::new(),
+            draw: XmlMenuDraw::default(), dirty: true, highlight_dirty: true,
+        })
+    }
+
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// One pad edge per call. Returns the chosen original MESG button slot when X is pressed.
+    pub fn input(&mut self, up: bool, down: bool, choose: bool) -> Option<i32> {
+        let n = self.buttons.len();
+        if n > 0 && (up || down) {
+            self.cursor = if down { (self.cursor + 1).min(n - 1) } else { self.cursor.saturating_sub(1) };
+            let slot = self.buttons[self.cursor].0;
+            ui::message_driver::set_highlight(&mut self.menu, &mut self.bindings, slot);
+            self.highlight_dirty = true;
+        }
+        if choose {
+            let pick = ui::message_driver::choose(&self.bindings);
+            // A box without explicit buttons shows the default sOk row: its result is 0.
+            return Some(if pick < 0 { 0 } else { pick });
+        }
+        None
+    }
+
+    pub fn close(&mut self) { ui::message_driver::close(&mut self.menu, &self.bindings); }
+
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty || self.highlight_dirty {
+            self.draw.rebuild(&mut self.menu, &self.gmst_bytes, renderer);
+            // ListBox highlight (as StartMenu: list_box.xml reads _enabled/_highlight_y/_selected_height on the list).
+            if let (Some(list), Some(&(_, tile))) = (self.list_tile, self.buttons.get(self.cursor)) {
+                let tiles = self.menu.evaluated_tiles();
+                let y = tiles.get(tile).and_then(|t| trait_number(t, "_y").or_else(|| trait_number(t, "y"))).unwrap_or(0.0);
+                let h = tiles.get(tile).and_then(|t| trait_number(t, "height")).filter(|h| *h > 0.0).unwrap_or(renderer.line_height(2) + 20.0);
+                let _ = self.menu.set_trait_index(list, "_enabled", MenuValue::Number(1.0));
+                let _ = self.menu.set_trait_index(list, "_highlight_y", MenuValue::Number(f64::from(y)));
+                let _ = self.menu.set_trait_index(list, "_selected_height", MenuValue::Number(f64::from(h)));
+                self.draw.rebuild(&mut self.menu, &self.gmst_bytes, renderer);
+            }
+            self.dirty = false;
+            self.highlight_dirty = false;
+        }
+        self.draw.draw(renderer)
+    }
+}
+
+/// c-363 (K1): CharGenMenu tag-skill sheet (menus\chargen\char_gen_menu.xml) over ui::tag_skills_driver.
+/// Catalog = skill AVs 32..=45 minus flag-0x2000 Big Guns (33), names from avnames.txt (row = AV code),
+/// sorted by name like CompareActorValueNames. Up/Down move the highlight, X tags/untags,
+/// Triangle/Start = Done (close option 6) once every point is spent (CHOICE: the Done tile stays
+/// disabled until then, as players know it).
+pub struct TagSkillsMenuView {
+    menu: MenuInstance,
+    gmst_bytes: Vec<u8>,
+    bindings: ui::tag_skills_driver::TagSkillsBindings<'static>,
+    driver: ui::tag_skills_driver::TagSkillsDriver,
+    actor_values: [u16; ui::tag_skills_driver::TAG_SKILL_COUNT],
+    base_values: [f64; ui::tag_skills_driver::TAG_SKILL_COUNT],
+    cursor: usize,
+    vui_path: PathBuf,
+    vui_loaded: bool,
+    texture_lease: Vec<u32>,
+    draw: XmlMenuDraw,
+    dirty: bool,
+    pub commit: Option<ui::tag_skills_driver::TagSkillsCommit>,
+}
+
+pub const CHAR_GEN_MENU_FILE: &str = "menus\\chargen\\char_gen_menu.xml";
+
+impl TagSkillsMenuView {
+    pub fn load(data_dir: &str, special: [i32; 7], max_points: i32, initial: &[u16], show_initial: bool) -> Result<(Self, Vec<String>), String> {
+        use ui::tag_skills_driver as tg;
+        let root = Path::new(data_dir);
+        let gmst_path = root.join(GMST_FILE);
+        let gmst_bytes = fs::read(&gmst_path).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let gmst = GmstView::parse(&gmst_bytes).map_err(|error| format!("{}: {error}", gmst_path.display()))?;
+        let names_text = fs::read_to_string(root.join("avnames.txt")).map_err(|error| format!("avnames.txt: {error}"))?;
+        let names: Vec<&str> = names_text.lines().map(|line| line.split('\t').next().unwrap_or("")).collect();
+        let mut skills: Vec<(u16, &'static str)> = (32u16..=45).filter(|av| *av != 33)
+            .map(|av| (av, &*Box::leak(names.get(av as usize).copied().unwrap_or("").to_owned().into_boxed_str())))
+            .collect();
+        skills.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        if skills.len() != tg::TAG_SKILL_COUNT { return Err(format!("{} tag skills, expected {}", skills.len(), tg::TAG_SKILL_COUNT)); }
+        let catalog: tg::TagSkillCatalog<'static> = std::array::from_fn(|i| tg::TagSkillDefinition { actor_value: skills[i].0, name: skills[i].1 });
+        let bonus = gmst.get_f32("fAVDTagSkillBonus").map_or(tg::DEFAULT_TAG_BONUS, f64::from);
+        // Permanent skill values from the player's base SPECIAL (derived skill formula, no class bonus).
+        let mut base = [0.0f32; game::actor_values::ACTOR_VALUE_COUNT];
+        for (i, value) in special.iter().enumerate() { base[5 + i] = *value as f32; }
+        let layers = ActorValueLayers::from_base_values(&base);
+        let setting = |name: &str| gmst.get_f32(name);
+        let base_values: [f64; tg::TAG_SKILL_COUNT] = std::array::from_fn(|i| f64::from(game::actor_values::derive_skill(&layers, catalog[i].actor_value as usize, false, &setting)));
+        let environment = GmstMenuEnvironment { gmst };
+        let menu_root = root.join("ui").join("menus");
+        let mut menu = MenuInstance::load(CHAR_GEN_MENU_FILE, f64::from(VIRTUAL_W), f64::from(VIRTUAL_H),
+            |requested| read_menu_file(&menu_root, requested), &environment)?;
+        let (bindings, mut warnings) = tg::TagSkillsBindings::create(&mut menu, &environment, &catalog)?;
+        let points_used = if show_initial { initial.len() as i32 } else { 0 };
+        let driver = tg::TagSkillsDriver::with_options(&catalog, initial, &[], show_initial, max_points.clamp(1, tg::MAX_TAG_SLOTS as i32), points_used, bonus)?;
+        warnings.extend(menu.warnings().iter().cloned());
+        let mut view = Self {
+            menu, gmst_bytes, bindings, driver,
+            actor_values: std::array::from_fn(|i| catalog[i].actor_value), base_values, cursor: 0,
+            vui_path: root.join("ui").join("char_gen_menu.vui"),
+            vui_loaded: false, texture_lease: Vec::new(), draw: XmlMenuDraw::default(), dirty: true, commit: None,
+        };
+        view.sync()?;
+        Ok((view, warnings))
+    }
+
+    fn sync(&mut self) -> Result<(), String> {
+        let zero = [0.0; ui::tag_skills_driver::TAG_SKILL_COUNT];
+        self.driver.sync_tiles(&mut self.menu, &self.bindings, &self.base_values, &zero)?;
+        // TODO c-363: io() _CurrPoints/_MaxPoints (points line) need a runtime io environment in XmlMenuDraw.
+        self.bindings.update_highlight(&mut self.menu, Some(self.cursor));
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn open(&mut self, renderer: &mut Hud) -> Result<(), String> {
+        if !self.vui_loaded {
+            self.texture_lease = renderer.load_vui1_file(&self.vui_path)?;
+            self.vui_loaded = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// One pad edge per call; true when something changed. `commit` is set once Done closes the sheet.
+    pub fn input(&mut self, up: bool, down: bool, choose: bool, done: bool) -> bool {
+        use ui::tag_skills_driver::TagSkillsEvent;
+        let n = ui::tag_skills_driver::TAG_SKILL_COUNT;
+        let mut changed = false;
+        if up || down {
+            self.cursor = if down { (self.cursor + 1).min(n - 1) } else { self.cursor.saturating_sub(1) };
+            changed = true;
+        }
+        if choose {
+            let event = self.driver.click_skill(self.actor_values[self.cursor]);
+            changed |= matches!(event, TagSkillsEvent::Picked { .. } | TagSkillsEvent::Unpicked { .. });
+        }
+        if done && self.driver.points_remaining() == 0 {
+            if let TagSkillsEvent::Closed { commit, .. } = self.driver.confirm() { self.commit = Some(commit); changed = true; }
+        }
+        if changed { let _ = self.sync(); }
+        changed
+    }
+
+    pub fn draw(&mut self, renderer: &mut Hud) -> HudDrawStats {
+        if self.dirty {
+            self.draw.rebuild(&mut self.menu, &self.gmst_bytes, renderer);
+            self.dirty = false;
+        }
+        self.draw.draw(renderer)
+    }
+}

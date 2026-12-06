@@ -320,8 +320,9 @@ pub fn load_exterior(plugin: &esm::Plugin, world_edid: &str, center_xy: [f32; 2]
             _ => {}
         }
     }
-    let center_cell = cells.iter().find(|(_, g)| **g == center)
-        .map(|(id, _)| *id)
+    // c-369: a world may hold two CELLs at one grid (persistent cell with XCLC 0,0): prefer the non-persistent one (header flag 0x400), then the one holding more records, then the lower form id (HashMap order was random).
+    let at_center: Vec<FormId> = cells.iter().filter(|(_, g)| **g == center).map(|(id, _)| *id).collect();
+    let center_cell = preferred_grid_cell(plugin, &at_center)
         .ok_or_else(|| format!("no exterior CELL at grid {},{} in {world_edid}", cx, cy))?;
 
     let mut cell_data = CellData {
@@ -428,4 +429,12 @@ mod tests {
         assert_eq!(count, 2048);
         assert!(h.iter().all(|v| v.is_finite()));
     }
+}
+
+/// c-369: the CELL a world uses when several share one grid: not flagged persistent (0x400), then the one holding
+/// more records, then the lower form id. Shared by `load_exterior` and the world listing so both agree.
+pub fn preferred_grid_cell(plugin: &esm::Plugin, candidates: &[FormId]) -> Option<FormId> {
+    let persistent = |id: &FormId| plugin.get(*id).map_or(false, |e| e.header.flags & 0x400 != 0);
+    let content = |id: &FormId| if candidates.len() > 1 { plugin.records().iter().filter(|e| e.cell == Some(*id)).count() } else { 0 };
+    candidates.iter().copied().min_by_key(|id| (persistent(id), std::cmp::Reverse(content(id)), id.0))
 }

@@ -671,6 +671,14 @@ pub struct ActorState {
     dialogue_started: bool,
     skin_check_reported: bool,
     skin_frame_us: u64,
+    /// c-361: furniture ref this actor sits/lies on (0 = none).
+    seated_on: u32,
+    /// c-367: ANM1 clip kind playing (0 idle, 1 sit, 2 walk, 4 sleep).
+    clip_kind: u8,
+    /// c-368: time base of the playing clip (NaN = starts at the next pose), getting-on clip time left, loop after it.
+    clip_start: f32,
+    enter_left: f32,
+    loop_after: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DialogueStartRequest {
@@ -1019,6 +1027,10 @@ pub struct ActorSet {
     skin_budget_fallback: bool,
     /// c-276: ACT1 bytes per loaded cell (memory guard, ACTOR_BYTES_BUDGET).
     cell_actor_bytes: Vec<(String, usize)>,
+    /// c-361: furniture of the loaded cells (pick `.furn` rows) and furniture-state changes for scripts.
+    furniture: Vec<crate::pick::Activator>,
+    pub furniture_events: Vec<(u32, game::host::FurnitureState)>,
+    furniture_key: (usize, u32, u32),
 }
 /// c-276: until ACT1 shares body/outfit meshes between actors (each actor carries
 /// its own, ~2 MB), cap resident actor data so dense cities (Freeside 0,0 = 21 NPCs,
@@ -1079,6 +1091,11 @@ fn load_idle_marker_sidecar(data_dir: &str, cell_name: &str) -> Option<Vec<u8>> 
             None
         }
     }
+}
+/// c-365: the row of `kind` for the actor (0 = its standing idle).
+fn find_animation_row_kind(file: &AnimFile<'_>, reference_form_id: u32, base_form_id: u32, kind: u8) -> Option<usize> {
+    (0..file.actor_count()).find(|&index| file.actor(index).is_some_and(|clip| clip.reference_form_id() == reference_form_id
+        && clip.base_form_id() == base_form_id && clip.clip_kind() == kind && clip.frame_count() != 0 && clip.bone_count() != 0))
 }
 fn find_animation_row(
     file: Option<&AnimFile<'_>>,
@@ -1181,7 +1198,7 @@ fn restore_baked_pose(baked_upload: &[u8], upload: &mut [u8]) -> bool {
     upload.copy_from_slice(baked_upload);
     true
 }
-fn skin_bounds_in_view(
+pub(crate) fn skin_bounds_in_view(
     model: &[f32; 16],
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
@@ -1363,6 +1380,9 @@ impl ActorSet {
             last_package_us: 0,
             skin_budget_fallback: false,
             cell_actor_bytes: Vec::new(),
+            furniture: Vec::new(),
+            furniture_events: Vec::new(),
+            furniture_key: (0, 0, 0),
         }
     }
     /// Stop the actor's AI and locomotion without removing its renderable body.
@@ -1511,6 +1531,7 @@ impl ActorSet {
                 dialogue_started: false,
                 skin_check_reported: false,
                 skin_frame_us: 0,
+                seated_on: 0, clip_kind: 0, clip_start: 0.0, enter_left: 0.0, loop_after: 0,
             });
         }
         if skin_baked_bytes != 0 {
@@ -1623,6 +1644,7 @@ impl ActorSet {
                 dialogue_started: false,
                 skin_check_reported: false,
                 skin_frame_us: 0,
+                seated_on: 0, clip_kind: 0, clip_start: 0.0, enter_left: 0.0, loop_after: 0,
             });
         }
         let first_shape = if actor_count == 0 { 0 } else { file.actor(0).map_or(0, |row| row.first_shape) };
@@ -1742,8 +1764,9 @@ impl ActorSet {
                     })
                 });
                 if !update_due { continue; }
+                if actor.clip_start.is_nan() { actor.clip_start = time_seconds; }
                 if skinning::pose_bones(
-                    &actor.skeleton_bones, Some(&clip), time_seconds, &mut actor.pose_matrices,
+                    &actor.skeleton_bones, Some(&clip), time_seconds - actor.clip_start, &mut actor.pose_matrices,
                 ).is_err() {
                     continue;
                 }
@@ -2278,6 +2301,13 @@ impl ActorSet {
                     self.actors[i].reference_form_id,
                     package_id,
                 );
+                if self.actors[i].seated_on != 0 {
+                    // c-361: a new package gets the actor up first (FNV: furniture use ends with the package).
+                    super::log_line(&format!("furniture: {:08X} gets up from {:08X}", self.actors[i].reference_form_id, self.actors[i].seated_on));
+                    self.actors[i].seated_on = 0;
+                    self.set_clip_kind(i, 0);
+                    self.furniture_events.push((self.actors[i].reference_form_id, game::host::FurnitureState { sitting_state: 0, marker_id: 0, furniture_ref_id: 0, furniture_obj_id: 0 }));
+                }
                 let actor = &mut self.actors[i];
                 actor.active_package = package_id;
                 actor.package_type = package_type;
@@ -2411,6 +2441,7 @@ impl ActorSet {
                 }
             }
             if self.actors[i].repath_timer > 0.0 { continue; }
+            if self.actors[i].seated_on != 0 { continue; }
             let mut planned = 0usize;
             if details.package_type == 12 && !self.actors[i].sandbox_start_done {
                 if let Some(start) = location_center(details.location1, i, &self.actors, items, player_position) {
@@ -2487,10 +2518,40 @@ impl ActorSet {
                     }
                 }
             } else if planned == 0 {
+                // c-361: a Travel package to a furniture ref walks to its nearest enabled marker and uses it on arrival
+                // (GECK Travel: a furniture location is sat/slept in; Doc's VCG01 chair script waits for IsCurrentFurnitureRef).
+                let seat = (details.package_type == 6 && details.location1.kind == 0).then(|| self.furniture.iter().find(|f| f.reference == details.location1.value)).flatten()
+                    .and_then(|f| f.seat.as_deref().and_then(|s| s.nearest_marker(self.actors[i].position)).map(|m| (f.reference, f.base_id, m)));
+                if let Some((furniture, base, (marker, heading, marker_id, _seat_point, _seat_dz))) = seat {
+                // c-367: an entry point off the navmesh is approached at its nearest mesh point (as close as the mesh allows).
+                let snapped = nav.nearest_point(marker).filter(|p| (p[0] - marker[0]).hypot(p[1] - marker[1]) <= 96.0);
+                    let actor = &mut self.actors[i];
+                    let dx = (actor.position[0] - marker[0], actor.position[1] - marker[1]);
+                    let at_snapped = snapped.is_some_and(|p| (actor.position[0] - p[0]).hypot(actor.position[1] - p[1]) <= 16.0);
+                    if dx.0 * dx.0 + dx.1 * dx.1 <= 48.0 * 48.0 || at_snapped {
+                        actor.position = marker;
+                        actor.rotation[2] = heading;
+                        actor.seated_on = furniture;
+                        actor.path_len = 0;
+                        actor.path_at = 0;
+                        self.furniture_events.push((actor.reference_form_id, game::host::FurnitureState { sitting_state: 3, marker_id, furniture_ref_id: furniture, furniture_obj_id: base }));
+                        super::log_line(&format!("furniture: {:08X} uses {furniture:08X} marker {marker_id}", actor.reference_form_id));
+                        // c-368: the getting-on clip once (kind 3 seat, 6 bed), then the loop (1 / 4).
+                        let looped = if marker_id >= 11 { 1 } else { 4 };
+                        match self.set_clip_kind(i, looped + 2) {
+                            Some(seconds) if seconds > 0.0 => { self.actors[i].enter_left = seconds; self.actors[i].loop_after = looped; }
+                            _ => { self.set_clip_kind(i, looped); }
+                        }
+                        continue;
+                    }
+                    planned = step_to_timed(actor, marker, 0.0, nav, &mut nav_us);
+                    if planned == 0 { if let Some(p) = snapped { planned = step_to_timed(actor, p, 0.0, nav, &mut nav_us); } }
+                } else {
                 let goal = package_goal(details, i, &self.actors, items, player_position);
                 if let Some(goal) = goal {
                     let actor = &mut self.actors[i];
                     planned = step_to_timed(actor, goal, 0.0, nav, &mut nav_us);
+                }
                 }
             }
             self.actors[i].repath_timer = if planned == 0 { 2.0 } else { 0.0 };
@@ -2499,8 +2560,46 @@ impl ActorSet {
                 self.actors[i].logged_choice = true;
             }
         }
+        // c-368: getting-on clip finished → its loop.
+        for i in 0..self.actors.len() {
+            if self.actors[i].enter_left > 0.0 {
+                self.actors[i].enter_left -= dt;
+                if self.actors[i].enter_left <= 0.0 { let k = self.actors[i].loop_after; self.set_clip_kind(i, k); }
+            }
+        }
+        // c-367: walking actors play the walk loop, standing ones the idle (seated ones keep their furniture loop).
+        for i in 0..self.actors.len() {
+            let actor = &self.actors[i];
+            if actor.seated_on != 0 || actor.dead { continue; }
+            let want = if actor.path_at < actor.path_len && actor.pause_timer <= 0.0 { 2 } else { 0 };
+            if want != actor.clip_kind { self.set_clip_kind(i, want); }
+        }
         self.last_nav_us = nav_us;
         self.last_package_us = (update_started.elapsed().as_micros() as u64).saturating_sub(nav_us);
+    }
+    /// c-361: furniture rows of the loaded cells (the pick cache's `.furn` rows).
+    /// c-367: reference positions for package locations (copied only when the loaded set changes).
+    pub fn set_ref_positions(&mut self, positions: &std::collections::HashMap<u32, [f32; 4]>) {
+        REF_POSITIONS.with(|m| { let mut m = m.borrow_mut(); if m.len() != positions.len() || positions.keys().next().is_some_and(|k| !m.contains_key(k)) { *m = positions.clone(); } });
+    }
+    pub fn set_furniture(&mut self, rows: &[crate::pick::Activator]) {
+        let key = (rows.len(), rows.first().map_or(0, |r| r.reference), rows.last().map_or(0, |r| r.reference));
+        if key == self.furniture_key { return; }
+        self.furniture_key = key;
+        self.furniture.clear();
+        self.furniture.extend(rows.iter().filter(|r| r.seat.is_some()).cloned());
+    }
+    /// c-365: play the actor's clip of `kind` (1 sit loop, 4 sleep loop, 0 standing idle) when its cell's ANM1 has one.
+    /// Returns the new clip's duration in seconds when the cell has a row of that kind.
+    fn set_clip_kind(&mut self, i: usize, kind: u8) -> Option<f32> {
+        let actor = &self.actors[i];
+        let row = self.animation_sidecars.iter().find(|s| s.cell_name == actor.owner_cell)
+            .and_then(|s| AnimFile::view(&s.bytes).ok().and_then(|f| find_animation_row_kind(&f, actor.reference_form_id, actor.base_form_id, kind).map(|r| (r, f.actor(r).map_or(0, |c| c.duration_ms())))));
+        let mut seconds = None;
+        if let Some((row, ms)) = row { self.actors[i].animation_row = Some(row); self.actors[i].clip_start = f32::NAN; seconds = Some(ms as f32 / 1000.0); }
+        self.actors[i].clip_kind = kind;
+        self.actors[i].enter_left = 0.0;
+        seconds
     }
     pub fn update_times_us(&self) -> (u64, u64) {
         (self.last_nav_us, self.last_package_us)
@@ -2576,6 +2675,11 @@ fn resolve_reference(
         return Some(actor.position);
     }
     items.iter().find(|item| item.form_id == form_id).map(|item| item.pos)
+        .or_else(|| REF_POSITIONS.with(|m| m.borrow().get(&form_id).map(|p| [p[0], p[1], p[2]])))
+}
+thread_local! {
+    /// c-367: placed reference positions of the loaded cells (pick cache `.refs`), for package locations naming any ref.
+    static REF_POSITIONS: std::cell::RefCell<std::collections::HashMap<u32, [f32; 4]>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 fn location_center(
     location: PackageLocation,
@@ -2792,6 +2896,7 @@ mod tests {
             dialogue_started: false,
             skin_check_reported: false,
             skin_frame_us: 0,
+            seated_on: 0, clip_kind: 0, clip_start: 0.0, enter_left: 0.0, loop_after: 0,
         }
     }
     struct DeadTestWorld;
@@ -3113,7 +3218,7 @@ mod tests {
             path_to_sandbox_marker: false, sandbox_marker_ref: None, sandbox_marker_yaw: 0.0,
             logged_choice: false, logged_default: false,
             forced_dialogue_topic: None, dialogue_request: None, dialogue_started: false,
-            skin_check_reported: false, skin_frame_us: 0,
+            skin_check_reported: false, skin_frame_us: 0, seated_on: 0, clip_kind: 0, clip_start: 0.0, enter_left: 0.0, loop_after: 0,
         };
         actor.path[0] = [70.0, 0.0, 0.0];
         move_actor(&mut actor, 0.1);

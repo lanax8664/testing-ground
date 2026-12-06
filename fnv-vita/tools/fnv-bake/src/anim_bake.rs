@@ -52,6 +52,8 @@ struct ActorRecord {
     base_form_id: u32,
     duration_ms: u16,
     cycle: u8,
+    /// c-365: row byte 15 = clip kind (0 standing idle, 1 furniture sit loop, 4 furniture sleep loop).
+    kind: u8,
     bones: Vec<BoneRecord>,
     frames: Vec<FrameRecord>,
 }
@@ -64,25 +66,60 @@ pub fn bake(
     skeleton_bind_poses: &[&[BoneTransform]],
     archives: &ArchiveSet,
 ) -> Result<Vec<u8>, String> {
+    bake_with_extra(actors, skeleton_bind_poses, archives, &[])
+}
+
+/// c-365: the standing idle for every actor, then extra clip rows `(kind, clip path, actor indices)` (rows of the same
+/// actor follow its idle row; readers that take the first row per actor keep the idle).
+pub fn bake_with_extra(
+    actors: &[ActorInstance],
+    skeleton_bind_poses: &[&[BoneTransform]],
+    archives: &ArchiveSet,
+    extra: &[(u8, String, Option<String>, Vec<usize>)],
+) -> Result<Vec<u8>, String> {
     if actors.is_empty() {
         return encode_records(&[]);
     }
-    let Some((bytes, source)) = archives.read(IDLE_PATH) else {
-        eprintln!("ANM1: {IDLE_PATH} missing; writing actors without idle tracks");
+    let Some(mut records) = bake_clip(actors, skeleton_bind_poses, archives, IDLE_PATH, 0, None, None)? else {
         return encode_unanimated_actors(actors);
+    };
+    for (kind, path, hold, only) in extra {
+        match bake_clip(actors, skeleton_bind_poses, archives, path, *kind, Some(only), hold.as_deref())? {
+            Some(rows) => records.extend(rows.into_iter().filter(|r| !r.frames.is_empty())),
+            None => eprintln!("ANM1: extra clip {path} (kind {kind}) unavailable"),
+        }
+    }
+    encode_records(&records)
+}
+
+fn bake_clip(
+    actors: &[ActorInstance],
+    skeleton_bind_poses: &[&[BoneTransform]],
+    archives: &ArchiveSet,
+    clip_path: &str,
+    kind: u8,
+    only: Option<&[usize]>,
+    hold_from: Option<&str>,
+) -> Result<Option<Vec<ActorRecord>>, String> {
+    // c-365: bones / channels the clip does not drive keep the pose `hold_from` (the getting-on clip) ends in, as the
+    // game leaves the last pose of tracks a new clip lacks: the seat offset (Bip01) and the seated pelvis height.
+    let hold_clip = hold_from.and_then(|p| archives.read(p)).and_then(|(b, _)| nif::kf::parse(&b).ok()).map(AnimClip::from_kf);
+    let Some((bytes, source)) = archives.read(clip_path) else {
+        eprintln!("ANM1: {clip_path} missing; writing actors without idle tracks");
+        return Ok(None);
     };
     let animation = match nif::kf::parse(&bytes) {
         Ok(animation) => animation,
         Err(error) => {
-            eprintln!("ANM1: {IDLE_PATH} from {source} failed to parse ({error}); writing actors without idle tracks");
-            return encode_unanimated_actors(actors);
+            eprintln!("ANM1: {clip_path} from {source} failed to parse ({error}); writing actors without idle tracks");
+            return Ok(None);
         }
     };
-    let (duration_ms, times_ms) = match sample_times(&animation) {
+    let (duration_ms, times_ms) = match sample_times(&animation, (kind == 1 || kind == 4).then_some(10.0)) {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("ANM1: {IDLE_PATH} has unsupported timing ({error}); writing actors without idle tracks");
-            return encode_unanimated_actors(actors);
+            eprintln!("ANM1: {clip_path} has unsupported timing ({error}); writing actors without idle tracks");
+            return Ok(None);
         }
     };
     let cycle = match animation.cycle {
@@ -96,6 +133,7 @@ pub fn bake(
         return Err(format!("ANM1 actor row count {} differs from skeleton bind-pose count {}", actors.len(), skeleton_bind_poses.len()));
     }
     for (actor_index, actor) in actors.iter().enumerate() {
+        if only.is_some_and(|o| !o.contains(&actor_index)) { continue; }
         let bones = act1_bones(actor, &clip)?;
         if bones.is_empty()
             && crate::actors::actor_skin_diagnostics_enabled(
@@ -103,11 +141,19 @@ pub fn bake(
                 &actor.base_edid,
             )
         {
-            eprintln!("ANM1: npc={} ref={:08X} base={:08X} skeleton={} clip={} bones=0 frames=0 reason={}", actor.base_edid, actor.reference_form_id, actor.base_form_id, actor.skeleton_path, IDLE_PATH, empty_bone_reason(actor));
+            eprintln!("ANM1: npc={} ref={:08X} base={:08X} skeleton={} clip={} bones=0 frames=0 reason={}", actor.base_edid, actor.reference_form_id, actor.base_form_id, actor.skeleton_path, clip_path, empty_bone_reason(actor));
         }
         let mut frames = Vec::new();
         if !bones.is_empty() {
             let bind_pose = skeleton_bind_poses[actor_index];
+            let held: std::collections::HashMap<String, BoneTransform> = hold_clip.as_ref().map(|h| {
+                let names: Vec<String> = (0..h.bone_count()).map(|i| h.bone_name(i).unwrap_or("").to_owned()).collect();
+                let ordered = ordered_skeleton_bones(actor).unwrap_or_default();
+                let hb: Vec<BoneTransform> = names.iter().map(|n| ordered.iter().find(|b| &b.name == n).and_then(|b| bind_pose.get(b.skeleton_index as usize).copied()).unwrap_or_default()).collect();
+                let mut out = vec![BoneTransform::default(); h.bone_count()];
+                h.sample_with_bind(h.duration(), &hb, &mut out);
+                names.into_iter().zip(out).collect()
+            }).unwrap_or_default();
             let mut track_bind_pose = vec![BoneTransform::default(); clip.bone_count()];
             let mut bone_bind_pose = Vec::with_capacity(bones.len());
             for bone in &bones {
@@ -117,6 +163,7 @@ pub fn bake(
                         bone.name, bone.skeleton_index,
                     )
                 })?;
+                let bind = held.get(&bone.name).copied().unwrap_or(bind);
                 bone_bind_pose.push(bind);
                 if let Some(track_index) = bone.track_index {
                     let slot = track_bind_pose.get_mut(usize::from(track_index)).ok_or_else(|| {
@@ -135,10 +182,12 @@ pub fn bake(
                 );
                 let mut transforms = Vec::with_capacity(bones.len());
                 for (bone, bind) in bones.iter().zip(&bone_bind_pose) {
-                    let value = match bone.track_index {
+                    let mut value = match bone.track_index {
                         Some(index) => sampled[index as usize],
                         None => *bind,
                     };
+                    // c-367: locomotion rows (kind 2) keep the accumulation root in place: the runtime moves the actor.
+                    if kind == 2 && bone.name == "Bip01" { value.translation[0] = 0.0; value.translation[1] = 0.0; }
                     transforms.push(quantize_transform(value)?);
                 }
                 frames.push(FrameRecord { time_ms, transforms });
@@ -149,11 +198,12 @@ pub fn bake(
             base_form_id: actor.base_form_id,
             duration_ms,
             cycle,
+            kind,
             bones,
             frames,
         });
     }
-    encode_records(&records)
+    Ok(Some(records))
 }
 
 /// Encode ACT1 actor IDs without animation payload, for recoverable bake errors.
@@ -172,6 +222,7 @@ fn encode_unanimated_actors(actors: &[ActorInstance]) -> Result<Vec<u8>, String>
         base_form_id: actor.base_form_id,
         duration_ms: 0,
         cycle: 0,
+        kind: 0,
         bones: Vec::new(),
         frames: Vec::new(),
     }).collect();
@@ -216,7 +267,8 @@ fn act1_bones_with_track_names(
 /// Collect all authored transform-key times plus a 30 Hz sampling grid. The
 /// extra grid preserves the shape of channels represented by compact B-splines,
 /// whose control points do not expose per-key times through the current KF API.
-fn sample_times(animation: &KfAnimation) -> Result<(u16, Vec<u16>), String> {
+/// `grid_hz`: Some = a uniform grid only (c-365 furniture loops: 10 Hz, the runtime interpolates); None = every key + 30 Hz.
+fn sample_times(animation: &KfAnimation, grid_hz: Option<f32>) -> Result<(u16, Vec<u16>), String> {
     if !animation.start.is_finite() || !animation.stop.is_finite() {
         return Err("non-finite KF start/stop".to_string());
     }
@@ -235,7 +287,7 @@ fn sample_times(animation: &KfAnimation) -> Result<(u16, Vec<u16>), String> {
     let mut times = BTreeSet::new();
     times.insert(0u16);
     times.insert(duration_ms);
-    for track in &animation.tracks {
+    for track in animation.tracks.iter().filter(|_| grid_hz.is_none()) {
         for key in &track.translation {
             insert_key_time(&mut times, key.time, animation)?;
         }
@@ -254,7 +306,7 @@ fn sample_times(animation: &KfAnimation) -> Result<(u16, Vec<u16>), String> {
         }
     }
     let seconds = elapsed_duration;
-    let steps = (seconds * SAMPLE_HZ).ceil().max(1.0) as u32;
+    let steps = (seconds * grid_hz.unwrap_or(SAMPLE_HZ)).ceil().max(1.0) as u32;
     for step in 0..=steps {
         let elapsed = seconds * step as f32 / steps as f32;
         times.insert(millis(elapsed)?);
@@ -388,7 +440,7 @@ fn encode_records(records: &[ActorRecord]) -> Result<Vec<u8>, String> {
         row[10..12].copy_from_slice(&(actor.frames.len() as u16).to_le_bytes());
         row[12..14].copy_from_slice(&(actor.bones.len() as u16).to_le_bytes());
         row[14] = actor.cycle;
-        row[15] = 0;
+        row[15] = actor.kind; // c-365 clip kind
         row[16..20].copy_from_slice(&u32::try_from(bones_at)
             .map_err(|_| "ANM1 bone offset exceeds u32".to_string())?.to_le_bytes());
         row[20..24].copy_from_slice(&u32::try_from(frames_at)
@@ -516,6 +568,7 @@ mod tests {
             base_form_id: actor.base_form_id,
             duration_ms: 1000,
             cycle: 2,
+            kind: 0,
             frames: vec![FrameRecord {
                 time_ms: 0,
                 transforms: vec![sample(0); bones.len()],
@@ -548,6 +601,7 @@ mod tests {
             base_form_id: 0x0000_0456,
             duration_ms: 1000,
             cycle: 0,
+            kind: 0,
             bones: vec![bone(7, "Bip01 Spine", Some(2)), bone(9, "Bip01 Finger", None)],
             frames: vec![
                 FrameRecord { time_ms: 0, transforms: vec![sample(0), sample(0)] },

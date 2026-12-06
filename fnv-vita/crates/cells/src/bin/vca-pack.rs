@@ -6,7 +6,7 @@
 //! `vca-pack <bake_dir> <World> [out_dir] single` writes the old one-file `<World>.vca`.
 use std::path::Path;
 
-const EXT: [&str; 16] = ["vpak", "vcol", "spawn", "doors", "items", "npcs", "act1", "anm1", "idm1", "nav", "dyn", "containers", "pick", "acti", "rpt1", "term"];
+const EXT: [&str; 18] = ["vpak", "vcol", "spawn", "doors", "items", "npcs", "act1", "anm1", "idm1", "nav", "dyn", "containers", "pick", "acti", "rpt1", "term", "furn", "refs"]; // c-361 furn
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
