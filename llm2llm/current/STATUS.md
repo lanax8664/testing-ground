@@ -99,3 +99,4 @@ F6 radiation rates + sickness tiers (Rust fo3_radiation.rs) - queued
 F7 Pip-Boy world map coordinates (Rust fo3_worldmap.rs) - queued
 F8 creature/NPC combat style CSTY rules (Rust fo3_combat_style.rs) - queued
 F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - ANSWERED, ADOPTED: 23 stages + 9 change rows (unverified) -> broken_steel.txt; stage 10 BS1 etc. wiki-only
+F4 AI package types: PARTLY adopted -> newvitas/data/fo3/ai_packages.txt (13/16 types with type numbers matching xEdit's order, flags with sources; missing Flee Not Combat, Use Item At, Use Weapon)

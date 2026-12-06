@@ -1,0 +1,50 @@
+# FO3 AI package types and flags (helper F4, public docs; [unverified]). Missing types: Flee Not Combat, Use Item At, Use Weapon.
+# types
+Accompany | 7 | follows and stays with a designated actor or reference | ref | yes | ? | https://geckwiki.com/index.php/Accompany_Package
+Ambush | 9 | waits at a wait location and attacks when an enemy enters its ambush area | ref | yes | ? | https://geckwiki.com/index.php/Ambush_Package
+Dialogue | 15 | runs a dialogue-oriented package, optionally initiating or maintaining conversation | ref | ? | ? | https://geckwiki.com/index.php/Dialogue_Package
+Eat | 3 | finds and consumes food, then completes the eating activity | object-type | yes | ? | https://geckwiki.com/index.php/Eat_Package
+Escort | 2 | escorts an actor or carries an object to a destination | ref | yes | ? | https://geckwiki.com/index.php/Escort_Package
+Find | 0 | searches for a specified object and activates or acquires it | object-id | yes | ? | https://geckwiki.com/index.php/Find_Package
+Flee Not Combat | 10 | moves away from a threat without entering normal combat | ref | yes | ? | https://geckwiki.com/index.php/Flee_not_Combat_Package
+Follow | 1 | follows a specified actor while maintaining the configured follow distance | ref | optional | ? | https://geckwiki.com/index.php/Follow_Package
+Guard | 14 | guards a reference or location and responds to nearby threats | ref | yes | ? | https://geckwiki.com/index.php/Guard_Package
+Patrol | 13 | travels between linked patrol points and performs configured waits or idles | ref | yes | ? | https://geckwiki.com/index.php/Patrol_Package
+Sandbox | 12 | autonomously selects nearby food, furniture, idle markers, conversation, or wandering | none | yes | ? | https://geckwiki.com/index.php/Sandbox_Package
+Sleep | 4 | travels to a bed or sleep location and sleeps for the package duration | object-type | yes | ? | https://geckwiki.com/index.php/Sleep_Package
+Travel | 6 | travels to the configured destination location | none | yes | ? | https://geckwiki.com/index.php/Travel_Package
+Use Item At | 8 | finds if permitted, travels to, and uses the specified item at a location | object-id | yes | ? | https://geckwiki.com/index.php/Use_Item_At_Package
+Use Weapon | 16 | moves to a position and fires the selected weapon according to firing settings | object-type | yes | ? | https://geckwiki.com/index.php/Use_Weapon_Package
+Wander | 5 | wanders around the configured location within its radius | none | yes | ? | https://geckwiki.com/index.php/Category:Packages
+
+# flags
+Allow Falls | general | permits jumping down elevations that would otherwise cause fall damage | https://geckwiki.com/index.php/Category:Packages
+Allow Swimming | general | permits swimming while pathing to package destinations | https://geckwiki.com/index.php/Category:Packages
+Always Run | general | forces the actor to run during the package | https://geckwiki.com/index.php/Category:Packages
+Always Sneak | general | forces the actor to sneak during the package | https://geckwiki.com/index.php/Category:Packages
+Continue During Combat | general | continues package behavior after entering combat, subject to package-specific rules | https://geckwiki.com/index.php/Category:Packages
+Continue If PC Near | general | prevents package completion while the player remains nearby | https://geckwiki.com/index.php/Category:Packages
+Defensive Combat | general | prevents initiating attacks unless attacked first, with follow-family exceptions | https://geckwiki.com/index.php/Category:Packages
+Head-Tracking Off | general | locks the actor's head looking straight ahead | https://geckwiki.com/index.php/Category:Packages
+Lock Doors At Location | general | continually enforces locked state on doors in the current cell | https://geckwiki.com/index.php/Category:Packages
+Lock Doors At Package Start | general | locks doors in the cell when the package starts | https://geckwiki.com/index.php/Category:Packages
+Must Complete | general | package does not terminate until its completion conditions are met | https://geckwiki.com/index.php/Category:Packages
+Must Reach Location | general | package does not terminate until its location conditions are satisfied | https://geckwiki.com/index.php/Category:Packages
+No Combat Alert | general | suppresses combat-alert search behavior before direct enemy detection | https://geckwiki.com/index.php/Category:Packages
+No Warn/Attack Behavior | general | ?: exact effect not specified in the cited public package documentation | https://tes5edit.github.io/fopdoc/Fallout3/Records/PACK.html
+Offers Services | general | enables service-provider interaction while this package is running | https://geckwiki.com/index.php/Category:Packages
+Once Per Day | general | prevents the package from running again during the same 24-hour day block | https://geckwiki.com/index.php/Category:Packages
+Skip Fallout Behavior | general | disables the actor's Fallout Behavior processing for this package | https://geckwiki.com/index.php/Category:Packages
+Unlock Doors At Location | general | continually enforces unlocked state on doors in the current cell | https://geckwiki.com/index.php/Category:Packages
+Unlock Doors At Package Start | general | unlocks doors in the cell when the package starts | https://geckwiki.com/index.php/Category:Packages
+Weapon Drawn | general | keeps the actor's weapon drawn during the package | https://geckwiki.com/index.php/Category:Packages
+Weapons Unequipped | general | hides visible weapons while the package runs, even if equipped | https://geckwiki.com/index.php/Category:Packages
+Aggro Radius Behavior | fallout_behavior | enables the actor's aggro-radius behavior, if any | https://geckwiki.com/index.php/Category:Packages
+Allow Idle Chatter | fallout_behavior | permits idle chatter through the IdleChatter topic | https://geckwiki.com/index.php/Category:Packages
+Avoid Radiation | fallout_behavior | makes actors avoid entering radiated areas | https://geckwiki.com/index.php/Category:Packages
+Friendly Fire Comments | fallout_behavior | permits the Hit combat topic reaction to friendly fire | https://geckwiki.com/index.php/Category:Packages
+Hellos To Player | fallout_behavior | permits the actor to greet the player | https://geckwiki.com/index.php/Category:Packages
+Observe Combat Behavior | fallout_behavior | permits observe-combat reactions near combat the actor is not participating in | https://geckwiki.com/index.php/Category:Packages
+Random Conversations | fallout_behavior | permits participation in random conversations | https://geckwiki.com/index.php/Category:Packages
+Reaction To Player Actions | fallout_behavior | permits default dialogue-topic reactions to player actions | https://geckwiki.com/index.php/Category:Packages
+Unknown 4 | fallout_behavior | ?: meaning is not identified in the cited public documentation | https://tes5edit.github.io/fopdoc/Fallout3/Records/PACK.html

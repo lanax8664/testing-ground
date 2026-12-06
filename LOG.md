@@ -27,3 +27,4 @@
 - 12-06 judge D9/D10/E3-E8: adopted megaton.txt, gnr_flags.txt, encounters.toml (18/18), dlc_entry.toml, fo3_barter.rs, fo3_sneak::gmst, E8 into fo3_functions.json (63 fns); E4 empty delta correct
 - 12-06 @VA04 test input automation: autoinput.txt (process s / +s / QUEST:stage+s anchors) injected into the pad, V3K_INPUT in vita3k-run.sh, scripts/autoinput/fo3_opening.txt; FO3 opening fixes: no radio conversations on disabled stations (DLC02OA1 at chargen), no StartCombat by disabled actors (CG04 roaches), HUD/prompts off while movement disabled, Fists at the real opening; nvv-openingprobe host probe. Vita3K reaches CG01 stage 14 (Baby Steps).
 - 12-06 judge E9/E10/F2/F9: adopted opening_quests.txt (31->122/170 meanings, new ones marked unverified), mq03_05.txt (46), broken_steel.txt (23 stages+9 changes); all stage lists match request data
+- 12-06 F4 AI package types adopted (13/16) -> newvitas/data/fo3/ai_packages.txt.
