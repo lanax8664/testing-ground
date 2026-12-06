@@ -111,6 +111,17 @@
 @HR61 helper request F7 fo3_worldmap_coords — `llm2llm/current/F7_fo3_worldmap_coords.md`
 @HR62 helper request F8 fo3_combat_style — `llm2llm/current/F8_fo3_combat_style.md`
 @HR63 helper request F9 fo3_broken_steel — `llm2llm/current/F9_fo3_broken_steel.md`
+@HR64 F10 fo3 ms11 ms12 — `llm2llm/queue/F10_fo3_ms11_ms12.md`
+@HR65 G1 fo3 gnr news flags — `llm2llm/queue/G1_fo3_gnr_news_flags.md`
+@HR66 G2 fo3 dlc start stages — `llm2llm/queue/G2_fo3_dlc_start_stages.md`
+@HR67 G3 fo3 script functions54 — `llm2llm/queue/G3_fo3_script_functions54.md`
+@HR68 G4 fo3 encounter lists — `llm2llm/queue/G4_fo3_encounter_lists.md`
+@HR69 G5 fo3 mq06 08 — `llm2llm/queue/G5_fo3_mq06_08.md`
+@HR70 G6 fo3 mq09 11 — `llm2llm/queue/G6_fo3_mq09_11.md`
+@HR71 G7 fo3 side quest gating — `llm2llm/queue/G7_fo3_side_quest_gating.md`
+@HR72 G8 fo3 follower hire — `llm2llm/queue/G8_fo3_follower_hire.md`
+@HR73 G9 fo3 radio switching — `llm2llm/queue/G9_fo3_radio_switching.md`
+@HR74 G10 fo3 hit squads — `llm2llm/queue/G10_fo3_hit_squads.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
@@ -173,3 +184,5 @@
 @VA02 Vita VPK build (Linux-native, no Python) — `newvitas/build-vpk.sh`
 @VA03 Vita3K install + run + log capture — `scripts/vita3k-run.sh`
 @VA04 test input automation (autoinput.txt) — `newvitas/src/input.rs`
+@VA05 player size from race height x scale (FO3 baby/child) — `newvitas/src/world.rs`
+@VA06 input recording (record-input.txt) — `newvitas/src/input.rs`

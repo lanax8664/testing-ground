@@ -100,3 +100,16 @@ F7 Pip-Boy world map coordinates (Rust fo3_worldmap.rs) - ANSWERED, ADOPTED with
 F8 creature/NPC combat style CSTY rules (Rust fo3_combat_style.rs) - ANSWERED, ADOPTED: all 14 CSTY IDs exist; arbitration approximate UNSURE; fire_min/CSAD unused
 F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - ANSWERED, ADOPTED: 23 stages + 9 change rows (unverified) -> broken_steel.txt; stage 10 BS1 etc. wiki-only
 F4 AI package types: PARTLY adopted -> newvitas/data/fo3/ai_packages.txt (13/16 types with type numbers matching xEdit's order, flags with sources; missing Flee Not Combat, Use Item At, Use Weapon)
+
+## Run F10–G10 (queued, in llm2llm/queue/)
+F10 MS11/MS12 stage meanings (fo3_ms11_ms12.txt) - queued
+G1 GNR news flags per quest (fo3_gnr_news.txt) - queued
+G2 The Pitt + Broken Steel start stages (fo3_dlc_start.txt) - queued
+G3 meanings of 54 undocumented FO3-only script functions (fo3_functions54.txt) - queued
+G4 encounter zones ECZN + LVLC lists (fo3_encounters.txt) - queued; XEZN cell placement not extracted, lead to dump
+G5 MQ06-MQ08 stage meanings (fo3_mq06_08.txt) - queued
+G6 MQ09-MQ12 stage meanings (fo3_mq09_11.txt) - queued
+G7 side quests MS06/MS08/MS13 + HD02 gating (fo3_side_gating.txt) - queued
+G8 follower hire/fire variables and calls (fo3_followers.txt) - queued
+G9 Pip-Boy radio station enable/disable + Enclave Radio switch (fo3_radio_switch.txt) - queued
+G10 karma hit squads Regulators/Talon (Rust fo3_hit_squads.rs) - queued

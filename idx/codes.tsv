@@ -136,3 +136,16 @@
 @HR61	llm2llm/current/F7_fo3_worldmap_coords.md	helper request F7 fo3_worldmap_coords
 @HR62	llm2llm/current/F8_fo3_combat_style.md	helper request F8 fo3_combat_style
 @HR63	llm2llm/current/F9_fo3_broken_steel.md	helper request F9 fo3_broken_steel
+@VA05	newvitas/src/world.rs	player size from race height x scale (FO3 baby/child)
+@VA06	newvitas/src/input.rs	input recording (record-input.txt)
+@HR64	llm2llm/queue/F10_fo3_ms11_ms12.md	F10 fo3 ms11 ms12
+@HR65	llm2llm/queue/G1_fo3_gnr_news_flags.md	G1 fo3 gnr news flags
+@HR66	llm2llm/queue/G2_fo3_dlc_start_stages.md	G2 fo3 dlc start stages
+@HR67	llm2llm/queue/G3_fo3_script_functions54.md	G3 fo3 script functions54
+@HR68	llm2llm/queue/G4_fo3_encounter_lists.md	G4 fo3 encounter lists
+@HR69	llm2llm/queue/G5_fo3_mq06_08.md	G5 fo3 mq06 08
+@HR70	llm2llm/queue/G6_fo3_mq09_11.md	G6 fo3 mq09 11
+@HR71	llm2llm/queue/G7_fo3_side_quest_gating.md	G7 fo3 side quest gating
+@HR72	llm2llm/queue/G8_fo3_follower_hire.md	G8 fo3 follower hire
+@HR73	llm2llm/queue/G9_fo3_radio_switching.md	G9 fo3 radio switching
+@HR74	llm2llm/queue/G10_fo3_hit_squads.md	G10 fo3 hit squads
