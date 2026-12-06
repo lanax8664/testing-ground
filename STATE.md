@@ -25,3 +25,13 @@ Later: performance (GL state cache, batching, multicore), polish.
 
 ## Open questions
 - Wasteland cooked size vs card budget (FNV comparison pending).
+
+## Next session starts here (handoff 12-06)
+1. FO3 cook was running from the OLD clone (`/home/lana/edits/projects/newvitas/newvitas/target/release/nvv-cooker`), at step 37/47 (dialogue). Log: `/mnt/internal-dsk/fo-nv-vita-data/fo3cook/cook3.log`; output `…/fo3cook/cooked` (finished steps are kept, a re-run goes on from the first unfinished one).
+2. Build in THIS repo (old clone is obsolete; delete it once the cook is done):
+   `cd newvitas && CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false bash ../scripts/capped.sh cargo build --release -p nvv-cooker -p nvv-cook -p nvv-actors -p nvv-dialogue -p nvv-music -p nvv-navcook` (host tools only; the env overrides make it multi-core; the Vita build keeps the repo profile). fnvtool: `cd nvforever && CARGO_TARGET_DIR=../newvitas/target bash ../scripts/capped.sh cargo build --release -p fnvtool`.
+3. Re-run the cook: `bash scripts/capped.sh newvitas/target/release/nvv-cooker --game "/mnt/internal-dsk/SteamLibrary/steamapps/common/Fallout 3 goty" --out /mnt/internal-dsk/fo-nv-vita-data/fo3cook/cooked --no-copy`. Each failure is usually an FNV editor ID/form ID: move it into the game profile (@GP01, `{placeholder}` in `newvitas/crates/nvv-cooker/src/steps.txt`).
+4. Then: game profile in the Vita app — `grep -rln "Goodsprings\|FalloutNV.esm\|VCG01\|WastelandNV\|0x000DA726" newvitas/src newvitas/crates` (38 files); Vita build (vitaSDK `/usr/local/vitasdk`, see `vita-env.sh`); Vita3K `~/tools/vita3k/Vita3K-x86_64.AppImage`.
+5. Helper requests @HR01–@HR03 are with the owner; answers will arrive in `llm2llm/answers/`.
+6. GitLab (`origin`) refuses the key until the owner adds `~/.ssh/fo3-vita.pub`; then `scripts/push.sh`.
+7. Data disk must be mounted (`sudo mount /dev/nvme1n1 /mnt/internal-dsk`, owner) after a reboot.
