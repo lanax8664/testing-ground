@@ -6,3 +6,4 @@
 - 12-06 judged F7, F9 (adopted as fo3_actor_values.rs, fo3_combat.rs), F10 (menus.toml), F11 (partial worlds.toml; A1 queued); moved to llm2llm/done/.
 - 12-06 idx.sh: request files may move between llm2llm folders (current/done/queue/cycleN) without breaking the index.
 - 12-06 judged F4 (adopted), F5, F6 (partly; CLAS.ATTR/FACT.DATA/CTDA dropped -> queue/B2): schemas/fo3/{objects,actors,world}.json; composed fnv+fo3 coverage 97.66% -> 97.97%; fo3 deltas need a subrecord-level overlay loader (Schema::merge_str rejects duplicate records).
+- 12-06 judged A3 (fo3_karma.rs) + A10 (fo3_rest.rs, patched Well Rested 6h/8h) adopted; F12 partly (fo3_functions.json, opcodes agree with FNV, 254 entries) -> queue/C1.

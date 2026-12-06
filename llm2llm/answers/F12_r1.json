@@ -1,0 +1,2781 @@
+{
+  "format": "fo3.script.functions/1",
+  "sources": [
+    "xEdit TES5Edit dev-4.1.6, Core/wbDefinitionsFO3.pas (MPL-2.0), wbConditionFunctions; its Index is one-based, so opcode = 0x1000 + Index: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas",
+    "xEdit TES5Edit dev-4.1.6, Core/wbDefinitionsFNV.pas (MPL-2.0), wbConditionFunctions: https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas",
+    "NVForever FNV function metadata, branch fo3-vita, nvforever/schemas/script/functions.json; row-level excerpts used for the explicitly marked verified matches and script-command opcodes: https://github.com/lanax8664/testing-ground/blob/fo3-vita/nvforever/schemas/script/functions.json",
+    "GECK Wiki, Complete List of Functions in Fallout 3, accessed 2026-12-06: https://geckwiki.com/index.php?title=Complete_List_of_Functions_in_Fallout_3",
+    "GECK Wiki, Category:Functions (GECK), accessed 2026-12-06; release/vanilla category distinct from FOSE and Vegas subcategories: https://geckwiki.com/index.php?title=Category:Functions_(GECK)",
+    "INCOMPLETE: this artifact contains the 237 vanilla entries transcribed from the FO3 xEdit condition-function table plus 17 additional vanilla functions with row-level FNV evidence; it does not meet the requested >=450-function coverage. Most in_fnv and fnv_opcode_same fields remain null because full row-by-row FNV table extraction was not available. The complete GECK release function list still needs to be merged and validated; console-only commands and extender families must be excluded."
+  ],
+  "functions": [
+    {
+      "opcode": "0x1001",
+      "name": "GetDistance",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1005",
+      "name": "GetLocked",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1006",
+      "name": "GetPos",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1008",
+      "name": "GetAngle",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x100A",
+      "name": "GetStartingPos",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x100B",
+      "name": "GetStartingAngle",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x100C",
+      "name": "GetSecondsPassed",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x100D",
+      "name": "Activate",
+      "alias": null,
+      "params": [
+        "ObjectReference?",
+        "Integer?"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x100E",
+      "name": "GetActorValue",
+      "alias": "GetAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1012",
+      "name": "GetCurrentTime",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1018",
+      "name": "GetScale",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1019",
+      "name": "IsMoving",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x101A",
+      "name": "IsTurning",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x101B",
+      "name": "GetLineOfSight",
+      "alias": "GetLOS",
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "bool",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1020",
+      "name": "GetInSameCell",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "bool",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1023",
+      "name": "GetDisabled",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1024",
+      "name": "MenuMode",
+      "alias": null,
+      "params": [
+        "MenuMode"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1027",
+      "name": "GetDisease",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1028",
+      "name": "GetVampire",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1029",
+      "name": "GetClothingValue",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102A",
+      "name": "SameFaction",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102B",
+      "name": "SameRace",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102C",
+      "name": "SameSex",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102D",
+      "name": "GetDetected",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102E",
+      "name": "GetDead",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x102F",
+      "name": "GetItemCount",
+      "alias": null,
+      "params": [
+        "InventoryObject"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1030",
+      "name": "GetGold",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "GECK marks this registered function unused in Fallout 3. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1031",
+      "name": "GetSleeping",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1032",
+      "name": "GetTalkedToPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1035",
+      "name": "GetScriptVariable",
+      "alias": null,
+      "params": [
+        "ObjectReference",
+        "VariableName"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1038",
+      "name": "GetQuestRunning",
+      "alias": "GetQR",
+      "params": [
+        "Quest"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103A",
+      "name": "GetStage",
+      "alias": null,
+      "params": [
+        "Quest"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103B",
+      "name": "GetStageDone",
+      "alias": null,
+      "params": [
+        "Quest",
+        "QuestStage"
+      ],
+      "returns": "bool",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103C",
+      "name": "GetFactionRankDifference",
+      "alias": null,
+      "params": [
+        "Faction",
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103D",
+      "name": "GetAlarmed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103E",
+      "name": "IsRaining",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x103F",
+      "name": "GetAttacked",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1040",
+      "name": "GetIsCreature",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1041",
+      "name": "GetLockLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1042",
+      "name": "GetShouldAttack",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1043",
+      "name": "GetInCell",
+      "alias": null,
+      "params": [
+        "Cell"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1044",
+      "name": "GetIsClass",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1045",
+      "name": "GetIsRace",
+      "alias": null,
+      "params": [
+        "Race"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1046",
+      "name": "GetIsSex",
+      "alias": null,
+      "params": [
+        "Sex"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1047",
+      "name": "GetInFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1048",
+      "name": "GetIsID",
+      "alias": null,
+      "params": [
+        "BaseObject"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1049",
+      "name": "GetFactionRank",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x104A",
+      "name": "GetGlobalValue",
+      "alias": null,
+      "params": [
+        "Global"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x104B",
+      "name": "IsSnowing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x104C",
+      "name": "GetDisposition",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x104D",
+      "name": "GetRandomPercent",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x104F",
+      "name": "GetQuestVariable",
+      "alias": null,
+      "params": [
+        "Quest",
+        "VariableName"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1050",
+      "name": "GetLevel",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1051",
+      "name": "GetArmorRating",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1054",
+      "name": "GetDeadCount",
+      "alias": null,
+      "params": [
+        "ActorBase"
+      ],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x105B",
+      "name": "GetIsAlerted",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1062",
+      "name": "GetPlayerControlsDisabled",
+      "alias": null,
+      "params": [
+        "Integer",
+        "Integer"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "GECK documents seven control flags; xEdit FO3's CTDA table stores two Integer parameter slots and comments out slots 3–7. The params array follows the active xEdit table fields."
+    },
+    {
+      "opcode": "0x1063",
+      "name": "GetHeadingAngle",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1065",
+      "name": "IsWeaponOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1066",
+      "name": "IsTorchOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1067",
+      "name": "IsShieldOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106A",
+      "name": "IsFacingUp",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106B",
+      "name": "GetKnockedState",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106C",
+      "name": "GetWeaponAnimType",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106D",
+      "name": "IsWeaponSkillType",
+      "alias": null,
+      "params": [
+        "ActorValue"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106E",
+      "name": "GetCurrentAIPackage",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x106F",
+      "name": "IsWaiting",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1070",
+      "name": "IsIdlePlaying",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1074",
+      "name": "GetMinorCrimeCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1075",
+      "name": "GetMajorCrimeCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1076",
+      "name": "GetActorAggroRadiusViolated",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1078",
+      "name": "SetEnemy",
+      "alias": null,
+      "params": null,
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; NVForever records unknown parameter types and no explicit return type."
+    },
+    {
+      "opcode": "0x107A",
+      "name": "GetCrime",
+      "alias": null,
+      "params": [
+        "Actor",
+        "CrimeType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x107B",
+      "name": "IsGreetingPlayer",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x107D",
+      "name": "IsGuard",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x107F",
+      "name": "HasBeenEaten",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1080",
+      "name": "GetFatiguePercentage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1081",
+      "name": "GetPCIsClass",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1082",
+      "name": "GetPCIsRace",
+      "alias": null,
+      "params": [
+        "Race"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1083",
+      "name": "GetPCIsSex",
+      "alias": null,
+      "params": [
+        "Sex"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1084",
+      "name": "GetPCInFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1085",
+      "name": "SameFactionAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1086",
+      "name": "SameRaceAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1087",
+      "name": "SameSexAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1088",
+      "name": "GetIsReference",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x108D",
+      "name": "IsTalking",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x108E",
+      "name": "GetWalkSpeed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x108F",
+      "name": "GetCurrentAIProcedure",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1090",
+      "name": "GetTrespassWarningLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1091",
+      "name": "IsTrespassing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1092",
+      "name": "IsInMyOwnedCell",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1093",
+      "name": "GetWindSpeed",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1094",
+      "name": "GetCurrentWeatherPercent",
+      "alias": "getweatherpct",
+      "params": [],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1095",
+      "name": "GetIsCurrentWeather",
+      "alias": null,
+      "params": [
+        "Weather"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1096",
+      "name": "IsContinuingPackagePCNear",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1099",
+      "name": "CanHaveFlames",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x109A",
+      "name": "HasFlames",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x109D",
+      "name": "GetOpenState",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x109F",
+      "name": "GetSitting",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10A0",
+      "name": "GetFurnitureMarkerID",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10A1",
+      "name": "GetIsCurrentPackage",
+      "alias": null,
+      "params": [
+        "Package"
+      ],
+      "returns": "bool",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10A2",
+      "name": "IsCurrentFurnitureRef",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10A3",
+      "name": "IsCurrentFurnitureObj",
+      "alias": null,
+      "params": [
+        "Furniture"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10AA",
+      "name": "GetDayOfWeek",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10AC",
+      "name": "GetTalkedToPCParam",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10AF",
+      "name": "IsPCSleeping",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10B0",
+      "name": "IsPCAMurderer",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10B4",
+      "name": "GetDetectionLevel",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10B6",
+      "name": "GetEquipped",
+      "alias": null,
+      "params": [
+        "InventoryObject"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10B9",
+      "name": "IsSwimming",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10BE",
+      "name": "GetAmountSoldStolen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10C0",
+      "name": "GetIgnoreCrime",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10C1",
+      "name": "GetPCExpelled",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10C3",
+      "name": "GetPCFactionMurder",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10C5",
+      "name": "GetPCEnemyofFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10C7",
+      "name": "GetPCFactionAttack",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10CB",
+      "name": "GetDestroyed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10D6",
+      "name": "HasMagicEffect",
+      "alias": null,
+      "params": [
+        "BaseEffect"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10D7",
+      "name": "GetDefaultOpen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10DB",
+      "name": "GetAnimAction",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10DF",
+      "name": "IsSpellTarget",
+      "alias": null,
+      "params": [
+        "EffectItem"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E0",
+      "name": "GetVATSMode",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E1",
+      "name": "GetPersuasionNumber",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E2",
+      "name": "GetSandman",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E3",
+      "name": "GetCannibal",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E4",
+      "name": "GetIsClassDefault",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E5",
+      "name": "GetClassDefaultMatch",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10E6",
+      "name": "GetInCellParam",
+      "alias": null,
+      "params": [
+        "Cell",
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10EB",
+      "name": "GetVatsTargetHeight",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10ED",
+      "name": "GetIsGhost",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10F2",
+      "name": "GetUnconscious",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10F4",
+      "name": "GetRestrained",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10F6",
+      "name": "GetIsUsedItem",
+      "alias": null,
+      "params": [
+        "BaseObject"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10F7",
+      "name": "GetIsUsedItemType",
+      "alias": null,
+      "params": [
+        "FormType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10FE",
+      "name": "GetIsPlayableRace",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x10FF",
+      "name": "GetOffersServicesNow",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1102",
+      "name": "GetUsedItemLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1103",
+      "name": "GetUsedItemActivate",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1108",
+      "name": "GetBarterGold",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1109",
+      "name": "IsTimePassing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x110A",
+      "name": "IsPleasant",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x110B",
+      "name": "IsCloudy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1112",
+      "name": "GetArmorRatingUpperBody",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1115",
+      "name": "GetBaseActorValue",
+      "alias": "GetBaseAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1116",
+      "name": "IsOwner",
+      "alias": null,
+      "params": [
+        "Owner"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1118",
+      "name": "IsCellOwner",
+      "alias": null,
+      "params": [
+        "Cell",
+        "Owner"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x111A",
+      "name": "IsHorseStolen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x111D",
+      "name": "IsLeftUp",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x111E",
+      "name": "IsSneaking",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x111F",
+      "name": "IsRunning",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1120",
+      "name": "GetFriendHit",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1121",
+      "name": "IsInCombat",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x112C",
+      "name": "IsInInterior",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1130",
+      "name": "IsWaterObject",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1132",
+      "name": "IsActorUsingATorch",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1135",
+      "name": "IsXBox",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1136",
+      "name": "GetInWorldspace",
+      "alias": null,
+      "params": [
+        "Worldspace"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1138",
+      "name": "GetPCMiscStat",
+      "alias": null,
+      "params": [
+        "MiscStat"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1139",
+      "name": "IsActorEvil",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x113A",
+      "name": "IsActorAVictim",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x113B",
+      "name": "GetTotalPersuasionNumber",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x113E",
+      "name": "GetIdleDoneOnce",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1140",
+      "name": "GetNoRumors",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1143",
+      "name": "WhichServiceMenu",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1147",
+      "name": "IsRidingHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x114C",
+      "name": "IsInDangerousWater",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1152",
+      "name": "GetIgnoreFriendlyHits",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1153",
+      "name": "IsPlayersLastRiddenHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x115E",
+      "name": "Autosave",
+      "alias": null,
+      "params": [],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x1161",
+      "name": "IsActor",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1162",
+      "name": "IsEssential",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1166",
+      "name": "IsPlayerMovingIntoNewSpace",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1169",
+      "name": "GetTimeDead",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x116A",
+      "name": "GetPlayerHasLastRiddenHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x116C",
+      "name": "DamageObject",
+      "alias": "DO",
+      "params": [
+        "Float"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x116D",
+      "name": "IsChild",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x116F",
+      "name": "GetLastPlayerAction",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1170",
+      "name": "IsPlayerActionActive",
+      "alias": null,
+      "params": [
+        "PlayerAction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1172",
+      "name": "IsTalkingActivatorActor",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1174",
+      "name": "IsInList",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x117C",
+      "name": "AddNote",
+      "alias": "AN",
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x117E",
+      "name": "GetHasNote",
+      "alias": null,
+      "params": [
+        "Note"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x117F",
+      "name": "AddToFaction",
+      "alias": "AddFac",
+      "params": [
+        "Faction",
+        "Integer"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x1184",
+      "name": "SetDisposition",
+      "alias": null,
+      "params": [
+        "ObjectReference",
+        "Integer"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. NVForever gives no explicit return type."
+    },
+    {
+      "opcode": "0x1187",
+      "name": "GetHitLocation",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1188",
+      "name": "IsPC1stPerson",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x118C",
+      "name": "ClearOwnership",
+      "alias": null,
+      "params": [],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x118D",
+      "name": "GetCauseofDeath",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x118E",
+      "name": "IsLimbGone",
+      "alias": null,
+      "params": [
+        "BodyLocation"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x118F",
+      "name": "IsWeaponInList",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1191",
+      "name": "ApplyImageSpaceModifier",
+      "alias": "imod",
+      "params": [
+        "ImageSpaceModifier"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x1193",
+      "name": "HasFriendDisposition",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1198",
+      "name": "GetVATSValue",
+      "alias": null,
+      "params": [
+        "VATSValueFunction",
+        "VATSValueParam"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1199",
+      "name": "IsKiller",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x119A",
+      "name": "IsKillerObject",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x119B",
+      "name": "GetFactionCombatReaction",
+      "alias": null,
+      "params": [
+        "Faction",
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x119F",
+      "name": "Exists",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11A0",
+      "name": "GetGroupMemberCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11A1",
+      "name": "GetGroupTargetCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11A7",
+      "name": "PipBoyRadio",
+      "alias": "PRAD",
+      "params": [
+        "String",
+        "ObjectReference?"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x11AB",
+      "name": "GetIsVoiceType",
+      "alias": null,
+      "params": [
+        "VoiceType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11AC",
+      "name": "GetPlantedExplosive",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11AE",
+      "name": "IsActorTalkingThroughActivator",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11AF",
+      "name": "GetHealthPercentage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11B1",
+      "name": "GetIsObjectType",
+      "alias": null,
+      "params": [
+        "FormType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11B3",
+      "name": "GetDialogueEmotion",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11B4",
+      "name": "GetDialogueEmotionValue",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11B6",
+      "name": "GetIsCreatureType",
+      "alias": null,
+      "params": [
+        "CreatureType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11B9",
+      "name": "ShowWarning",
+      "alias": null,
+      "params": [
+        "String"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. NVForever gives no explicit return type."
+    },
+    {
+      "opcode": "0x11BE",
+      "name": "GetInZone",
+      "alias": null,
+      "params": [
+        "EncounterZone"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11C1",
+      "name": "HasPerk",
+      "alias": null,
+      "params": [
+        "Perk"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "FNV keeps this function at the same condition index/opcode but adds a second Integer parameter in wbConditionFunctions; FO3's xEdit table has only Perk. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11C2",
+      "name": "GetFactionRelation",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11C3",
+      "name": "IsLastIdlePlayed",
+      "alias": null,
+      "params": [
+        "IdleForm"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11C6",
+      "name": "GetPlayerTeammate",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11C7",
+      "name": "GetPlayerTeammateCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11CB",
+      "name": "GetActorCrimePlayerEnemy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11CC",
+      "name": "GetActorFactionPlayerEnemy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11D0",
+      "name": "IsPlayerGrabbedRef",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11D7",
+      "name": "GetDestructionStage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11DA",
+      "name": "GetIsAlignment",
+      "alias": null,
+      "params": [
+        "Alignment"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11DE",
+      "name": "GetThreatRatio",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11E0",
+      "name": "GetIsUsedItemEquipType",
+      "alias": null,
+      "params": [
+        "EquipType"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11E9",
+      "name": "GetConcussed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11EC",
+      "name": "GetMapMarkerVisible",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11EF",
+      "name": "GetPermanentActorValue",
+      "alias": "GetPermAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "float",
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11F0",
+      "name": "GetKillingBlowLimb",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11F4",
+      "name": "GetWeaponHealthPerc",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11F7",
+      "name": "GetRadiationLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x11FE",
+      "name": "GetLastHitCritical",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1203",
+      "name": "IsCombatTarget",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1206",
+      "name": "GetVATSRightAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1207",
+      "name": "GetVATSLeftAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1208",
+      "name": "GetVATSBackAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1209",
+      "name": "GetVATSFrontAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120A",
+      "name": "GetIsLockBroken",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120B",
+      "name": "IsPS3",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120C",
+      "name": "IsWin32",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120D",
+      "name": "GetVATSRightTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120E",
+      "name": "GetVATSLeftTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x120F",
+      "name": "GetVATSBackTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1210",
+      "name": "GetVATSFrontTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1213",
+      "name": "IsInCriticalStage",
+      "alias": null,
+      "params": [
+        "CriticalStage"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1215",
+      "name": "GetXPForNextLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1217",
+      "name": "ForceSave",
+      "alias": null,
+      "params": [],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x121B",
+      "name": "AddTagSkills",
+      "alias": null,
+      "params": [
+        "Integer"
+      ],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x1221",
+      "name": "Abs",
+      "alias": null,
+      "params": [
+        "Float"
+      ],
+      "returns": "Float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script function; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x1222",
+      "name": "GetQuestCompleted",
+      "alias": null,
+      "params": [
+        "Quest"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1226",
+      "name": "IsGoreDisabled",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x122B",
+      "name": "GetSpellUsageNum",
+      "alias": null,
+      "params": [
+        "EffectItem"
+      ],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x122C",
+      "name": "ForceRadioStationUpdate",
+      "alias": null,
+      "params": [],
+      "returns": "void",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; not a CTDA condition-table row. Opcode taken from NVForever observed bytecode."
+    },
+    {
+      "opcode": "0x122D",
+      "name": "GetActorsInHigh",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x122E",
+      "name": "HasLoaded3D",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": null,
+      "fnv_opcode_same": null,
+      "note": "Return type not explicitly verified from the consulted GECK pages. MISSING: row-level membership/opcode comparison against NVForever functions.json was not verified in this run."
+    },
+    {
+      "opcode": "0x1236",
+      "name": "AddItemToLeveledList",
+      "alias": null,
+      "params": null,
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Script command; NVForever records unknown parameter types and no explicit return type."
+    },
+    {
+      "opcode": "0x1259",
+      "name": "GetForceHitReaction",
+      "alias": null,
+      "params": [],
+      "returns": "Boolean",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "FO3 vanilla condition function; NVForever records condition_index 601 and opcode 0x1259."
+    }
+  ]
+}
