@@ -1,0 +1,80 @@
+CG03 | 0 | initialize Future Imperfect and jump to its next stage | 5 | https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 5 | set up the G.O.A.T. scene and player character |  | ?: exact objective is not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 6 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 15 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 20 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 25 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 28 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 30 | apply the player's karma adjustment |  | ?: walkthrough describes karma choices, not this internal stage; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 42 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 45 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 50 | disable player controls for a scripted sequence |  | ?: exact scene is not identified; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 55 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 60 | complete an objective and run a scripted control sequence |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 90 | complete all objectives and finish Future Imperfect | end | https://fallout.fandom.com/wiki/Future_Imperfect
+CG04 | 0 | initialize Escape! and its Vault escape scene |  | ?: exact next stage is not established; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 2 | equip the player and assign a scripted package |  | ?: exact item and actor context are not established; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 3 | remove a temporary scripted package |  | ?: exact actor context is not established; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 4 | restore player controls |  | ?: exact scene is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 8 | exchange an item in the escape sequence |  | ?: exact item is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 12 | enable an actor and advance the tutorial |  | ?: tutorial stage is separate; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 15 | add the player to a faction |  | ?: faction purpose is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 18 | restrain an actor and establish an ally relationship |  | ?: exact actor and scene are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 20 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 21 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 22 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 23 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 24 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 30 | apply karma and change an actor's combat relationship |  | ?: exact encounter is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 31 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 33 | advance the tutorial sequence |  | ?: tutorial objective is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 35 | change a door state and update quest objectives |  | ?: door and objective are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 36 | equip an actor and trigger a scripted look-and-speak sequence |  | ?: actor and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 38 | run a detection and dialogue sequence |  | ?: actor and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 45 | check and replace an item, including health restoration |  | ?: exact item and encounter are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 80 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 100 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 110 | check an actor's death state and assign a script package |  | ?: actor and scene are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 120 | update objectives and alert an actor |  | ?: objective and actor are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 140 | update objectives and enable an actor |  | ?: objective and actor are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 141 | trigger a scripted line of dialogue |  | ?: speaker and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 142 | change an object's open state |  | ?: exact object is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 144 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 145 | unlock an object |  | ?: exact object is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 150 | set location-specific loading screens |  | ?: exact transition is not identified; https://fallout.fandom.com/wiki/Escape%21
+CG04 | 200 | finish Escape! and start Following in His Footsteps | end | https://fallout.fandom.com/wiki/Escape%21
+MQ01 | 0 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 50 | advance the linked quest's stage |  | ?: linked quest objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 52 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 55 | schedule a delayed quest update |  | ?: resulting objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 56 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 58 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 62 | check an actor's death state |  | ?: actor and resulting objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 71 | check an actor's death state and advance the quest | 72 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 72 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 74 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 75 | advance the linked quest's stage |  | ?: linked quest objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 80 | reset an actor's health |  | ?: actor and encounter are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 81 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 82 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 84 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 86 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 88 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 90 | advance two stages in the linked quest |  | ?: linked quest objective wording is not established; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 95 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 100 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 101 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 102 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 104 | play a 3D sound effect |  | ?: sound and scene are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 105 | mark an actor essential and advance the linked quest |  | ?: actor and linked objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 110 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 112 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 115 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 120 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 140 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 141 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 142 | set an actor hostile |  | ?: actor and encounter are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 143 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 144 | advance Following in His Footsteps to its next phase | 150 | ?: next stage is explicit in supplied script; phase meaning uncertain; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 146 |  |  | ?: stage meaning not listed in walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 150 | schedule a quest update and mark an actor essential |  | ?: actor and resulting objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps

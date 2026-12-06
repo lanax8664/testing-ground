@@ -1,0 +1,59 @@
+CG00 | 0 | initialize the birth scene and advance to its setup | 5 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 5 | disable player control and prepare the scripted birth scene | 6 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 6 | play a birth-scene sound cue | 8 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 8 | trigger the blood effect and play a childbirth sound | 9 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 9 | suppress activation sounds during the birth scene | 10 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 10 | apply a scripted actor package during the birth scene | 18 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 18 |  | 20 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 20 | apply another scripted actor package during the birth scene | 22 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 22 |  | 38 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 38 |  | 40 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 40 | read the player's chosen name for character setup | 42 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 42 |  | 60 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 60 | open the race and appearance customization menu | 61 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 61 |  | 62 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 62 | apply a scripted character-creation actor package | 65 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 65 | match James's race and facial geometry to the player character | 80 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 80 | apply a final scripted actor package before the time transition | 85 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 85 |  | 90 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 90 | play the closing birth-scene sound cue | 100 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG00 | 100 | end the birth scene and transition into Baby Steps | end→CG01:0 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29
+CG01 | 0 | set toddler scale and start Baby Steps setup | 5 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 5 | show the one-year transition and initialize the toddler scene | 12 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 12 | complete the opening Dad interaction and pause player controls | 14 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 14 |  | 16 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 16 | open the playpen gate | 18 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 18 | set and lock the playpen gate, then advance to stage 20 | 20 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 50 | complete the playpen escape objective | 60 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 60 | start the next movement tutorial sequence | 70 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 70 |  | 72 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 72 | unlock, open, and relock the scripted door | 73 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 73 |  | 74 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 74 |  | 75 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 75 | unlock the door for the final follow-Dad sequence | 90 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 90 | finish Baby Steps after following Dad out of the bedroom | end→CG02 | https://fallout.fandom.com/wiki/Baby_Steps
+CG02 | 0 | start Growing Up Fast setup | 5 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 5 | set up the tenth-birthday scene and equip birthday items | 6 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 6 | open a scripted door and set a forced look target | 7 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 7 |  | 8 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 8 |  | 12 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 12 | restore controls, autosave, and display the birthday-party objective | 15 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 15 | trigger a guest's scripted dialogue during the party | 16 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 16 | play a scripted dialogue line | 21 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 21 | award a birthday gift and jump to shared party progression | 34 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 22 | add the birthday poem to the player's notes | 23 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 23 | award another birthday gift and jump to shared party progression | 34 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 32 |  | 34 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 34 |  | 35 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 35 | set the actor used as the current conversation target | 36 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 36 |  | 38 | ?: no public walkthrough description for this internal timing stage; https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 38 | set the next actor as the current conversation target | 42 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 42 | remove an item, close the scripted door, and lock it | 44 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 44 | give and equip the BB gun, unlock access, and restore controls | 55 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 55 | complete target practice and enable the next encounter | 60 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 60 | display the radroach objective and advance the tutorial | 70 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 70 | complete the radroach objective and flag the quest item | 80 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 80 | display the stand-by-Dad objective and trigger his dialogue | 90 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 90 | complete the photo objective, disable controls, and cue Dad | 95 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 95 | complete all objectives and unequip the BB gun | 98 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 98 | play the closing sound cue before the age transition | end→CG03 | https://fallout.fandom.com/wiki/Growing_Up_Fast

@@ -1,0 +1,53 @@
+# fo3_mq03_05.txt
+# Fields: quest_edid | stage | meaning (max 12 words) | next_stage_or_end | source_url
+# Stage IDs/script targets are from the supplied Fallout3.esm extraction.
+# Meanings are mapped from public quest documentation; unknowns are marked.
+
+MQ03 | 0 | quest initialization; script advances quest to stage 10 | 10 | ?: public page documents stage 10 onward, not stage 0; https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 10 | gain entrance to Rivet City | 20 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 20 | talk to Doctor Li about Dad and Project Purity | 30 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 30 | look for Dad in Project Purity's control room | 40 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 40 | search Dad's holotapes for clues to his location | 50 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 50 | listen to Dad's personal journal entry 10 | 60 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 60 | gain access to Vault 112 | 65 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 65 | put on a Vault 112 suit | 70 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 70 | sit in the unoccupied Tranquility Lounger | 200 | https://fallout.fandom.com/wiki/Scientific_Pursuits
+MQ03 | 200 | quest complete; 500 XP awarded | end | https://fallout.fandom.com/wiki/Scientific_Pursuits
+
+MQ04 | 0 | ?: no journal objective documented for this script-only stage | 5 | ?: https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 5 | find Dad | 10 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 10 | find and speak to Betty | 15 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 15 | make Timmy Neusbaum cry | 20 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 20 | report back to Betty | 25 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 25 | break up the Rockwells' marriage without killing either | 30 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 30 | report back to Betty | 35 or 32 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 32 | optional: find and activate Tranquility Lane's failsafe computer | 70 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 35 | arrange a creative death for Mabel Henderson | 40 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 40 | report back to Betty | 45 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 45 | retrieve the mask and knife behind the Abandoned House | 50 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 50 | kill all residents of Tranquility Lane | 60 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 60 | report back to Betty | 70 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 70 | exit Tranquility Lane | 75 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 75 | talk to Dad | 200 | https://fallout.fandom.com/wiki/Tranquility_Lane
+MQ04 | 200 | quest complete; MQ05 starts; 600 XP awarded | end | https://fallout.fandom.com/wiki/Tranquility_Lane
+
+MQ05 | 0 | ?: initialization stage enables references and advances to stage 10 | 10 | ?: public page does not document stage 0; https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 1 | ?: no objective documented for this script-only stage | | ?: https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 2 | script advances quest to stage 60; public stage 60 boots mainframe | 60 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 10 | go to the Rivet City science lab | 20 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 20 | join the scientists at Project Purity | 25 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 25 | clear Project Purity of any remaining mutant threat | 26 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 26 | tell Dad it is safe to enter Project Purity | 27 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 27 | escort the scientists inside Project Purity | 30 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 30 | turn on the Flood Control Pump Power | 40 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 40 | get the fuses from Dad | 50 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 50 | replace the damaged fuses | 60 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 60 | boot up the mainframe | 65 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 65 | speak with Dad over the intercom | 70 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 70 | drain the intake pipes | 75 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 75 | return to the control room | 80 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 80 | escort Doctor Li to the evacuation point | 85 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 85 | escort Doctor Li through Taft Tunnel to the Citadel | 90 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 90 | deal with Garza's situation | 100 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 100 | escort Doctor Li through Taft Tunnel to the Citadel | 200 | https://fallout.fandom.com/wiki/The_Waters_of_Life
+MQ05 | 200 | quest complete; MQ06 starts; 700 XP awarded | end | https://fallout.fandom.com/wiki/The_Waters_of_Life
