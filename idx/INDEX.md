@@ -70,6 +70,15 @@
 @HR21 A9 bobbleheads + skill books — `llm2llm/current/A9_fo3_bobbleheads.md`
 @HR22 A10 sleep/wait/rest (Rust) — `llm2llm/current/A10_fo3_sleep_rest.md`
 @HR23 B1 companions + level cap — `llm2llm/queue/B1_fo3_companions_levelcap.md`
+@HR24 B3 VATS flow — `llm2llm/queue/B3_fo3_vats_flow.md`
+@HR25 B4 dialogue menu — `llm2llm/queue/B4_fo3_dialogue_menu.md`
+@HR26 B5 loading screens — `llm2llm/queue/B5_fo3_loading_screens.md`
+@HR27 B6 map/fast travel — `llm2llm/queue/B6_fo3_maps_fasttravel.md`
+@HR28 B7 lock/hack (Rust) — `llm2llm/queue/B7_fo3_lock_hack.md`
+@HR29 B8 crime/ownership (Rust) — `llm2llm/queue/B8_fo3_crime_ownership.md`
+@HR30 B9 creatures AI — `llm2llm/queue/B9_fo3_creatures_ai.md`
+@HR31 B10 chems/explosives (Rust) — `llm2llm/queue/B10_fo3_chems_explosives.md`
+@HR32 B11 DLC entry points — `llm2llm/queue/B11_fo3_dlc_entry.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`

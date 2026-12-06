@@ -31,3 +31,14 @@ F4 item layouts: ADOPTED (nvforever/schemas/fo3/objects.json): INGR DATA/ENIT fi
 F5 actor layouts: PARTLY (schemas/fo3/actors.json): AVIF.ANAM, CREA.NIFT, PERK DATA/EPFD, VTYP.DNAM fixed (-901 unknown); CLAS.ATTR (+53 trailing) and FACT.DATA (+35 error) dropped -> B2
 F6 world/AI layouts: PARTLY (schemas/fo3/world.json): NAVM/NAVI NVER (-7199), PACK IDLB, REGN RDMD fixed; common CTDA dropped (+2422 errors) -> B2
 Coverage Fallout3.esm with fnv+fo3 composed: 97.66 % -> 97.97 % (unknown 61553 -> 53448, 0 trailing, 0 error). fo3 files are deltas: loader rejects duplicates, compose per-subrecord (see LOG)
+
+## Next run (queue)
+B3 VATS flow/UI params (TOML) - AP costs, body parts, GMSTs, camera
+B4 dialogue menu mechanics (TOML) - speech % display, check tags, INFO flags
+B5 loading screens + LSCR conditions (TOML)
+B6 map markers + fast-travel discovery rules (TOML)
+B7 lockpicking + hacking (Rust + tests)
+B8 crime/ownership/stealing (Rust + tests)
+B9 creature types + AI combat styles (TOML)
+B10 chems/rads/addiction/explosives (Rust + tests)
+B11 GOTY DLC entry points (TOML) - Anchorage, Pitt, Broken Steel, Point Lookout, Zeta
