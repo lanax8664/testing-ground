@@ -1301,10 +1301,13 @@ pub fn load() -> Option<World> {
     // The weapons cooked for the player (`nvv-actors --weapons`): the first, the 9mm pistol,
     // in hand; else the single weapon of before.
     // The game's start weapon when it has one (@GP02 `Game::start_weapon`: Fallout 3's 10mm
-    // pistol, not the list's first, the Fat Man).
-    let first = nvv_cooked::game_profile::current().start_weapon().and_then(|id| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), id)).or_else(|| nvv_game::weapon::WeaponDef::list(Path::new(config::cooked_dir())).first().and_then(|(id, _)| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), *id)));
+    // pistol, not the list's first, the Fat Man). The real FO3 opening (no debug start): empty
+    // hands, the baby has no weapon until the game gives one (CG04's start kit, equipped
+    // through NVForever).
+    let fo3_opening = nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fo3 && !Path::new(config::DEBUG_START_FILE).exists();
+    let first = if fo3_opening { Some(nvv_game::weapon::WeaponDef::fists()) } else { None }.or_else(|| nvv_cooked::game_profile::current().start_weapon().and_then(|id| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), id))).or_else(|| nvv_game::weapon::WeaponDef::list(Path::new(config::cooked_dir())).first().and_then(|(id, _)| nvv_game::weapon::WeaponDef::load_id(Path::new(config::cooked_dir()), *id)));
     let gun = nvv_game::weapon::Gun::new(first.or_else(|| nvv_game::weapon::WeaponDef::load(Path::new(config::cooked_dir()))).unwrap_or_else(nvv_game::weapon::WeaponDef::fallback));
-    let carried0: Vec<(u32, String)> = if gun.def.id != 0 { vec![(gun.def.id, gun.def.name.clone())] } else { Vec::new() };
+    let carried0: Vec<(u32, String)> = if gun.def.id != 0 && gun.def.id != nvv_game::weapon::FISTS_ID { vec![(gun.def.id, gun.def.name.clone())] } else { Vec::new() };
     crate::log::stage("first-person rig");
     let t_hands = crate::now_us();
     let hands = match nvv_render::firstperson::FirstPersonRig::load(&mut r, Path::new(config::cooked_dir())) {
@@ -7643,7 +7646,9 @@ impl World {
                 self.ime_offered = true;
                 // An empty box to type in while the name is still the game's default.
                 let start = if text.as_str() == fnv_game::chargen::DEFAULT_NAME { "" } else { text.as_str() };
-                self.ime = crate::ime::Ime::open("What is your name?", start, *limit);
+                // Not under test input automation (`input::AutoInput`): the emulator's keyboard
+                // can't be driven by it; New Vitas's own keys take the pad.
+                self.ime = if crate::input::auto_on() { None } else { crate::ime::Ime::open("What is your name?", start, *limit) };
                 if self.ime.is_some() {
                     self.chargen = Some(c);
                     return 0;
@@ -13418,7 +13423,7 @@ impl World {
         // (hud.md §14.4). Hidden in V.A.T.S., through a scope and in true iron sights.
         let cross = if hit || self.cross_hostile { nvv_game::hud::HUD_ALT } else { AMBER };
         let vats_on = self.vats.mode != nvv_game::vats::Mode::Off;
-        let cross = if scope_nv.is_some() || hide_for_is || vats_on || !self.settings.crosshair { [0.0, 0.0, 0.0, 0.0] } else { cross };
+        let cross = if scope_nv.is_some() || hide_for_is || vats_on || !self.settings.crosshair || self.controls_off[0] { [0.0, 0.0, 0.0, 0.0] } else { cross };
         let usable = self.npc.is_some() || self.door.is_some() || self.chest.is_some() || self.corpse.is_some() || self.activator.is_some() || self.terminal.is_some() || self.seat.is_some() || item_prompt.is_some();
         let picture = if usable { self.hud_art.crosshair_filled.or(self.hud_art.crosshair) } else { self.hud_art.crosshair };
         // Drawn texel for unit, its middle on the view's middle.
@@ -13443,8 +13448,11 @@ impl World {
             }
         }
         // The original's HUD corners: HP and the compass at the left; AP, the weapon's
-        // condition and its ammunition at the right (NVForever hud.md).
-        if self.walking {
+        // condition and its ammunition at the right (NVForever hud.md). Hidden while a script
+        // keeps the player from moving (DisablePlayerControls' movement: the FO3 birth scene,
+        // CG00 stage 0 `disableplayercontrols 1 1 1 1 1`, shows no HUD; CHOICE: movement off =
+        // HUD and crosshair off, as the original's cutscenes look).
+        if self.walking && !self.controls_off[0] {
             let melee = self.gun.def.melee.is_some();
             // In V.A.T.S. while marking: the AP and the rounds the marks leave.
             let aiming = self.vats.mode == nvv_game::vats::Mode::Aiming;
@@ -13483,7 +13491,9 @@ impl World {
         let _ = target;
         // No text on the player's death: the original shows none (the user, 2026-12-02).
         let _ = stimpaks;
-        if let (None, Some((take, name))) = (&npc_name, item_prompt) {
+        if self.controls_off[0] {
+            // No use prompts while a script keeps the player from moving (as the HUD above).
+        } else if let (None, Some((take, name))) = (&npc_name, item_prompt) {
             let col = if take && item_owned { nvv_game::hud::HUD_ALT } else { AMBER };
             if take {
                 let verb = if item_owned { "Steal".to_string() } else { ui.string("sTargetTypeTake").to_string() };

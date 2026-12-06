@@ -1,0 +1,27 @@
+# Test input for the FO3 opening in Vita3K (@VA04; scripts/vita3k-run.sh with V3K_INPUT=this file).
+# <when> <button>[ hold_ms] | <when> LSTICK x y ms (y -1 = forward). <when>: process seconds,
+# +s after the new game started, QUEST:stage+s after that stage was set.
+# Start with no save on the card (the main menu's first item is then New).
+30 CROSS
+# CG00 birth: the Boy/Girl box (stage 20): CROSS = Boy.
+CG00:20+3 CROSS
+# Name menu (stage 40), the Reflectron (60): TRIANGLE = Done.
+CG00:40+3 TRIANGLE
+CG00:60+4 TRIANGLE
+CG00:60+8 TRIANGLE
+# CG01 baby steps: walk to Dad (10); open the crib gate (20); exit the crib (30); the book (40).
+# Owner tip: forward alone sticks on the playpen fence; steer LEFT 3-4 times on the way, then forward.
+CG01:10+2 LEFT
+CG01:10+2.5 LEFT
+CG01:10+3 LEFT
+CG01:10+3.5 LEFT
+CG01:10+4 LSTICK 0 -1 6000
+CG01:10+11 LSTICK 0 -1 3000
+CG01:20+1 CROSS
+CG01:20+3 CROSS
+CG01:20+4 LSTICK 0 -1 2000
+CG01:20+7 CROSS
+CG01:30+1 LSTICK 0 -1 2000
+CG01:30+4 CROSS
+CG01:30+5 LSTICK -0.5 -1 3000
+CG01:30+9 CROSS

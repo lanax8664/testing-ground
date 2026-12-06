@@ -1572,6 +1572,10 @@ impl Game<'_> {
         // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
         // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
         // 2026-11-25, FNV 1.4.0.525, w6d8_09_set_restrained_lifestate_and_combat]).
+        // A disabled actor (no AI process) takes none either [inferred: Fallout 3's
+        // CG04ButchRadroachSCRIPT OnLoad starts combat with Ellen DeLoria on the initially
+        // disabled roaches when Vault 101 loads at the birth; CG04 enables them later, and
+        // the Enable runs their OnLoad again].
         if actor == FormId::PLAYER_REF
             || actor == target
             || self.is_dead(actor)
@@ -1579,6 +1583,7 @@ impl Game<'_> {
             || self.is_fixture(actor)
             || self.combat_disabled(actor)
             || self.extra.get(&actor).is_some_and(|e| e.restrained)
+            || matches!(self.world.is_enabled(actor), Ok(false))
         {
             return;
         }

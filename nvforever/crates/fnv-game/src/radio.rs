@@ -201,9 +201,15 @@ pub fn get_broadcast_state(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, 
     yes(g.broadcasting(r))
 }
 
-/// `station.StartRadioConversation [topic]`.
+/// `station.StartRadioConversation [topic]`. Not on a disabled station [inferred: Anchorage's
+/// DLC02OA1QuestScript calls it every 10 s from the start of the game on the initially
+/// disabled DLC02OutcastRadioSignalREF, and its lines' result scripts set DLC02OA1 stage 10,
+/// which the original does not start before the station is enabled (12-06 FO3 opening)].
 pub fn start_radio_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let station = ctx.subject()?;
+    if matches!(g.world.is_enabled(station), Ok(false)) {
+        return none();
+    }
     g.radio.conversations.push((station, a.opt_form(0)));
     none()
 }

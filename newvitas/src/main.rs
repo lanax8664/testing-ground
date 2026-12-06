@@ -211,6 +211,7 @@ fn main() {
     let rear = input::TouchPanel::back();
     let motion = input::Motion::start();
     let mut ds4 = input::Ds4::default();
+    let mut autoinput = input::AutoInput::load();
     let mut touching = false;
     // A finger on the rear pad since when (µs) and where it went down: a tap is a short
     // touch that hardly moved (the fingers holding the Vita rest on the pad: V.A.T.S. came
@@ -237,6 +238,9 @@ fn main() {
             pad.ly = 128;
             pad.rx = 128;
             pad.ry = 128;
+        }
+        if let Some(a) = autoinput.as_mut() {
+            a.apply(&mut pad, now_us());
         }
         let quit = world.as_ref().is_some_and(|w| w.quit_requested());
         // START is the game's pause menu (`World::pause_frame`); QUIT there ends the run.

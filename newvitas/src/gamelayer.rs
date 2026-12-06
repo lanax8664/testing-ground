@@ -228,6 +228,7 @@ impl GameLayer {
                             state.2.quests.len(),
                             g.quests.values().filter(|q| q.running).count()
                         );
+                        crate::input::anchor("new");
                         let sync = Sync { follow: true, achievements, markers, reputation: crate::gamecrime::Reputation::new(&g), ..Sync::default() };
                         *self = GameLayer::Running(Box::new(g), sync, voices);
                         Some(line)
@@ -547,6 +548,7 @@ fn notices_from_events(g: &mut fnv_game::Game<'static>, sync: &mut Sync) {
             E::StageSet { quest, stage, entries } => {
                 let name = g.data.quests.get(quest).and_then(|q| q.edid.as_deref()).unwrap_or("unknown");
                 crate::info!("Quest script: {name} ({quest}) stage {stage}, entries {entries:?}");
+                crate::input::anchor(&format!("{name}:{stage}"));
                 None
             }
             E::StageIgnored { quest, stage, reason: "undefined_stage" } => {

@@ -204,3 +204,135 @@ impl Ds4 {
         Ds4Read { held: extra, pressed }
     }
 }
+
+// @VA04 test input automation (autoinput.txt)
+/// Test input automation for the emulator, which can't be driven from outside: when
+/// `ux0:data/newvitas/autoinput.txt` exists, its lines are pressed as if on the pad:
+/// `<when> <button>[ hold_ms]` or `<when> LSTICK x y [ms]` (x, y in -1..1, y -1 = forward).
+/// `<when>`: `12.5` process seconds (as in the log), `+12.5` after the new game started,
+/// `CG01:20+3` 3 s after quest CG01 reached stage 20 (its editor ID). `#` starts a comment.
+/// No file: nothing is read again, no cost.
+pub struct AutoInput {
+    events: Vec<AutoEvent>,
+    /// Held now: (until µs, buttons) or a stick push (until µs, lx, ly).
+    held: Vec<(u64, u32)>,
+    stick: Option<(u64, u8, u8)>,
+}
+
+struct AutoEvent {
+    /// What `after_us` counts from: None = process start, "new" = the new game, else "QUEST:stage".
+    anchor: Option<String>,
+    after_us: u64,
+    buttons: u32,
+    stick: Option<(u8, u8)>,
+    hold_ms: u64,
+    line: String,
+}
+
+/// A button's bit [documented: VitaSDK ctrl.h SceCtrlButtons; L/R = the L/R triggers].
+fn button_bit(name: &str) -> Option<u32> {
+    Some(match name {
+        "SELECT" => 0x0001,
+        "START" => 0x0008,
+        "UP" => 0x0010,
+        "RIGHT" => 0x0020,
+        "DOWN" => 0x0040,
+        "LEFT" => 0x0080,
+        "L" => 0x0100,
+        "R" => 0x0200,
+        "TRIANGLE" => 0x1000,
+        "CIRCLE" => 0x2000,
+        "CROSS" => 0x4000,
+        "SQUARE" => 0x8000,
+        _ => return None,
+    })
+}
+
+/// -1..1 to a stick byte (128 = centre).
+fn stick_byte(v: f32) -> u8 {
+    (128.0 + v.clamp(-1.0, 1.0) * 127.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn parse_line(line: &str) -> Option<AutoEvent> {
+    let t = line.split('#').next()?.trim();
+    let w: Vec<&str> = t.split_whitespace().collect();
+    if w.len() < 2 {
+        return None;
+    }
+    let (anchor, secs) = match w[0].rsplit_once('+') {
+        Some(("", s)) => (Some("new".to_string()), s),
+        Some((a, s)) => (Some(a.to_ascii_uppercase()), s),
+        None => (None, w[0]),
+    };
+    let after_us = (secs.parse::<f64>().ok()?.max(0.0) * 1e6) as u64;
+    let name = w[1].to_ascii_uppercase();
+    if name == "LSTICK" {
+        let x: f32 = w.get(2)?.parse().ok()?;
+        let y: f32 = w.get(3)?.parse().ok()?;
+        let ms: u64 = w.get(4).and_then(|s| s.parse().ok()).unwrap_or(500);
+        return Some(AutoEvent { anchor, after_us, buttons: 0, stick: Some((stick_byte(x), stick_byte(y))), hold_ms: ms, line: t.into() });
+    }
+    let hold_ms = w.get(2).and_then(|s| s.parse().ok()).unwrap_or(100);
+    Some(AutoEvent { anchor, after_us, buttons: button_bit(&name)?, stick: None, hold_ms, line: t.into() })
+}
+
+/// When each anchor was reached (µs): "new", "QUEST:stage".
+static ANCHORS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+static AUTO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl AutoInput {
+    /// The file's events, or None (no file / no valid line).
+    pub fn load() -> Option<AutoInput> {
+        let path = format!("{}/autoinput.txt", crate::config::DATA_DIR);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let events: Vec<AutoEvent> = text.lines().filter_map(parse_line).collect();
+        crate::info!("Autoinput: {} events from {path}", events.len());
+        AUTO_ON.store(!events.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        (!events.is_empty()).then_some(AutoInput { events, held: Vec::new(), stick: None })
+    }
+
+    /// Presses this frame's injected buttons/stick into `pad` (logs each event as it starts).
+    pub fn apply(&mut self, pad: &mut sys::SceCtrlData, now_us: u64) {
+        let anchors = ANCHORS.lock().map(|a| a.clone()).unwrap_or_default();
+        let due = |e: &AutoEvent| match &e.anchor {
+            None => e.after_us <= now_us,
+            Some(a) => anchors.iter().find(|(k, _)| k == a).is_some_and(|(_, at)| at + e.after_us <= now_us),
+        };
+        while let Some(k) = self.events.iter().position(due) {
+            let e = self.events.remove(k);
+            crate::info!("Autoinput: {} (at {:.3})", e.line, now_us as f64 / 1e6);
+            let until = now_us + e.hold_ms * 1000;
+            match e.stick {
+                Some((x, y)) => self.stick = Some((until, x, y)),
+                None => self.held.push((until, e.buttons)),
+            }
+        }
+        self.held.retain(|&(until, _)| until > now_us);
+        for &(_, b) in &self.held {
+            pad.buttons |= b;
+        }
+        match self.stick {
+            Some((until, x, y)) if until > now_us => (pad.lx, pad.ly) = (x, y),
+            _ => self.stick = None,
+        }
+    }
+}
+
+/// Whether test input automation drives the pad this run (the system keyboard is then
+/// left closed: the emulator's can't be typed in by it).
+pub fn auto_on() -> bool {
+    AUTO_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// An anchor reached now (first time only): "new" (the new game started) or "QUEST:stage".
+pub fn anchor(key: &str) {
+    if !auto_on() {
+        return;
+    }
+    let key = key.to_ascii_uppercase();
+    if let Ok(mut a) = ANCHORS.lock() {
+        if !a.iter().any(|(k, _)| *k == key) {
+            a.push((key, crate::now_us()));
+        }
+    }
+}

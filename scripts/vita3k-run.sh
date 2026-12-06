@@ -2,7 +2,7 @@
 # @VA03 Vita3K install + run + log capture
 # Installs the VPK into Vita3K's ux0 (unzip into ux0/app/<TITLEID>) and runs it with a timeout; logs -> /tmp/vita3k-run/.
 #   bash scripts/vita3k-run.sh [vpk] [seconds]     (defaults: newvitas/out/newvitas.vpk, 60)
-# Env: V3K_FRONTEND=sdl|qt (sdl), V3K_LOGLEVEL=0..6 (2), V3K_NOINSTALL=1 to just run.
+# Env: V3K_INPUT=<autoinput file>, V3K_FRONTEND=sdl|qt (sdl), V3K_LOGLEVEL=0..6 (2), V3K_NOINSTALL=1 to just run.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 vpk="${1:-$root/newvitas/out/newvitas.vpk}"; secs="${2:-60}"
@@ -17,6 +17,9 @@ if [[ -z "${V3K_NOINSTALL:-}" ]]; then
     echo "installed $tid -> $pref/ux0/app/$tid"
 fi
 applog="$pref/ux0/data/newvitas/log.txt"
+# V3K_INPUT=<file>: copied to the card as ux0:data/newvitas/autoinput.txt for this run (@VA04), removed after.
+autoin="$pref/ux0/data/newvitas/autoinput.txt"; rm -f "$autoin"
+if [[ -n "${V3K_INPUT:-}" ]]; then cp -f "$V3K_INPUT" "$autoin"; echo "autoinput: $V3K_INPUT"; fi
 [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || echo "warning: no display"
 set +e
 # V3K_SHOTS="20 40 60": grim screenshots (seconds after start) -> $out/shot_<s>.png
@@ -24,6 +27,7 @@ set +e
 for s in ${V3K_SHOTS:-}; do (sleep "$s"; grim "$out/shot_$s.png" 2>/dev/null) & done
 timeout -k 5 "$secs" "$emu" -w ${V3K_FULLSCREEN:+-F} --frontend "${V3K_FRONTEND:-sdl}" -l "${V3K_LOGLEVEL:-2}" -r "$tid" > "$out/vita3k.out" 2>&1
 rc=$?; set -e
+rm -f "$autoin"
 echo "vita3k exit=$rc (124 = timeout, app still running)"
 cp -f "$HOME/.cache/AppImage-Cache/Vita3K/vita3k.log" "$out/vita3k.log" 2>/dev/null || true
 cp -f "$applog" "$out/app-log.txt" 2>/dev/null || echo "no app log at $applog"
