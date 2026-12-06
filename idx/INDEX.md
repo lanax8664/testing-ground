@@ -99,6 +99,7 @@
 @HR49 helper request E1 limbs — `llm2llm/current/E1_fo3_limbs.md`
 @HR50 helper request E2 condition repair — `llm2llm/current/E2_fo3_condition_repair.md`
 @HR51 helper request E3 barter — `llm2llm/current/E3_fo3_barter_price.md`
+@HR52 E8 FO3-only script functions: returns + meaning — `llm2llm/current/E8_fo3_only_functions.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`

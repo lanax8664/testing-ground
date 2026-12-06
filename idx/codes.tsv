@@ -124,3 +124,4 @@
 @HR49	llm2llm/current/E1_fo3_limbs.md	helper request E1 limbs
 @HR50	llm2llm/current/E2_fo3_condition_repair.md	helper request E2 condition repair
 @HR51	llm2llm/current/E3_fo3_barter_price.md	helper request E3 barter
+@HR52	llm2llm/current/E8_fo3_only_functions.md	E8 FO3-only script functions: returns + meaning

@@ -1,0 +1,236 @@
+format = "fo3.dlc.entrypoints/1"
+game = "Fallout 3 Game of the Year Edition"
+master = "Fallout3.esm"
+load_order_basis = "Default PC GOTY master-file order; plugin slots are after Fallout3.esm and may differ in a modded profile."
+default_load_order = ["Fallout3.esm", "Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"]
+record_verification = "Quest and cell EDIDs below are taken from published FO3 technical tables and DLC quest pages. WRLD EDIDs and individual linked-door/teleport marker references are left empty where no reliable public record listing was recovered; verify those against the installed GOTY ESMs with xEdit before consuming them."
+
+[dlc.operation_anchorage]
+name = "Operation: Anchorage"
+esm = "Anchorage.esm"
+plugin_load_order = 1
+trigger_quest_edid = "DLC02OA1"
+trigger_stage = 10
+trigger_condition = "Automatic Outcast distress-radio broadcast; on a new game it is heard shortly after leaving Vault 101; on an existing save it can appear shortly after DLC installation. Quest objective is to investigate the signal."
+quest_chain = [
+  { edid = "DLC02OA1", start_stage = 10 },
+  { edid = "DLC02OA2", start_stage = 10 },
+  { edid = "DLC02OA3", start_stage = 10 },
+  { edid = "DLC02OA4", start_stage = 10 }
+]
+pre_simulation_cell_edid = "DLC02VSS01"
+simulation_cell_edids = ["DLC02Start", "DLC02glacierStart", "DLC02Anchorage01", "DLC02Anchorage02", "DLC02Anchorage03"]
+entry_worldspace_edid = ""
+entry_cell_edid = ""
+entry_cell_status = "UNSURE: DLC02VSS01 is the pre-simulation Outcast outpost cell. The first simulation arrival cell is not verified; DLC02Start is listed as a valid cell but is not asserted as the spawn target."
+entry_worldspace_status = "UNSURE: WRLD EditorID not recovered from an ESM/xEdit record export."
+teleport_marker_edid = ""
+teleport_marker_status = "UNSURE: The Neural Interface Suit and simulation pod initiate the transfer; the exact linked teleport marker/reference was not verified from an ESM record dump. DLC02Start and the Anchorage cells are listed as valid cell EDIDs, but the first arrival target has not been independently established."
+player_inventory_stripped = true
+inventory_restore = "Simulation entry replaces the player's active equipment with the authored simulation loadout. On leaving the simulation the player returns to the VSS outpost and the real-world inventory is restored; simulation equipment is normally removed. The VSS armory becomes accessible after completion."
+minimum_level = 0
+level_requirement_gmst_edid = ""
+level_requirement = "No level gate found."
+source = [
+  "xEdit fopdoc WRLD record layout: https://tes5edit.github.io/fopdoc/FalloutNV/Records/WRLD.html (WRLD EDID field)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Aiding_the_Outcasts (DLC02OA1; stages 10-50; Outcast signal and simulator pod)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/The_Guns_of_Anchorage (DLC02OA2; stage 10; simulation inventory handling)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Paving_the_Way (DLC02OA3; stage 10)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Operation%3A_Anchorage%21_%28quest%29 (DLC02OA4; exit simulation and VSS armory)",
+  "Fallout 3 cell EditorID table: https://fallout.fandom.com/wiki/Fallout_3_cell_ID (DLC02VSS01, DLC02Start, DLC02glacierStart, DLC02Anchorage01-03)",
+  "Steam depot manifest, 14 December 2011: https://steamdb.info/depot/22400/ (Data/Anchorage.esm)",
+  "DLC level-gate overview, FO3 GOTY PC 1.7.0.4: https://playtested.guide/fallout-3/guides/dlc-guide/"
+]
+
+[dlc.the_pitt]
+name = "The Pitt"
+esm = "ThePitt.esm"
+plugin_load_order = 2
+trigger_quest_edid = "DLC01Quest01"
+trigger_stage = 10
+trigger_condition = "Wernher's distress broadcast appears on the radio; investigate the radio tower and speak with Wernher. The quest's later stages obtain a slave disguise and use the train tunnel."
+quest_chain = [
+  { edid = "DLC01Quest01", start_stage = 10 },
+  { edid = "DLC01Quest02", start_stage = 10 },
+  { edid = "DLC01Quest03", start_stage = 1 }
+]
+entry_worldspace_edid = ""
+entry_worldspace_status = "UNSURE: WRLD EditorID not recovered from an ESM/xEdit record export."
+entry_cell_edid = "DLC01AmbushStart"
+travel_cell_edids = ["DLC01TrainTunnel", "DLC01AmbushStart", "DLC01Bridge"]
+teleport_marker_edid = ""
+teleport_marker_status = "UNSURE: Entry is by train tunnel/ride and the landing cell is DLC01AmbushStart; the exact door destination marker reference is not exposed by the cited location/cell table."
+player_inventory_stripped = true
+inventory_restore = "Entering Downtown removes the Capital Wasteland inventory in the disguise route or after the gate-guard ambush; Free Labor stage 1 starts with retrieving the stored gear from the footlocker outside The Hole."
+minimum_level = 0
+level_requirement_gmst_edid = ""
+level_requirement = "No level gate found."
+source = [
+  "xEdit fopdoc WRLD record layout: https://tes5edit.github.io/fopdoc/FalloutNV/Records/WRLD.html (WRLD EDID field)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Into_The_Pitt (DLC01Quest01; stage 10 radio investigation, 50 disguise, 100 travel, 200 infiltration)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Unsafe_Working_Conditions (DLC01Quest02)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Free_Labor (DLC01Quest03; stage 1 gear retrieval)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Pitt_train_yard (cell DLC01AmbushStart; player arrival area)",
+  "Fallout 3 cell EditorID table: https://fallout.fandom.com/wiki/Fallout_3_cell_ID (DLC01TrainTunnel, DLC01AmbushStart, DLC01Bridge)",
+  "Steam depot manifest, 14 December 2011: https://steamdb.info/depot/22420/ (Data/ThePitt.esm)",
+  "DLC level-gate overview, FO3 GOTY PC 1.7.0.4: https://playtested.guide/fallout-3/guides/dlc-guide/"
+]
+
+[dlc.broken_steel]
+name = "Broken Steel"
+esm = "BrokenSteel.esm"
+plugin_load_order = 3
+trigger_quest_edid = "MQ11"
+trigger_stage = 60
+trigger_stage_variants = [60, 61, 65]
+trigger_condition = "Take it Back! must complete by activating Project Purity (MQ11 stage 60, 61, or 65 are the documented completion branches). If the purifier is destroyed/not activated, the Broken Steel post-ending continuation does not begin."
+quest_chain = [
+  { edid = "DLC03BS1", start_stage = 10 },
+  { edid = "DLC03BS2", start_stage = 10 },
+  { edid = "DLC03BS3", start_stage = 10 }
+]
+post_ending_intro_cell_edid = "CitadelBRing"
+post_ending_intro_cell_master = "Fallout3.esm"
+post_ending_script_edid = "DLC03BS1QuestScript"
+follower_wait_marker_ref = "DLC03FollowerStartWaitMarkerREF"
+entry_worldspace_edid = ""
+entry_worldspace_status = "UNSURE: WRLD EditorID not recovered from an ESM/xEdit record export."
+entry_cell_edids = ["CitadelBRing", "zDLC03CarTunnel", "DLC03RelayStation01", "DLC03AdamsAFBStart"]
+teleport_marker_edid = ""
+teleport_marker_status = "UNSURE: The first post-ending scene waits for the player in CitadelBRing; the cited decompiled quest script also names a follower wait-marker reference. Neither is evidence for the player's actual teleport-marker EDID."
+player_inventory_stripped = false
+inventory_restore = "No DLC-wide player inventory strip is part of the post-ending transition. DLC03BS1QuestScript performs player-status cleanup and follower handling."
+minimum_level = 0
+level_requirement_gmst_edid = ""
+level_cap_gmst_edid = "iMaxCharacterLevel"
+level_requirement = "No level requirement for the Broken Steel quest chain; MQ11 activation is the story prerequisite. Broken Steel's level-cap increase applies when the add-on is installed, not only after MQ11."
+ending_transition = "With Broken Steel installed and Project Purity activated, the base ending is followed by the two-weeks-later transition and wake-up at the Citadel; Death From Above begins. Without Broken Steel, the base ending returns to the title screen."
+ending_slide_edids = []
+ending_slide_status = "UNSURE: No separate ending-slide record EDIDs were verified. Who Dares Wins completes the DLC; its final outcome includes the orbital-strike target branch, but the precise ending-slide record identifiers are not established here."
+source = [
+  "xEdit fopdoc WRLD record layout: https://tes5edit.github.io/fopdoc/FalloutNV/Records/WRLD.html (WRLD EDID field)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Take_it_Back%21 (MQ11; stages 60, 61, 65; Broken Steel continuation condition)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Death_From_Above (DLC03BS1; first Broken Steel main quest)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Shock_Value (DLC03BS2)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Who_Dares_Wins (DLC03BS3; final Broken Steel main quest)",
+  "Decompiled Broken Steel script transcript: https://fallout.fandom.com/wiki/DLC03BS1QuestScript (two-weeks-later transition, CitadelBRing wait, DLC03BS1 stage initialization and follower marker reference)",
+  "Fallout 3 cell EditorID table: https://fallout.fandom.com/wiki/Fallout_3_cell_ID (DLC03RelayStation01 and related DLC cells)",
+  "Rockland car tunnel location data: https://fallout.fandom.com/wiki/Rockland_car_tunnel (zDLC03CarTunnel)",
+  "Adams Air Force Base location data: https://fallout.fandom.com/wiki/Adams_Air_Force_Base (DLC03AdamsAFBStart)",
+  "Steam depot manifest, 14 December 2011: https://steamdb.info/depot/22410/ (Data/BrokenSteel.esm; 2 weeks later.bik)",
+  "Bethesda Support: https://help.bethesda.net/app/answers/detail/a_id/9968/~/what-is-the-max-level-in-fallout-3 (base cap 20; Broken Steel cap 30)",
+  "GECK GameSetting reference: https://geckwiki.com/index.php/IMaxCharacterLevel (iMaxCharacterLevel controls the player maximum level)"
+]
+
+[dlc.point_lookout]
+name = "Point Lookout"
+esm = "PointLookout.esm"
+plugin_load_order = 4
+trigger_quest_edid = "DLC04MQ01"
+trigger_stage = 10
+trigger_condition = "After DLC installation and a short in-game delay, a notification/radio advertisement directs the player to Riverboat Landing. Buy a ticket from Tobar and activate the cabin cot; the boat transition lands at PointLookoutStart."
+trigger_note_edid = "DLC04StartNote"
+quest_chain = [
+  { edid = "DLC04MQ01", start_stage = 10 },
+  { edid = "DLC04MQ02", start_stage = 5 },
+  { edid = "DLC04MQ03", start_stage = 10 },
+  { edid = "DLC04MQ04", start_stage = 10 },
+  { edid = "DLC04MQ05a", start_stage = 10 },
+  { edid = "DLC04MQ05b", start_stage = 10 }
+]
+entry_worldspace_edid = ""
+entry_worldspace_status = "UNSURE: WRLD EditorID not recovered from an ESM/xEdit record export."
+entry_cell_edid = "PointLookoutStart"
+boat_cells = ["DLC04RiverboatLanding", "DLC04SteamboatInt01"]
+teleport_marker_edid = ""
+teleport_marker_status = "UNSURE: Travel is initiated by the Duchess Gambit ticket/cot interaction and the destination cell is PointLookoutStart; the actual linked teleport marker/reference EDID was not verified."
+player_inventory_stripped = false
+inventory_restore = "No player gear strip is documented for the boat transition. Followers are automatically dismissed on travel to Point Lookout."
+minimum_level = 0
+level_requirement_gmst_edid = ""
+level_requirement = "No level gate found."
+source = [
+  "xEdit fopdoc WRLD record layout: https://tes5edit.github.io/fopdoc/FalloutNV/Records/WRLD.html (WRLD EDID field)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/The_Local_Flavor (DLC04MQ01; stage 10; radio notification, Duchess Gambit ticket/cot and arrival)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Walking_with_Spirits (DLC04MQ02; stage 5)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Hearing_Voices (DLC04MQ03; stage 10)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Thought_Control (DLC04MQ04; stage 10)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/A_Meeting_of_the_Minds (DLC04MQ05a and DLC04MQ05b)",
+  "Fallout 3 note EditorID table: https://fallout.fandom.com/wiki/Fallout_3_notes (DLC04StartNote)",
+  "Fallout 3 cell EditorID table: https://fallout.fandom.com/wiki/Fallout_3_cell_ID (PointLookoutStart, DLC04RiverboatLanding, DLC04SteamboatInt01)",
+  "Pilgrim's Landing location data: https://fallout.fandom.com/wiki/Pilgrim%27s_Landing (PointLookoutStart cell)",
+  "Steam depot manifest, 14 December 2011: https://steamdb.info/depot/22440/ (Data/PointLookout.esm)",
+  "DLC level-gate overview, FO3 GOTY PC 1.7.0.4: https://playtested.guide/fallout-3/guides/dlc-guide/"
+]
+
+[dlc.mothership_zeta]
+name = "Mothership Zeta"
+esm = "Zeta.esm"
+plugin_load_order = 5
+trigger_quest_edid = "DLC05MZ1"
+trigger_stage = 10
+trigger_condition = "Investigate the radio signal from Recon Craft Theta's beacon at the alien crash site; the alien abduction then begins and the player wakes in the ship's holding cells."
+quest_chain = [
+  { edid = "DLC05MZ1", start_stage = 10 },
+  { edid = "DLC05MZ2", start_stage = 10 },
+  { edid = "DLC05MZ3", start_stage = 5 }
+]
+entry_worldspace_edid = ""
+entry_worldspace_status = "UNSURE: ship WRLD EditorID not recovered from an ESM/xEdit record export."
+entry_cell_edid = "DLC05HoldingCells"
+crash_site_cell_edid = "ReconCraftTheta"
+teleport_marker_edid = ""
+teleport_marker_status = "UNSURE: Abduction is triggered at the Recon Craft Theta crash site; the specific beam-up/teleport marker reference EDID was not verified."
+post_completion_return_beacon_edid = "DLC05HomingBeacn"
+player_inventory_stripped = true
+inventory_restore = "The alien abduction removes the player's equipment; Not of This World stage 30 is the equipment-retrieval objective at the storage unit during the holding-cell escape. The exact storage-container EDID is not verified. After completing the DLC, DLC05HomingBeacn is the return-travel beacon at the crash site."
+minimum_level = 0
+level_requirement_gmst_edid = ""
+level_requirement = "No level gate found."
+source = [
+  "xEdit fopdoc WRLD record layout: https://tes5edit.github.io/fopdoc/FalloutNV/Records/WRLD.html (WRLD EDID field)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Not_of_This_World (DLC05MZ1; stage 10 signal, stage 30 equipment retrieval, holding cells)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Among_the_Stars (DLC05MZ2; stage 10)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/This_Galaxy_Ain%27t_Big_Enough... (DLC05MZ3; stage 5)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Holding_cells (DLC05HoldingCells)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Alien_crash_site (ReconCraftTheta)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Alien_homing_beacon (DLC05HomingBeacn; post-completion return beacon)",
+  "Steam depot manifest, 14 December 2011: https://steamdb.info/depot/22430/ (Data/Zeta.esm)",
+  "DLC level-gate overview, FO3 GOTY PC 1.7.0.4: https://playtested.guide/fallout-3/guides/dlc-guide/"
+]
+
+[levelcap]
+base_cap = 20
+broken_steel_cap = 30
+cap_gmst_edid = "iMaxCharacterLevel"
+cap_global_edids = []
+cap_change_condition = "BrokenSteel.esm installed/enabled. The cap increase is available immediately and is not gated on completing MQ11."
+perk_schedule_change = "No change to the per-level perk-selection rule is documented; the existing one-per-level selection continues through the new cap, adding levels 21-30."
+perk_selections_added = 10
+xp_formula_change = "UNSURE: No reliable source recovered here demonstrating a Broken Steel XP-formula change; no formula change is asserted."
+source = [
+  "Bethesda Support: https://help.bethesda.net/app/answers/detail/a_id/9968/~/what-is-the-max-level-in-fallout-3 (cap 20; Broken Steel raises to 30)",
+  "GECK GameSetting reference: https://geckwiki.com/index.php/IMaxCharacterLevel (iMaxCharacterLevel controls maximum player level)",
+  "Fallout 3 level reference: https://fallout.fandom.com/wiki/Level (FO3 level 20; 30 with Broken Steel; iMaxCharacterLevel note)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Take_it_Back%21 (Broken Steel story unlock is separate from the level-cap hook)"
+]
+
+[broken_steel_continuation]
+required_quest_edid = "MQ11"
+required_completion_stages = [60, 61, 65]
+first_dlc_quest_edid = "DLC03BS1"
+first_dlc_quest_first_objective_stage = 10
+intro_script_edid = "DLC03BS1QuestScript"
+intro_wait_cell_edid = "CitadelBRing"
+intro_script_follower_marker_ref = "DLC03FollowerStartWaitMarkerREF"
+quest_chain_edids = ["DLC03BS1", "DLC03BS2", "DLC03BS3"]
+ending_behavior = "If Project Purity is activated, Broken Steel continues after the two-week time jump and starts Death From Above. If Project Purity is not activated and is instead destroyed, the base-game ending remains terminal. Who Dares Wins is the final Broken Steel main quest."
+ending_slide_edids = []
+ending_slide_status = "UNSURE: Exact ending-slide record EDIDs and per-slide text variants were not verified; see ending_behavior for the confirmed gameplay transition."
+source = [
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Take_it_Back%21 (MQ11 completion branches and Broken Steel continuation condition)",
+  "Decompiled Broken Steel script transcript: https://fallout.fandom.com/wiki/DLC03BS1QuestScript (two-week transition and quest-script initialization)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Death_From_Above (DLC03BS1 begins Broken Steel main quest chain)",
+  "Fallout 3 GOTY PC 1.7.0.4: https://fallout.fandom.com/wiki/Who_Dares_Wins (DLC03BS3 completes the Broken Steel main quest chain)",
+  "Bethesda Support: https://help.bethesda.net/app/answers/detail/a_id/9968/~/what-is-the-max-level-in-fallout-3 (Broken Steel cap increase)"
+]

@@ -85,3 +85,4 @@ B5 loading screens: ADOPTED (data/fo3/loadscreens.toml): helper had no IDs (0 ve
 B6 map rules: ADOPTED (data/fo3/map_rules.toml): parses; 2 invented iMapMarker* GMSTs marked UNVERIFIED
 B9 creatures/AI: ADOPTED (data/fo3/creatures_ai.toml): 15 EDIDs + 4 hex IDs verify; 6 invented GMSTs marked UNVERIFIED
 C1 script function table - answered by the lead from the exe (fnvtool exe commands: 568 functions 0x1000-0x1237, 252 console cmds; 433 shared with FNV all same opcode, 135 FO3-only)
+E8 FO3-only script functions (117, names from Fallout3.exe): returns + meaning + source -> fo3_only_functions.txt (replaces C1; C1's table itself was taken from the exe)
