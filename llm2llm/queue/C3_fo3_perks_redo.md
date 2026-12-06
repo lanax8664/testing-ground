@@ -1,4 +1,4 @@
-# Request B11 — FO3 perk table redo (TOML), follow-up to A4
+# Request C3 — FO3 perk table redo (TOML), follow-up to A4
 
 A4 answer: only 4 of 108 perks had a matching editor_id+form_id (names were guessed). Redo using the REAL list below (every PERK record of Fallout3.esm + DLC, plugin / FormID(load-order hex) / EditorID). Do not invent or rename IDs.
 
