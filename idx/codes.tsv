@@ -1,0 +1,73 @@
+# code	path	title
+@IX01	idx/AREAS.md	index system: areas, codes, how to look up
+@IX02	scripts/idx.sh	index tool: new / build / find / check
+@IX03	CLAUDE.md	rules for the lead and helpers
+@IX04	STATE.md	current state and open work
+@IX05	LOG.md	step log
+@IX06	CREDITS-FO3.md	credits and licences
+@IX07	scripts/capped.sh	memory/core cap for heavy jobs
+@IX08	scripts/push.sh	push to GitLab + GitHub mirror
+@GP01	newvitas/crates/nvv-cook/src/game_profile.rs	game profile (cook side): master, main world, LOD name
+@HR01	llm2llm/current/01_PASTE_F1_script_functions.md	F1 FO3 script function table
+@HR02	llm2llm/current/02_PASTE_F2_fo3_start.md	F2 FO3 new-game start + vault-exit start
+@HR03	llm2llm/current/03_PASTE_F3_exe_differences.md	F3 FO3 vs FNV engine differences
+@VA01	newvitas	crate newvitas: New Vitas boot test (Rust): memory budget (DMR), cores (CapUnlocker), vitaGL at 
+@CK01	newvitas/crates/nvv-actors	crate nvv-actors: nvv-actors: cooks the placed NPCs and creatures of the Mojave and of the cooked 
+@DL01	newvitas/crates/nvv-audio	crate nvv-audio: New Vitas sound: the game's sound files decoded (Ogg Vorbis voices, WAV effects,
+@CK02	newvitas/crates/nvv-cook	crate nvv-cook: Cooking: exterior cells baked into `nvv_cooked` files, with their textures cut d
+@RN01	newvitas/crates/nvv-cooked	crate nvv-cooked: Cooked cells: everything static in one exterior cell, baked on the PC into a few
+@CK03	newvitas/crates/nvv-cooker	crate nvv-cooker: nvv-cooker: makes New Vitas's cooked data from the player's own copy of Fallout:
+@CK04	newvitas/crates/nvv-dialogue	crate nvv-dialogue: nvv-dialogue: cooks the conversations of the placed NPCs for the Vita. Each conv
+@ES01	newvitas/crates/nvv-esm	crate nvv-esm: Lean record store over a load order of TES4-family plugins (FalloutNV.esm and DL
+@SV01	newvitas/crates/nvv-fos	crate nvv-fos: An original game's save (`.fos`, the player's own, from the PC) as a New Vitas s
+@GM01	newvitas/crates/nvv-game	crate nvv-game: Gameplay shared by the Vita app and the PC test tools.
+@RN02	newvitas/crates/nvv-mesh	crate nvv-mesh: NIF models and LAND terrain as flat meshes: every visible shape of a model in th
+@CK05	newvitas/crates/nvv-music	crate nvv-music: nvv-music: cooks what music plays where, from NVForever's reading of the records
+@CK06	newvitas/crates/nvv-navcook	crate nvv-navcook: nvv-navcook: cooks the navmeshes of the Mojave's exterior cells and of the cooke
+@PH01	newvitas/crates/nvv-phys	crate nvv-phys: The player on foot: collision meshes of the cooked cells and interiors
+@AC01	newvitas/crates/nvv-ragdoll	crate nvv-ragdoll: Ragdolls of the dead: the Havok bodies and constraints of a skeleton (cooked by
+@RN03	newvitas/crates/nvv-render	crate nvv-render: Renderer on an OpenGL ES 2-style subset through `glow`: vitaGL on the Vita (func
+@TL01	newvitas/crates/nvv-verify	crate nvv-verify: `nvv-verify <cooked dir> [<saves dir>]`: reads what the Vita reads with this bui
+@AC02	nvforever/crates/fnv-actor	crate fnv-actor: Actor appearance (workstream 5, docs/design/static-actors.md): which skeleton, r
+@AC03	nvforever/crates/fnv-ai	crate fnv-ai: Carrying AI packages out (Layer 6): the step between the package an actor chose
+@ES02	nvforever/crates/fnv-bsa	crate fnv-bsa: Reader and writer for Bethesda archives (BSA) as shipped with Fallout 3 and
+@PH02	nvforever/crates/fnv-collide	crate fnv-collide: Collision geometry for Layer 4: the Havok collision blocks of NIF meshes (decode
+@CB01	nvforever/crates/fnv-combat	crate fnv-combat: Combat (Layer 6, docs/design/combat.md). Headless: no engine, no physics world.
+@FM01	nvforever/crates/fnv-dds	crate fnv-dds: DDS textures as shipped with Fallout: New Vegas (docs/spec-notes/dds.md).
+@ES03	nvforever/crates/fnv-esm	crate fnv-esm: TES4-family plugin (ESM/ESP) support for the Fallout: New Vegas reimplementation
+@FM02	nvforever/crates/fnv-font	crate fnv-font: The interface's bitmap fonts, `.fnt` files (docs/spec-notes/fonts.md).
+@GM02	nvforever/crates/fnv-game	crate fnv-game: Layer 5 game rules over the Layer 4 world (docs/design/layer5.md §3.1): script
+@FM03	nvforever/crates/fnv-inflate	crate fnv-inflate: zlib (RFC 1950) decoding with NVForever's trailer diagnostics, plus a minimal
+@TL02	nvforever/crates/fnv-install	crate fnv-install: Keeps NVForever and the original game apart.
+@AC04	nvforever/crates/fnv-nav	crate fnv-nav: Navigation for NVForever: the game's navmeshes (NAVM/NAVI records) read from a l
+@FM04	nvforever/crates/fnv-nif	crate fnv-nif: Gamebryo NIF / KF files as used by Fallout: New Vegas (Layer 2).
+@RN04	nvforever/crates/fnv-pbr	crate fnv-pbr: Authored PBR material maps (#2981): NVForever's own file format under `textures\
+@PH03	nvforever/crates/fnv-phys	crate fnv-phys: Physics for Layer 4: a rapier3d world built from terrain (LAND heights, via
+@SV02	nvforever/crates/fnv-save	crate fnv-save: NVForever's own save files (docs/design/save-load.md §4). Not the original's `.f
+@SC01	nvforever/crates/fnv-script	crate fnv-script: Compiled scripts (Layer 5, format side): reading script units out of records,
+@GM03	nvforever/crates/fnv-sim	crate fnv-sim: Layer 4 core simulation for the Fallout: New Vegas reimplementation: headless,
+@ES04	nvforever/crates/fnv-snap	crate fnv-snap: A complete binary snapshot of built game data: what `FormStore`, `RefTable` and
+@ES05	nvforever/crates/fnv-snap-derive	crate fnv-snap-derive: `#[derive(Snap)]`: every field of a struct, or a variant's index then its fields
+@FM05	nvforever/crates/fnv-spt	crate fnv-spt: SpeedTree `.spt` files, the models of TREE records (docs/spec-notes/speedtree.md
+@TL03	nvforever/crates/fnvtool	crate fnvtool: fnvtool — the parity lab's candidate CLI. Every command prints one JSON
+@UI01	nvforever/crates/fnv-ui	crate fnv-ui: The menu engine's tile tree (docs/design/ui-tile-tree.md): the game's menu files
+@TL04	nvforever/crates/fnv-util	crate fnv-util: Shared helpers:
+@ES06	nvforever/crates/fnv-vfs	crate fnv-vfs: Virtual file system over the game's `Data` folder: BSA archives in precedence or
+@DL02	nvforever/crates/fnv-voice	crate fnv-voice: Dialogue voice files (docs/design/dialogue.md step D3, docs/spec-notes/voice.md)
+@GM04	nvforever/crates/fnv-world	crate fnv-world: World data for Layer 3: worldspaces, cells, placed references and landscape,
+@PC01	nvforever/crates/nvf-dlss-files	crate nvf-dlss-files: The DLSS files, shared by the game (`engine/nvforever/src/dlss/`, `dlss_download
+@PC02	nvforever/crates/nvf-launcher	crate nvf-launcher: Shared launcher models and platform front ends. Android does not link the deskto
+@PC03	nvforever/crates/nvf-nat	crate nvf-nat: NAT traversal for co-op, the "Getting through NATs" part of the co-op networking
+@PC04	nvforever/crates/nvf-relay	crate nvf-relay: `nvf-relay`: a co-op relay a player hosts (#3795 section 9, option 2). The state
+@PC05	nvforever/crates/nvf-settings-layout	crate nvf-settings-layout: The settings page's menu: its tabs, the categories (headings) in each and the ro
+@PC06	nvforever/crates/nvf-signal	crate nvf-signal: Co-op matchmaking, the game's side (#3795 sections 5 and 6): how two games that 
+@PC07	nvforever/crates/nvf-signal-server	crate nvf-signal-server: `nvf-signal-server`: co-op matchmaking anyone can run (#3795 section 6, "Self-ho
+@PC08	nvforever/engine/nvf-android	crate nvf-android: The Android shared-library entry point; desktop builds keep their ordinary binar
+@PC09	nvforever/engine/nvf-assets	crate nvf-assets: Bevy asset plugins shared by the viewer and the game: the game's archives (VFS),
+@PC10	nvforever/engine/nvf-coop	crate nvf-coop: Co-op for NVForever: a host and up to five guests, each playing their own game a
+@PC11	nvforever/engine/nvforever	crate nvforever: nvforever — the NVForever game binary. Started with no argument that chooses a w
+@PC12	nvforever/engine/nvf-play	crate nvf-play: nvf-play — Layer 4 in the game: the player (physics-driven first-person controll
+@PC13	nvforever/engine/nvf-rtgi	crate nvf-rtgi: A cell's bounce light: what its lamps in sight add to what the surfaces show, ga
+@PC14	nvforever/engine/nvf-rtgi-live	crate nvf-rtgi-live: A cell's bounce light, solved on the GPU with ray queries as nvf-rtgi solves it 
+@PC15	nvforever/engine/nvf-shader-tests	crate nvf-shader-tests: ?
+@PC16	nvforever/engine/nvf-viewer	crate nvf-viewer: nvf-viewer — Layer 2 asset viewer for NVForever.

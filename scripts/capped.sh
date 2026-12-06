@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# @IX07 memory/core cap for heavy jobs
 # c-380 (owner 2026-12-06, after a full-system OOM freeze): run any heavy job (cargo build, bakes, cooks)
 # so at least 1.5 GiB RAM + the desktop's own use and one CPU core stay free for userspace.
 #   bash scripts/capped.sh <command...>

@@ -1,3 +1,4 @@
+//! @GP01 game profile (cook side)
 //! fo3 branch: which game a cook is for, and what New Vitas hard-coded for Fallout: New Vegas.
 //! Picked from the load order's master (Fallout3.esm or FalloutNV.esm). Values are the games' own
 //! form IDs / editor IDs [observed in the masters].
