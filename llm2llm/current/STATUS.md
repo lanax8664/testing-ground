@@ -53,3 +53,11 @@ A6 pipboy layout: ADOPTED (data/fo3/pipboy_layout.toml): no ESM IDs; pixel rects
 A7 HUD: ADOPTED (data/fo3/hud.toml): no ESM IDs; coordinates are estimates
 A8 workbench: ADOPTED (data/fo3/workbench.toml): 42/43 verify (8/8 id+edid pairs); NV perk ID marked UNVERIFIED
 A9 bobbleheads: ADOPTED (data/fo3/bobbleheads.toml): 130 IDs, 127 verify + BookSkillGuns fixed to BookSkillSmallGuns; 2 alternates marked UNVERIFIED
+C5 Megaton bomb quest stage logic (fo3_megaton.toml) - queued
+C6 GNR / Three Dog radio quest flags (fo3_gnr_flags.toml) - queued
+C7 Limb condition and crippled effects (fo3_limbs.rs) - queued
+C8 Item condition and repair formulas (fo3_condition.rs) - queued
+C9 Barter / price formula (fo3_barter.rs) - queued
+C10 Sneak and detection formula (fo3_sneak.rs) - queued
+D1 Encounter zones and levelled-list rules (fo3_levels.rs) - queued
+D2 Wasteland random encounters (fo3_encounters.toml) - queued

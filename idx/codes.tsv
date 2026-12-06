@@ -103,3 +103,12 @@
 @HR31	llm2llm/queue/B10_fo3_chems_explosives.md	B10 chems/explosives (Rust)
 @HR32	llm2llm/queue/C2_fo3_dlc_entry.md	B11 DLC entry points
 @IX09	scripts/next-id.sh	next helper request id
+@GP03	newvitas/src/gamelayer.rs	debug start (Vault 101 exit) flag file
+@HR33	llm2llm/queue/C5_fo3_megaton_bomb.md	C5 Megaton bomb quest stage logic
+@HR34	llm2llm/queue/C6_fo3_gnr_three_dog.md	C6 GNR / Three Dog radio quest flags
+@HR35	llm2llm/queue/C7_fo3_limb_crippling.md	C7 Limb condition and crippled effects
+@HR36	llm2llm/queue/C8_fo3_condition_repair.md	C8 Item condition and repair formulas
+@HR37	llm2llm/queue/C9_fo3_barter_price.md	C9 Barter / price formula
+@HR38	llm2llm/queue/C10_fo3_sneak_detection.md	C10 Sneak and detection formula
+@HR39	llm2llm/queue/D1_fo3_encounter_zones_levlists.md	D1 Encounter zones and levelled-list rules
+@HR40	llm2llm/queue/D2_fo3_wasteland_encounters.md	D2 Wasteland random encounters

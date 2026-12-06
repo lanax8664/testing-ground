@@ -46,6 +46,7 @@
 ## GP
 @GP01 game profile (cook side): master, main world, LOD name — `newvitas/crates/nvv-cook/src/game_profile.rs`
 @GP02 runtime game profile — `newvitas/crates/nvv-cooked/src/game_profile.rs`
+@GP03 debug start (Vault 101 exit) flag file — `newvitas/src/gamelayer.rs`
 
 ## HR
 @HR01 F1 FO3 script function table — `llm2llm/current/01_PASTE_F1_script_functions.md`
@@ -79,6 +80,14 @@
 @HR30 B9 creatures AI — `llm2llm/queue/B9_fo3_creatures_ai.md`
 @HR31 B10 chems/explosives (Rust) — `llm2llm/queue/B10_fo3_chems_explosives.md`
 @HR32 B11 DLC entry points — `llm2llm/queue/C2_fo3_dlc_entry.md`
+@HR33 C5 Megaton bomb quest stage logic — `llm2llm/queue/C5_fo3_megaton_bomb.md`
+@HR34 C6 GNR / Three Dog radio quest flags — `llm2llm/queue/C6_fo3_gnr_three_dog.md`
+@HR35 C7 Limb condition and crippled effects — `llm2llm/queue/C7_fo3_limb_crippling.md`
+@HR36 C8 Item condition and repair formulas — `llm2llm/queue/C8_fo3_condition_repair.md`
+@HR37 C9 Barter / price formula — `llm2llm/queue/C9_fo3_barter_price.md`
+@HR38 C10 Sneak and detection formula — `llm2llm/queue/C10_fo3_sneak_detection.md`
+@HR39 D1 Encounter zones and levelled-list rules — `llm2llm/queue/D1_fo3_encounter_zones_levlists.md`
+@HR40 D2 Wasteland random encounters — `llm2llm/queue/D2_fo3_wasteland_encounters.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
