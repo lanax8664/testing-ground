@@ -88,8 +88,8 @@ C1 script function table - answered by the lead from the exe (fnvtool exe comman
 E8 FO3-only functions: ADOPTED, merged into fo3_functions.json: 117/117 names+opcodes match; 63 got returns+note, 54 left empty (helper had nothing)
 
 ## Run E9–F9
-E9 opening stages CG00-CG02 meanings (fo3_opening_a.txt) - queued
-E10 opening stages CG03/CG04/MQ01 meanings (fo3_opening_b.txt) - queued
+E9 opening stages CG00-CG02 meanings (fo3_opening_a.txt) - ANSWERED, ADOPTED: stages match data; 44 meanings (unverified, wiki-sourced)
+E10 opening stages CG03/CG04/MQ01 meanings (fo3_opening_b.txt) - ANSWERED, ADOPTED: stages match data; 47 meanings (unverified); opening_quests.txt now 122/170
 F1 armor DR by condition + vendor repair price (Rust fo3_armor_repair.rs) - queued; replaces 2 placeholders in fo3_condition.rs
 F2 MQ03-MQ05 stage meanings (fo3_mq03_05.txt) - queued (MQ02 is in D10)
 F3 speech challenge chance on real GMSTs (Rust fo3_speech.rs) - queued; dialogue.toml had invented names
@@ -98,4 +98,4 @@ F5 V.A.T.S. hit chance/AP on real GMSTs (Rust fo3_vats.rs) - queued; fo3_combat.
 F6 radiation rates + sickness tiers (Rust fo3_radiation.rs) - queued
 F7 Pip-Boy world map coordinates (Rust fo3_worldmap.rs) - queued
 F8 creature/NPC combat style CSTY rules (Rust fo3_combat_style.rs) - queued
-F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - queued
+F9 Broken Steel quests BS1-BS3 + level cap 30 changes (fo3_broken_steel.txt) - ANSWERED, ADOPTED: 23 stages + 9 change rows (unverified) -> broken_steel.txt; stage 10 BS1 etc. wiki-only

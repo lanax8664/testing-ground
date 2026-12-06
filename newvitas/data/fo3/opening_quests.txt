@@ -1,169 +1,169 @@
-CG00 | 0 |  | 5 | ?: no public stage description found for this stage
-CG00 | 5 |  | 6 | ?: no public stage description found for this stage
-CG00 | 6 |  | 8 | ?: no public stage description found for this stage
-CG00 | 8 |  | 9 | ?: no public stage description found for this stage
-CG00 | 9 |  | 10 | ?: no public stage description found for this stage
-CG00 | 10 |  | 18 | ?: no public stage description found for this stage
+CG00 | 0 | initialize the birth scene and advance to its setup | 5 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 5 | disable player control and prepare the scripted birth scene | 6 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 6 | play a birth-scene sound cue | 8 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 8 | trigger the blood effect and play a childbirth sound | 9 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 9 | suppress activation sounds during the birth scene | 10 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 10 | apply a scripted actor package during the birth scene | 18 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
 CG00 | 18 |  | 20 | ?: no public stage description found for this stage
-CG00 | 20 |  | 22 | ?: no public stage description found for this stage
+CG00 | 20 | apply another scripted actor package during the birth scene | 22 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
 CG00 | 22 |  | 38 | ?: no public stage description found for this stage
 CG00 | 38 |  | 40 | ?: no public stage description found for this stage
-CG00 | 40 |  | 42 | ?: no public stage description found for this stage
+CG00 | 40 | read the player's chosen name for character setup | 42 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
 CG00 | 42 |  | 60 | ?: no public stage description found for this stage
-CG00 | 60 |  | 61 | ?: no public stage description found for this stage
+CG00 | 60 | open the race and appearance customization menu | 61 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
 CG00 | 61 |  | 62 | ?: no public stage description found for this stage
-CG00 | 62 |  | 65 | ?: no public stage description found for this stage
-CG00 | 65 |  | 80 | ?: no public stage description found for this stage
-CG00 | 80 |  | 85 | ?: no public stage description found for this stage
+CG00 | 62 | apply a scripted character-creation actor package | 65 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 65 | match James's race and facial geometry to the player character | 80 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 80 | apply a final scripted actor package before the time transition | 85 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
 CG00 | 85 |  | 90 | ?: no public stage description found for this stage
-CG00 | 90 |  | 100 | ?: no public stage description found for this stage
-CG00 | 100 |  | end | ?: no public stage description found for this stage
-CG01 | 0 |  | 5 | ?: no public stage description found for this stage
-CG01 | 5 |  | 10 | ?: no public stage description found for this stage
+CG00 | 90 | play the closing birth-scene sound cue | 100 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG00 | 100 | end the birth scene and transition into Baby Steps | end→CG01:0 | https://fallout.fandom.com/wiki/James_%28Fallout_3%29 [unverified]
+CG01 | 0 | set toddler scale and start Baby Steps setup | 5 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
+CG01 | 5 | show the one-year transition and initialize the toddler scene | 12 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 10 | walk to Dad | 12 | https://fallout.fandom.com/wiki/Baby_Steps
-CG01 | 12 |  | 14 | ?: no public stage description found for this stage
+CG01 | 12 | complete the opening Dad interaction and pause player controls | 14 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 14 |  | 16 | ?: no public stage description found for this stage
-CG01 | 16 |  | 18 | ?: no public stage description found for this stage
-CG01 | 18 |  | 20 | ?: no public stage description found for this stage
+CG01 | 16 | open the playpen gate | 18 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
+CG01 | 18 | set and lock the playpen gate, then advance to stage 20 | 20 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 20 | open the playpen gate | 30 | https://fallout.fandom.com/wiki/Baby_Steps
 CG01 | 30 | exit the playpen | 40 | https://fallout.fandom.com/wiki/Baby_Steps
 CG01 | 40 | read the You’re SPECIAL! book | 50 | https://fallout.fandom.com/wiki/Baby_Steps
-CG01 | 50 |  | 60 | ?: no public stage description found for this stage
-CG01 | 60 |  | 70 | ?: no public stage description found for this stage
+CG01 | 50 | complete the playpen escape objective | 60 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
+CG01 | 60 | start the next movement tutorial sequence | 70 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 70 |  | 72 | ?: no public stage description found for this stage
-CG01 | 72 |  | 73 | ?: no public stage description found for this stage
+CG01 | 72 | unlock, open, and relock the scripted door | 73 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 73 |  | 74 | ?: no public stage description found for this stage
 CG01 | 74 |  | 75 | ?: no public stage description found for this stage
-CG01 | 75 |  | 80 | ?: no public stage description found for this stage
+CG01 | 75 | unlock the door for the final follow-Dad sequence | 90 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 80 | follow Dad to finish the quest | 90 | https://fallout.fandom.com/wiki/Baby_Steps
-CG01 | 90 |  | 100 | ?: no public stage description found for this stage
+CG01 | 90 | finish Baby Steps after following Dad out of the bedroom | end→CG02 | https://fallout.fandom.com/wiki/Baby_Steps [unverified]
 CG01 | 100 | quest finished; birthday sequence follows | end | https://fallout.fandom.com/wiki/Baby_Steps
-CG02 | 0 |  | 5 | ?: no public stage description found for this stage
-CG02 | 5 |  | 6 | ?: no public stage description found for this stage
-CG02 | 6 |  | 7 | ?: no public stage description found for this stage
+CG02 | 0 | start Growing Up Fast setup | 5 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 5 | set up the tenth-birthday scene and equip birthday items | 6 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 6 | open a scripted door and set a forced look target | 7 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 7 |  | 8 | ?: no public stage description found for this stage
 CG02 | 8 |  | 10 | ?: no public stage description found for this stage
 CG02 | 10 | enjoy the birthday party and speak with guests | 12 | https://fallout.fandom.com/wiki/Growing_Up_Fast
-CG02 | 12 |  | 15 | ?: no public stage description found for this stage
-CG02 | 15 |  | 16 | ?: no public stage description found for this stage
-CG02 | 16 |  | 20 | ?: no public stage description found for this stage
+CG02 | 12 | restore controls, autosave, and display the birthday-party objective | 15 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 15 | trigger a guest's scripted dialogue during the party | 16 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 16 | play a scripted dialogue line | 21 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 20 | meet Jonas on the Reactor Level | 21 | https://fallout.fandom.com/wiki/Growing_Up_Fast
-CG02 | 21 |  | 22 | ?: no public stage description found for this stage
-CG02 | 22 |  | 23 | ?: no public stage description found for this stage
-CG02 | 23 |  | 30 | ?: no public stage description found for this stage
+CG02 | 21 | award a birthday gift and jump to shared party progression | 34 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 22 | add the birthday poem to the player's notes | 23 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 23 | award another birthday gift and jump to shared party progression | 34 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 30 | shoot all three targets with the BB gun | 32 | https://fallout.fandom.com/wiki/Growing_Up_Fast
 CG02 | 32 |  | 34 | ?: no public stage description found for this stage
 CG02 | 34 |  | 35 | ?: no public stage description found for this stage
-CG02 | 35 |  | 36 | ?: no public stage description found for this stage
+CG02 | 35 | set the actor used as the current conversation target | 36 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 36 |  | 38 | ?: no public stage description found for this stage
-CG02 | 38 |  | 40 | ?: no public stage description found for this stage
+CG02 | 38 | set the next actor as the current conversation target | 42 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 40 | kill the radroach with the BB gun | 42 | https://fallout.fandom.com/wiki/Growing_Up_Fast
-CG02 | 42 |  | 44 | ?: no public stage description found for this stage
-CG02 | 44 |  | 50 | ?: no public stage description found for this stage
+CG02 | 42 | remove an item, close the scripted door, and lock it | 44 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 44 | give and equip the BB gun, unlock access, and restore controls | 55 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 50 | stand by Dad for Jonas’s photograph; quest finished | 55 | https://fallout.fandom.com/wiki/Growing_Up_Fast
-CG02 | 55 |  | 60 | ?: no public stage description found for this stage
-CG02 | 60 |  | 70 | ?: no public stage description found for this stage
-CG02 | 70 |  | 80 | ?: no public stage description found for this stage
-CG02 | 80 |  | 90 | ?: no public stage description found for this stage
-CG02 | 90 |  | 95 | ?: no public stage description found for this stage
-CG02 | 95 |  | 98 | ?: no public stage description found for this stage
-CG02 | 98 |  | 100 | ?: no public stage description found for this stage
+CG02 | 55 | complete target practice and enable the next encounter | 60 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 60 | display the radroach objective and advance the tutorial | 70 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 70 | complete the radroach objective and flag the quest item | 80 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 80 | display the stand-by-Dad objective and trigger his dialogue | 90 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 90 | complete the photo objective, disable controls, and cue Dad | 95 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 95 | complete all objectives and unequip the BB gun | 98 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
+CG02 | 98 | play the closing sound cue before the age transition | end→CG03 | https://fallout.fandom.com/wiki/Growing_Up_Fast [unverified]
 CG02 | 100 | quest completed | end | https://fallout.fandom/wiki/Growing_Up_Fast
-CG03 | 0 |  | 5 | ?: no public stage description found for this stage
-CG03 | 5 |  | 6 | ?: no public stage description found for this stage
+CG03 | 0 | initialize Future Imperfect and jump to its next stage | 5 | https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
+CG03 | 5 | set up the G.O.A.T. scene and player character |  | ?: exact objective is not listed in walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
 CG03 | 6 |  | 10 | ?: no public stage description found for this stage
 CG03 | 10 | get to class and speak with Mr. Brotch | 15 | https://fallout.fandom.com/wiki/Future_Imperfect
 CG03 | 15 |  | 20 | ?: no public stage description found for this stage
 CG03 | 20 |  | 25 | ?: no public stage description found for this stage
 CG03 | 25 |  | 28 | ?: no public stage description found for this stage
 CG03 | 28 |  | 30 | ?: no public stage description found for this stage
-CG03 | 30 |  | 40 | ?: no public stage description found for this stage
+CG03 | 30 | apply the player's karma adjustment |  | ?: walkthrough describes karma choices, not this internal stage; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
 CG03 | 40 | sit down and take the G.O.A.T. | 42 | https://fallout.fandom.com/wiki/Future_Imperfect
-CG03 | 42 |  | 45 | ?: no public stage description found for this stage
-CG03 | 45 |  | 50 | ?: no public stage description found for this stage
-CG03 | 50 |  | 55 | ?: no public stage description found for this stage
+CG03 | 42 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
+CG03 | 45 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
+CG03 | 50 | disable player controls for a scripted sequence |  | ?: exact scene is not identified; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
 CG03 | 55 |  | 60 | ?: no public stage description found for this stage
-CG03 | 60 |  | 70 | ?: no public stage description found for this stage
+CG03 | 60 | complete an objective and run a scripted control sequence |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
 CG03 | 70 | turn in the G.O.A.T. to Mr. Brotch | 80 | https://fallout.fandom.com/wiki/Future_Imperfect
 CG03 | 80 | exit the classroom; quest finished | 90 | https://fallout.fandom.com/wiki/Future_Imperfect
-CG03 | 90 |  | 100 | ?: no public stage description found for this stage
+CG03 | 90 | complete all objectives and finish Future Imperfect | end | https://fallout.fandom.com/wiki/Future_Imperfect [unverified]
 CG03 | 100 | quest completed | end | https://fallout.fandom.com/wiki/Future_Imperfect
-CG04 | 0 |  | 2 | ?: no public stage description found for this stage
-CG04 | 2 |  | 3 | ?: no public stage description found for this stage
-CG04 | 3 |  | 4 | ?: no public stage description found for this stage
-CG04 | 4 |  | 5 | ?: no public stage description found for this stage
+CG04 | 0 | initialize Escape! and its Vault escape scene |  | ?: exact next stage is not established; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 2 | equip the player and assign a scripted package |  | ?: exact item and actor context are not established; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 3 | remove a temporary scripted package |  | ?: exact actor context is not established; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 4 | restore player controls |  | ?: exact scene is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 5 | talk to Amata about escaping the Vault | 8 | https://fallout.fandom.com/wiki/Escape%21
-CG04 | 8 |  | 10 | ?: no public stage description found for this stage
+CG04 | 8 | exchange an item in the escape sequence |  | ?: exact item is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 10 | enter the Overseer’s office | 12 | https://fallout.fandom.com/wiki/Escape%21
-CG04 | 12 |  | 15 | ?: no public stage description found for this stage
-CG04 | 15 |  | 18 | ?: no public stage description found for this stage
-CG04 | 18 |  | 20 | ?: no public stage description found for this stage
+CG04 | 12 | enable an actor and advance the tutorial |  | ?: tutorial stage is separate; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 15 | add the player to a faction |  | ?: faction purpose is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 18 | restrain an actor and establish an ally relationship |  | ?: exact actor and scene are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 20 |  | 21 | ?: no public stage description found for this stage
 CG04 | 21 |  | 22 | ?: no public stage description found for this stage
 CG04 | 22 |  | 23 | ?: no public stage description found for this stage
 CG04 | 23 |  | 24 | ?: no public stage description found for this stage
 CG04 | 24 |  | 30 | ?: no public stage description found for this stage
-CG04 | 30 |  | 31 | ?: no public stage description found for this stage
+CG04 | 30 | apply karma and change an actor's combat relationship |  | ?: exact encounter is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 31 |  | 33 | ?: no public stage description found for this stage
-CG04 | 33 |  | 35 | ?: no public stage description found for this stage
-CG04 | 35 |  | 36 | ?: no public stage description found for this stage
-CG04 | 36 |  | 38 | ?: no public stage description found for this stage
-CG04 | 38 |  | 40 | ?: no public stage description found for this stage
+CG04 | 33 | advance the tutorial sequence |  | ?: tutorial objective is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 35 | change a door state and update quest objectives |  | ?: door and objective are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 36 | equip an actor and trigger a scripted look-and-speak sequence |  | ?: actor and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 38 | run a detection and dialogue sequence |  | ?: actor and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 40 | use the Overseer’s computer to open the secret tunnel | 45 | https://fallout.fandom.com/wiki/Escape%21
-CG04 | 45 |  | 50 | ?: no public stage description found for this stage
+CG04 | 45 | check and replace an item, including health restoration |  | ?: exact item and encounter are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 50 | enter the reactor control room | 60 | https://fallout.fandom.com/wiki/Escape%21
 CG04 | 60 | turn the power back on | 80 | https://fallout.fandom.com/wiki/Escape%21
-CG04 | 80 |  | 100 | ?: public walkthrough marks stage 80 complete, unlike supplied record
-CG04 | 100 |  | 110 | ?: no public stage description found for this stage
-CG04 | 110 |  | 120 | ?: no public stage description found for this stage
-CG04 | 120 |  | 140 | ?: no public stage description found for this stage
-CG04 | 140 |  | 141 | ?: no public stage description found for this stage
-CG04 | 141 |  | 142 | ?: no public stage description found for this stage
-CG04 | 142 |  | 144 | ?: no public stage description found for this stage
+CG04 | 80 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 100 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 110 | check an actor's death state and assign a script package |  | ?: actor and scene are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 120 | update objectives and alert an actor |  | ?: objective and actor are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 140 | update objectives and enable an actor |  | ?: objective and actor are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 141 | trigger a scripted line of dialogue |  | ?: speaker and dialogue context are not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 142 | change an object's open state |  | ?: exact object is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
 CG04 | 144 |  | 145 | ?: no public stage description found for this stage
-CG04 | 145 |  | 150 | ?: no public stage description found for this stage
-CG04 | 150 |  | 200 | ?: no public stage description found for this stage
-CG04 | 200 |  | end | ?: no public stage description found for this stage
+CG04 | 145 | unlock an object |  | ?: exact object is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 150 | set location-specific loading screens |  | ?: exact transition is not identified; https://fallout.fandom.com/wiki/Escape%21 [unverified]
+CG04 | 200 | finish Escape! and start Following in His Footsteps | end | https://fallout.fandom.com/wiki/Escape%21 [unverified]
 MQ01 | 0 |  | 10 | ?: no public stage description found for this stage
 MQ01 | 10 | investigate Megaton for information about Dad | 20 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
 MQ01 | 20 | speak to Colin Moriarty about Dad | 40 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
 MQ01 | 40 | find Galaxy News Radio | 50 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
-MQ01 | 50 |  | 52 | ?: no public stage description found for this stage
+MQ01 | 50 | advance the linked quest's stage |  | ?: linked quest objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 52 |  | 55 | ?: no public stage description found for this stage
-MQ01 | 55 |  | 56 | ?: no public stage description found for this stage
+MQ01 | 55 | schedule a delayed quest update |  | ?: resulting objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 56 |  | 58 | ?: no public stage description found for this stage
 MQ01 | 58 |  | 60 | ?: no public stage description found for this stage
 MQ01 | 60 | retrieve the Fat Man from the fallen Brotherhood soldier | 62 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
-MQ01 | 62 |  | 70 | ?: no public stage description found for this stage
+MQ01 | 62 | check an actor's death state |  | ?: actor and resulting objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 70 | ask Three Dog about Dad; quest finished | 71 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
-MQ01 | 71 |  | 72 | ?: no public stage description found for this stage
+MQ01 | 71 | check an actor's death state and advance the quest | 72 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 72 |  | 74 | ?: no public stage description found for this stage
 MQ01 | 74 |  | 75 | ?: no public stage description found for this stage
-MQ01 | 75 |  | 80 | ?: no public stage description found for this stage
-MQ01 | 80 |  | 81 | ?: no public stage description found for this stage
+MQ01 | 75 | advance the linked quest's stage |  | ?: linked quest objective is not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
+MQ01 | 80 | reset an actor's health |  | ?: actor and encounter are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 81 |  | 82 | ?: no public stage description found for this stage
 MQ01 | 82 |  | 84 | ?: no public stage description found for this stage
 MQ01 | 84 |  | 86 | ?: no public stage description found for this stage
 MQ01 | 86 |  | 88 | ?: no public stage description found for this stage
 MQ01 | 88 |  | 90 | ?: no public stage description found for this stage
-MQ01 | 90 |  | 95 | ?: no public stage description found for this stage
+MQ01 | 90 | advance two stages in the linked quest |  | ?: linked quest objective wording is not established; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 95 |  | 100 | ?: no public stage description found for this stage
-MQ01 | 100 |  | 101 | ?: no public stage description found for this stage
+MQ01 | 100 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 101 |  | 102 | ?: no public stage description found for this stage
 MQ01 | 102 |  | 104 | ?: no public stage description found for this stage
-MQ01 | 104 |  | 105 | ?: no public stage description found for this stage
-MQ01 | 105 |  | 110 | ?: no public stage description found for this stage
+MQ01 | 104 | play a 3D sound effect |  | ?: sound and scene are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
+MQ01 | 105 | mark an actor essential and advance the linked quest |  | ?: actor and linked objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 110 |  | 112 | ?: no public stage description found for this stage
 MQ01 | 112 |  | 115 | ?: no public stage description found for this stage
 MQ01 | 115 |  | 120 | ?: no public stage description found for this stage
-MQ01 | 120 |  | 140 | ?: no public stage description found for this stage
+MQ01 | 120 | display a quest objective |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 140 |  | 141 | ?: no public stage description found for this stage
-MQ01 | 141 |  | 142 | ?: no public stage description found for this stage
-MQ01 | 142 |  | 143 | ?: no public stage description found for this stage
+MQ01 | 141 | complete one objective and display another |  | ?: objective wording is not established by walkthrough; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
+MQ01 | 142 | set an actor hostile |  | ?: actor and encounter are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 143 |  | 144 | ?: no public stage description found for this stage
-MQ01 | 144 |  | 146 | ?: no public stage description found for this stage
+MQ01 | 144 | advance Following in His Footsteps to its next phase | 150 | ?: next stage is explicit in supplied script; phase meaning uncertain; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 146 |  | 150 | ?: no public stage description found for this stage
-MQ01 | 150 |  | 175 | ?: no public stage description found for this stage
+MQ01 | 150 | schedule a quest update and mark an actor essential |  | ?: actor and resulting objective are not identified; https://fallout.fandom.com/wiki/Following_in_His_Footsteps [unverified]
 MQ01 | 175 | quest completed | end | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
 MQ01 | 200 | quest completed | end | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
 MQ01 | 210 | quest completed | end | https://fallout.fandom.com/wiki/Following_in_His_Footsteps

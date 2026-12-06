@@ -1,0 +1,32 @@
+# Broken Steel stages + changes ([unverified] = helper answer, not checked on Vita)
+# Broken Steel main-quest stages
+# Format: quest_edid | stage | meaning (max 12 words) | next_stage_or_end | source_url
+DLC03BS1 | 0 | initialize Broken Steel transition and water/citadel encounter state | 1 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 1 | initialize player package for the quest | 2 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 2 | restore player controls and remove temporary quest package | 10 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 10 | speak with Scribe Rothchild | 20 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 20 | assist Paladin Tristan during the assault | 30 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 30 | retrieve data from the satellite relay | 40 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 40 | deliver the data to Scribe Rothchild | 50 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 50 | report to Elder Lyons | 200 | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS1 | 200 | quest complete, 1300 XP, next quest DLC03BS2 starts | end | https://fallout.fandom.com/wiki/Death_From_Above [unverified]
+DLC03BS2 | 1 | L: unknown | 10 | ?: no public quest-stage description for stage 1 [unverified]
+DLC03BS2 | 10 | speak with Paladin Tristan | 20 | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS2 | 20 | find the ruins of Olney Powerworks | 30 | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS2 | 30 | acquire a Tesla Coil | 40 | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS2 | 40 | deliver the Tesla Coil to Paladin Tristan | 50 | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS2 | 50 | report to Paladin Tristan for the next assignment | 200 | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS2 | 200 | quest complete, 1400 XP, starts DLC03BS3 | end | https://fallout.fandom.com/wiki/Shock_Value [unverified]
+DLC03BS3 | 0 | start Who Dares Wins, display objective, unlock progression | 200 | https://fallout.fandom.com/wiki/Who_Dares_Wins [unverified]
+DLC03BS3 | 200 | complete quest, award 1500 XP, start post-quest handling | end | https://fallout.fandom.com/wiki/Who_Dares_Wins [unverified]
+
+# changes
+level cap | raises maximum level from 20 to 30; GMST 0x0100107B iMaxCharacterLevel sets the cap | https://fallout.fandom.com/wiki/Broken_Steel
+main-quest continuation | overrides MQ11 Take it Back! so activating the purifier leads to recovery and Broken Steel continuation | https://fallout.fandom.com/wiki/Take_it_Back%21
+MQ05 ending state | stage 85 is set during Broken Steel transition; exact MQ05 ending-state effect unknown | ?: public quest docs do not document this script target [unverified]
+new perks | adds Warmonger, Party Boy, Party Girl, Rad Tolerance, Nerves of Steel, Puppies!, Deep Sleep, Almost Perfect, Nuclear Anomaly, Devil's Highway, Karmic Rebalance, Escalator to Heaven, Quantum Chemist | https://fallout.fandom.com/wiki/Broken_Steel
+karma titles | adds Evil, Good and Neutral karma titles for levels 21-30; GMSTs 0x0100B02E..0x0100B04B | https://fallout.fandom.com/wiki/Broken_Steel
+Citadel and Enclave base cells | adds post-quest Citadel state and Adams Air Force Base/Enclave facilities including the mobile base crawler | https://fallout.fandom.com/wiki/Broken_Steel [unverified]
+DLC03WQ01 | adds Protecting the Water Way, investigating attacks on Aqua Pura caravans and resolving Split Jack's scheme | https://fallout.fandom.com/wiki/Protecting_the_Water_Way [unverified]
+DLC03WQ02 | adds The Amazing Aqua Cura!, exposing Griffon's fraudulent irradiated-water sales | https://fallout.fandom.com/wiki/The_Amazing_Aqua_Cura%21 [unverified]
+DLC03WQ03 | adds Holy Water, investigating Mother Curie III's irradiated-water cult and stopping its distribution | https://fallout.fandom.com/wiki/Holy_Water_%28quest%29 [unverified]
