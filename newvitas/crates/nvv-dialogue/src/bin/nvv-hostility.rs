@@ -37,7 +37,7 @@ fn main() {
     let schema = Schema::load_dir(&schema_dir).expect("schema");
     let tp = schema_dir.join("..").join("script").join("functions.json");
     let fjson: Value = serde_json::from_str(&std::fs::read_to_string(&tp).expect("functions.json")).expect("functions.json");
-    let table = fnv_script::FunctionTable::load(&tp).expect("function table");
+    let table = fnv_script::FunctionTable::load_for_schema(&tp, &schema_dir).expect("function table");
     let forms = fnv_sim::FormStore::build(&lo, &schema);
     let refs = fnv_sim::RefTable::build(&lo, &schema);
     let gd = fnv_game::GameData::build(&lo, &schema, table, &fjson, &refs);

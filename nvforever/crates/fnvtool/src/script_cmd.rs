@@ -258,7 +258,7 @@ fn with_load_order(
     f: impl FnOnce(&Loaded, &LoadOrder<'_>, &Schema) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     let tp = table_path(a);
-    let table = FunctionTable::load(&tp).with_context(|| tp.display().to_string())?;
+    let table = FunctionTable::load_for_schema(&tp, &a.schema).with_context(|| tp.display().to_string())?;
     let plugins = open_load_order(&a.lo)?;
     let lo = LoadOrder::new(&plugins)?;
     let schema = Schema::load_dir(&a.schema)?;

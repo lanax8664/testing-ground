@@ -384,6 +384,94 @@ impl FunctionTable {
         Ok(t)
     }
 
+    /// Load `functions.json`, and when `schema_dir` is Fallout 3's ESM schema
+    /// (`schemas/fo3`) also merge Fallout 3's own command table, `fo3_functions.json`
+    /// next to it ([`FunctionTable::merge_fo3`]).
+    pub fn load_for_schema(functions_json: &Path, schema_dir: &Path) -> Result<FunctionTable, TableError> {
+        let mut t = Self::load(functions_json)?;
+        if schema_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("fo3")) {
+            let p = functions_json.with_file_name("fo3_functions.json");
+            let text = std::fs::read_to_string(&p).map_err(|e| TableError::Io(p.display().to_string(), e))?;
+            t.merge_fo3(&text)?;
+        }
+        Ok(t)
+    }
+
+    // @SC02 FO3 command table merge (fo3_functions.json into FunctionTable)
+    /// Add Fallout 3's commands (`fo3_functions.json`, `fo3.script.functions/2`, read from
+    /// Fallout3.exe's command table) whose opcodes the New Vegas table lacks: the 433
+    /// shared functions have the same opcodes in both exes, so only the FO3-only ones are
+    /// added (Sin, Tan, WhichServiceMenu, …). Their parameter encodings follow the exe's
+    /// parameter type ids (xNVSE `kParamType_*`): String (0) a u16-length string,
+    /// ActorValue (5) and AnimationGroup (10) bare enum codes, Axis (8) one byte, the
+    /// rest tagged values [documented: xNVSE CommandInfo; CHOICE for the ids FO3 content
+    /// never calls]. Returns how many were added.
+    pub fn merge_fo3(&mut self, fo3: &str) -> Result<usize, TableError> {
+        let f: Value = serde_json::from_str(fo3).map_err(|e| TableError::Json("fo3_functions".into(), e))?;
+        if f.get("format").and_then(Value::as_str) != Some("fo3.script.functions/2") {
+            return Err(TableError::Format("fo3_functions: not fo3.script.functions/2".into()));
+        }
+        let mut added = 0;
+        for func in f.get("functions").and_then(Value::as_array).into_iter().flatten() {
+            let Some(op) = func.get("opcode").and_then(Value::as_str).and_then(parse_hex16) else { continue };
+            let name = func.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+            if self.functions.contains_key(&op) || name.is_empty() {
+                continue;
+            }
+            let info: Vec<&Value> = func.get("param_info").and_then(Value::as_array).into_iter().flatten().collect();
+            let id = |p: &Value| p.get("id").and_then(Value::as_u64);
+            let params = info
+                .iter()
+                .map(|p| {
+                    let ty = p.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let kind = match id(p) {
+                        Some(0) => "string",
+                        Some(1) => "int",
+                        Some(2) => "float",
+                        _ => "reference",
+                    };
+                    Param { name: ty.clone(), wiki_type: Some(ty), kind: kind.into(), optional: p.get("optional").and_then(Value::as_bool).unwrap_or(false) }
+                })
+                .collect();
+            let encodings = info
+                .iter()
+                .map(|p| match id(p) {
+                    Some(0) => ParamEnc::String,
+                    Some(5) => ParamEnc::Enum("actor_value".into()),
+                    Some(8) => ParamEnc::Axis,
+                    Some(10) => ParamEnc::Enum("anim_group".into()),
+                    _ => ParamEnc::Value,
+                })
+                .collect();
+            let fun = Function {
+                opcode: op,
+                name: name.clone(),
+                origin: Some("FO3".into()),
+                aliases: func.get("alias").and_then(Value::as_str).map(str::to_string).into_iter().collect(),
+                observed_spellings: Vec::new(),
+                params,
+                calling_reference: None,
+                condition_index: op.checked_sub(0x1000),
+                script_calls: 0,
+                scripts_using: 0,
+                condition_uses: 0,
+                console_only: false,
+                encodings,
+                trailer: Vec::new(),
+                encoding_source: EncodingSource::Default,
+                param_count: None,
+                block: None,
+                number_types: BTreeMap::new(),
+            };
+            for s in std::iter::once(&fun.name).chain(&fun.aliases) {
+                self.by_name.entry(s.to_ascii_lowercase()).or_insert(op);
+            }
+            self.functions.insert(op, fun);
+            added += 1;
+        }
+        Ok(added)
+    }
+
     pub fn get(&self, opcode: u16) -> Option<&Function> {
         self.functions.get(&opcode)
     }
@@ -453,6 +541,20 @@ pub const AV_NAMES: [&str; 77] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fo3_schema_merges_fo3_only_commands() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script");
+        let fnv = FunctionTable::load_for_schema(&script.join("functions.json"), &script.join("../fnv")).unwrap();
+        assert!(fnv.get(0x121E).is_none(), "New Vegas keeps its own table");
+        let fo3 = FunctionTable::load_for_schema(&script.join("functions.json"), &script.join("../fo3")).unwrap();
+        assert_eq!(fo3.get(0x121C).map(|f| f.name.as_str()), Some("Sin"));
+        assert_eq!(fo3.get(0x121E).map(|f| f.name.as_str()), Some("Tan"));
+        assert_eq!(fo3.get(0x1143).map(|f| f.name.as_str()), Some("WhichServiceMenu"));
+        // Shared opcodes keep New Vegas's entry and encodings.
+        assert_eq!(fo3.get(0x1039).map(|f| f.name.as_str()), Some("SetStage"));
+        assert_eq!(fo3.param_enc(0x121C, 0), ParamEnc::Value);
+    }
 
     #[test]
     fn nvse_script_functions_in_console_category_stay_unnumbered() {

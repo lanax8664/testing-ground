@@ -369,3 +369,63 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "merchant_container_persistence_tests.rs"]
 mod merchant_container_persistence_tests;
+
+// ---- Math (FO3 GECK functions; New Vegas's exe dropped their opcodes) ------------------
+
+/// The angle `deg` in degrees, or with the second parameter set the inverse function's
+/// answer in degrees [documented: GECK wiki Sin/Cos/Tan, catalogue summary "with the
+/// optional arc flag the arcsine in degrees"]. Out-of-range arc inputs give NaN as the
+/// C library does [hypothesis].
+fn trig(a: &Args, f: fn(f64) -> f64, arc: fn(f64) -> f64) -> Result<Value, String> {
+    let x = a.num(0)?;
+    Ok(Value::Num(if a.num_or(1, 0.0) != 0.0 { arc(x).to_degrees() } else { f(x.to_radians()) }))
+}
+
+/// `Sin degrees [arc]` (0x121C).
+pub fn sin(_g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    trig(a, f64::sin, f64::asin)
+}
+
+/// `Cos degrees [arc]` (0x121D).
+pub fn cos(_g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    trig(a, f64::cos, f64::acos)
+}
+
+/// `Tan degrees [arc]` (0x121E).
+pub fn tan(_g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    trig(a, f64::tan, f64::atan)
+}
+
+/// `Log x [base]` (0x1220): the natural logarithm, or in `base` when one is given
+/// [documented: catalogue summary]. A base of 0 counts as none [CHOICE].
+pub fn log(_g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let x = a.num(0)?;
+    let base = a.num_or(1, 0.0);
+    Ok(Value::Num(if base > 0.0 { x.log(base) } else { x.ln() }))
+}
+
+#[cfg(test)]
+mod math_tests {
+    use super::*;
+
+    fn n(x: f64) -> ArgValue {
+        ArgValue::Value(Value::Num(x))
+    }
+
+    #[test]
+    fn trig_in_degrees_and_arc_forms() {
+        let v = |r: Result<Value, String>| r.unwrap().num();
+        assert!((v(trig(&Args(&[n(30.0)]), f64::sin, f64::asin)) - 0.5).abs() < 1e-9);
+        assert!((v(trig(&Args(&[n(45.0)]), f64::tan, f64::atan)) - 1.0).abs() < 1e-9);
+        assert!((v(trig(&Args(&[n(1.0), n(1.0)]), f64::tan, f64::atan)) - 45.0).abs() < 1e-9);
+        assert!((v(trig(&Args(&[n(0.5), n(1.0)]), f64::cos, f64::acos)) - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fo3_math_opcodes_are_registered() {
+        for (op, name) in [(0x121C, "Sin"), (0x121D, "Cos"), (0x121E, "Tan"), (0x1220, "Log"), (0x1143, "WhichServiceMenu")] {
+            assert!(super::super::registry().iter().any(|(o, nm, _)| *o == op && *nm == name), "{name}");
+            assert!(super::super::implemented(op), "{name}");
+        }
+    }
+}

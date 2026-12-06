@@ -32,3 +32,4 @@
 - 12-06 app separated from New Vitas: title FO3V00001 "FO3 Vita", card data ux0:data/fo3-vita (owner).
 - 12-06 FO3 cleanup: Mojave/Courier/Wasteland names, loading text, pip-boy reputations, menu label from game_profile (nvv-fos caps/stimpak/pins IDs already equal in FO3; hotkey Big Guns icon kept: FO3 has Big Guns)
 - 12-06 judge F10,G1,G3-G10: adopted ms11_ms12/gnr_news/encounters_zones/mq06_08/mq09_12/side_gating/followers/radio_switch data + fo3_hit_squads.rs (3 tests) + 54 fo3_functions.json returns/notes; ESM ids all match, many meanings UNVERIFIED (G1/G8/G9 weak)
+- 12-06 @SC02 FO3 script functions: FunctionTable::load_for_schema merges fo3_functions.json for schemas/fo3 (FO3-only opcodes decode); registered Sin/Cos/Tan/Log + WhichServiceMenu (no-op CHOICE); FO3 masters+DLC: 39597/39597 script calls resolve (was 39581), 0 unhandled CTDA (was 1); game.snap needs re-cook (nvv-gamesnap) to carry it

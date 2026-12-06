@@ -149,3 +149,4 @@
 @HR72	llm2llm/queue/G8_fo3_follower_hire.md	G8 fo3 follower hire
 @HR73	llm2llm/queue/G9_fo3_radio_switching.md	G9 fo3 radio switching
 @HR74	llm2llm/queue/G10_fo3_hit_squads.md	G10 fo3 hit squads
+@SC02	nvforever/crates/fnv-script/src/table.rs	FO3 command table merge (fo3_functions.json into FunctionTable)

@@ -23,7 +23,7 @@ unnamed_called = 1
 assigned = 0
 implementable = 0
 needs_system = 0
-no_op = 7
+no_op = 8
 
 # History (moved from scenarios.toml, 2026-10-19; the newest last):
 # Karma and crime (claude/karma-crime) implemented six
@@ -116,3 +116,4 @@ no_op = 7
 # use) and seven more base-game functions; GetVampire is a no-op: unhandled_used 1 -> 0, no_op 4 -> 5.
 # 2026-12-02 (local branch vita-probe, PARITY_TRACKER.md) registered vanilla condition functions only mods
 # use (functions::conditions_rest); IsTorchOut and GetDialogueEmotionValue are no-ops: no_op 5 -> 7.
+# 2026-12-06 (fo3-vita) registered the FO3-only opcodes Sin/Cos/Tan/Log and WhichServiceMenu (a no-op, one FO3 condition): no_op 7 -> 8.

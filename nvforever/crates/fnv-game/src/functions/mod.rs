@@ -785,6 +785,13 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
+            // Fallout 3 opcodes New Vegas's exe lacks (fo3_functions.json; the table merges
+            // them for the FO3 schema, FunctionTable::merge_fo3).
+            (0x121C, "Sin", Impl(fo3::sin)),
+            (0x121D, "Cos", Impl(fo3::cos)),
+            (0x121E, "Tan", Impl(fo3::tan)),
+            (0x1220, "Log", Impl(fo3::log)),
+            (0x1143, "WhichServiceMenu", NoOp("CHOICE: stub; an Oblivion service-menu leftover (one FO3 condition): no service menu is open, 0")),
         ]
     };
     REGISTRY

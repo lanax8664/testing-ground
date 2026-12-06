@@ -165,6 +165,7 @@
 
 ## SC
 @SC01 crate fnv-script: Compiled scripts (Layer 5, format side): reading script units out of records, — `nvforever/crates/fnv-script`
+@SC02 FO3 command table merge (fo3_functions.json into FunctionTable) — `nvforever/crates/fnv-script/src/table.rs`
 
 ## SV
 @SV01 crate nvv-fos: An original game's save (`.fos`, the player's own, from the PC) as a New Vitas s — `newvitas/crates/nvv-fos`
