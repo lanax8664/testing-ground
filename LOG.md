@@ -16,3 +16,4 @@
 - 12-06 FO3 music: nvv-music `fo3()` (MUSC folders/XCMO/RDMD/ZNAM -> one-stem sets, place markers, DefaultBattle bsets; case-insensitive Music\ paths) + fnv-world sky RDAT FO3 enum/flags: FO3 redo music 0->344 markers, 0->28 sets/7 battle sets, 48 files 158 MiB; regions 0->31 lines; weatherfx 0 rainy (correct: FO3 WTHR none rainy/thunder).
 - 12-06 FO3 player side: level-up/Pip-Boy skills from fo3_actor_values (13, Big+Small Guns), FO3 skill points (11+INT-1) + perk every level (gameitems/gamechargen); start kit 10mm pistol+36 ammo+Vault suit via new_game_script, Game::start_weapon (no Fat Man); empty popup = Vita3K overlay w/o fonts, not reproduced (@GP02).
 - B7/B8/B10 judged+adopted: nvv-game fo3_lockhack/fo3_crime/fo3_chems (28 tests, fo3_ 73 pass); small fixes (const fn, FragExplosion EDID); no follow-ups needed
+- 12-06 handoff written (session end: token limit).

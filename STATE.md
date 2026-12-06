@@ -26,16 +26,6 @@ Later: performance (GL state cache, batching, multicore), polish.
 ## Open questions
 - Wasteland cooked size vs card budget (FNV comparison pending).
 
-## Next session starts here (handoff 12-06)
-1. FO3 cook was running from the OLD clone (`/home/lana/edits/projects/newvitas/newvitas/target/release/nvv-cooker`), at step 37/47 (dialogue). Log: `/mnt/internal-dsk/fo-nv-vita-data/fo3cook/cook3.log`; output `…/fo3cook/cooked` (finished steps are kept, a re-run goes on from the first unfinished one).
-2. Build in THIS repo (old clone is obsolete; delete it once the cook is done):
-   `cd newvitas && CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false bash ../scripts/capped.sh cargo build --release -p nvv-cooker -p nvv-cook -p nvv-actors -p nvv-dialogue -p nvv-music -p nvv-navcook` (host tools only; the env overrides make it multi-core; the Vita build keeps the repo profile). fnvtool: `cd nvforever && CARGO_TARGET_DIR=../newvitas/target bash ../scripts/capped.sh cargo build --release -p fnvtool`.
-3. Re-run the cook: `bash scripts/capped.sh newvitas/target/release/nvv-cooker --game "/mnt/internal-dsk/SteamLibrary/steamapps/common/Fallout 3 goty" --out /mnt/internal-dsk/fo-nv-vita-data/fo3cook/cooked --no-copy`. Each failure is usually an FNV editor ID/form ID: move it into the game profile (@GP01, `{placeholder}` in `newvitas/crates/nvv-cooker/src/steps.txt`).
-4. Vita build + emulator work (12-06): `NVV_VITA_LTO=thin NVV_VITA_CGU=16 bash newvitas/build-vpk.sh` (fat LTO default needs ~7 GB free) then `bash scripts/vita3k-run.sh` (logs in /tmp/vita3k-run/).
-5. Then: game profile in the Vita app — `grep -rln "Goodsprings\|FalloutNV.esm\|VCG01\|WastelandNV\|0x000DA726" newvitas/src newvitas/crates` (38 files); Vita build (vitaSDK `/usr/local/vitasdk`, see `vita-env.sh`); Vita3K `~/tools/vita3k/Vita3K-x86_64.AppImage`.
-5. Helper requests @HR01–@HR03 are with the owner; answers will arrive in `llm2llm/answers/`.
-6. GitLab (`origin`) refuses the key until the owner adds `~/.ssh/fo3-vita.pub`; then `scripts/push.sh`.
-7. Data disk must be mounted (`sudo mount /dev/nvme1n1 /mnt/internal-dsk`, owner) after a reboot.
 
 ## FO3 engine differences to act on (from F3)
 (F3 answer: llm2llm/answers/F3_r1.md; mod-sourced claims unverified, check against exe/ESM.)
@@ -60,3 +50,10 @@ Card: `~/.local/share/Vita3K/Vita3K/ux0/data/newvitas/cooked` → symlink to fo3
 - FIXED 12-06: level-up + Pip-Boy skills = FO3's 13 (fo3_skills), 15 pts at INT 5 (iLevelUpSkillPointsBase 11), perk every level; values 15 = 2+2*5+ceil(5/2) (Player NPC_ SPECIAL all 5), Melee/Speech 17 = Vault suit EnchClothingVaultSuitNormal +2 (data). Start kit: 10mm pistol in hand + 36 Ammo10mm + VaultSuit101 worn (CG04 lines, CHOICE).
 - Empty popup ~60 s: not reproduced on the 12-06 rerun; no app menu/IME/trophy dialog logged then. The first run had Vita3K font errors (initialize_codepage, no firmware font) at that moment and an 8 s app stall = a Vita3K-drawn overlay (likely its own menu/key press) with no fonts installed, not the app. Install the Vita3K firmware font package if it recurs.
 - Music 0 markers; loading screens 0 pictures; no achievements.json.
+
+## Next session starts here (handoff 12-06 evening)
+- DONE today: FO3 cook 47/47 (8.4 GB, fo3cook/cooked, game.txt=fo3); runtime game profile @GP02; FO3 boots in Vita3K at the Vault 101 exit (MQ01 started, 30 FPS); VPK builds on Linux (`NVV_VITA_LTO=thin NVV_VITA_CGU=16 CARGO_BUILD_JOBS=4 bash newvitas/build-vpk.sh`, ~5 min incremental); run `V3K_SHOTS="60 75" bash scripts/vita3k-run.sh newvitas/out/newvitas.vpk 90` (log + shots /tmp/vita3k-run/); FO3 skills/start kit; FO3 music/weather cook; schema overlay schemas/fo3 (97.97 %); cook tools use the profile; many FO3 rule modules adopted (nvv-game fo3_*.rs, newvitas/data/fo3/*.toml).
+- Vita3K card: ux0/data/newvitas/cooked → symlink to fo3cook/cooked (old FNV data in cooked.fnv-old).
+- WERE RUNNING at handoff (check `git log` for their commits; redo if missing): (1) real FO3 opening CG00→CG04 in gamechargen/gamelayer (debug vault-exit start kept); (2) FO3 script function table extracted from Fallout3.exe via a new `fnvtool exe commands` → nvforever/schemas/script/fo3_functions.json (C1); (3) judge of helper answers B1–B6, B9 (answers in llm2llm/answers/).
+- Helpers: ids via `scripts/next-id.sh` (A1–A10, B1… ; file starts with the id; 11 per run). Next run = the 11 files in llm2llm/queue/ (C2–C10, D1, D2): move them into current/ once the B files are judged and moved to done/. Answers arrive in ~/Downloads: archive into llm2llm/answers/<id>_r1.<ext> (raw, never edit), then remove the Downloads copies.
+- Next work: finish the opening; walk Vault 101 → Megaton in Vita3K; FNV-only leftovers (fos saves, Big Guns hotkey icon, "Loading the Mojave", "Courier"); achievements.json for FO3; loading-screen pictures (0).
