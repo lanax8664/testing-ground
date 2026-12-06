@@ -9,11 +9,11 @@
 @IX08	scripts/push.sh	push to GitLab + GitHub mirror
 @GP01	newvitas/crates/nvv-cook/src/game_profile.rs	game profile (cook side): master, main world, LOD name
 @HR01	llm2llm/current/01_PASTE_F1_script_functions.md	F1 FO3 script function table
-@HR02	llm2llm/current/02_PASTE_F2_fo3_start.md	F2 FO3 new-game start + vault-exit start
+@HR02	llm2llm/current/F2_fo3_start.md	F2 FO3 new-game start + vault-exit start
 @HR03	llm2llm/current/03_PASTE_F3_exe_differences.md	F3 FO3 vs FNV engine differences
-@HR04	llm2llm/current/04_PASTE_F4_fo3_item_layouts.md	F4 FO3 item record layouts (schema overlay)
-@HR05	llm2llm/current/05_PASTE_F5_fo3_actor_layouts.md	F5 FO3 actor/perk record layouts (schema overlay)
-@HR06	llm2llm/current/06_PASTE_F6_fo3_world_ai_layouts.md	F6 FO3 world/AI/quest layouts + FO3-only gaps
+@HR04	llm2llm/current/F4_fo3_item_layouts.md	F4 FO3 item record layouts (schema overlay)
+@HR05	llm2llm/current/F5_fo3_actor_layouts.md	F5 FO3 actor/perk record layouts (schema overlay)
+@HR06	llm2llm/current/F6_fo3_world_ai_layouts.md	F6 FO3 world/AI/quest layouts + FO3-only gaps
 @HR07	llm2llm/current/07_PASTE_F7_fo3_actor_values.md	F7 FO3 actor value table (Rust)
 @HR08	llm2llm/current/08_PASTE_F8_fo3_progression.md	F8 FO3 progression formulas (Rust)
 @HR09	llm2llm/current/09_PASTE_F9_fo3_combat_formulas.md	F9 FO3 damage/crit/VATS formulas (Rust)
@@ -82,14 +82,14 @@
 @VA02	newvitas/build-vpk.sh	Vita VPK build (Linux-native, no Python)
 @VA03	scripts/vita3k-run.sh	Vita3K install + run + log capture
 @GP02	newvitas/crates/nvv-cooked/src/game_profile.rs	runtime game profile
-@HR13	llm2llm/current/13_PASTE_A1_worlds_fix.md	A1 F11 redo worlds
-@HR14	llm2llm/current/14_PASTE_A2_fo3_opening_quests.md	A2 FO3 opening quests
-@HR15	llm2llm/current/15_PASTE_A3_fo3_karma.md	A3 FO3 karma (Rust)
-@HR16	llm2llm/current/16_PASTE_A4_fo3_perks.md	A4 FO3 perk table
-@HR17	llm2llm/current/17_PASTE_A5_fo3_radio.md	A5 FO3 radio table
-@HR18	llm2llm/current/18_PASTE_A6_fo3_pipboy_layout.md	A6 Pip-Boy 3000 layout
-@HR19	llm2llm/current/19_PASTE_A7_fo3_hud.md	A7 FO3 HUD elements
-@HR20	llm2llm/current/20_PASTE_A8_fo3_workbench_schematics.md	A8 workbench recipes
-@HR21	llm2llm/current/21_PASTE_A9_fo3_bobbleheads.md	A9 bobbleheads + skill books
-@HR22	llm2llm/current/22_PASTE_A10_fo3_sleep_rest.md	A10 sleep/wait/rest (Rust)
-@HR23	llm2llm/queue/B1_PASTE_B1_fo3_companions_levelcap.md	B1 companions + level cap
+@HR13	llm2llm/current/A1_worlds_fix.md	A1 F11 redo worlds
+@HR14	llm2llm/current/A2_fo3_opening_quests.md	A2 FO3 opening quests
+@HR15	llm2llm/current/A3_fo3_karma.md	A3 FO3 karma (Rust)
+@HR16	llm2llm/current/A4_fo3_perks.md	A4 FO3 perk table
+@HR17	llm2llm/current/A5_fo3_radio.md	A5 FO3 radio table
+@HR18	llm2llm/current/A6_fo3_pipboy_layout.md	A6 Pip-Boy 3000 layout
+@HR19	llm2llm/current/A7_fo3_hud.md	A7 FO3 HUD elements
+@HR20	llm2llm/current/A8_fo3_workbench_schematics.md	A8 workbench recipes
+@HR21	llm2llm/current/A9_fo3_bobbleheads.md	A9 bobbleheads + skill books
+@HR22	llm2llm/current/A10_fo3_sleep_rest.md	A10 sleep/wait/rest (Rust)
+@HR23	llm2llm/queue/B1_fo3_companions_levelcap.md	B1 companions + level cap
