@@ -1,4 +1,4 @@
-# FO3 perks: EDID+form ID verified vs Fallout3.esm + DLC (115/115); level_req/ranks overwritten from the ESM PERK DATA where decodable (104). effect/requires text from helper (wiki), unverified.
+# FO3 perks: EDID+form ID verified vs Fallout3.esm + DLC (115/115); level_req/ranks overwritten from the ESM PERK DATA where decodable (104). effect/requires text from helper (D7_r2, wiki), unverified.
 
 [[perk]]
 editor_id = "YaoGuaiMeatPerk"
@@ -7,10 +7,10 @@ plugin = "Fallout3.esm"
 kind = "internal"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Eat Yao guai meat"
+effect = "+10% damage for 120 seconds from the meat's temporary effect"
+source = "https://fallout.fandom.com/wiki/Yao_guai_meat_(Fallout_3)"
+unsure = "Internal consumable-effect record; the public item page documents the temporary bonus, not this editor ID."
 
 [[perk]]
 editor_id = "PsychoPerk"
@@ -19,10 +19,10 @@ plugin = "Fallout3.esm"
 kind = "internal"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Use Psycho"
+effect = "+25% damage for 4 minutes"
+source = "https://fallout.fandom.com/wiki/Psycho_(Fallout_3)"
+unsure = "Internal chem-effect record; the public consumable page documents the temporary effect, not this editor ID."
 
 [[perk]]
 editor_id = "WellRestedPerk"
@@ -31,10 +31,10 @@ plugin = "Fallout3.esm"
 kind = "internal"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Sleep in an owned bed"
+effect = "+10% XP for 12 hours"
+source = "https://fallout.fandom.com/wiki/Well_Rested"
+unsure = "Hidden temporary effect perk; not a level-up perk."
 
 [[perk]]
 editor_id = "PowerArmorTraining"
@@ -43,10 +43,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Learned from Paladin Gunny or through Operation: Anchorage; enables power armor"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Learn from Paladin Gunny after The Waters of Life, or complete Operation: Anchorage"
+effect = "Allows the player to wear power armor"
+source = "https://fallout.fandom.com/wiki/Power_Armor_Training"
+unsure = "level_req 0 because granted, not chosen on level-up."
 
 [[perk]]
 editor_id = "MS04PerceptionPerk"
@@ -55,10 +55,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "+1 Perception and +25% fire resistance from Those!"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Complete Those! and choose Ant Sight from Doctor Lesko"
+effect = "+1 Perception; +25% Fire Resistance"
+source = "https://fallout.fandom.com/wiki/Ant_Sight"
+unsure = "One of two mutually exclusive ant-serum rewards."
 
 [[perk]]
 editor_id = "MS04StrengthPerk"
@@ -67,10 +67,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "+1 Strength and +25% fire resistance from Those!"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Complete Those! and choose Ant Might from Doctor Lesko"
+effect = "+1 Strength; +25% Fire Resistance"
+source = "https://fallout.fandom.com/wiki/Ant_Might"
+unsure = "One of two mutually exclusive ant-serum rewards."
 
 [[perk]]
 editor_id = "GrimReaperSprint"
@@ -80,7 +80,7 @@ kind = "perk"
 ranks = 1
 level_req = 20
 requires = ""
-effect = "Kills in V.A.T.S. restore all Action Points"
+effect = "Kills in V.A.T.S. restore all Action Points."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -92,7 +92,7 @@ kind = "perk"
 ranks = 3
 level_req = 8
 requires = "Endurance 5"
-effect = "+15 Big Guns per rank"
+effect = "+15 Big Guns per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -104,7 +104,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = "Medicine 60"
-effect = "Chems last twice as long"
+effect = "Chems last twice as long."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -116,7 +116,7 @@ kind = "perk"
 ranks = 1
 level_req = 8
 requires = ""
-effect = "+25% V.A.T.S. accuracy with two-handed weapons"
+effect = "+25% V.A.T.S. accuracy with two-handed weapons."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -128,7 +128,7 @@ kind = "perk"
 ranks = 1
 level_req = 16
 requires = "Medicine 60"
-effect = "Half as likely to become addicted"
+effect = "Reduces the chance of chem addiction by 50%."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -140,7 +140,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = ""
-effect = "Limbs take 50% less damage"
+effect = "Limbs take 50% less damage."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -152,7 +152,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = ""
-effect = "+5% critical chance"
+effect = "+5% Critical Chance."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -164,7 +164,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = ""
-effect = "+20% health restored by Stimpaks"
+effect = "+20% Hit Points restored by Stimpaks."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -176,7 +176,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = ""
-effect = "+2 Intelligence and Perception at night"
+effect = "+2 Intelligence and +2 Perception from 6 p.m. to 6 a.m."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -188,7 +188,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = ""
-effect = "Can eat corpses to restore health; lose Karma"
+effect = "Eating a corpse restores 25 HP and costs 1 Karma."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -200,7 +200,7 @@ kind = "perk"
 ranks = 1
 level_req = 6
 requires = ""
-effect = "+25% V.A.T.S. accuracy with one-handed weapons"
+effect = "+25% V.A.T.S. accuracy with one-handed weapons."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -212,7 +212,7 @@ kind = "perk"
 ranks = 1
 level_req = 6
 requires = ""
-effect = "+5% damage; enemies may die in a bloody mess"
+effect = "+5% overall damage; more violent death animations."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -224,7 +224,7 @@ kind = "perk"
 ranks = 1
 level_req = 2
 requires = ""
-effect = "+10% damage to female targets; unique dialogue"
+effect = "+10% damage to female targets; unlocks some unique dialogue options."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -236,7 +236,7 @@ kind = "perk"
 ranks = 1
 level_req = 2
 requires = ""
-effect = "+10% damage to male targets; unique dialogue"
+effect = "+10% damage to male targets; unlocks some unique dialogue options."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -248,7 +248,7 @@ kind = "perk"
 ranks = 1
 level_req = 16
 requires = "Agility 6"
-effect = "+25 Action Points"
+effect = "+25 Action Points."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -260,7 +260,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Intelligence 4"
-effect = "+5 Science and +5 Medicine per rank"
+effect = "+5 Science and +5 Medicine per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -272,7 +272,7 @@ kind = "perk"
 ranks = 10
 level_req = 2
 requires = ""
-effect = "+1 to a chosen SPECIAL stat per rank"
+effect = "+1 to one SPECIAL attribute; up to 10 ranks."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -284,7 +284,7 @@ kind = "perk"
 ranks = 1
 level_req = 18
 requires = "Perception 7; Lockpick 70"
-effect = "Can pick a broken lock using one extra bobby pin"
+effect = "Can pick a broken lock with one additional bobby pin."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -296,7 +296,7 @@ kind = "perk"
 ranks = 1
 level_req = 18
 requires = "Energy Weapons 60; Small Guns 60"
-effect = "V.A.T.S. accuracy increases for repeated attacks on one body part"
+effect = "+5% V.A.T.S. accuracy for each queued attack on the same body part."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -307,8 +307,8 @@ plugin = "Fallout3.esm"
 kind = "perk"
 ranks = 1
 level_req = 8
-requires = "Charisma 5; neutral Karma"
-effect = "+30 Speech while Karma is neutral"
+requires = "Charisma 5; Neutral Karma"
+effect = "+30 Speech while Karma is neutral."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -320,7 +320,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = ""
-effect = "Can collect fingers from evil characters for the Regulators"
+effect = "Kills of evil characters leave fingers; turning them in grants caps and +10 Karma."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -332,7 +332,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = "Medicine 60; Science 60"
-effect = "+10 Energy Weapons; +10% Radiation, Poison and Damage Resistance"
+effect = "+10 Energy Weapons; +10% Damage Resistance, Radiation Resistance and Poison Resistance."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -344,7 +344,7 @@ kind = "perk"
 ranks = 1
 level_req = 18
 requires = "Unarmed 70"
-effect = "Chance to paralyze an enemy with a V.A.T.S. unarmed attack"
+effect = "30% chance to paralyze a target for 30 seconds with a V.A.T.S. unarmed attack."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -355,8 +355,8 @@ plugin = "Fallout3.esm"
 kind = "perk"
 ranks = 1
 level_req = 6
-requires = ""
-effect = "-50% radiation from eating and drinking"
+requires = "Endurance 5"
+effect = "Take 50% less radiation when drinking from water sources."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -368,7 +368,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = ""
-effect = "Can collect ears from good characters for Talon Company"
+effect = "Kills of good characters leave ears; turning them in grants caps and -10 Karma."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -380,7 +380,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = "Intelligence 5; Science 50"
-effect = "At low health, +50% Damage Resistance and Strength 10"
+effect = "At 20% HP or lower, gain +50% Damage Resistance and Strength 10."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -392,7 +392,7 @@ kind = "perk"
 ranks = 3
 level_req = 4
 requires = "Charisma 4"
-effect = "+5 Speech and +5 Barter per rank"
+effect = "+5 Speech and +5 Barter per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -404,7 +404,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Intelligence 4; Agility 4"
-effect = "+5 Small Guns and +5 Repair per rank"
+effect = "+5 Small Guns and +5 Repair per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -416,7 +416,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Intelligence 4"
-effect = "+5 Science and +5 Medicine per rank"
+effect = "+5 Science and +5 Medicine per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -427,10 +427,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "+5% Damage Resistance from Oasis"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Destroy Harold's heart during Oasis"
+effect = "+5% Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Barkskin"
+unsure = "Some early guide material reports +1 END/+10 DR; released-game perk is +5% DR."
 
 [[perk]]
 editor_id = "MS03Perk3E"
@@ -439,10 +439,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Guru: +3% critical chance and +6% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Guru: all optional objectives); Snide answers answers dominate"
+effect = "+6% Poison Resistance and +6% Radiation Resistance; +3% Critical Chance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk3D"
@@ -451,10 +451,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Guru: +6 Sneak, +6 Speech and +6% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Guru: all optional objectives); Sly answers answers dominate"
+effect = "+6% Poison Resistance and +6% Radiation Resistance; +6 Sneak and +6 Speech"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk3C"
@@ -463,10 +463,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Guru: +6% damage and +6% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Guru: all optional objectives); Tough answers answers dominate"
+effect = "+6% Poison Resistance and +6% Radiation Resistance; +6% Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk3B"
@@ -475,10 +475,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Guru: +6 Medicine, +6 Science and +6% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Guru: all optional objectives); Smart answers answers dominate"
+effect = "+6% Poison Resistance and +6% Radiation Resistance; +6 Medicine and +6 Science"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk2E"
@@ -487,10 +487,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Expert: +2% critical chance and +4% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Expert: 5-8 optional objectives); Snide answers answers dominate"
+effect = "+4% Poison Resistance and +4% Radiation Resistance; +2% Critical Chance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk2D"
@@ -499,10 +499,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Expert: +4 Sneak, +4 Speech and +4% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Expert: 5-8 optional objectives); Sly answers answers dominate"
+effect = "+4% Poison Resistance and +4% Radiation Resistance; +4 Sneak and +4 Speech"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk2C"
@@ -511,10 +511,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Expert: +4% damage and +4% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Expert: 5-8 optional objectives); Tough answers answers dominate"
+effect = "+4% Poison Resistance and +4% Radiation Resistance; +4% Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk2B"
@@ -523,10 +523,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Expert: +4 Medicine, +4 Science and +4% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Expert: 5-8 optional objectives); Smart answers answers dominate"
+effect = "+4% Poison Resistance and +4% Radiation Resistance; +4 Medicine and +4 Science"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk1E"
@@ -535,10 +535,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Junior Survivor: +1% critical chance and +2% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Junior Survivor: <5 optional objectives); Snide answers answers dominate"
+effect = "+2% Poison Resistance and +2% Radiation Resistance; +1% Critical Chance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk1D"
@@ -547,10 +547,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Junior Survivor: +2 Sneak, +2 Speech and +2% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Junior Survivor: <5 optional objectives); Sly answers answers dominate"
+effect = "+2% Poison Resistance and +2% Radiation Resistance; +2 Sneak and +2 Speech"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk1C"
@@ -559,10 +559,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Junior Survivor: +2% damage and +2% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Junior Survivor: <5 optional objectives); Tough answers answers dominate"
+effect = "+2% Poison Resistance and +2% Radiation Resistance; +2% Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk1B"
@@ -571,10 +571,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Junior Survivor: +2 Medicine, +2 Science and +2% resistances"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Junior Survivor: <5 optional objectives); Smart answers answers dominate"
+effect = "+2% Poison Resistance and +2% Radiation Resistance; +2 Medicine and +2 Science"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "Explorer"
@@ -584,7 +584,7 @@ kind = "perk"
 ranks = 1
 level_req = 20
 requires = ""
-effect = "Reveals locations on the world map"
+effect = "Marks all locations on the world map."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -596,7 +596,7 @@ kind = "perk"
 ranks = 1
 level_req = 6
 requires = "Luck 5"
-effect = "Find more bottle caps in containers"
+effect = "Find substantially more bottle caps in containers."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -608,7 +608,7 @@ kind = "perk"
 ranks = 1
 level_req = 4
 requires = "Intelligence 4"
-effect = "+1 skill point per skill book read"
+effect = "+1 additional skill point from each skill book."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -620,7 +620,7 @@ kind = "perk"
 ranks = 1
 level_req = 6
 requires = "Endurance 5"
-effect = "+10% Damage Resistance"
+effect = "+10% Damage Resistance."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -632,7 +632,7 @@ kind = "perk"
 ranks = 1
 level_req = 8
 requires = "Strength 5; Endurance 5"
-effect = "+50 carry weight"
+effect = "+50 Carry Weight."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -643,8 +643,8 @@ plugin = "Fallout3.esm"
 kind = "perk"
 ranks = 3
 level_req = 4
-requires = ""
-effect = "+5 Unarmed damage per rank"
+requires = "Strength 4"
+effect = "+5 Unarmed damage per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -656,7 +656,7 @@ kind = "perk"
 ranks = 1
 level_req = 4
 requires = "Intelligence 4; Science 40"
-effect = "+50% damage against insects"
+effect = "+50% damage against insects."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -668,7 +668,7 @@ kind = "perk"
 ranks = 1
 level_req = 4
 requires = "Intelligence 4"
-effect = "+3 skill points per level"
+effect = "+3 skill points each time the player levels up."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -680,7 +680,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Perception 4; Agility 4"
-effect = "+5 Lockpick and +5 Sneak per rank"
+effect = "+5 Lockpick and +5 Sneak per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -692,7 +692,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Intelligence 4"
-effect = "+10% XP per rank"
+effect = "+10% experience gained per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -704,7 +704,7 @@ kind = "perk"
 ranks = 1
 level_req = 20
 requires = "Melee Weapons 80; Sneak 80"
-effect = "+15% melee critical chance; +25% sneak-attack critical chance"
+effect = "+15% Critical Chance with melee and unarmed weapons; +25% sneak-attack critical damage."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -716,7 +716,7 @@ kind = "perk"
 ranks = 1
 level_req = 20
 requires = "Endurance 7"
-effect = "+2 Strength and gradual healing in sunlight"
+effect = "While outdoors from 6 a.m. to 6 p.m., gain +2 Strength and regenerate 1 HP every 10 seconds."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -728,7 +728,7 @@ kind = "perk"
 ranks = 1
 level_req = 18
 requires = "Intelligence 7; Science 70"
-effect = "Can retry a locked-out terminal"
+effect = "Can hack a locked-down terminal with four additional chances."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -740,7 +740,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = "Science 50"
-effect = "+25% robot damage; can shut down robots"
+effect = "+25% damage to robots; can shut down a robot by sneaking up on it."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -752,7 +752,7 @@ kind = "perk"
 ranks = 1
 level_req = 16
 requires = ""
-effect = "Choose a fourth tagged skill; +15 skill points"
+effect = "Choose a fourth Tag skill and gain +15 points in it."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -764,7 +764,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = "Luck 6"
-effect = "Chance for the Stranger to assist in V.A.T.S."
+effect = "Chance for the Mysterious Stranger to finish an enemy in V.A.T.S."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -776,7 +776,7 @@ kind = "perk"
 ranks = 1
 level_req = 16
 requires = "Perception 6; Luck 6"
-effect = "+50% critical-hit damage"
+effect = "+50% damage with critical hits."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -788,7 +788,7 @@ kind = "perk"
 ranks = 1
 level_req = 16
 requires = "Agility 6"
-effect = "+25 Action Points"
+effect = "+25 Action Points."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -800,7 +800,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = "Charisma 6; Barter 60"
-effect = "Items cost 25% less"
+effect = "All item prices are 25% lower."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -812,7 +812,7 @@ kind = "perk"
 ranks = 1
 level_req = 14
 requires = "Perception 6; Agility 6"
-effect = "Avoids triggering floor traps and mines"
+effect = "Floor traps and mines are not triggered."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -824,7 +824,7 @@ kind = "perk"
 ranks = 2
 level_req = 10
 requires = "Charisma 6"
-effect = "Animals become friendly; rank 2 makes them assist in combat"
+effect = "Rank 1: hostile animals do not attack; rank 2: animals may aid you in combat."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -836,7 +836,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = "Perception 6; Agility 6"
-effect = "+25% V.A.T.S. head-hit chance"
+effect = "+25% chance to hit a target's head in V.A.T.S."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -848,7 +848,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = "Agility 6; Sneak 50"
-effect = "+10 Sneak; movement and armor no longer hinder sneaking"
+effect = "+10 Sneak; movement speed and armor weight no longer penalize sneaking."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -860,7 +860,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = "Explosives 60"
-effect = "+50% damage with fire-based weapons"
+effect = "+50% damage with fire-based weapons."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -872,7 +872,7 @@ kind = "perk"
 ranks = 1
 level_req = 12
 requires = "Endurance 6"
-effect = "+30 Hit Points"
+effect = "+30 maximum Hit Points."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -884,7 +884,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = "Sneak 60"
-effect = "Can silently kill sleeping non-player characters"
+effect = "Can instantly kill a sleeping NPC and earn bonus XP."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -896,7 +896,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = ""
-effect = "Immediately gain a level"
+effect = "Immediately gain one level."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -908,7 +908,7 @@ kind = "perk"
 ranks = 3
 level_req = 6
 requires = "Explosives 50"
-effect = "+20% explosive damage per rank"
+effect = "+20% damage with explosives per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -920,7 +920,7 @@ kind = "perk"
 ranks = 1
 level_req = 8
 requires = "Luck 5"
-effect = "Find more ammunition in containers"
+effect = "Find substantially more ammunition in containers."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -932,7 +932,7 @@ kind = "perk"
 ranks = 1
 level_req = 8
 requires = "Endurance 5"
-effect = "+25% Radiation Resistance"
+effect = "+25% Radiation Resistance."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -943,10 +943,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "-50% chance for enemies to score critical hits"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Convince Moira Brown to abandon the Wasteland Survival Guide"
+effect = "Enemies have 50% lower chance to critically hit you; 30% discount at Craterside Supply"
+source = "https://fallout.fandom.com/wiki/Dream_Crusher"
+unsure = "Mutually exclusive with the Wasteland Survival Guide survivor reward perks."
 
 [[perk]]
 editor_id = "MS03MutationPerk"
@@ -955,10 +955,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Crippled limbs regenerate at high radiation"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Reach 600 rads during the radiation chapter of the Wasteland Survival Guide"
+effect = "Crippled limbs regenerate while suffering Advanced Radiation Poisoning"
+source = "https://fallout.fandom.com/wiki/Rad_Regeneration"
+unsure = "Quest reward; sources differ on the exact radiation threshold at which the effect activates."
 
 [[perk]]
 editor_id = "MS03Perk1A"
@@ -967,10 +967,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Junior Survivor: +5 HP and +2% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Junior Survivor: <5 optional objectives); Normal answers answers dominate"
+effect = "+2% Poison Resistance and +2% Radiation Resistance; +5 HP"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk2A"
@@ -979,10 +979,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Expert: +10 HP and +4% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Expert: 5-8 optional objectives); Normal answers answers dominate"
+effect = "+4% Poison Resistance and +4% Radiation Resistance; +10 HP"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS03Perk3A"
@@ -991,10 +991,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Survival Guru: +15 HP and +6% Radiation and Poison Resistance"
-source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
-unsure = "level_req 0 because quest reward variant"
+requires = "Complete Wasteland Survival Guide (Survival Guru: all optional objectives); Normal answers answers dominate"
+effect = "+6% Poison Resistance and +6% Radiation Resistance; +15 HP"
+source = "https://fallout.fandom.com/wiki/Survival_Expert"
+unsure = "Reward variant determined by optional-objective count and the most frequent debrief answer style."
 
 [[perk]]
 editor_id = "MS08RewardPerk"
@@ -1003,10 +1003,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "+10% V.A.T.S. accuracy from The Replicated Man"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Expose Harkness / side with Dr. Zimmer in The Replicated Man"
+effect = "+10% hit chance in V.A.T.S."
+source = "https://fallout.fandom.com/wiki/Wired_Reflexes"
+unsure = "level_req 0 because this is a quest reward, not a level-up selection."
 
 [[perk]]
 editor_id = "ChildAtHeart"
@@ -1016,7 +1016,7 @@ kind = "perk"
 ranks = 1
 level_req = 4
 requires = "Charisma 4"
-effect = "Unlocks additional child-related dialogue"
+effect = "Unlocks additional dialogue options with children."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1027,10 +1027,10 @@ plugin = "Fallout3.esm"
 kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "Blood packs restore 20 Hit Points"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+requires = "Complete Blood Ties and receive Vance's training by making an alliance with the Family"
+effect = "Blood packs restore 20 HP instead of 1"
+source = "https://fallout.fandom.com/wiki/Hematophage"
+unsure = "level_req 0 because granted through a quest."
 
 [[perk]]
 editor_id = "LittleLeaguer"
@@ -1040,7 +1040,7 @@ kind = "perk"
 ranks = 3
 level_req = 2
 requires = "Strength 4"
-effect = "+5 Melee Weapons and +5 Explosives per rank"
+effect = "+5 Melee Weapons and +5 Explosives per rank."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1048,13 +1048,13 @@ unsure = ""
 editor_id = "DLC02CovertOps"
 form_id = "0100BF70"
 plugin = "Anchorage.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = "+3 Small Guns, +3 Energy Weapons and +3 Lockpick per rank"
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "level_req 0 because ranks are earned by finding Operation: Anchorage intel; rank cap should be verified"
+requires = "Collect all 10 Intel suitcases in Operation: Anchorage"
+effect = "+3 Science, +3 Small Guns, +3 Lockpick"
+source = "https://fallout.fandom.com/wiki/Covert_Ops"
+unsure = "level_req 0 because granted for the DLC objective."
 
 [[perk]]
 editor_id = "DLC03QuantumChemist"
@@ -1063,8 +1063,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 22
-requires = ""
-effect = "Converts 10 Nuka-Cola Quantum into 1 regular Nuka-Cola Quantum"
+requires = "Science 70"
+effect = "Every 10 Nuka-Colas acquired are converted into 1 Nuka-Cola Quantum"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1075,8 +1075,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 24
-requires = "Bad or neutral Karma"
-effect = "Karma becomes Very Good"
+requires = "Karma lower than Very Good"
+effect = "Sets Karma to Very Good"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1087,8 +1087,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 24
-requires = "Good or evil Karma"
-effect = "Karma becomes neutral"
+requires = "Karma is not Neutral"
+effect = "Sets Karma to Neutral"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1099,8 +1099,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 24
-requires = "Good or neutral Karma"
-effect = "Karma becomes Very Evil"
+requires = "Karma higher than Very Evil"
+effect = "Sets Karma to Very Evil"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1112,7 +1112,7 @@ kind = "perk"
 ranks = 1
 level_req = 30
 requires = ""
-effect = "Creates a nuclear blast when health is critically low"
+effect = "At 20 HP or less, triggers a nuclear explosion"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1124,7 +1124,7 @@ kind = "perk"
 ranks = 1
 level_req = 30
 requires = ""
-effect = "Raises all SPECIAL stats to 9"
+effect = "Raises all SPECIAL attributes to 9"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1136,7 +1136,7 @@ kind = "perk"
 ranks = 1
 level_req = 22
 requires = ""
-effect = "Grants Well Rested bonus after sleeping in any bed"
+effect = "Sleeping in any bed grants Well Rested (+10% XP) for 8 hours"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1147,8 +1147,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 22
-requires = "Dogmeat must have died"
-effect = "A new Dogmeat puppy can be recruited"
+requires = ""
+effect = "A new Dogmeat puppy appears if Dogmeat dies"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1160,7 +1160,7 @@ kind = "perk"
 ranks = 1
 level_req = 26
 requires = "Agility 7"
-effect = "Action Points regenerate faster"
+effect = "Regenerates 1 Action Point every 10 seconds"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1172,7 +1172,7 @@ kind = "perk"
 ranks = 1
 level_req = 26
 requires = "Endurance 7"
-effect = "Removes negative effects of minor radiation exposure"
+effect = "Removes effects of minor radiation poisoning"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1184,7 +1184,7 @@ kind = "perk"
 ranks = 1
 level_req = 28
 requires = ""
-effect = "+2 Charisma"
+effect = "Prevents alcohol addiction"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1196,7 +1196,7 @@ kind = "perk"
 ranks = 1
 level_req = 28
 requires = ""
-effect = "+2 Charisma"
+effect = "Prevents alcohol addiction"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1207,8 +1207,8 @@ plugin = "BrokenSteel.esm"
 kind = "perk"
 ranks = 1
 level_req = 26
-requires = ""
-effect = "Unlocks schematics for all custom weapons"
+requires = "Intelligence 7"
+effect = "Unlocks all weapon and armor schematics at rank 3"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1220,7 +1220,7 @@ kind = "perk"
 ranks = 1
 level_req = 28
 requires = "Endurance 7"
-effect = "Radiation level slowly decreases over time"
+effect = "Removes 1 Rad every 20 seconds"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1232,7 +1232,7 @@ kind = "perk"
 ranks = 1
 level_req = 10
 requires = ""
-effect = "Immediately gain a level"
+effect = "Immediately gain one level."
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1244,7 +1244,7 @@ kind = "perk"
 ranks = 1
 level_req = 24
 requires = ""
-effect = "Raises SPECIAL stats below 5 to 5"
+effect = "Raises all SPECIAL attributes below 5 to 5"
 source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
 unsure = ""
 
@@ -1257,20 +1257,20 @@ ranks = 1
 level_req = 1
 requires = ""
 effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+source = "https://fallout.fandom.com/wiki/Punga_Power!"
+unsure = "Cut form of Punga Power! (xx011097); separate effect and acquisition are not documented."
 
 [[perk]]
 editor_id = "DLC04PungaPoweralt01"
 form_id = "01011096"
 plugin = "PointLookout.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 1
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Complete Walking with Spirits"
+effect = "Improves radiation recovery from wild and refined punga fruit"
+source = "https://fallout.fandom.com/wiki/Punga_Power!"
+unsure = "level_req 0 because granted for completing the Point Lookout quest."
 
 [[perk]]
 editor_id = "DLC04MirelurkEcology"
@@ -1280,21 +1280,21 @@ kind = "internal"
 ranks = 1
 level_req = 1
 requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+effect = "+5 damage against Mirelurks (intended; shipped perk effect is broken)"
+source = "https://fallout.fandom.com/wiki/Mirelurk_Ecology"
+unsure = "Cut content; not obtainable in normal play. The data condition is misplaced, so the perk has no effect."
 
 [[perk]]
 editor_id = "DLC04FF06GhoulEcology"
 form_id = "0100D1FE"
 plugin = "PointLookout.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 1
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Read Plik's journal in the Coastal Grotto during Plik's Safari"
+effect = "+5 damage per hit (bug causes it to affect all targets)"
+source = "https://fallout.fandom.com/wiki/Ghoul_Ecology"
+unsure = "level_req 0 because granted by a Point Lookout discovery."
 
 [[perk]]
 editor_id = "DLC04GrayMatters"
@@ -1304,9 +1304,9 @@ kind = "internal"
 ranks = 1
 level_req = 1
 requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+effect = "75% less damage from head hits (actual data effect; description says 25%)"
+source = "https://fallout.fandom.com/wiki/Gray_Matters"
+unsure = "Cut content; not obtainable in normal play."
 
 [[perk]]
 editor_id = "DLC04SwingForTheFences"
@@ -1316,66 +1316,66 @@ kind = "internal"
 ranks = 1
 level_req = 1
 requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+effect = "+10 damage with melee weapons"
+source = "https://fallout-archive.fandom.com/wiki/Swing_For_The_Fences"
+unsure = "Cut content; not obtainable in normal play."
 
 [[perk]]
 editor_id = "DLC04SuperiorDefender"
 form_id = "0100D1FA"
 plugin = "PointLookout.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 1
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Complete The Local Flavor"
+effect = "+5 damage and +10 Damage Resistance while standing still"
+source = "https://fallout.fandom.com/wiki/Superior_Defender"
+unsure = "level_req 0 because granted by a Point Lookout quest."
 
 [[perk]]
 editor_id = "DLC01PittFighter"
 form_id = "010073EA"
 plugin = "ThePitt.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Complete the fights in The Hole"
+effect = "+3% Damage Resistance; +3% Radiation Resistance"
+source = "https://fallout.fandom.com/wiki/Pitt_Fighter"
+unsure = "level_req 0 because granted during The Pitt."
 
 [[perk]]
 editor_id = "DLC01AutoAxpert"
 form_id = "010073E8"
 plugin = "ThePitt.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 1
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Collect 10 steel ingots in the Steelyard"
+effect = "+25% damage with the Auto Axe and its variants"
+source = "https://fallout.fandom.com/wiki/Auto_Axpert"
+unsure = "level_req 0 because granted for a The Pitt collection objective."
 
 [[perk]]
 editor_id = "DLC01BoosterShot"
 form_id = "01007354"
 plugin = "ThePitt.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Complete Free Labor"
+effect = "+10% Radiation Resistance"
+source = "https://fallout.fandom.com/wiki/Booster_Shot"
+unsure = "level_req 0 because granted at the end of The Pitt quest."
 
 [[perk]]
 editor_id = "DLC05Xenotech"
 form_id = "0100ABB0"
 plugin = "Zeta.esm"
-kind = "internal"
+kind = "quest"
 ranks = 1
 level_req = 0
-requires = ""
-effect = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
-unsure = "unknown"
+requires = "Kill 10 enemies with alien weapons at the Mothership Zeta shooting range"
+effect = "+20% damage with alien weapons"
+source = "https://fallout.fandom.com/wiki/Xenotech_Expert"
+unsure = "level_req 0 because granted for a DLC challenge."

@@ -1,0 +1,82 @@
+format = "fo3.dlc.entrypoints/1"
+
+[dlc.operation_anchorage]
+esm = "Anchorage.esm"
+trigger = "After leaving Vault 101, the Outcast distress broadcast is received in the Capital Wasteland; follow it to Bailey's Crossroads and the Outcast outpost. The simulation itself begins later when the player enters the simulation pod."
+trigger_quest_edid = "DLC02OA1"
+trigger_stage = 10
+entry_worldspace_edid = "DLC02AnchorageBattle"
+entry_marker = "Bailey's Crossroads Metro / Outcast outpost; proceed to the VSS simulation room and enter the neural-interface simulation pod. The radio objective's map marker is near Bailey's Crossroads, not a direct teleport marker."
+entry_marker_is_edid = false
+unsure = false
+reason = "Quest stage 10 is documented as investigating the Outcast radio signal. Stage 50 is the later simulation-pod entry objective; the actual transfer into the Anchorage simulation is not the initial DLC trigger. DLC02AnchorageBattle is the supplied Anchorage simulation WRLD."
+sources = [
+  "https://fallout.fandom.com/wiki/Aiding_the_Outcasts",
+  "https://fallout.fandom.com/wiki/Outcast_distress_signal",
+  "https://fallout.fandom.com/wiki/Operation%3A_Anchorage_%28add-on%29",
+  "https://fallout.fandom.com/wiki/Operation%3A_Anchorage_conversations"
+]
+
+[dlc.the_pitt]
+esm = "ThePitt.esm"
+trigger = "After the add-on is installed, the Wernher distress signal is received in the Capital Wasteland. Follow it to the radio tower, meet Wernher, then travel to the train tunnel and board the train to the Pitt."
+trigger_quest_edid = "DLC01Quest01"
+trigger_stage = ""
+entry_worldspace_edid = "DLC01PittWorld"
+entry_marker = "Train Tunnel map marker; the train tunnel entrance and train transition take the player into The Pitt."
+entry_marker_is_edid = false
+unsure = true
+reason = "Quest and destination worldspace match the supplied ESM lists and published quest/location pages. I could not verify the exact QUST stage number that starts the radio/entry flow, so it is intentionally blank."
+sources = [
+  "https://fallout.fandom.com/wiki/Into_The_Pitt",
+  "https://fallout.fandom.com/wiki/Train_tunnel_%28The_Pitt%29",
+  "https://fallout.fandom.com/wiki/Fallout_3_quests"
+]
+
+[dlc.broken_steel]
+esm = "BrokenSteel.esm"
+trigger = "Broken Steel's post-game continuation becomes available after Take it Back! completes with Project Purity activated. The player wakes at the Citadel two weeks later; Death From Above then begins. This is a post-main-quest continuation, not a separate radio/map-marker journey."
+trigger_quest_edid = "MQ11"
+trigger_stage = ""
+entry_worldspace_edid = "DLC03CitadelWorld"
+entry_marker = "Citadel wake-up / initial Death From Above quest start; no separate map marker, door, or teleport is used to enter the add-on."
+entry_marker_is_edid = false
+unsure = true
+reason = "MQ11 stage 60 is the normal Project Purity activation completion, while stages 61 and 65 are alternate airlock completion variants. Sources confirm the activation condition and Citadel wake-up but do not establish one universal stage value across those variants. DLC03BS1 is the first Broken Steel quest, but it is not the trigger quest listed for the base-game handoff."
+sources = [
+  "https://fallout.fandom.com/wiki/Take_it_Back%21",
+  "https://fallout-archive.fandom.com/wiki/Death_From_Above",
+  "https://fallout.fandom.com/wiki/Broken_Steel"
+]
+
+[dlc.point_lookout]
+esm = "PointLookout.esm"
+trigger = "After the add-on is installed and the player has entered the Capital Wasteland, a notification announces the Duchess Gambit at Riverboat Landing. Speak to Tobar, obtain passage, then activate the cot aboard the boat to travel to Point Lookout."
+trigger_quest_edid = "DLC04MQ01"
+trigger_stage = 10
+entry_worldspace_edid = "DLC4Pointlookout"
+entry_marker = "Duchess Gambit at Riverboat Landing; Tobar sells passage and the cot aboard the boat initiates the trip/transition."
+entry_marker_is_edid = false
+unsure = false
+reason = "The Local Flavor stage 10 is documented as investigating the riverboat; stages 30 and 50 cover securing passage and the trip. The destination is the supplied Point Lookout worldspace."
+sources = [
+  "https://fallout.fandom.com/wiki/The_Local_Flavor",
+  "https://fallout.fandom.com/wiki/Point_Lookout_%28add-on%29"
+]
+
+[dlc.mothership_zeta]
+esm = "Zeta.esm"
+trigger = "After leaving Vault 101, an indistinct alien radio broadcast can be detected in the Wasteland. Follow the Recon Craft Theta signal to the alien crash site; approaching the craft triggers abduction and places the player in the ship's holding cells."
+trigger_quest_edid = "DLC05MZ1"
+trigger_stage = 10
+entry_worldspace_edid = ""
+entry_marker = "Alien crash site / Recon Craft Theta signal; approaching the crashed craft triggers the abduction. Initial arrival is the Holding Cells interior (cell DLC05HoldingCells), not a DLC-owned worldspace or map marker."
+entry_marker_is_edid = false
+unsure = false
+reason = "Not of This World stage 10 is documented as investigating the strange Wasteland radio signal. Zeta.esm supplies no WRLD in the provided record list; the initial destination is the Holding Cells cell."
+sources = [
+  "https://fallout.fandom.com/wiki/Not_of_This_World",
+  "https://fallout.fandom.com/wiki/Alien_crash_site",
+  "https://fallout.fandom.com/wiki/Holding_cells",
+  "https://fallout.fandom.com/wiki/Mothership_Zeta_%28add-on%29"
+]

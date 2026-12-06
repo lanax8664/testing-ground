@@ -1,0 +1,90 @@
+# fo3_gnr_flags.txt
+# Fallout 3 / GOTY — Galaxy News Radio, Three Dog and broadcast flags
+# Fields: kind | edid | stage_or_empty | meaning (<=12 words) | effect_on_broadcast | source_url
+# No radio tracks or dialogue text included.
+#
+# Source policy: meanings/effects are included only where public documentation
+# supports them. "?: ..." marks unresolved mappings; supplied stage/EDID inputs
+# are not independently validated here.
+#
+# MQ02 public-reference caution:
+# The Fallout Wiki quest page identifies MQ02 as FormID 00022486, while the
+# supplied input associates MQ02 with 00014E88 and separately names
+# RadioGalaxyNewsQuest as 00022486. This file preserves the supplied EDID/stage
+# input and does not resolve that record-identity discrepancy.
+#
+# MS03 caution:
+# Public quest-stage documentation uses several indices that differ from the
+# supplied stage list (for example 12 vs 14, 16 vs 21, 26 vs 25).
+# Do not transfer a meaning to a different index by assumption.
+
+stage | MQ02 | 0 | ?: no public stage meaning located | | ?: https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 10 | find the Museum of Technology | | https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 20 | retrieve the communications relay dish | | https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 30 | find the Washington Monument | | https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 40 | repair the damaged radio relay | signal range increases after dish installation | https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 50 | speak to Three Dog about Dad; public page marks quest finished | dish-repair broadcast announces restored signal | https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 200 | quest complete; station is back on the air | Three Dog broadcasts normally | ?: exact stage-200 meaning not found in public stage table; https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+stage | MQ02 | 250 | ?: failure-stage meaning not documented | | ?: https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)
+
+stage | MS03 | 0 | ?: no public stage meaning located | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 2 | ask Moira Brown about her book | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 5 | help Moira with Chapter 1 | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 10 | find food in the Super-Duper Mart | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 14 | ?: public stage table lists 12, not 14 | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 20 | contract radiation sickness (200 rads) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 21 | ?: public stage table lists return at 26, not 21 | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 24 | contract more severe radiation sickness (600 rads) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 25 | ?: public stage table lists return at 26, not 25 | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 30 | travel to the playground in Minefield | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 34 | bring a landmine to Moira (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 38 | help Moira with Chapter 2 | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 40 | test repellent on three mole rats | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 44 | test repellent on seven more mole rats (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 50 | place Observer in Anchorage War Memorial nest | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 54 | avoid killing mirelurks in Anchorage War Memorial (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 60 | become seriously injured (50% health or less) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 61 | ?: public stage table lists crippling injury at 64 | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 64 | receive a crippling injury (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 65 | ?: public stage table lists return at 66 | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 68 | help Moira with the last chapter | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 70 | learn the history of Rivet City | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 74 | check other sources to confirm Rivet City's history (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 80 | install Processor Widget in RobCo mainframe | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 84 | reprogram RobCo mainframe (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 90 | access Arlington Public Library card catalog | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 94 | retrieve complete library archives (optional) | | https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 100 | ?: no matching public stage entry located | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 105 | ?: no matching public stage entry located | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 200 | ?: completion branch not mapped to public commentary | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 210 | ?: failure-stage meaning not documented | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 215 | ?: alternate completion branch not mapped publicly | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 225 | ?: alternate completion branch not mapped publicly | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+stage | MS03 | 250 | ?: alternate completion branch not mapped publicly | | ?: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)
+
+global | MQ01ThreeDogTellInfo | | GECK lists global; precise flag semantics not described | | ?: https://geckwiki.com/index.php?title=List_of_Fallout_3_Global_Variables
+global | GNRDishDone | | set when relay dish repair finishes | enables stronger, wider GNR signal | https://fallout.fandom.com/wiki/MQ02RelayBeforeScript
+
+quest | DialogueGNR | | Three Dog dialogue-state quest | tracks completed, second-phase and decision dialogue states | https://fallout.fandom.com/wiki/DialogueGNRQuestScript
+quest | RadioGalaxyNewsQuest | | main GNR radio quest and broadcast-topic container | selects Three Dog news, announcements and radio segments | https://www.nexusmods.com/fallout3/mods/6901?tab=description
+quest | MQ04RadioQuest | | ?: exact quest purpose not documented in allowed public references | | ?: no verified public source located
+quest | MS03Fin | | ?: likely Wasteland Survival Guide completion support; exact role unverified | | ?: no verified public source located
+quest | FFRadioSignals01 | | Signal Kilo Bravo broadcast and its radio activators | controls a local encoded radio signal | https://fallout-archive.fandom.com/wiki/Signal_Kilo_Bravo
+quest | FFRadioSignals03 | | ?: one of the local encoded signal-broadcast quests | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals04 | | ?: one of the local encoded signal-broadcast quests | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals05 | | ?: one of the local encoded signal-broadcast quests | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals02 | | ?: similar local signal-broadcast quest | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals06 | | ?: similar local signal-broadcast quest | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals07 | | ?: similar local signal-broadcast quest | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals08 | | ?: similar local signal-broadcast quest | | ?: similar-quest role supplied in request; no individual public source located
+quest | FFRadioSignals09 | | ?: similar local signal-broadcast quest | | ?: similar-quest role supplied in request; no individual public source located
+
+# Broadcast-system context (not individual tracks):
+# RadioGNRScript describes generic news, player-exploit stories, karma titles,
+# PSAs, Three Dog death state and quest-completion flags. It is not a quest stage.
+# Source: https://fallout.fandom.com/wiki/RadioGNRScript
+# Three Dog's Wasteland Survival Guide commentary depends on research quality:
+# minimal research prompts negative commentary; good research prompts endorsement.
+# The public quest page does not map that result to the supplied MS03 completion
+# stage numbers, so no stage-specific broadcast effect is asserted.
+# Source: https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)

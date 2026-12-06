@@ -1,0 +1,118 @@
+opcode | name | returns | used_in_vanilla | what_it_does | source
+0x1011 | SetAtStart | void | unknown | Marks the calling reference to be positioned at its starting location. | https://geckwiki.com/index.php/SetAtStart
+0x1014 | LoopGroup | void | unknown | Loops the specified animation group with the supplied count and flags. | https://geckwiki.com/index.php/LoopGroup
+0x1015 | SkipAnim | void | unknown | Skips the current animation sequence. | https://geckwiki.com/index.php/SkipAnim
+0x101E | Cast | void | no | Oblivion leftover; registered in Fallout 3 but does nothing when called. | https://geckwiki.com/index.php?title=Cast
+0x1027 | GetDisease |  | unknown |  | 
+0x104E | StreamMusic | void | unknown | Starts streaming the specified music track. | https://geckwiki.com/index.php/StreamMusic
+0x1067 | IsShieldOut |  | unknown |  | 
+0x1076 | GetActorAggroRadiusViolated |  | unknown |  | 
+0x1077 | GetCrimeKnown |  | unknown |  | 
+0x107A | GetCrime |  | unknown |  | 
+0x107B | IsGreetingPlayer |  | unknown |  | 
+0x107D | IsGuard |  | unknown |  | 
+0x108A | ModFactionRank | void | unknown | Changes the calling actor's rank in the specified faction. | https://geckwiki.com/index.php/ModFactionRank
+0x1099 | CanHaveFlames |  | unknown |  | 
+0x109A | HasFlames |  | unknown |  | 
+0x109B | AddFlames |  | unknown |  | 
+0x109C | RemoveFlames |  | unknown |  | 
+0x109E | MoveToMarker | void | unknown | Moves the calling reference to a marker, with optional positional offsets. | https://geckwiki.com/index.php/MoveTo
+0x10A4 | SetSize | void | unknown | Sets the calling actor's size to the specified value. | https://geckwiki.com/index.php/SetSize
+0x10A7 | GetFactionReaction | int | unknown | Returns the reaction value between the two specified factions. | https://geckwiki.com/index.php/GetFactionReaction
+0x10A9 | ModFactionReaction | void | unknown | Changes the reaction value between two factions. | https://geckwiki.com/index.php/ModFactionReaction
+0x10B3 | SelectPlayerSpell | void | unknown | Selects the specified spell in the player's spell selection. | https://geckwiki.com/index.php/SelectPlayerSpell
+0x10B5 | IsActorDetected |  | unknown |  | 
+0x10BF | ModAmountSoldStolen |  | unknown |  | 
+0x10C2 | SetPCExpelled |  | unknown |  | 
+0x10C3 | GetPCFactionMurder |  | unknown |  | 
+0x10C4 | SetPCFactionMurder |  | unknown |  | 
+0x10C7 | GetPCFactionAttack |  | unknown |  | 
+0x10C8 | SetPCFactionAttack |  | unknown |  | 
+0x10D0 | GetForceRun |  | unknown |  | 
+0x10D1 | SetForceRun |  | unknown |  | 
+0x10D4 | AdvancePCSkill | void | unknown | Advances the player's specified skill by the given amount. | https://geckwiki.com/index.php/AdvancePCSkill
+0x10D5 | AdvancePCLevel | void | unknown | Advances the player by one character level. | https://geckwiki.com/index.php/AdvancePCLevel
+0x10D8 | SetDefaultOpen | void | unknown | Sets whether the reference uses its default open state. | https://geckwiki.com/index.php/SetDefaultOpen
+0x10D9 | ShowClassMenu |  | unknown |  | 
+0x10DC | ShowNameMenu |  | unknown |  | 
+0x10E1 | GetPersuasionNumber |  | unknown |  | 
+0x10E4 | GetIsClassDefault |  | unknown |  | 
+0x10E5 | GetClassDefaultMatch |  | unknown |  | 
+0x10E9 | GetPackageTarget | ref | unknown | Returns the target reference of the actor's current package. | https://geckwiki.com/index.php/GetPackageTarget
+0x10EA | ShowSpellMaking |  | unknown |  | 
+0x10F0 | SetClass | void | unknown | Assigns the specified class to the calling actor. | https://geckwiki.com/index.php/SetClass
+0x1102 | GetUsedItemLevel |  | unknown |  | 
+0x1105 | ForceTakeCover | void | unknown | Orders the specified actor to take cover. | https://geckwiki.com/index.php/ForceTakeCover
+0x1106 | ModBarterGold | void | unknown | Adjusts the amount of barter gold available to the merchant. | https://geckwiki.com/index.php/ModBarterGold
+0x1107 | SetBarterGold | void | unknown | Sets the amount of barter gold available to the merchant. | https://geckwiki.com/index.php/SetBarterGold
+0x1108 | GetBarterGold | int | unknown | Returns the merchant's current barter-gold amount. | https://geckwiki.com/index.php/GetBarterGold
+0x110F | ModPCSkill | void | unknown | Modifies the player's specified skill by the given amount. | https://geckwiki.com/index.php/ModPCSkill
+0x1110 | ModPCAttribute | void | unknown | Modifies the player's specified SPECIAL attribute by the given amount. | https://geckwiki.com/index.php/ModPCAttribute
+0x111A | IsHorseStolen |  | unknown |  | 
+0x1124 | PlayMagicEffectVisuals | void | unknown | Plays the visual effect for the specified magic effect. | https://geckwiki.com/index.php/PlayMagicEffectVisuals
+0x1126 | StopMagicEffectVisuals | void | unknown | Stops the visual effect for the specified magic effect. | https://geckwiki.com/index.php/StopMagicEffectVisuals
+0x112A | EnableLinkedPathPoints | void | unknown | Enables path points linked to the calling reference. | https://geckwiki.com/index.php/EnableLinkedPathPoints
+0x112B | DisableLinkedPathPoints | void | unknown | Disables path points linked to the calling reference. | https://geckwiki.com/index.php/DisableLinkedPathPoints
+0x112E | ToggleActorsAI | void | unknown | Toggles AI processing for actors. | https://geckwiki.com/index.php/ToggleActorsAI
+0x112F | IsActorsAIOff |  | unknown |  | 
+0x1132 | IsActorUsingATorch |  | unknown |  | 
+0x1134 | ResetFallDamageTimer | void | unknown | Resets the timer used to determine fall damage. | https://geckwiki.com/index.php/ResetFallDamageTimer
+0x113B | GetTotalPersuasionNumber |  | unknown |  | 
+0x113D | ModScale | void | unknown | Adjusts the calling reference's scale by the specified amount. | https://geckwiki.com/index.php/ModScale
+0x113E | GetIdleDoneOnce |  | unknown |  | 
+0x113F | KillAllActors | void | unknown | Kills actors in the current area, optionally limited by actor filter. | https://geckwiki.com/index.php/KillAllActors
+0x1140 | GetNoRumors | int | unknown | Returns whether the actor is prevented from sharing rumors. | https://geckwiki.com/index.php/GetNoRumors
+0x1141 | SetNoRumors | void | unknown | Sets whether the actor is prevented from sharing rumors. | https://geckwiki.com/index.php/SetNoRumors
+0x1143 | WhichServiceMenu | int | unknown | Returns the service menu currently being used. | https://geckwiki.com/index.php/WhichServiceMenu
+0x1145 | FunctionUnused16 |  | unknown |  | 
+0x1147 | IsRidingHorse |  | unknown |  | 
+0x114B | DuplicateAllItems | void | unknown | Duplicates the items in the specified container into the calling container. | https://geckwiki.com/index.php/DuplicateAllItems
+0x114D | EssentialDeathReload |  | unknown |  | 
+0x114E | SetShowQuestItems | void | unknown | Sets whether quest items are displayed in the container menu. | https://geckwiki.com/index.php/SetShowQuestItems
+0x114F | DuplicateNPCStats |  | unknown |  | 
+0x1153 | IsPlayersLastRiddenHorse |  | unknown |  | 
+0x1154 | SetActorRefraction | void | unknown | Sets the actor's refraction amount. | https://geckwiki.com/index.php/SetActorRefraction
+0x1156 | SetRigidBodyMass | void | unknown | Sets the rigid-body mass of the calling reference. | https://geckwiki.com/index.php/SetRigidBodyMass
+0x1157 | ShowViewerStrings |  | unknown |  | 
+0x115F | StartMasterFileSeekData |  | unknown |  | 
+0x1160 | DumpMasterFileSeekData |  | unknown |  | 
+0x1164 | ShowDialogSubtitles | void | unknown | Enables or disables dialogue subtitles. | https://geckwiki.com/index.php/ShowDialogSubtitles
+0x116A | GetPlayerHasLastRiddenHorse |  | unknown |  | 
+0x1178 | ShowHackingMiniGame |  | unknown |  | 
+0x1179 | ShowSurgeryMenu |  | unknown |  | 
+0x117B | FunctionUnused19 |  | unknown |  | 
+0x1183 | TriggerHUDShudder | void | unknown | Triggers a HUD shudder using the supplied motion parameters. | https://geckwiki.com/index.php/TriggerHUDShudder
+0x1185 | ShowComputersInterface | void | unknown | Opens the computer interface. | https://geckwiki.com/index.php/ShowComputersInterface
+0x1194 | FunctionUnused20 |  | unknown |  | 
+0x1195 | FriendDispositionBoost | void | unknown | Applies a disposition boost to the relevant actor relationship. | https://geckwiki.com/index.php/FriendDispositionBoost
+0x1197 | ShowChargenMenu | void | unknown | Opens the character-generation menu. | https://geckwiki.com/index.php/ShowChargenMenu
+0x119D | EvaluateSpellConditions | void | unknown | Evaluates the conditions for the specified spell. | https://geckwiki.com/index.php/EvaluateSpellConditions
+0x119E | ToggleMotionBlur | void | unknown | Toggles motion blur on or off. | https://geckwiki.com/index.php/ToggleMotionBlur
+0x11A6 | SetImageSpace | void | unknown | Applies the specified image-space settings to the calling reference or view. | https://geckwiki.com/index.php/SetImageSpace
+0x11A9 | DisableAllActors | void | unknown | Disables actors in the relevant area or scope. | https://geckwiki.com/index.php/DisableAllActors
+0x11AA | GetIsFormType | int | unknown | Tests whether the calling reference's base form matches the specified form type. | https://geckwiki.com/index.php/GetIsFormType
+0x11B0 | SetAudioMultithreading | void | unknown | Enables or disables audio multithreading. | https://geckwiki.com/index.php/SetAudioMultithreading
+0x11B2 | ShowChargenMenuParams | void | unknown | Opens character generation with the supplied menu parameters. | https://geckwiki.com/index.php/ShowChargenMenuParams
+0x11B8 | RemoveMerchantContainer | void | unknown | Removes the merchant container association from the relevant merchant. | https://geckwiki.com/index.php/RemoveMerchantContainer
+0x11BD | PlaceAtMeHealthPercent | ref | unknown | Creates an object at the calling reference with a specified health percentage. | https://geckwiki.com/index.php/PlaceAtMeHealthPercent
+0x11C3 | IsLastIdlePlayed |  | unknown |  | 
+0x11CF | GetPlayerGrabbedRef | ref | unknown | Returns the reference currently grabbed by the player. | https://geckwiki.com/index.php/GetPlayerGrabbedRef
+0x11D3 | ShowLockpickMenu | void | unknown | Opens the lockpicking interface. | https://geckwiki.com/index.php/ShowLockpickMenu
+0x11E8 | ShowSPECIALBookMenu | void | unknown | Opens the SPECIAL attribute book interface. | https://geckwiki.com/index.php/ShowSPECIALBookMenu
+0x11F9 | ShowChargenMenuModValues | void | unknown | Opens character generation with supplied modifier values. | https://geckwiki.com/index.php/ShowChargenMenuModValues
+0x1206 | GetVATSRightAreaFree |  | unknown |  | 
+0x1207 | GetVATSLeftAreaFree |  | unknown |  | 
+0x1208 | GetVATSBackAreaFree |  | unknown |  | 
+0x1209 | GetVATSFrontAreaFree |  | unknown |  | 
+0x120D | GetVATSRightTargetVisible |  | unknown |  | 
+0x120E | GetVATSLeftTargetVisible |  | unknown |  | 
+0x120F | GetVATSBackTargetVisible |  | unknown |  | 
+0x1210 | GetVATSFrontTargetVisible |  | unknown |  | 
+0x1216 | ShowLockpickMenuDebug | void | unknown | Opens the lockpicking interface in debug mode. | https://geckwiki.com/index.php/ShowLockpickMenuDebug
+0x121C | Sin | float | unknown | Returns the sine of the supplied angle. | https://geckwiki.com/index.php/Sin
+0x121D | Cos | float | unknown | Returns the cosine of the supplied angle. | https://geckwiki.com/index.php/Cos
+0x121E | Tan | float | unknown | Returns the tangent of the supplied angle. | https://geckwiki.com/index.php/Tan
+0x1220 | Log | float | unknown | Returns the logarithm of the supplied value using the optional base. | https://geckwiki.com/index.php/Log
+0x122A | ShowQuestStages | void | unknown | Displays the stages recorded for the specified quest. | https://geckwiki.com/index.php/ShowQuestStages
+0x1234 | AddNPCToLeveledList | void | unknown | Adds the specified NPC or leveled character entry to a leveled list. | https://geckwiki.com/index.php/AddNPCToLeveledList
+0x1235 | AddCreatureToLeveledList | void | unknown | Adds the specified creature or leveled creature entry to a leveled list. | https://geckwiki.com/index.php/AddCreatureToLeveledList

@@ -1,0 +1,170 @@
+CG00 | 0 |  | 5 | ?: no public stage description found for this stage
+CG00 | 5 |  | 6 | ?: no public stage description found for this stage
+CG00 | 6 |  | 8 | ?: no public stage description found for this stage
+CG00 | 8 |  | 9 | ?: no public stage description found for this stage
+CG00 | 9 |  | 10 | ?: no public stage description found for this stage
+CG00 | 10 |  | 18 | ?: no public stage description found for this stage
+CG00 | 18 |  | 20 | ?: no public stage description found for this stage
+CG00 | 20 |  | 22 | ?: no public stage description found for this stage
+CG00 | 22 |  | 38 | ?: no public stage description found for this stage
+CG00 | 38 |  | 40 | ?: no public stage description found for this stage
+CG00 | 40 |  | 42 | ?: no public stage description found for this stage
+CG00 | 42 |  | 60 | ?: no public stage description found for this stage
+CG00 | 60 |  | 61 | ?: no public stage description found for this stage
+CG00 | 61 |  | 62 | ?: no public stage description found for this stage
+CG00 | 62 |  | 65 | ?: no public stage description found for this stage
+CG00 | 65 |  | 80 | ?: no public stage description found for this stage
+CG00 | 80 |  | 85 | ?: no public stage description found for this stage
+CG00 | 85 |  | 90 | ?: no public stage description found for this stage
+CG00 | 90 |  | 100 | ?: no public stage description found for this stage
+CG00 | 100 |  | end | ?: no public stage description found for this stage
+CG01 | 0 |  | 5 | ?: no public stage description found for this stage
+CG01 | 5 |  | 10 | ?: no public stage description found for this stage
+CG01 | 10 | walk to Dad | 12 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 12 |  | 14 | ?: no public stage description found for this stage
+CG01 | 14 |  | 16 | ?: no public stage description found for this stage
+CG01 | 16 |  | 18 | ?: no public stage description found for this stage
+CG01 | 18 |  | 20 | ?: no public stage description found for this stage
+CG01 | 20 | open the playpen gate | 30 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 30 | exit the playpen | 40 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 40 | read the You’re SPECIAL! book | 50 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 50 |  | 60 | ?: no public stage description found for this stage
+CG01 | 60 |  | 70 | ?: no public stage description found for this stage
+CG01 | 70 |  | 72 | ?: no public stage description found for this stage
+CG01 | 72 |  | 73 | ?: no public stage description found for this stage
+CG01 | 73 |  | 74 | ?: no public stage description found for this stage
+CG01 | 74 |  | 75 | ?: no public stage description found for this stage
+CG01 | 75 |  | 80 | ?: no public stage description found for this stage
+CG01 | 80 | follow Dad to finish the quest | 90 | https://fallout.fandom.com/wiki/Baby_Steps
+CG01 | 90 |  | 100 | ?: no public stage description found for this stage
+CG01 | 100 | quest finished; birthday sequence follows | end | https://fallout.fandom.com/wiki/Baby_Steps
+CG02 | 0 |  | 5 | ?: no public stage description found for this stage
+CG02 | 5 |  | 6 | ?: no public stage description found for this stage
+CG02 | 6 |  | 7 | ?: no public stage description found for this stage
+CG02 | 7 |  | 8 | ?: no public stage description found for this stage
+CG02 | 8 |  | 10 | ?: no public stage description found for this stage
+CG02 | 10 | enjoy the birthday party and speak with guests | 12 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 12 |  | 15 | ?: no public stage description found for this stage
+CG02 | 15 |  | 16 | ?: no public stage description found for this stage
+CG02 | 16 |  | 20 | ?: no public stage description found for this stage
+CG02 | 20 | meet Jonas on the Reactor Level | 21 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 21 |  | 22 | ?: no public stage description found for this stage
+CG02 | 22 |  | 23 | ?: no public stage description found for this stage
+CG02 | 23 |  | 30 | ?: no public stage description found for this stage
+CG02 | 30 | shoot all three targets with the BB gun | 32 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 32 |  | 34 | ?: no public stage description found for this stage
+CG02 | 34 |  | 35 | ?: no public stage description found for this stage
+CG02 | 35 |  | 36 | ?: no public stage description found for this stage
+CG02 | 36 |  | 38 | ?: no public stage description found for this stage
+CG02 | 38 |  | 40 | ?: no public stage description found for this stage
+CG02 | 40 | kill the radroach with the BB gun | 42 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 42 |  | 44 | ?: no public stage description found for this stage
+CG02 | 44 |  | 50 | ?: no public stage description found for this stage
+CG02 | 50 | stand by Dad for Jonas’s photograph; quest finished | 55 | https://fallout.fandom.com/wiki/Growing_Up_Fast
+CG02 | 55 |  | 60 | ?: no public stage description found for this stage
+CG02 | 60 |  | 70 | ?: no public stage description found for this stage
+CG02 | 70 |  | 80 | ?: no public stage description found for this stage
+CG02 | 80 |  | 90 | ?: no public stage description found for this stage
+CG02 | 90 |  | 95 | ?: no public stage description found for this stage
+CG02 | 95 |  | 98 | ?: no public stage description found for this stage
+CG02 | 98 |  | 100 | ?: no public stage description found for this stage
+CG02 | 100 |  | end | ?: no public stage description found for this stage
+CG03 | 0 |  | 5 | ?: no public stage description found for this stage
+CG03 | 5 |  | 6 | ?: no public stage description found for this stage
+CG03 | 6 |  | 10 | ?: no public stage description found for this stage
+CG03 | 10 | get to class and speak with Mr. Brotch | 15 | https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 15 |  | 20 | ?: no public stage description found for this stage
+CG03 | 20 |  | 25 | ?: no public stage description found for this stage
+CG03 | 25 |  | 28 | ?: no public stage description found for this stage
+CG03 | 28 |  | 30 | ?: no public stage description found for this stage
+CG03 | 30 |  | 40 | ?: no public stage description found for this stage
+CG03 | 40 | sit down and take the G.O.A.T. | 42 | https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 42 |  | 45 | ?: no public stage description found for this stage
+CG03 | 45 |  | 50 | ?: no public stage description found for this stage
+CG03 | 50 |  | 55 | ?: no public stage description found for this stage
+CG03 | 55 |  | 60 | ?: no public stage description found for this stage
+CG03 | 60 |  | 70 | ?: no public stage description found for this stage
+CG03 | 70 | turn in the G.O.A.T. to Mr. Brotch | 80 | https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 80 | exit the classroom; quest finished | 90 | https://fallout.fandom.com/wiki/Future_Imperfect
+CG03 | 90 |  | 100 | ?: no public stage description found for this stage
+CG03 | 100 |  | end | ?: no public stage description found for this stage
+CG04 | 0 |  | 2 | ?: no public stage description found for this stage
+CG04 | 2 |  | 3 | ?: no public stage description found for this stage
+CG04 | 3 |  | 4 | ?: no public stage description found for this stage
+CG04 | 4 |  | 5 | ?: no public stage description found for this stage
+CG04 | 5 | talk to Amata about escaping the Vault | 8 | https://fallout.fandom.com/wiki/Escape%21
+CG04 | 8 |  | 10 | ?: no public stage description found for this stage
+CG04 | 10 | enter the Overseer’s office | 12 | https://fallout.fandom.com/wiki/Escape%21
+CG04 | 12 |  | 15 | ?: no public stage description found for this stage
+CG04 | 15 |  | 18 | ?: no public stage description found for this stage
+CG04 | 18 |  | 20 | ?: no public stage description found for this stage
+CG04 | 20 |  | 21 | ?: no public stage description found for this stage
+CG04 | 21 |  | 22 | ?: no public stage description found for this stage
+CG04 | 22 |  | 23 | ?: no public stage description found for this stage
+CG04 | 23 |  | 24 | ?: no public stage description found for this stage
+CG04 | 24 |  | 30 | ?: no public stage description found for this stage
+CG04 | 30 |  | 31 | ?: no public stage description found for this stage
+CG04 | 31 |  | 33 | ?: no public stage description found for this stage
+CG04 | 33 |  | 35 | ?: no public stage description found for this stage
+CG04 | 35 |  | 36 | ?: no public stage description found for this stage
+CG04 | 36 |  | 38 | ?: no public stage description found for this stage
+CG04 | 38 |  | 40 | ?: no public stage description found for this stage
+CG04 | 40 | use the Overseer’s computer to open the secret tunnel | 45 | https://fallout.fandom.com/wiki/Escape%21
+CG04 | 45 |  | 50 | ?: no public stage description found for this stage
+CG04 | 50 | enter the reactor control room | 60 | https://fallout.fandom.com/wiki/Escape%21
+CG04 | 60 | turn the power back on | 80 | https://fallout.fandom.com/wiki/Escape%21
+CG04 | 80 |  | 100 | ?: public walkthrough marks stage 80 complete, unlike supplied record
+CG04 | 100 |  | 110 | ?: no public stage description found for this stage
+CG04 | 110 |  | 120 | ?: no public stage description found for this stage
+CG04 | 120 |  | 140 | ?: no public stage description found for this stage
+CG04 | 140 |  | 141 | ?: no public stage description found for this stage
+CG04 | 141 |  | 142 | ?: no public stage description found for this stage
+CG04 | 142 |  | 144 | ?: no public stage description found for this stage
+CG04 | 144 |  | 145 | ?: no public stage description found for this stage
+CG04 | 145 |  | 150 | ?: no public stage description found for this stage
+CG04 | 150 |  | 200 | ?: no public stage description found for this stage
+CG04 | 200 |  | end | ?: no public stage description found for this stage
+MQ01 | 0 |  | 10 | ?: no public stage description found for this stage
+MQ01 | 10 | investigate Megaton for information about Dad | 20 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 20 | speak to Colin Moriarty about Dad | 40 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 40 | find Galaxy News Radio | 50 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 50 |  | 52 | ?: no public stage description found for this stage
+MQ01 | 52 |  | 55 | ?: no public stage description found for this stage
+MQ01 | 55 |  | 56 | ?: no public stage description found for this stage
+MQ01 | 56 |  | 58 | ?: no public stage description found for this stage
+MQ01 | 58 |  | 60 | ?: no public stage description found for this stage
+MQ01 | 60 | retrieve the Fat Man from the fallen Brotherhood soldier | 62 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 62 |  | 70 | ?: no public stage description found for this stage
+MQ01 | 70 | ask Three Dog about Dad; quest finished | 71 | https://fallout.fandom.com/wiki/Following_in_His_Footsteps
+MQ01 | 71 |  | 72 | ?: no public stage description found for this stage
+MQ01 | 72 |  | 74 | ?: no public stage description found for this stage
+MQ01 | 74 |  | 75 | ?: no public stage description found for this stage
+MQ01 | 75 |  | 80 | ?: no public stage description found for this stage
+MQ01 | 80 |  | 81 | ?: no public stage description found for this stage
+MQ01 | 81 |  | 82 | ?: no public stage description found for this stage
+MQ01 | 82 |  | 84 | ?: no public stage description found for this stage
+MQ01 | 84 |  | 86 | ?: no public stage description found for this stage
+MQ01 | 86 |  | 88 | ?: no public stage description found for this stage
+MQ01 | 88 |  | 90 | ?: no public stage description found for this stage
+MQ01 | 90 |  | 95 | ?: no public stage description found for this stage
+MQ01 | 95 |  | 100 | ?: no public stage description found for this stage
+MQ01 | 100 |  | 101 | ?: no public stage description found for this stage
+MQ01 | 101 |  | 102 | ?: no public stage description found for this stage
+MQ01 | 102 |  | 104 | ?: no public stage description found for this stage
+MQ01 | 104 |  | 105 | ?: no public stage description found for this stage
+MQ01 | 105 |  | 110 | ?: no public stage description found for this stage
+MQ01 | 110 |  | 112 | ?: no public stage description found for this stage
+MQ01 | 112 |  | 115 | ?: no public stage description found for this stage
+MQ01 | 115 |  | 120 | ?: no public stage description found for this stage
+MQ01 | 120 |  | 140 | ?: no public stage description found for this stage
+MQ01 | 140 |  | 141 | ?: no public stage description found for this stage
+MQ01 | 141 |  | 142 | ?: no public stage description found for this stage
+MQ01 | 142 |  | 143 | ?: no public stage description found for this stage
+MQ01 | 143 |  | 144 | ?: no public stage description found for this stage
+MQ01 | 144 |  | 146 | ?: no public stage description found for this stage
+MQ01 | 146 |  | 150 | ?: no public stage description found for this stage
+MQ01 | 150 |  | 175 | ?: no public stage description found for this stage
+MQ01 | 175 |  | end | ?: no public stage description found for this stage
+MQ01 | 200 |  | end | ?: no public stage description found for this stage
+MQ01 | 210 |  | end | ?: no public stage description found for this stage
+MQ01 | 250 |  | end | ?: no public stage description found for this stage
