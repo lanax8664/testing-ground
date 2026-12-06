@@ -39,6 +39,7 @@ pub mod settings;
 pub mod idleplay;
 pub mod objanim;
 pub mod creator;
+pub mod fo3_barter;
 pub mod fo3_levels;
 pub mod fo3_sneak;
 pub mod fo3_progression;

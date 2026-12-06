@@ -53,10 +53,10 @@ A6 pipboy layout: ADOPTED (data/fo3/pipboy_layout.toml): no ESM IDs; pixel rects
 A7 HUD: ADOPTED (data/fo3/hud.toml): no ESM IDs; coordinates are estimates
 A8 workbench: ADOPTED (data/fo3/workbench.toml): 42/43 verify (8/8 id+edid pairs); NV perk ID marked UNVERIFIED
 A9 bobbleheads: ADOPTED (data/fo3/bobbleheads.toml): 130 IDs, 127 verify + BookSkillGuns fixed to BookSkillSmallGuns; 2 alternates marked UNVERIFIED
-E4 FACT.DATA + CTDA field meanings (JSON delta) - queued (re-ask of D3)
-E5 wasteland encounters from real LVLC/LVLN/ECZN IDs (TOML) - queued (re-ask of D4)
-E6 DLC entry flow, real QUST/WRLD IDs (TOML) - queued (re-ask of D5)
-E7 sneak formula on the 15 real GMSTs (Rust + tests) - queued (re-ask of D6)
+E4 FACT/CTDA: CLOSED, empty delta correct (FO3 coverage: 0 errors, FACT/CTDA not in work queue)
+E5 encounters: ADOPTED (data/fo3/encounters.toml): 18/18 EDID+FormID verified (6 LVLC + 12 ECZN); list contents/placement unverified (unsure); replaces D2 placeholder
+E6 DLC entry: ADOPTED (data/fo3/dlc_entry.toml): 9/9 quest+world EDIDs verified, stage 10 exists for 3 DLCs; Pitt/BrokenSteel stage blank; replaces placeholder
+E7 sneak: ADOPTED as fo3_sneak::gmst (3 tests, real 15 GMSTs; sneak_attack_mult 2 vs crit 4 is CHOICE); old API kept
 C5 Megaton: late answer ALTERNATIVE, WEAK (invented stages 1,2,3,20; ~25% verified); D9 has own answer, judged elsewhere
 C6 GNR: late answer ALTERNATIVE, WEAK (MQ02 form ID wrong, stages invented; ~50%); D10 has own answer, judged elsewhere
 C7 limbs: late answer ADOPTED (fo3_limbs.rs, 13 tests ok); E1 withdrawn: answered by late C7 answer
@@ -66,11 +66,11 @@ C3 perks redo: late answer 115/115 IDs ok but level/ranks all 0, superseded by D
 C4 opening quests redo: late answer too thin, superseded by D8
 D7 perks: ADOPTED D7_r2 (data/fo3/perks.toml): 115/115 IDs verified, level/ranks 98/106 right before ESM patch, 1 empty effect (r1: 95/106, 14 empty)
 D8 opening quests: ADOPTED r1+r2 merged (data/fo3/opening_quests.txt): stage lists match ESM; 31/170 stages with meaning; C4 answered by late D8
-D9 Megaton bomb MS11/MS12 stages + 3 globals, meanings (fo3_megaton.txt) - queued
-D10 GNR/Three Dog MQ02/MS03 stages + globals (fo3_gnr_flags.txt) - queued
+D9 Megaton: ADOPTED (data/fo3/megaton.txt): EDID/FormID/stage IDs 100% ok; meanings only MS11 50 ESM-confirmed, rest UNVERIFIED walkthrough guesses
+D10 GNR: ADOPTED (data/fo3/gnr_flags.txt): all IDs ok incl MQ02 0x14E88; MQ02 10-50 meanings match ESM; judge added MS03 100-250 from ESM; effects column thin
 E1 limbs: answered by late C7 answer (withdrawn)
 E2 condition: ADOPTED (fo3_condition.rs; 1 test fixed; GMST list replaced by 5 ESM-verified names; armor DR + vendor repair cost still placeholders)
-E3 barter Rust, 7 real GMSTs (fo3_barter.rs) - answered (E3_r1.rs), judged elsewhere
+E3 barter: ADOPTED (nvv-game fo3_barter.rs; 7 tests; GMST names ok, fItemConditionValueExp not in ESM = UNSURE; exact signatures)
 C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> re-asked as E7
 D1 levlists: ADOPTED (nvv-game fo3_levels.rs; 10 tests; iLevItemLevelDifferenceMax not in ESM, UNSURE)
 D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> re-asked as E5
@@ -85,4 +85,4 @@ B5 loading screens: ADOPTED (data/fo3/loadscreens.toml): helper had no IDs (0 ve
 B6 map rules: ADOPTED (data/fo3/map_rules.toml): parses; 2 invented iMapMarker* GMSTs marked UNVERIFIED
 B9 creatures/AI: ADOPTED (data/fo3/creatures_ai.toml): 15 EDIDs + 4 hex IDs verify; 6 invented GMSTs marked UNVERIFIED
 C1 script function table - answered by the lead from the exe (fnvtool exe commands: 568 functions 0x1000-0x1237, 252 console cmds; 433 shared with FNV all same opcode, 135 FO3-only)
-E8 FO3-only script functions (117, names from Fallout3.exe): returns + meaning + source -> fo3_only_functions.txt (replaces C1; C1's table itself was taken from the exe)
+E8 FO3-only functions: ADOPTED, merged into fo3_functions.json: 117/117 names+opcodes match; 63 got returns+note, 54 left empty (helper had nothing)

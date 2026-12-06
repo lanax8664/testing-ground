@@ -1,0 +1,37 @@
+# Megaton / Tenpenny (D9, judged Dec 6). Stage IDs + EDIDs/FormIDs: 100% match Fallout3.esm (MS11 0x14E9E, MS11Fin 0x3DA2A, MS12 0x14E9F, MS12Fin 0x1CE93; 3 GLOBs ok).
+# Meanings: ESM-confirmed only for MS11 50 (activate detonator, log entry); 200/210 = quest-complete variants (flags). Rest are helper reading of public walkthroughs, UNVERIFIED (stage numbers differ from wiki numbering).
+# MS11 255 = Fail stage, MS12 200 = Complete stage (ESM flags); MS12 meanings 10..120 UNVERIFIED.
+# D9 — Megaton bomb / Tenpenny Tower quest stage meanings
+# Format: quest_edid | stage | meaning (max 12 words) | outcome | world_effect | source_url
+
+MS11 | 0 | quest initialization; exact stage meaning not documented | neutral |  | ?: no public stage description confidently matches this record
+MS11 | 10 | disarm Megaton's atomic bomb | disarm | Megaton remains intact; player can receive Megaton house | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 15 | rig Megaton's atomic bomb to explode | detonate | Megaton is destroyed if the detonator is activated | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 30 | report the disarmed bomb to Lucas Simms | disarm | Megaton remains intact; Megaton house reward | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 40 | report to Mister Burke at Tenpenny Tower | detonate | Detonation branch continues; tower suite reward follows | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 50 | activate the detonator at Tenpenny Tower | detonate | Megaton is destroyed and replaced by its crater state | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 60 | receive Mister Burke's reward | detonate | Tenpenny Tower suite is awarded | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 200 | bomb disarmed; quest complete | disarm | Megaton stays intact | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 210 | bomb detonated; quest complete | detonate | Megaton cell replaced by crater version | https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+MS11 | 255 | quest failed (ESM Fail flag); condition unknown | neutral |  | ?: ESM flag only
+MS11Fin | 1 | finalization quest stage; exact meaning not documented | neutral |  | ?: no public stage description found for MS11Fin
+MS12 | 10 | kill Roy Phillips and his followers | neutral | Ghoul faction is eliminated; Tenpenny residents remain | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 20 | report the outcome to Chief Gustavo | neutral | Human-side reward follows if Roy's group is killed | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 100 | help Roy Phillips get the ghouls into Tenpenny Tower | neutral | Ghoul takeover path; residents may be killed or diplomatic entry arranged | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 120 | tell Roy Phillips the ghouls can move in | neutral | Ghouls occupy Tenpenny Tower; exact survival depends on chosen entry method | https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)
+MS12 | 200 | quest complete (ESM Complete flag); branch unknown | neutral |  | ?: ESM flag only
+MS12 | 250 | unknown stage meaning | neutral |  | ?: supplied record has no matching published stage description
+MS12Fin | 1 | finalization stage; exact meaning not documented | neutral |  | ?: no public stage description found for MS12Fin
+MS12Fin | 2 | finalization stage; exact meaning not documented | neutral |  | ?: no public stage description found for MS12Fin
+
+# related quests (no stage table requested)
+ConvMegaton | conversation support for Megaton-related interactions | ?: public docs do not define this editor ID's exact scope
+DialogueMegaton | dialogue support for Megaton characters and interactions | ?: public docs do not define this editor ID's exact scope
+FreeformMegaton | freeform quest support for Megaton activities | ?: public docs do not define this editor ID's exact scope
+DialogueTenpenny | dialogue support for Tenpenny Tower characters and interactions | ?: public docs do not define this editor ID's exact scope
+FreeformTenpenny | freeform quest support for Tenpenny Tower activities | ?: public docs do not define this editor ID's exact scope
+
+# globals
+MegatonDestroyed | indicates whether Megaton has been destroyed | https://geckwiki.com/index.php?title=List_of_Fallout_3_Global_Variables
+MegatonNormalWeatherChance | weather-chance variable associated with Megaton's normal state; exact calculation and values not documented | ?: GECK global-variable list confirms the EDID but does not document its behavior
+MegatonDestroyedWeatherChance | weather-chance variable associated with destroyed Megaton; exact calculation and values not documented | ?: GECK global-variable list confirms the EDID but does not document its behavior

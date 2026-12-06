@@ -382,10 +382,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Marks the calling reference to be positioned at its starting location. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetAtStart]"
     },
     {
       "opcode": "0x1012",
@@ -452,10 +452,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Loops the specified animation group with the supplied count and flags. [vanilla use: unknown; source: https://geckwiki.com/index.php/LoopGroup]"
     },
     {
       "opcode": "0x1015",
@@ -464,10 +464,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Skips the current animation sequence. [vanilla use: unknown; source: https://geckwiki.com/index.php/SkipAnim]"
     },
     {
       "opcode": "0x1016",
@@ -618,10 +618,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Oblivion leftover; registered in Fallout 3 but does nothing when called. [vanilla use: no; source: https://geckwiki.com/index.php?title=Cast]"
     },
     {
       "opcode": "0x101F",
@@ -1540,10 +1540,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Starts streaming the specified music track. [vanilla use: unknown; source: https://geckwiki.com/index.php/StreamMusic]"
     },
     {
       "opcode": "0x104F",
@@ -2810,10 +2810,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Changes the calling actor's rank in the specified faction. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModFactionRank]"
     },
     {
       "opcode": "0x108B",
@@ -3120,10 +3120,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Moves the calling reference to a marker, with optional positional offsets. [vanilla use: unknown; source: https://geckwiki.com/index.php/MoveTo]"
     },
     {
       "opcode": "0x109F",
@@ -3224,10 +3224,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets the calling actor's size to the specified value. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetSize]"
     },
     {
       "opcode": "0x10A5",
@@ -3282,10 +3282,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the reaction value between the two specified factions. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetFactionReaction]"
     },
     {
       "opcode": "0x10A8",
@@ -3346,10 +3346,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Changes the reaction value between two factions. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModFactionReaction]"
     },
     {
       "opcode": "0x10AA",
@@ -3534,10 +3534,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Selects the specified spell in the player's spell selection. [vanilla use: unknown; source: https://geckwiki.com/index.php/SelectPlayerSpell]"
     },
     {
       "opcode": "0x10B4",
@@ -4118,10 +4118,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Advances the player's specified skill by the given amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/AdvancePCSkill]"
     },
     {
       "opcode": "0x10D5",
@@ -4130,10 +4130,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Advances the player by one character level. [vanilla use: unknown; source: https://geckwiki.com/index.php/AdvancePCLevel]"
     },
     {
       "opcode": "0x10D6",
@@ -4182,10 +4182,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets whether the reference uses its default open state. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetDefaultOpen]"
     },
     {
       "opcode": "0x10D9",
@@ -4432,10 +4432,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "ref",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the target reference of the actor's current package. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetPackageTarget]"
     },
     {
       "opcode": "0x10EA",
@@ -4572,10 +4572,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Assigns the specified class to the calling actor. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetClass]"
     },
     {
       "opcode": "0x10F1",
@@ -4906,10 +4906,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Orders the specified actor to take cover. [vanilla use: unknown; source: https://geckwiki.com/index.php/ForceTakeCover]"
     },
     {
       "opcode": "0x1106",
@@ -4926,10 +4926,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Adjusts the amount of barter gold available to the merchant. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModBarterGold]"
     },
     {
       "opcode": "0x1107",
@@ -4946,10 +4946,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets the amount of barter gold available to the merchant. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetBarterGold]"
     },
     {
       "opcode": "0x1108",
@@ -4958,10 +4958,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the merchant's current barter-gold amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetBarterGold]"
     },
     {
       "opcode": "0x1109",
@@ -5084,10 +5084,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Modifies the player's specified skill by the given amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModPCSkill]"
     },
     {
       "opcode": "0x1110",
@@ -5110,10 +5110,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Modifies the player's specified SPECIAL attribute by the given amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModPCAttribute]"
     },
     {
       "opcode": "0x1111",
@@ -5500,10 +5500,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Plays the visual effect for the specified magic effect. [vanilla use: unknown; source: https://geckwiki.com/index.php/PlayMagicEffectVisuals]"
     },
     {
       "opcode": "0x1125",
@@ -5540,10 +5540,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Stops the visual effect for the specified magic effect. [vanilla use: unknown; source: https://geckwiki.com/index.php/StopMagicEffectVisuals]"
     },
     {
       "opcode": "0x1127",
@@ -5612,10 +5612,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Enables path points linked to the calling reference. [vanilla use: unknown; source: https://geckwiki.com/index.php/EnableLinkedPathPoints]"
     },
     {
       "opcode": "0x112B",
@@ -5624,10 +5624,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Disables path points linked to the calling reference. [vanilla use: unknown; source: https://geckwiki.com/index.php/DisableLinkedPathPoints]"
     },
     {
       "opcode": "0x112C",
@@ -5674,10 +5674,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Toggles AI processing for actors. [vanilla use: unknown; source: https://geckwiki.com/index.php/ToggleActorsAI]"
     },
     {
       "opcode": "0x112F",
@@ -5772,10 +5772,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Resets the timer used to determine fall damage. [vanilla use: unknown; source: https://geckwiki.com/index.php/ResetFallDamageTimer]"
     },
     {
       "opcode": "0x1135",
@@ -5926,10 +5926,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Adjusts the calling reference's scale by the specified amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/ModScale]"
     },
     {
       "opcode": "0x113E",
@@ -5958,10 +5958,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Kills actors in the current area, optionally limited by actor filter. [vanilla use: unknown; source: https://geckwiki.com/index.php/KillAllActors]"
     },
     {
       "opcode": "0x1140",
@@ -5970,10 +5970,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns whether the actor is prevented from sharing rumors. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetNoRumors]"
     },
     {
       "opcode": "0x1141",
@@ -5990,10 +5990,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets whether the actor is prevented from sharing rumors. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetNoRumors]"
     },
     {
       "opcode": "0x1142",
@@ -6022,10 +6022,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the service menu currently being used. [vanilla use: unknown; source: https://geckwiki.com/index.php/WhichServiceMenu]"
     },
     {
       "opcode": "0x1144",
@@ -6148,10 +6148,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Duplicates the items in the specified container into the calling container. [vanilla use: unknown; source: https://geckwiki.com/index.php/DuplicateAllItems]"
     },
     {
       "opcode": "0x114C",
@@ -6200,10 +6200,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets whether quest items are displayed in the container menu. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetShowQuestItems]"
     },
     {
       "opcode": "0x114F",
@@ -6296,10 +6296,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets the actor's refraction amount. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetActorRefraction]"
     },
     {
       "opcode": "0x1155",
@@ -6336,10 +6336,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Sets the rigid-body mass of the calling reference. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetRigidBodyMass]"
     },
     {
       "opcode": "0x1157",
@@ -6560,10 +6560,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Enables or disables dialogue subtitles. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowDialogSubtitles]"
     },
     {
       "opcode": "0x1165",
@@ -7096,10 +7096,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Triggers a HUD shudder using the supplied motion parameters. [vanilla use: unknown; source: https://geckwiki.com/index.php/TriggerHUDShudder]"
     },
     {
       "opcode": "0x1184",
@@ -7134,10 +7134,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens the computer interface. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowComputersInterface]"
     },
     {
       "opcode": "0x1186",
@@ -7408,10 +7408,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Applies a disposition boost to the relevant actor relationship. [vanilla use: unknown; source: https://geckwiki.com/index.php/FriendDispositionBoost]"
     },
     {
       "opcode": "0x1196",
@@ -7446,10 +7446,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens the character-generation menu. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowChargenMenu]"
     },
     {
       "opcode": "0x1198",
@@ -7618,10 +7618,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Evaluates the conditions for the specified spell. [vanilla use: unknown; source: https://geckwiki.com/index.php/EvaluateSpellConditions]"
     },
     {
       "opcode": "0x119E",
@@ -7630,10 +7630,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Toggles motion blur on or off. [vanilla use: unknown; source: https://geckwiki.com/index.php/ToggleMotionBlur]"
     },
     {
       "opcode": "0x119F",
@@ -7810,10 +7810,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Applies the specified image-space settings to the calling reference or view. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetImageSpace]"
     },
     {
       "opcode": "0x11A7",
@@ -7868,10 +7868,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Disables actors in the relevant area or scope. [vanilla use: unknown; source: https://geckwiki.com/index.php/DisableAllActors]"
     },
     {
       "opcode": "0x11AA",
@@ -7888,10 +7888,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "int",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Tests whether the calling reference's base form matches the specified form type. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetIsFormType]"
     },
     {
       "opcode": "0x11AB",
@@ -7984,10 +7984,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Enables or disables audio multithreading. [vanilla use: unknown; source: https://geckwiki.com/index.php/SetAudioMultithreading]"
     },
     {
       "opcode": "0x11B1",
@@ -8036,10 +8036,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens character generation with the supplied menu parameters. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowChargenMenuParams]"
     },
     {
       "opcode": "0x11B3",
@@ -8124,10 +8124,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": true,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Removes the merchant container association from the relevant merchant. [vanilla use: unknown; source: https://geckwiki.com/index.php/RemoveMerchantContainer]"
     },
     {
       "opcode": "0x11B9",
@@ -8258,10 +8258,10 @@
         }
       ],
       "needs_parent": true,
-      "returns": null,
+      "returns": "ref",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Creates an object at the calling reference with a specified health percentage. [vanilla use: unknown; source: https://geckwiki.com/index.php/PlaceAtMeHealthPercent]"
     },
     {
       "opcode": "0x11BE",
@@ -8582,10 +8582,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "ref",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the reference currently grabbed by the player. [vanilla use: unknown; source: https://geckwiki.com/index.php/GetPlayerGrabbedRef]"
     },
     {
       "opcode": "0x11D0",
@@ -8666,10 +8666,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens the lockpicking interface. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowLockpickMenu]"
     },
     {
       "opcode": "0x11D4",
@@ -9064,10 +9064,10 @@
       "params": [],
       "param_info": [],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens the SPECIAL attribute book interface. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowSPECIALBookMenu]"
     },
     {
       "opcode": "0x11E9",
@@ -9362,10 +9362,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens character generation with supplied modifier values. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowChargenMenuModValues]"
     },
     {
       "opcode": "0x11FA",
@@ -9882,10 +9882,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Opens the lockpicking interface in debug mode. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowLockpickMenuDebug]"
     },
     {
       "opcode": "0x1217",
@@ -10006,10 +10006,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "float",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the sine of the supplied angle. [vanilla use: unknown; source: https://geckwiki.com/index.php/Sin]"
     },
     {
       "opcode": "0x121D",
@@ -10032,10 +10032,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "float",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the cosine of the supplied angle. [vanilla use: unknown; source: https://geckwiki.com/index.php/Cos]"
     },
     {
       "opcode": "0x121E",
@@ -10058,10 +10058,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "float",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the tangent of the supplied angle. [vanilla use: unknown; source: https://geckwiki.com/index.php/Tan]"
     },
     {
       "opcode": "0x121F",
@@ -10104,10 +10104,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "float",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Returns the logarithm of the supplied value using the optional base. [vanilla use: unknown; source: https://geckwiki.com/index.php/Log]"
     },
     {
       "opcode": "0x1221",
@@ -10280,10 +10280,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Displays the stages recorded for the specified quest. [vanilla use: unknown; source: https://geckwiki.com/index.php/ShowQuestStages]"
     },
     {
       "opcode": "0x122B",
@@ -10458,10 +10458,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Adds the specified NPC or leveled character entry to a leveled list. [vanilla use: unknown; source: https://geckwiki.com/index.php/AddNPCToLeveledList]"
     },
     {
       "opcode": "0x1235",
@@ -10490,10 +10490,10 @@
         }
       ],
       "needs_parent": false,
-      "returns": null,
+      "returns": "void",
       "in_fnv": false,
       "fnv_opcode_same": null,
-      "note": ""
+      "note": "Adds the specified creature or leveled creature entry to a leveled list. [vanilla use: unknown; source: https://geckwiki.com/index.php/AddCreatureToLeveledList]"
     },
     {
       "opcode": "0x1236",

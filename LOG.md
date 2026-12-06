@@ -24,3 +24,4 @@
 - 12-06 FO3 script function table from Fallout3.exe data tables: new fnvtool 'exe commands' (568 functions 0x1000-0x1237, 252 console/statement cmds; 433 shared with FNV, same opcode; 135 FO3-only) -> nvforever/schemas/script/fo3_functions.json; C1 closed.
 - 12-06 judge late C3-C9/D7/D8/E2: adopted perks.toml (D7, 115/115 IDs), opening_quests.txt (D8), fo3_limbs/condition/barter.rs (tests pass, fixed 3 small errors); C5/C6 weak, D9/D10 stay; E1/E3/D7/D8/E2 -> done
 - 12-06 judge update: perks from D7_r2, D8 r1+r2 merged; barter adoption reverted (E3 back to current, other judge)
+- 12-06 judge D9/D10/E3-E8: adopted megaton.txt, gnr_flags.txt, encounters.toml (18/18), dlc_entry.toml, fo3_barter.rs, fo3_sneak::gmst, E8 into fo3_functions.json (63 fns); E4 empty delta correct
