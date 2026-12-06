@@ -1,0 +1,2 @@
+# Delta schemas over the FNV layouts: load base, then apply subrecord-level deltas.
+base = "../fnv"

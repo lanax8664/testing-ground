@@ -320,6 +320,18 @@ impl Schema {
 
     /// Load and merge every `*.json` file under `dir` (sorted by path).
     pub fn load_dir(dir: impl AsRef<Path>) -> Result<Schema, SchemaError> {
+        if let Some(base) = overlay_base(dir.as_ref())? {
+            let mut s = Schema::load_dir(&base)?;
+            let mut files = Vec::new();
+            collect_json(dir.as_ref(), &mut files).map_err(|e| SchemaError(format!("{}: {e}", dir.as_ref().display())))?;
+            files.sort();
+            for f in &files {
+                let text = std::fs::read_to_string(f).map_err(|e| SchemaError(format!("{}: {e}", f.display())))?;
+                s.merge_overlay_str(&text, &f.display().to_string())?;
+            }
+            s.validate()?;
+            return Ok(s);
+        }
         let mut files = Vec::new();
         collect_json(dir.as_ref(), &mut files).map_err(|e| SchemaError(format!("{}: {e}", dir.as_ref().display())))?;
         files.sort();
@@ -336,13 +348,24 @@ impl Schema {
     }
 
     pub fn merge_str(&mut self, text: &str, label: &str) -> Result<(), SchemaError> {
+        self.merge_inner(text, label, false)
+    }
+
+    /// Apply a delta file over an already loaded base: types, common entries and record
+    /// subrecords replace or add; the record header/name are replaced only when the delta
+    /// gives them; the base's other subrecords stay.
+    pub fn merge_overlay_str(&mut self, text: &str, label: &str) -> Result<(), SchemaError> {
+        self.merge_inner(text, label, true)
+    }
+
+    fn merge_inner(&mut self, text: &str, label: &str, overlay: bool) -> Result<(), SchemaError> {
         let v = parse_strict(text).map_err(|e| SchemaError(format!("{label}: {e}")))?;
         if v.get("format").and_then(Value::as_str) != Some("fnv.schema/1") {
             return Err(SchemaError(format!("{label}: missing \"format\": \"fnv.schema/1\"")));
         }
         if let Some(Value::Object(types)) = v.get("types") {
             for (name, t) in types {
-                if self.types.insert(name.clone(), parse_type(t, &format!("{label}:types.{name}"))?).is_some() {
+                if self.types.insert(name.clone(), parse_type(t, &format!("{label}:types.{name}"))?).is_some() && !overlay {
                     return Err(SchemaError(format!("{label}: type {name} defined twice")));
                 }
             }
@@ -350,7 +373,7 @@ impl Schema {
         if let Some(Value::Object(common)) = v.get("common") {
             for (sig, d) in common {
                 let k = sig4(sig, label)?;
-                if self.common.insert(k, parse_subdef(d, &format!("{label}:common.{sig}"))?).is_some() {
+                if self.common.insert(k, parse_subdef(d, &format!("{label}:common.{sig}"))?).is_some() && !overlay {
                     return Err(SchemaError(format!("{label}: common subrecord {sig} defined twice")));
                 }
             }
@@ -372,7 +395,20 @@ impl Schema {
                     header_flags,
                     header_flags_confidence,
                 };
-                if self.records.insert(k, rd).is_some() {
+                if overlay && self.records.contains_key(&k) {
+                    let base = self.records.get_mut(&k).unwrap();
+                    if d.get("name").is_some() {
+                        base.name = rd.name;
+                    }
+                    if d.get("confidence").is_some() {
+                        base.confidence = rd.confidence;
+                    }
+                    if d.get("header_flags").is_some() {
+                        base.header_flags = rd.header_flags;
+                        base.header_flags_confidence = rd.header_flags_confidence;
+                    }
+                    base.subrecords.extend(rd.subrecords);
+                } else if self.records.insert(k, rd).is_some() {
                     return Err(SchemaError(format!("{label}: record {sig} defined twice")));
                 }
             }
@@ -452,6 +488,22 @@ impl Schema {
     }
 }
 
+/// A schema dir holding an `overlay.toml` with a line `base = "../fnv"` is a set of deltas
+/// over that base dir (path relative to the dir).
+fn overlay_base(dir: &Path) -> Result<Option<std::path::PathBuf>, SchemaError> {
+    let f = dir.join("overlay.toml");
+    let Ok(text) = std::fs::read_to_string(&f) else { return Ok(None) };
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("base") {
+            if let Some(v) = rest.trim_start().strip_prefix('=') {
+                return Ok(Some(dir.join(v.trim().trim_matches('"'))));
+            }
+        }
+    }
+    Err(SchemaError(format!("{}: no base = \"...\" line", f.display())))
+}
+
 /// Parse JSON like `serde_json::from_str`, but reject duplicate object keys: in a
 /// schema file a repeated key would otherwise silently replace a definition.
 pub fn parse_strict(text: &str) -> Result<Value, serde_json::Error> {
@@ -528,6 +580,38 @@ fn collect_json(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Resul
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_merges_at_subrecord_level() {
+        let base = r#"{"format":"fnv.schema/1","common":{"EDID":{"type":"zstring"},"FULL":{"type":"zstring"}},"records":{"AAAA":{"name":"A","subrecords":{"DATA":{"type":"u8"},"KEEP":{"type":"u16"}}}}}"#;
+        let delta = r#"{"format":"fnv.schema/1","common":{"FULL":{"type":"lstring"}},"records":{"AAAA":{"subrecords":{"DATA":{"type":"u32"},"NEW1":{"type":"u8"}}},"BBBB":{"name":"B","subrecords":{}}}}"#;
+        let mut s = Schema::default();
+        s.merge_str(base, "b").unwrap();
+        assert!(s.merge_str(delta, "d").is_err());
+        s.merge_overlay_str(delta, "d").unwrap();
+        let a = &s.records[b"AAAA"];
+        assert_eq!(a.name, "A");
+        assert_eq!(a.subrecords.len(), 3);
+        assert!(matches!(a.subrecords[b"DATA"].ty, TypeDef::Prim(Prim::U32)));
+        assert!(matches!(a.subrecords[b"KEEP"].ty, TypeDef::Prim(Prim::U16)));
+        assert!(matches!(s.common[b"FULL"].ty, TypeDef::Prim(Prim::LString)));
+        assert!(s.records.contains_key(b"BBBB"));
+    }
+
+    #[test]
+    fn overlay_dir_loads_base_first() {
+        let d = std::env::temp_dir().join(format!("schema_overlay_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("base")).unwrap();
+        std::fs::create_dir_all(d.join("ov")).unwrap();
+        std::fs::write(d.join("base/a.json"), r#"{"format":"fnv.schema/1","records":{"AAAA":{"subrecords":{"DATA":{"type":"u8"},"KEEP":{"type":"u8"}}}}}"#).unwrap();
+        std::fs::write(d.join("ov/a.json"), r#"{"format":"fnv.schema/1","records":{"AAAA":{"subrecords":{"DATA":{"type":"u16"}}}}}"#).unwrap();
+        std::fs::write(d.join("ov/overlay.toml"), "base = \"../base\"\n").unwrap();
+        let s = Schema::load_dir(d.join("ov")).unwrap();
+        assert_eq!(s.records[b"AAAA"].subrecords.len(), 2);
+        assert!(matches!(s.records[b"AAAA"].subrecords[b"DATA"].ty, TypeDef::Prim(Prim::U16)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     const S: &str = r#"{"format":"fnv.schema/1",

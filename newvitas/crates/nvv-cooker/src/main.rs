@@ -206,7 +206,7 @@ mods {}
         vec![a
             .replace("{data}", &data.to_string_lossy())
             .replace("{pistol}", if base.first() == Some(&"Fallout3.esm") { "Weap10mmPistol" } else { "WeapNV9mmPistol" })
-            .replace("{esm}", &schemas.join("fnv").to_string_lossy())
+            .replace("{esm}", &schemas.join(if game_of(&data) == nvv_cooked::game_profile::Game::Fo3 { "fo3" } else { "fnv" }).to_string_lossy())
             .replace("{nif}", &schemas.join("nif").to_string_lossy())
             .replace("{out}", &out.to_string_lossy())
             .replace("{logic}", &logic_dir.to_string_lossy())]
