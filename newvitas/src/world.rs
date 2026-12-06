@@ -1163,7 +1163,7 @@ pub fn load() -> Option<World> {
     let menu_art = MenuArt::load(&mut r);
     let mut loading_art = LoadingArt::load(&mut r);
     loading_art.pick(&mut r, (crate::now_us() / 1000) as usize);
-    loading_screen(&mut r, ui.as_mut(), &menu_art, &mut loading_art, "Loading the Mojave...", 0.05);
+    loading_screen(&mut r, ui.as_mut(), &menu_art, &mut loading_art, nvv_cooked::game_profile::current().loading_text(false), 0.05);
     let cx = start_grid().0 as f32 * 4096.0 + 2048.0;
     let cy = start_grid().1 as f32 * 4096.0 + 300.0;
     // The saved game, unless L is held at boot (a new game; the save is kept until the next).
@@ -1178,7 +1178,7 @@ pub fn load() -> Option<World> {
     // (The plain game's only: a mod profile never had the single save of before.)
     let old_save = if config::active_profile().is_none() { nvv_game::save::SaveGame::read(&Path::new(config::DATA_DIR).join("save.txt")) } else { None };
     if let Some(old) = old_save {
-        let meta = nvv_game::saves::Meta { kind: nvv_game::saves::Kind::Auto, name: "Courier".into(), level: old.xp.map_or(1, |x| x.1), place: String::new(), hour: old.hour, played: 0.0, written: nvv_game::saves::now_secs() };
+        let meta = nvv_game::saves::Meta { kind: nvv_game::saves::Kind::Auto, name: nvv_cooked::game_profile::current().default_player_name().into(), level: old.xp.map_or(1, |x| x.1), place: String::new(), hour: old.hour, played: 0.0, written: nvv_game::saves::now_secs() };
         if nvv_game::saves::migrate(&saves_dir, Path::new(config::DATA_DIR), meta) {
             crate::info!("Saves: the save of before is now the autosave");
         }
@@ -1289,7 +1289,7 @@ pub fn load() -> Option<World> {
             None
         }
     };
-    loading_screen(&mut r, ui.as_mut(), &menu_art, &mut loading_art, "Loading the people of the Mojave...", 0.6);
+    loading_screen(&mut r, ui.as_mut(), &menu_art, &mut loading_art, nvv_cooked::game_profile::current().loading_text(true), 0.6);
     let ground = scene.height_at(cx, cy).unwrap_or(8400.0);
     let light = Lighting { fog_near: config::FOG_NEAR, fog_far: config::FOG_FAR, ..Lighting::default() };
     let settings = nvv_game::settings::Settings::load(&Path::new(config::DATA_DIR).join("settings.txt"));
@@ -9950,7 +9950,7 @@ impl World {
             let file = p.file_name().and_then(|f| f.to_str()).unwrap_or("?").to_string();
             match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| nvv_fos::header(&b)) {
                 Ok(h) => {
-                    let name = if h.name.trim().is_empty() { "Courier".to_string() } else { h.name };
+                    let name = if h.name.trim().is_empty() { nvv_cooked::game_profile::current().default_player_name().to_string() } else { h.name };
                     menu.imports.push(nvv_game::mainmenu::SaveInfo {
                         row: format!("{name}, {}", h.location),
                         details: vec![format!("{name}, level {}", h.level), h.location, format!("Played {}", h.play_time), file],
@@ -13154,7 +13154,7 @@ impl World {
             let pip_date = self.game.calendar().map_or_else(String::new, |[year, month, day, hour, _]| format!("{}.{}.{:02}, {}", month as i32 + 1, day as i32, (year as i32).rem_euclid(100), clock_text(hour)));
             let (pip_health, pip_max_health) = self.game.player_health().unwrap_or((self.combat.health, self.combat.max_health));
             let g = &self.gun;
-            let pip_name = self.game.player_name().unwrap_or_else(|| "Courier".into());
+            let pip_name = self.game.player_name().unwrap_or_else(|| nvv_cooked::game_profile::current().default_player_name().into());
             let st = nvv_game::pipboy::Status {
                 name: &pip_name,
                 health: pip_health,
@@ -13643,7 +13643,7 @@ impl World {
     /// A place's name for a save: an interior's, else the Mojave's.
     fn place_label(&self, p: Place) -> String {
         match p {
-            Place::Exterior(_) => self.ui.as_ref().map_or("Mojave Wasteland".to_string(), |u| u.string("world").to_string()),
+            Place::Exterior(_) => self.ui.as_ref().map_or(nvv_cooked::game_profile::current().main_world_name().to_string(), |u| u.string("world").to_string()),
             Place::Interior(c) => self.interiors.as_ref().and_then(|d| d.interior(c)).map_or(format!("{c:08X}"), |i| if i.full.is_empty() { i.name.clone() } else { i.full.clone() }),
         }
     }
@@ -13689,7 +13689,7 @@ impl World {
         let level = self.game.level_view().map_or(self.progress.level, |l| l.level.max(1) as u32);
         let meta = nvv_game::saves::Meta {
             kind,
-            name: self.game.player_name().unwrap_or_else(|| "Courier".into()),
+            name: self.game.player_name().unwrap_or_else(|| nvv_cooked::game_profile::current().default_player_name().into()),
             level,
             place: self.place_label(sv.place),
             hour: self.hour,
@@ -15751,7 +15751,7 @@ impl World {
     fn world_name(&self, w: u32) -> String {
         match self.worlds.iter().find(|c| c.id == w) {
             Some(c) if w != main_world() && !c.name.is_empty() => c.name.clone(),
-            _ => self.ui.as_ref().map_or("Mojave Wasteland".to_string(), |u| u.string("world").to_string()),
+            _ => self.ui.as_ref().map_or(nvv_cooked::game_profile::current().main_world_name().to_string(), |u| u.string("world").to_string()),
         }
     }
 

@@ -125,7 +125,7 @@ pub struct ModProfile {
 
 impl ModProfile {
     pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or("Fallout: New Vegas (no mods)")
+        self.name.as_deref().unwrap_or(nvv_cooked::game_profile::current().plain_label())
     }
 }
 

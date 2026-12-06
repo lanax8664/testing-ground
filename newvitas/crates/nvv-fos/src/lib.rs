@@ -199,7 +199,7 @@ pub fn import(bytes: &[u8], cosave: Option<&[u8]>, state: &State, cooked: &Path,
     let number = slot.unwrap_or_else(|| nvv_game::saves::next_number(out));
     let meta = nvv_game::saves::Meta {
         kind: nvv_game::saves::Kind::Manual(number),
-        name: if fos.header.player_name.trim().is_empty() { "Courier".into() } else { fos.header.player_name.clone() },
+        name: if fos.header.player_name.trim().is_empty() { nvv_cooked::game_profile::current().default_player_name().into() } else { fos.header.player_name.clone() },
         level: standing.level.max(1) as u32,
         place: fos.header.location.clone(),
         hour,

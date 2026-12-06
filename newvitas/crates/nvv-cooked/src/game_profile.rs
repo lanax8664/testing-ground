@@ -93,6 +93,41 @@ impl Game {
         }
     }
 
+    /// The name a save and the Pip-Boy show before the player is named: New Vegas "Courier";
+    /// Fallout 3 "Vault Dweller" [CHOICE: the data names none].
+    pub fn default_player_name(self) -> &'static str {
+        match self {
+            Game::Fnv => "Courier",
+            Game::Fo3 => "Vault Dweller",
+        }
+    }
+
+    /// The main worldspace's FULL name [observed: WastelandNV "Mojave Wasteland", Wasteland 0000003C "Capital Wasteland"].
+    pub fn main_world_name(self) -> &'static str {
+        match self {
+            Game::Fnv => "Mojave Wasteland",
+            Game::Fo3 => "Capital Wasteland",
+        }
+    }
+
+    /// The loading screen's first / second line [CHOICE wording; the place from the worldspace name].
+    pub fn loading_text(self, people: bool) -> &'static str {
+        match (self, people) {
+            (Game::Fnv, false) => "Loading the Mojave...",
+            (Game::Fnv, true) => "Loading the people of the Mojave...",
+            (Game::Fo3, false) => "Loading the Capital Wasteland...",
+            (Game::Fo3, true) => "Loading the people of the Capital Wasteland...",
+        }
+    }
+
+    /// The mod-profile menu label of the plain game.
+    pub fn plain_label(self) -> &'static str {
+        match self {
+            Game::Fnv => "Fallout: New Vegas (no mods)",
+            Game::Fo3 => "Fallout 3 (no mods)",
+        }
+    }
+
     /// The start cell's name (the fly-mode place list when no map markers are cooked).
     pub fn start_place_name(self) -> &'static str {
         match self {

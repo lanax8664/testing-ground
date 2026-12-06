@@ -532,7 +532,7 @@ impl PipBoy {
         }
         markers.sort_by(|a, b| a.name.cmp(&b.name));
         let found = vec![false; markers.len()];
-        PipBoy { open: false, tab: Tab::Stats, sub: [0, 0, 1], markers, family: main, found, sel: 0, radio: Vec::new(), weapons: Vec::new(), quests: Vec::new(), inv: Vec::new(), perks: Vec::new(), notes: Vec::new(), general: GeneralPage::default(), general_reputations: true, card: None, active_quest: None, repair: None, msg: String::new(), limb: None, mods: None, moddable: false, status_page: StatusPage::default(), stat: None, wave: 0.0, map: None, local_view: None, world_view: None, drawn_view: [None; 2], art: Art::default(), hits: Vec::new() }
+        PipBoy { open: false, tab: Tab::Stats, sub: [0, 0, 1], markers, family: main, found, sel: 0, radio: Vec::new(), weapons: Vec::new(), quests: Vec::new(), inv: Vec::new(), perks: Vec::new(), notes: Vec::new(), general: GeneralPage::default(), general_reputations: nvv_cooked::game_profile::current() == nvv_cooked::game_profile::Game::Fnv, card: None, active_quest: None, repair: None, msg: String::new(), limb: None, mods: None, moddable: false, status_page: StatusPage::default(), stat: None, wave: 0.0, map: None, local_view: None, world_view: None, drawn_view: [None; 2], art: Art::default(), hits: Vec::new() }
     }
 
     /// Marks the markers within [`DISCOVER`] of `pos` (horizontally) found; returns the

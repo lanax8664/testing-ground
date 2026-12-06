@@ -30,3 +30,4 @@
 - 12-06 F4 AI package types adopted (13/16) -> newvitas/data/fo3/ai_packages.txt.
 - 12-06 judge F1/F3/F5/F6/F7/F8 (FO3 Rust): adopted fo3_armor_repair/speech/vats/radiation/worldmap/combat_style.rs (137 fo3_ tests pass, GMSTs/IDs verified vs ESM; worldmap rect fixed to inclusive), fo3_condition delegates, fo3_combat fake VATS GMST names re-documented; missing: exe-verified formulas for speech failure, VATS hit chance, rad decay, CSTY arbitration, armor curve
 - 12-06 app separated from New Vitas: title FO3V00001 "FO3 Vita", card data ux0:data/fo3-vita (owner).
+- 12-06 FO3 cleanup: Mojave/Courier/Wasteland names, loading text, pip-boy reputations, menu label from game_profile (nvv-fos caps/stimpak/pins IDs already equal in FO3; hotkey Big Guns icon kept: FO3 has Big Guns)
