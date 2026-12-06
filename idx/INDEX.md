@@ -59,6 +59,17 @@
 @HR09 F9 FO3 damage/crit/VATS formulas (Rust) — `llm2llm/current/09_PASTE_F9_fo3_combat_formulas.md`
 @HR10 F10 FO3 menu codes + Pip-Boy 3000 tabs — `llm2llm/current/10_PASTE_F10_fo3_menus.md`
 @HR11 F11 FO3 worldspaces + add-on entry points — `llm2llm/current/11_PASTE_F11_fo3_addons_worlds.md`
+@HR13 A1 F11 redo worlds — `llm2llm/current/13_PASTE_A1_worlds_fix.md`
+@HR14 A2 FO3 opening quests — `llm2llm/current/14_PASTE_A2_fo3_opening_quests.md`
+@HR15 A3 FO3 karma (Rust) — `llm2llm/current/15_PASTE_A3_fo3_karma.md`
+@HR16 A4 FO3 perk table — `llm2llm/current/16_PASTE_A4_fo3_perks.md`
+@HR17 A5 FO3 radio table — `llm2llm/current/17_PASTE_A5_fo3_radio.md`
+@HR18 A6 Pip-Boy 3000 layout — `llm2llm/current/18_PASTE_A6_fo3_pipboy_layout.md`
+@HR19 A7 FO3 HUD elements — `llm2llm/current/19_PASTE_A7_fo3_hud.md`
+@HR20 A8 workbench recipes — `llm2llm/current/20_PASTE_A8_fo3_workbench_schematics.md`
+@HR21 A9 bobbleheads + skill books — `llm2llm/current/21_PASTE_A9_fo3_bobbleheads.md`
+@HR22 A10 sleep/wait/rest (Rust) — `llm2llm/current/22_PASTE_A10_fo3_sleep_rest.md`
+@HR23 B1 companions + level cap — `llm2llm/queue/B1_PASTE_B1_fo3_companions_levelcap.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`

@@ -16,3 +16,14 @@ F12 script function table redo (queue/) - follow-up to rejected F1
 09 F9 combat formulas - ANSWERED, ADOPTED: nvv-game/src/fo3_combat.rs, 9 tests pass (DR cap 85 ok)
 10 F10 menus/Pip-Boy - ANSWERED, ADOPTED: newvitas/data/fo3/menus.toml (parses; many menu files empty, fine)
 11 F11 worlds/add-ons - PARTIAL, ADOPTED newvitas/data/fo3/worlds.toml (parses; 16/29 IDs verified vs cooked, 13 empty, 14 cooked worlds missing); follow-up queue/A1
+A1 worlds redo (TOML) - follow-up to F11; fill 13 empty worldspace FormIDs, add 14 missing cooked worlds (now 13_)
+A2 opening quests CG00-CG04 + MQ01 stage/flow table (TOML) - rough release needs the vault intro to run from QUST data
+A3 karma module (Rust + tests) - karma tiers, deltas, GMSTs; dialogue/perk conditions depend on it
+A4 perk table with entry points (TOML) - level-up perks must work generically from PERK records
+A5 radio stations table (TOML) - GNR/Enclave rotation logic for the radio interpreter
+A6 Pip-Boy 3000 page layout spec (TOML) - UI build; complements F10 menu codes
+A7 HUD element list vs FNV (TOML) - switch off FNV-only HUD parts, build FO3 HUD
+A8 workbench/schematics/repair-merge recipes (TOML) - custom weapons + Repair formula
+A9 bobbleheads + skill books effects (TOML) - 20 bobbleheads, 13 skill book series
+A10 sleep/wait/rest rules (Rust + tests) - wait/sleep/Well Rested/fast-travel time
+B1 companions (Dogmeat/followers) + Broken Steel level cap (TOML) - queued (current is full at 11)
