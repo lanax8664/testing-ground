@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# @VA03 Vita3K install + run + log capture
+# Installs the VPK into Vita3K's ux0 (unzip into ux0/app/<TITLEID>) and runs it with a timeout; logs -> /tmp/vita3k-run/.
+#   bash scripts/vita3k-run.sh [vpk] [seconds]     (defaults: newvitas/out/newvitas.vpk, 60)
+# Env: V3K_FRONTEND=sdl|qt (sdl), V3K_LOGLEVEL=0..6 (2), V3K_NOINSTALL=1 to just run.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+vpk="${1:-$root/newvitas/out/newvitas.vpk}"; secs="${2:-60}"
+emu="$HOME/tools/vita3k/Vita3K-x86_64.AppImage"
+pref="$(sed -n 's/^pref-path: *//p' "$HOME/.config/Vita3K/config.yml")"; pref="${pref:-$HOME/.local/share/Vita3K/Vita3K}"
+tid="$(sed -n 's/^title_id *= *"\(.*\)"/\1/p' "$root/newvitas/Cargo.toml" | head -1)"
+out=/tmp/vita3k-run; mkdir -p "$out"
+if [[ -z "${V3K_NOINSTALL:-}" ]]; then
+    [[ -f "$vpk" ]] || { echo "no VPK: $vpk"; exit 1; }
+    rm -rf "$pref/ux0/app/$tid"; mkdir -p "$pref/ux0/app/$tid"
+    unzip -qo "$vpk" -d "$pref/ux0/app/$tid"
+    echo "installed $tid -> $pref/ux0/app/$tid"
+fi
+applog="$pref/ux0/data/newvitas/log.txt"
+[[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || echo "warning: no display"
+set +e
+timeout -k 5 "$secs" "$emu" -w --frontend "${V3K_FRONTEND:-sdl}" -l "${V3K_LOGLEVEL:-2}" -r "$tid" > "$out/vita3k.out" 2>&1
+rc=$?; set -e
+echo "vita3k exit=$rc (124 = timeout, app still running)"
+cp -f "$HOME/.cache/AppImage-Cache/Vita3K/vita3k.log" "$out/vita3k.log" 2>/dev/null || true
+cp -f "$applog" "$out/app-log.txt" 2>/dev/null || echo "no app log at $applog"
+echo "--- emulator (errors/last lines): $out/vita3k.out"; grep -iE 'error|critical|unimpl|abort|crash' "$out/vita3k.out" | sort | uniq -c | sort -rn | head -15; tail -5 "$out/vita3k.out"
+echo "--- app log: $out/app-log.txt"; tail -25 "$out/app-log.txt" 2>/dev/null

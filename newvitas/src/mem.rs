@@ -38,12 +38,21 @@ pub fn grow_budget() -> u32 {
     let mut total = 0u32;
     let mut last_err = 0u32;
     for step in config::GROW_STEPS {
+        let mut free = query_free().user;
         loop {
             let ret = unsafe { sys::sceAppMgrGrowMemory(step, 1) };
             if ret < 0 {
                 last_err = ret as u32;
                 break;
             }
+            // Vita3K stubs this call as success without growing anything: stop when free RAM did not rise
+            // (otherwise an endless loop at boot in the emulator).
+            let now = query_free().user;
+            if now <= free {
+                last_err = ret as u32;
+                break;
+            }
+            free = now;
             total += step;
         }
     }
