@@ -29,3 +29,4 @@
 - 12-06 judge E9/E10/F2/F9: adopted opening_quests.txt (31->122/170 meanings, new ones marked unverified), mq03_05.txt (46), broken_steel.txt (23 stages+9 changes); all stage lists match request data
 - 12-06 F4 AI package types adopted (13/16) -> newvitas/data/fo3/ai_packages.txt.
 - 12-06 judge F1/F3/F5/F6/F7/F8 (FO3 Rust): adopted fo3_armor_repair/speech/vats/radiation/worldmap/combat_style.rs (137 fo3_ tests pass, GMSTs/IDs verified vs ESM; worldmap rect fixed to inclusive), fo3_condition delegates, fo3_combat fake VATS GMST names re-documented; missing: exe-verified formulas for speech failure, VATS hit chance, rad decay, CSTY arbitration, armor curve
+- 12-06 app separated from New Vitas: title FO3V00001 "FO3 Vita", card data ux0:data/fo3-vita (owner).

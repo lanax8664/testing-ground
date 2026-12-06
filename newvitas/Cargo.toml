@@ -38,8 +38,8 @@ rand_core = "0.9"
 rand_chacha = "0.9"
 
 [package.metadata.vita]
-title_id = "NVTS00001"
-title_name = "New Vitas"
+title_id = "FO3V00001"
+title_name = "FO3 Vita"
 assets = "static"
 build_std = "std,panic_unwind"
 # No "-s": built as unsafe homebrew (needs "Enable unsafe homebrew" in HENkaku settings).

@@ -64,12 +64,12 @@ pub const BOOT_SELFTESTS: bool = false;
 pub const EXPECTED_ARM_MHZ: i32 = 500;
 pub const EXPECTED_GPU_MHZ: i32 = 222;
 
-pub const DATA_DIR: &str = "ux0:data/newvitas";
-pub const LOG_FILE: &str = "ux0:data/newvitas/log.txt";
+pub const DATA_DIR: &str = "ux0:data/fo3-vita";
+pub const LOG_FILE: &str = "ux0:data/fo3-vita/log.txt";
 /// Where the user's own game files go on the memory card.
-pub const GAME_DATA_DIR: &str = "ux0:data/newvitas/Data";
+pub const GAME_DATA_DIR: &str = "ux0:data/fo3-vita/Data";
 /// The ESM store's saved index (rebuilt when a plugin's size or date changes).
-pub const ESM_INDEX_FILE: &str = "ux0:data/newvitas/cache/esm-index.bin";
+pub const ESM_INDEX_FILE: &str = "ux0:data/fo3-vita/cache/esm-index.bin";
 /// Bytes of decompressed records the ESM store keeps between reads (LRU).
 pub const RECORD_CACHE: usize = 8 * MIB as usize;
 /// NVForever's NIF block layouts, shipped inside the VPK.
@@ -87,21 +87,21 @@ pub const LOD_RADIUS: i32 = 2;
 pub const LOD_UPLOAD_BUDGET_MS: f32 = 2.0;
 /// Cooked cells and textures from `nvv-cook` (copy the PC's `cooked` folder here): the plain
 /// game's. A mod profile has a whole cook of its own (see [`cooked_dir`]).
-pub const BASE_COOKED_DIR: &str = "ux0:data/newvitas/cooked";
+pub const BASE_COOKED_DIR: &str = "ux0:data/fo3-vita/cooked";
 /// The mod profiles: `profiles/<name>/cooked` each (`nvv-cooker --profile <name> --mods ...`),
 /// and the saves played with it in `profiles/<name>/saves`.
-pub const PROFILES_DIR: &str = "ux0:data/newvitas/profiles";
+pub const PROFILES_DIR: &str = "ux0:data/fo3-vita/profiles";
 /// The original game's saves (`.fos`, with their `.nvse` co-saves) put here from the PC are
 /// offered by the main menu's IMPORT; they are only read.
-pub const IMPORT_DIR: &str = "ux0:data/newvitas/import";
+pub const IMPORT_DIR: &str = "ux0:data/fo3-vita/import";
 /// The profile played: its name on the first line; none (or a profile no longer on the card)
 /// is the plain game.
-pub const PROFILE_FILE: &str = "ux0:data/newvitas/profile.txt";
+pub const PROFILE_FILE: &str = "ux0:data/fo3-vita/profile.txt";
 /// The debug start (gamelayer.rs): while this file is on the card a new game skips the opening and
 /// starts at the game's debug start (Fallout 3: the Vault 101 exit, `Game::debug_start_script`);
 /// without it the real opening (Fallout 3: CG00, the birth). A flag file, as nothing else in
 /// the app takes launch options (CHOICE).
-pub const DEBUG_START_FILE: &str = "ux0:data/newvitas/debug-vault-exit.txt";
+pub const DEBUG_START_FILE: &str = "ux0:data/fo3-vita/debug-vault-exit.txt";
 
 static ACTIVE_PROFILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
