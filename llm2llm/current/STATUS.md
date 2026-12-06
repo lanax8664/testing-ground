@@ -57,11 +57,20 @@ E4 FACT.DATA + CTDA field meanings (JSON delta) - queued (re-ask of D3)
 E5 wasteland encounters from real LVLC/LVLN/ECZN IDs (TOML) - queued (re-ask of D4)
 E6 DLC entry flow, real QUST/WRLD IDs (TOML) - queued (re-ask of D5)
 E7 sneak formula on the 15 real GMSTs (Rust + tests) - queued (re-ask of D6)
-C5 Megaton bomb quest stage logic (fo3_megaton.toml) - queued
-C6 GNR / Three Dog radio quest flags (fo3_gnr_flags.toml) - queued
-C7 Limb condition and crippled effects (fo3_limbs.rs) - queued
-C8 Item condition and repair formulas (fo3_condition.rs) - queued
-C9 Barter / price formula (fo3_barter.rs) - queued
+C5 Megaton bomb: no answer -> re-asked as D9
+C6 GNR / Three Dog: no answer -> re-asked as D10
+C7 limbs: no answer -> re-asked as E1
+C8 condition/repair: no answer -> re-asked as E2
+C9 barter: no answer -> re-asked as E3
+C3 perks redo: no answer -> re-asked as D7
+C4 opening quests redo: no answer -> re-asked as D8
+D7 FO3 perks, 115 real PERK IDs, ranks/level/kind (fo3_perks.toml) - queued
+D8 opening quests CG00-CG04+MQ01, real stage numbers, meanings (fo3_opening_quests.txt) - queued
+D9 Megaton bomb MS11/MS12 stages + 3 globals, meanings (fo3_megaton.txt) - queued
+D10 GNR/Three Dog MQ02/MS03 stages + globals (fo3_gnr_flags.txt) - queued
+E1 limbs Rust, 6 real GMSTs (fo3_limbs.rs) - queued
+E2 condition/repair Rust, ~30 real GMSTs (fo3_condition.rs) - queued
+E3 barter Rust, 7 real GMSTs (fo3_barter.rs) - queued
 C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> re-asked as E7
 D1 levlists: ADOPTED (nvv-game fo3_levels.rs; 10 tests; iLevItemLevelDifferenceMax not in ESM, UNSURE)
 D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> re-asked as E5

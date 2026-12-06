@@ -92,6 +92,13 @@
 @HR42 E5 wasteland encounters request — `llm2llm/current/E5_fo3_wasteland_encounters.md`
 @HR43 E6 DLC entry flow request — `llm2llm/current/E6_fo3_dlc_entry.md`
 @HR44 E7 sneak formula request — `llm2llm/current/E7_fo3_sneak_formula.md`
+@HR45 helper request D7 perks — `llm2llm/current/D7_fo3_perks.md`
+@HR46 helper request D8 opening quests — `llm2llm/current/D8_fo3_opening_quests.md`
+@HR47 helper request D9 megaton bomb — `llm2llm/current/D9_fo3_megaton_bomb.md`
+@HR48 helper request D10 gnr three dog — `llm2llm/current/D10_fo3_gnr_three_dog.md`
+@HR49 helper request E1 limbs — `llm2llm/current/E1_fo3_limbs.md`
+@HR50 helper request E2 condition repair — `llm2llm/current/E2_fo3_condition_repair.md`
+@HR51 helper request E3 barter — `llm2llm/current/E3_fo3_barter_price.md`
 
 ## IX
 @IX01 index system: areas, codes, how to look up — `idx/AREAS.md`
