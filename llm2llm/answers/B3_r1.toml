@@ -1,0 +1,340 @@
+# Fallout 3 GOTY V.A.T.S. mechanics reference.
+# Numeric GameSetting defaults below are Fallout 3 values, not the New Vegas
+# Complete List of GameSettings. Record-driven fields remain references to
+# Fallout3.esm rather than being replaced with guessed universal numbers.
+
+format_version = 1
+game = "Fallout 3 GOTY"
+
+[ap]
+actor_value = "Action Points"
+formula = "fAVDActionPointsBase + Agility * fAVDActionPointsMult"
+base_maximum_without_bonuses = 85
+regeneration = "time-based; Action Points regenerate outside and between VATS actions"
+
+# Weapon records take precedence over the category fallback costs below.
+# FO3 WEAP.DNAM has an Override - Action Points float; Flags 2 bit 0x08
+# enables that override. If unset, the category GameSetting supplies the base.
+weapon_override_record = "WEAP.DNAM.Override - Action Points"
+weapon_override_flag = "WEAP.DNAM.Flags 2 & 0x00000008"
+
+[ap.queue]
+rule = "AP budget constrains queued actions; each action consumes its weapon/action AP cost"
+fixed_action_count = "UNSURE: no fixed numeric FO3 queue-length cap verified; public documentation describes an AP-limited queue"
+reloads = "Reload actions may consume AP when queued; the weapon and current ammunition state determine the sequence"
+
+[body_parts]
+record_type = "BPTD"
+subrecord = "BPND"
+
+# BPTD.BPND fields are per Body Part Data record (normally selected through
+# the actor's race). Consequently, there is no single universal numeric hit
+# chance, damage multiplier, or cripple threshold for every FO3 creature.
+hit_chance_field = "BPTD.BPND.To Hit Chance"
+damage_multiplier_field = "BPTD.BPND.Damage Multiplier"
+cripple_threshold_field = "BPTD.BPND.Health Percent"
+cripple_actor_value_field = "BPTD.BPND.Actor Value"
+absolute_hit_chance_flag = "BPTD.BPND.Flags & 0x40"
+
+# Shared VATS chance modifiers. BPTD supplies each part's base To Hit Chance;
+# flag 0x40 marks a part's To Hit Chance as absolute.
+part_hit_chance_modifiers = [
+  "fVATSHitChanceMult",
+  "fVATSDistanceFactor",
+  "fVATSSkillFactor",
+  "fVATSScreenPercentFactor",
+  "fVATSMaxChance"
+]
+
+# Common humanoid target groups. Head/arm/leg groups may comprise multiple
+# BPTD part-type entries; the race's BPTD remains authoritative.
+[[body_parts.humanoid_targets]]
+name = "head"
+part_type_names = ["Head 1", "Head 2"]
+part_type_values = [1, 2]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = true
+cripple_threshold = "BPTD.BPND.Health Percent"
+cripple_actor_value = "BPTD.BPND.Actor Value"
+
+[[body_parts.humanoid_targets]]
+name = "torso"
+part_type_names = ["Torso"]
+part_type_values = [0]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = false
+cripple_threshold = "UNSURE: torso cripple behavior is race/record-specific; no universal torso cripple threshold asserted"
+
+[[body_parts.humanoid_targets]]
+name = "left_arm"
+part_type_names = ["Left Arm 1", "Left Arm 2"]
+part_type_values = [3, 4]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = true
+cripple_threshold = "BPTD.BPND.Health Percent"
+cripple_actor_value = "BPTD.BPND.Actor Value"
+
+[[body_parts.humanoid_targets]]
+name = "right_arm"
+part_type_names = ["Right Arm 1", "Right Arm 2"]
+part_type_values = [5, 6]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = true
+cripple_threshold = "BPTD.BPND.Health Percent"
+cripple_actor_value = "BPTD.BPND.Actor Value"
+
+[[body_parts.humanoid_targets]]
+name = "left_leg"
+part_type_names = ["Left Leg 1", "Left Leg 2", "Left Leg 3"]
+part_type_values = [7, 8, 9]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = true
+cripple_threshold = "BPTD.BPND.Health Percent"
+cripple_actor_value = "BPTD.BPND.Actor Value"
+
+[[body_parts.humanoid_targets]]
+name = "right_leg"
+part_type_names = ["Right Leg 1", "Right Leg 2", "Right Leg 3"]
+part_type_values = [10, 11, 12]
+hit_chance = "BPTD.BPND.To Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = true
+cripple_threshold = "BPTD.BPND.Health Percent"
+cripple_actor_value = "BPTD.BPND.Actor Value"
+
+[[body_parts.humanoid_targets]]
+name = "held_weapon"
+part_type_names = ["Weapon"]
+part_type_values = [14]
+hit_chance = "BPTD.BPND.To Hit Chance and/or WEAP.DNAM.Base VATS To-Hit Chance"
+damage_multiplier = "BPTD.BPND.Damage Multiplier"
+cripples = false
+cripple_threshold = "not a limb; weapon damage/condition rules apply"
+
+[body_parts.non_humanoid]
+rule = "Target groups are not fixed to the seven humanoid slots; use the actor race's BPTD VATS Target nodes and BPND part records"
+part_type_values = { brain = 13 }
+
+[time]
+targeting_phase = "paused"
+execution_phase = "UNSURE: playback is cinematic and time-scaled, but the exact universal FO3 execution multiplier is not exposed as a single verified GMST"
+source_record = "CAMS"
+source_fields = [
+  "CAMS.DATA.Global Time Multiplier",
+  "CAMS.DATA.Player Time Multiplier",
+  "CAMS.DATA.Target Time Multiplier",
+  "CAMS.DATA.Min Time",
+  "CAMS.DATA.Max Time"
+]
+global_speed_gmst = "UNSURE: no FO3 fVATSSpeed* GMST with a verified Fallout3.esm default was identified"
+
+[camera]
+record_type = "CAMS"
+path_record_type = "CPTH"
+record_controls = [
+  "Camera Location",
+  "Camera Target",
+  "Camera Action",
+  "Position Follows Target",
+  "Rotation Follows Target",
+  "First Person Camera",
+  "Global Time Multiplier",
+  "Player Time Multiplier",
+  "Target Time Multiplier",
+  "Min Time",
+  "Max Time"
+]
+shared_gmst_candidates = [
+  "fVATSCameraCutAwayDistance",
+  "fVATSCameraDollyMin",
+  "fVATSPlaybackDelay"
+]
+
+# Exact Fallout3.esm CAMS Editor IDs and the condition selecting each category
+# have not been independently enumerated here. CAMS records, not per-shot
+# GameSettings, provide the documented camera/time fields.
+[[camera.shot_types]]
+kind = "normal"
+record_edid = "UNSURE"
+related_gmsts = ["fVATSCameraCutAwayDistance", "fVATSCameraDollyMin", "fVATSPlaybackDelay"]
+unsure = "Exact normal-shot CAMS EDID and selection condition not verified"
+
+[[camera.shot_types]]
+kind = "critical"
+record_edid = "UNSURE"
+related_gmsts = ["fVATSCameraCutAwayDistance", "fVATSCameraDollyMin", "fVATSPlaybackDelay", "fVATSCriticalChanceBonus"]
+unsure = "No critical-only camera GMST mapping verified; fVATSCriticalChanceBonus tunes critical chance, not the camera itself"
+
+[[camera.shot_types]]
+kind = "ranged"
+record_edid = "UNSURE"
+related_gmsts = ["fVATSCameraCutAwayDistance", "fVATSCameraDollyMin", "fVATSPlaybackDelay", "fVATSRangeSpreadMax", "fVATSRangeSpreadUncertainty"]
+unsure = "No ranged-only camera GMST mapping verified; spread settings tune ranged accuracy/spread, not CAMS framing"
+
+[[camera.shot_types]]
+kind = "melee"
+record_edid = "UNSURE"
+related_gmsts = ["fVATSCameraCutAwayDistance", "fVATSCameraDollyMin", "fVATSPlaybackDelay", "fVATSMeleeMaxDistance", "fVATSMeleeReachMult", "fVATSMeleeWarpDistanceMult", "fVATSH2HWarpDistanceMult", "fVATSAutomaticMeleeDamageMult"]
+unsure = "Melee-related settings tune reach/warp/damage; exact melee CAMS EDID and shot-selection mapping not verified"
+
+[[camera.shot_types]]
+kind = "unarmed"
+record_edid = "UNSURE"
+related_gmsts = ["fVATSCameraCutAwayDistance", "fVATSCameraDollyMin", "fVATSPlaybackDelay", "fVATSParalyzePalmChance", "fVATSAutomaticMeleeDamageMult", "fVATSH2HWarpDistanceMult"]
+unsure = "Unarmed-related settings tune melee damage/Paralyzing Palm; exact unarmed CAMS EDID and shot-selection mapping not verified"
+
+[critical]
+meter_present = false
+fill_rule = "No charge meter verified; critical hits are chance-based per attack"
+use_rule = "A critical hit is resolved by the critical chance formula during an attack; there is no stored meter to spend"
+formula = "PerkModifiers((fWeaponConditionCriticalChanceMult * WeaponCondition) * (fAVDCritLuckBase + fAVDCritLuckMult * Luck) * WeaponCritMultiplier) + VATSBonus"
+weapon_crit_multiplier_source = "WEAP critical-percent multiplier; automatic weapons divide the multiplier by Fire Rate"
+vats_bonus_source = "fVATSCriticalChanceBonus when the attack is made in VATS"
+entry_point = "Calculate My Critical Hit Chance"
+
+[perk_hooks]
+# Fallout 3 PERK entry-point names only; these are engine hook identifiers.
+entry_points = [
+  "Calculate Weapon Damage",
+  "Calculate My Critical Hit Chance",
+  "Calculate My Critical Hit Damage",
+  "Calculate Weapon Attack AP Cost",
+  "Adjust Limb Damage",
+  "Calculate To Hit Chance",
+  "Has Concentrated Fire",
+  "Player Kill AP Reward"
+]
+# UNSURE: Action Boy/Action Girl are direct Action Points bonuses, not a
+# dedicated PERK entry point; no Action-Boy-specific entry point is listed.
+
+[hud]
+pieces = [
+  "Action Points (AP)",
+  "Limb Condition",
+  "Hit Chance (%)",
+  "Enemy Health"
+]
+
+[gmst]
+# AP actor-value formula. fAVDActionPointsBase has a documented FO3 default;
+# fAVDActionPointsMult=2 is corroborated by the FO3 formula 65 + 2 * Agility.
+# Source: GECK fAVDActionPointsBase and Fallout 3 Action Points references.
+# https://geckwiki.com/index.php/FAVDActionPointsBase
+# https://fallout.fandom.com/wiki/Action_Points
+fAVDActionPointsBase = 65.0
+# Source: FO3 Action Points formula; GECK exposes this GameSetting name.
+# UNSURE: numeric default is corroborated by the FO3 formula and an FO3 settings
+# change log, but not independently read from Fallout3.esm in this task.
+fAVDActionPointsMult = 2.0
+
+# FO3 fallback AP costs by weapon category. Individual WEAP records can
+# override these using DNAM.Override - Action Points and Flags 2 bit 0x08.
+# Source: F3 Upgrade change log, which explicitly gives the pre-mod defaults.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+# UNSURE: the defaults are from a mod author's comparison with the original
+# values, not a byte-for-byte Fallout3.esm extraction.
+fActionPointsAttackHandle = 20.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackGrenade = 35.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackMine = 10.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackLauncher = 40.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackOneHandMelee = 15.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackPistol = 20.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackRifle = 25.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackTwoHandMelee = 30.0
+# Source: F3 Upgrade change log, original/default value.
+# https://tesall.club/forums/topic/1302-f3-upgrade/page/2/
+fActionPointsAttackUnarmed = 22.0
+
+# FO3-specific VATS settings and defaults from the GECK VATS Settings page.
+# Do not substitute values from GECK's Complete List of GameSettings: that
+# complete list is explicitly for Fallout: New Vegas.
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSAutomaticMeleeDamageMult = 2.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSCameraCutAwayDistance = 30.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSCameraDollyMin = 1536.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSCriticalChanceBonus = 15.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSDamageToWeaponMult = 5.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSDestructibleMult = 1.25
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSDistanceFactor = 2.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSGrenadeTargetArea = 1640.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSH2HWarpDistanceMult = 0.27
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSHitChanceMult = 1.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSMaxChance = 95.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSMaxEngageDistance = 5000.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSMeleeMaxDistance = 300.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSMeleeReachMult = 2.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSMeleeWarpDistanceMult = 0.32
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSParalyzePalmChance = 0.3
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSPlaybackDelay = 0.17
+# FO3 value, not FNV's 0.75.
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSPlayerDamageMult = 0.1
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSRangeSpreadMax = 3.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSRangeSpreadUncertainty = 0.7
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSShotBurstTime = 0.43
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSShotLongBurstTime = 1.75
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSSkillFactor = 1.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSSpreadMult = 0.5
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSStealthMult = 0.5
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSStrangerDistance = 164.0
+# Source: https://geckwiki.com/index.php/VATS_Settings
+fVATSStrangerOdds = 0.1
+# Source: https://geckwiki.com/index.php/VATS_Settings
+iVATSStrangerMaxHP = 150
+# Source: https://geckwiki.com/index.php/VATS_Settings
+iVATSConcentratedFireBonus = 5
+
+# Dedicated FO3 setting page; affects the limb-screen-percentage component
+# of VATS hit chance. Source: https://geckwiki.com/index.php/FVATSScreenPercentFactor
+fVATSScreenPercentFactor = 1.0
+
+# FO3 critical-hit chance formula settings.
+# Source: https://geckwiki.com/index.php?title=Critical_Hit_Chance_Formula
+fWeaponConditionCriticalChanceMult = 0.1
+# Source: https://geckwiki.com/index.php?title=Critical_Hit_Chance_Formula
+fAVDCritLuckBase = 0.0
+# Source: https://geckwiki.com/index.php?title=Critical_Hit_Chance_Formula
+fAVDCritLuckMult = 1.0

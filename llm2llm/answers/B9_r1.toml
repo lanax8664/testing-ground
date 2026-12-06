@@ -1,0 +1,465 @@
+format_version = 1
+game = "Fallout 3 GOTY"
+record_scope = ["Fallout3.esm", "official DLC ESMs"]
+
+# Sources: GECK GetIsCreatureType (https://geckwiki.com/index.php?title=GetIsCreatureType); xEdit/fopdoc Fallout3/Records/CREA.html (https://tes5edit.github.io/fopdoc/Fallout3/Records/CREA.html).
+[creature_type]
+record = "CREA"
+subrecord = "DATA"
+field = "Type"
+field_type = "uint8"
+script_condition = "GetIsCreatureType"
+script_condition_parameter = "creature type index"
+data_size_bytes = 17
+
+[[creature_types]]
+value = 0
+name = "Animal"
+examples = ["Dog", "Vicious Dog"]
+
+[[creature_types]]
+value = 1
+name = "Mutated Animal"
+examples = ["Brahmin", "Mirelurk", "Mirelurk King", "Molerat", "Yao Guai"]
+
+[[creature_types]]
+value = 2
+name = "Mutated Insect"
+examples = ["Bloatfly", "Giant Ant", "Queen Ant", "Radroach", "Radscorpion", "Fire Ant", "Fire Ant Soldier", "Giant Radscorpion"]
+
+[[creature_types]]
+value = 3
+name = "Abomination"
+examples = ["Centaur", "Deathclaw", "Failed FEV Subject", "Spore Carrier"]
+
+[[creature_types]]
+value = 4
+name = "Super Mutant"
+examples = ["Super Mutant", "Super Mutant Brute", "Super Mutant Chief", "Super Mutant Behemoth"]
+
+[[creature_types]]
+value = 5
+name = "Feral Ghoul"
+examples = ["Feral Ghoul", "Glowing One"]
+
+[[creature_types]]
+value = 6
+name = "Robot"
+examples = ["Eyebot", "Turret", "Mister Gutsy", "Protectron", "Robobrain", "Sentrybot"]
+
+[[creature_types]]
+value = 7
+name = "Giant"
+examples = []
+example_status = "UNSURE: GECK type table defines value 7 but does not enumerate examples."
+
+# Sources: Fallout 3 perk records and perk references (https://fallout.fandom.com/wiki/Fallout_3_perks; https://fallout.fandom.com/wiki/Entomologist_(Fallout_3); https://fallout.fandom.com/wiki/Robotics_Expert_(Fallout_3)).
+[[creature_type_rules]]
+creature_type = 2
+rule = "Entomologist"
+perk_form_id = "00031DD9"
+damage_bonus_percent = 50
+applies_to = "Mutated Insect"
+
+[[creature_type_rules]]
+creature_type = 6
+rule = "Robotics Expert"
+perk_form_id = "00031DC2"
+damage_bonus_percent = 25
+applies_to = "Robot"
+additional_effect = "sneak shutdown"
+
+# Animal Friend is a selected-creature behavior perk, not a blanket rule for every creature of type 0 or 1.
+[[creature_type_rules]]
+rule = "Animal Friend"
+perk_form_id = "00031DB5"
+effect = "hostile affected animals become friendly"
+ranks = 2
+affected_creatures = ["Dog", "Yao Guai", "Mole Rat", "Brahmin"]
+creature_type_values = [0, 1]
+whole_type_match = false
+
+# Sources: GECK GetIsCreatureType (https://geckwiki.com/index.php?title=GetIsCreatureType); xEdit CREA (https://tes5edit.github.io/fopdoc/Fallout3/Records/CREA.html); V.A.T.S. and Sniper (https://fallout.fandom.com/wiki/VATS; https://fallout.fandom.com/wiki/Sniper_(Fallout_3)).
+[vats]
+direct_creature_type_filter = false
+creature_body_part_source = "CREA.PNAM -> BPTD"
+hit_chance_inputs = ["distance", "target body-part visibility", "combat skill"]
+maximum_hit_chance_percent = 95
+
+[[vats_rules]]
+rule = "Sniper"
+perk_form_id = "00031DB4"
+target_part = "Head"
+hit_chance_multiplier = 1.25
+creature_type_filter = "none"
+
+[vats.unsure]
+note = "UNSURE: no FO3 V.A.T.S. hit-chance rule keyed directly to CREA.DATA.Type was found; targetable parts come from body-part data."
+
+# Source: xEdit/fopdoc Fallout3/Records/CSTY.html (https://tes5edit.github.io/fopdoc/Fallout3/Records/CSTY.html).
+[csty]
+record = "CSTY"
+subrecords = ["EDID", "CSTD", "CSAD", "CSSD"]
+requested_but_not_fo3_subrecords = ["DATA", "CSGD", "CSME"]
+layout_note = "FO3 CSTY has CSTD (advanced standard), CSAD (advanced), CSSD (simple). DATA belongs to CREA; CSGD/CSME are not FO3 CSTY subrecords."
+
+[csty.cstd]
+name = "Advanced - Standard"
+size_bytes = 92
+fields = [
+  "uint8 dodge_percent_chance",
+  "uint8 left_right_percent_chance",
+  "byte[2] unused",
+  "float32 dodge_left_right_timer_min",
+  "float32 dodge_left_right_timer_max",
+  "float32 dodge_forward_timer_min",
+  "float32 dodge_forward_timer_max",
+  "float32 dodge_back_timer_min",
+  "float32 dodge_back_timer_max",
+  "float32 dodge_idle_timer_min",
+  "float32 dodge_idle_timer_max",
+  "uint8 block_percent_chance",
+  "uint8 attack_percent_chance",
+  "byte[2] unused",
+  "float32 recoil_stagger_bonus_to_attack",
+  "float32 unconscious_bonus_to_attack",
+  "float32 hand_to_hand_bonus_to_attack",
+  "uint8 power_attack_percent_chance",
+  "byte[3] unused",
+  "float32 recoil_stagger_bonus_to_power_attack",
+  "float32 unconscious_bonus_to_power_attack",
+  "uint8 power_attack_normal_chance",
+  "uint8 power_attack_forward_chance",
+  "uint8 power_attack_back_chance",
+  "uint8 power_attack_left_chance",
+  "uint8 power_attack_right_chance",
+  "byte[3] unused",
+  "float32 hold_timer_min",
+  "float32 hold_timer_max",
+  "uint16 flags",
+  "byte[2] unused",
+  "uint8 acrobatic_dodge_chance",
+  "uint8 rushing_attack_percent_chance",
+  "byte[2] unused",
+  "float32 rushing_attack_distance_mult"
+]
+
+[csty.cstd.flags]
+choose_attack_using_percent_chance = 0x0001
+melee_alert_ok = 0x0002
+flee_based_on_personal_survival = 0x0004
+unknown_0x0008 = "UNSURE"
+ignore_threats = 0x0010
+ignore_damaging_self = 0x0020
+ignore_damaging_group = 0x0040
+ignore_damaging_spectators = 0x0080
+cannot_use_stealthboy = 0x0100
+
+[csty.csad]
+name = "Advanced - Advanced"
+size_bytes = 84
+fields = [
+  "float32 dodge_fatigue_mod_mult",
+  "float32 dodge_fatigue_mod_base",
+  "float32 encumbrance_speed_mod_base",
+  "float32 encumbrance_speed_mod_mult",
+  "float32 dodge_while_under_attack_mult",
+  "float32 dodge_not_under_attack_mult",
+  "float32 dodge_back_while_under_attack_mult",
+  "float32 dodge_back_not_under_attack_mult",
+  "float32 dodge_forward_while_attacking_mult",
+  "float32 dodge_forward_not_attacking_mult",
+  "float32 block_skill_modifier_mult",
+  "float32 block_skill_modifier_base",
+  "float32 block_while_under_attack_mult",
+  "float32 block_not_under_attack_mult",
+  "float32 attack_skill_modifier_mult",
+  "float32 attack_skill_modifier_base",
+  "float32 attack_while_under_attack_mult",
+  "float32 attack_not_under_attack_mult",
+  "float32 attack_during_block_mult",
+  "float32 power_attack_fatigue_mod_base",
+  "float32 power_attack_fatigue_mod_mult"
+]
+
+[csty.cssd]
+name = "Simple"
+size_bytes = 64
+weapon_restrictions_enum = ["None", "Melee Only", "Ranged Only"]
+fields = [
+  "float32 cover_search_radius",
+  "float32 take_cover_chance",
+  "float32 wait_timer_min",
+  "float32 wait_timer_max",
+  "float32 wait_to_fire_timer_min",
+  "float32 wait_to_fire_timer_max",
+  "float32 fire_timer_min",
+  "float32 fire_timer_max",
+  "float32 ranged_weapon_range_mult_min",
+  "byte[4] unused",
+  "uint32 weapon_restrictions",
+  "float32 ranged_weapon_range_mult_max",
+  "float32 max_targeting_fov",
+  "float32 combat_radius",
+  "float32 semi_auto_firing_delay_mult_min",
+  "float32 semi_auto_firing_delay_mult_max"
+]
+
+# Record contents cannot be enumerated from fopdoc's format definition; do not infer IDs from FNV or Skyrim.
+[csty.vanilla_inventory]
+plugin = "Fallout3.esm"
+verified_edids = []
+verified_form_ids = []
+status = "MISSING: Fallout3.esm record contents were not available from the retrieved xEdit format documentation; populate from the owner's Fallout3.esm CSTY group scan."
+
+# Source: GECK GetCurrentAIPackage (https://geckwiki.com/index.php?title=GetCurrentAIPackage). These are function return indices, not PACK record type codes.
+[ai_package_types]
+index_semantics = "GetCurrentAIPackage return value"
+
+[[ai_package_types.entries]]
+name = "FLEE"
+index = 10
+package_label = "Flee"
+
+[[ai_package_types.entries]]
+name = "WANDER"
+index = 13
+package_label = "Wander"
+
+[[ai_package_types.entries]]
+name = "FLEE_NON_COMBAT"
+index = 18
+package_label = "Flee not Combat"
+
+[[ai_package_types.entries]]
+name = "GUARD"
+index = 35
+package_label = "Guard"
+
+[[ai_package_types.entries]]
+name = "SANDBOX"
+index = 36
+package_label = "Sandbox"
+
+[[ai_package_types.entries]]
+name = "PATROL"
+index = 37
+package_label = "Patrol"
+
+# Sources: xEdit/fopdoc Fallout3 AIDT (https://tes5edit.github.io/fopdoc/Fallout3/Records/Subrecords/AIDT.html); GECK AI Data Tab (https://geckwiki.com/index.php/AI_Data_Tab).
+[ai_data]
+record_contexts = ["CREA", "NPC_"]
+subrecord = "AIDT"
+size_bytes = 20
+fields = [
+  "uint8 aggression",
+  "uint8 confidence",
+  "uint8 energy_level",
+  "uint8 responsibility",
+  "uint8 mood",
+  "byte[3] unused",
+  "uint32 buys_sells_services_flags",
+  "int8 teaches",
+  "uint8 maximum_training_level",
+  "int8 assistance",
+  "uint8 aggro_radius_behavior_flags",
+  "int32 aggro_radius"
+]
+
+[ai_data.aggression]
+values = ["Unaggressive", "Aggressive", "Very Aggressive", "Frenzied"]
+
+[ai_data.confidence]
+values = ["Cowardly", "Cautious", "Average", "Brave", "Foolhardy"]
+
+[ai_data.mood]
+values = ["Neutral", "Afraid", "Annoyed", "Cocky", "Drugged", "Pleasant", "Angry", "Sad"]
+
+[ai_data.assistance]
+values = ["Helps Nobody", "Helps Allies", "Helps Friends and Allies"]
+
+[ai_data.ranges]
+energy_level = [0, 100]
+responsibility = [0, 100]
+aggro_radius_behavior_flag = 0x01
+aggro_radius_units = "game distance units"
+
+[ai_data.responsibility]
+meaning = "player-karma response weighting in FO3 speech checks"
+above_50 = "more positive toward good-karma player"
+below_50 = "more positive toward evil-karma player"
+not_morality_enum = true
+
+# Sources: xEdit/fopdoc Fallout3 ACBS (https://tes5edit.github.io/fopdoc/Fallout3/Records/Subrecords/ACBS.html); GECK GetIsAlignment (https://geckwiki.com/index.php?title=GetIsAlignment); Fallout 3 Karma (https://fallout.fandom.com/wiki/Karma_(Fallout_3)).
+[morality_alignment]
+record_contexts = ["CREA", "NPC_"]
+record_subrecord = "ACBS"
+field = "Karma (Alignment)"
+field_type = "float32"
+value_range = [-1000.0, 1000.0]
+get_is_alignment_values = ["Good", "Neutral", "Evil", "Very Good", "Very Evil"]
+
+[[morality_alignment.karma_bands]]
+name = "Very Evil"
+minimum = -1000
+maximum = -750
+
+[[morality_alignment.karma_bands]]
+name = "Evil"
+minimum = -749
+maximum = -250
+
+[[morality_alignment.karma_bands]]
+name = "Neutral"
+minimum = -249
+maximum = 249
+
+[[morality_alignment.karma_bands]]
+name = "Good"
+minimum = 250
+maximum = 749
+
+[[morality_alignment.karma_bands]]
+name = "Very Good"
+minimum = 750
+maximum = 1000
+
+# Sources: GECK Settings (https://geckwiki.com/index.php/Settings); GECK Complete List of GameSettings (https://geckwiki.com/index.php?title=Complete_List_of_GameSettings); GECK Confidence (https://geckwiki.com/index.php/Confidence); GECK Combat Flee (https://geckwiki.com/index.php/Combat_Flee).
+# fAIDetection* and fAIAggro* are not the documented FO3 names: detection uses fDetection*;
+# aggro radius is serialized in AIDT. FO3 combat fleeing uses fCombatFlee* and confidence GMSTs.
+[gmst_prefix_correction]
+requested_prefixes = ["fAIDetection*", "fAIAggro*", "fAIFlee*"]
+fo3_detection_prefix = "fDetection*"
+fo3_combat_detection_prefix = "fCombatDetection*"
+fo3_combat_flee_prefix = "fCombatFlee*"
+aggro_radius_storage = "CREA/NPC_.AIDT.aggro_radius"
+unsupported_prefixes = ["fAIDetection*", "fAIAggro*", "fAIFlee*"]
+
+[[gmst]]
+edid = "fDetectionViewCone"
+edid_geck_fo3_supported = true
+subsystem = "detection"
+reference_value = 190.0
+value_source = "GECK Complete List of GameSettings (FNV table)"
+fo3_default_verified = false
+
+[[gmst]]
+edid = "fDetectionSneakLightMod"
+edid_geck_fo3_supported = true
+subsystem = "detection"
+reference_value = 0.0
+value_source = "GECK Complete List of GameSettings (FNV table)"
+fo3_default_verified = false
+
+[[gmst]]
+edid = "fDetectionCommentTimer"
+edid_geck_fo3_supported = true
+subsystem = "detection"
+reference_value = 20.0
+value_source = "GECK Complete List of GameSettings (FNV table)"
+fo3_default_verified = false
+
+[[gmst]]
+edid = "fCombatConfidenceModifierMin"
+subsystem = "combat_confidence"
+reference_value = -0.25
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatConfidenceModifierMax"
+subsystem = "combat_confidence"
+reference_value = 1.0
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatThreatRatioUpdateTime"
+subsystem = "combat_confidence"
+reference_value = 7.5
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fConfidenceCowardly"
+subsystem = "combat_confidence"
+reference_value = 1000.0
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fConfidenceCautious"
+subsystem = "combat_confidence"
+reference_value = 0.375
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fConfidenceAverage"
+subsystem = "combat_confidence"
+reference_value = 0.1875
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fConfidenceBrave"
+subsystem = "combat_confidence"
+reference_value = 0.0375
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fConfidenceFoolhardy"
+subsystem = "combat_confidence"
+reference_value = 0.0
+value_source = "GECK Confidence"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeMaxDoorDistance"
+subsystem = "combat_flee"
+reference_value = 2048.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeMinCoverDistance"
+subsystem = "combat_flee"
+reference_value = 1536.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeMaxCoverDistance"
+subsystem = "combat_flee"
+reference_value = 3072.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeNormalDistance"
+subsystem = "combat_flee"
+reference_value = 2048.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeBoostConfidenceTargetRadius"
+subsystem = "combat_flee"
+reference_value = 512.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+[[gmst]]
+edid = "fCombatFleeWaitTime"
+subsystem = "combat_flee"
+reference_value = 60.0
+value_source = "GECK Combat Flee"
+fo3_default_verified = true
+
+# UNSURE: the GECK Complete List search result carrying these detection values identifies its table as FNV;
+# exact Fallout3.esm defaults must be read from the owner's master file before using these as FO3 constants.
+# UNSURE: vanilla CSTY EDIDs/FormIDs require enumerating the actual Fallout3.esm CSTY group.
+
+[gmst_prefix_correction.unsure]
+combat_detection_family = "UNSURE: fCombatDetection* names surfaced in the GECK complete FNV settings table; Fallout3.esm membership was not verified. Do not treat them as confirmed FO3 GMSTs."

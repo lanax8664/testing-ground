@@ -1,0 +1,337 @@
+schema = "fo3.companions/1"
+game = "Fallout 3: Game of the Year Edition"
+plugins = ["Fallout3.esm", "BrokenSteel.esm"]
+
+[sources]
+# Faction and companion metadata are cross-checked against Fallout 3 record/technical pages.
+companions = [
+  "https://fallout.fandom.com/wiki/Fallout_3_companions (permanent companion roster, recruitment karma, dismissal behavior; accessed 2026-12-06)",
+  "https://playtested.guide/fallout-3/guides/companions/ (GOTY PC 1.7.0.4 companion roster and karma cross-check; checked 2026-11-24)",
+  "https://fallout-archive.fandom.com/wiki/Fallout_3_factions (FO3 faction EDIDs and FormIDs; accessed 2026-12-06)",
+  "https://www.nexusmods.com/fallout3/mods/3441 (vanilla companion script/NPC/CREA EDID inventory; used only to corroborate record names, not its mod behavior)"
+]
+ai = [
+  "https://geckwiki.com/index.php/Wait (Follow/Accompany package requirement)",
+  "https://geckwiki.com/index.php/StopWaiting (resume package behavior)",
+  "https://geckwiki.com/index.php/IsPlayerMovingIntoNewSpace (load-door/fast-travel transition behavior)",
+  "https://geckwiki.com/index.php/Combat_Package_Flags (Follow combat flag and radius settings)",
+  "https://geckwiki.com/index.php/Package (package record semantics; PKFD/PKDT fields)",
+  "https://geckwiki.com/index.php/Complete_List_of_GameSettings (FO3/GECK game-setting names and values)"
+]
+perks = [
+  "https://fallout.fandom.com/wiki/Puppies! (Dogmeat replacement perk; Broken Steel)",
+  "https://fallout.fandom.com/wiki/Animal_Friend (animal hostility/assistance effects)"
+]
+leveling = [
+  "https://help.bethesda.net/app/answers/detail/a_id/9968/~/what-is-the-max-level-in-fallout-3 (official base and Broken Steel level caps)",
+  "https://geckwiki.com/index.php/Experience_Settings (iXPBase and iXPBumpBase settings/defaults)",
+  "https://playtested.guide/fallout-3/guides/perks/ (one-per-level schedule and Broken Steel perk tiers; checked 2026-11-23)",
+  "https://fallout.fandom.com/wiki/Karma_(Fallout_3) (karma bands and companion recruitment restrictions)"
+]
+
+[followers]
+# The Fallout 3 faction is FollowerFaction. Do not substitute CurrentFollowerFaction:
+# that EDID is not the FO3 faction used by the vanilla companion system.
+follower_faction_edid = "FollowerFaction"
+follower_faction_form_id = "00037136"
+max_active_followers = 2
+max_non_dogmeat_followers = 1
+max_dogmeat_followers = 1
+dogmeat_uses_separate_slot = true
+count_rule = "At most one humanoid/robot/super-mutant permanent companion, plus Dogmeat."
+# Karma categories are signed Karma points, not a separate companion-only scale.
+karma_bands = { very_good_min = 750, good_min = 250, neutral_min = -249, neutral_max = 249, evil_min = -749, very_evil_max = -750 }
+
+[[companions]]
+name = "Dogmeat"
+editor_id = "FFEU255Dogmeat"
+base_form_id = "0006A772"
+reference_form_id = "0006A775"
+record_type = "CREA"
+faction_edids = ["FollowerFaction"]
+script_edid = "DogmeatScript"
+package_edids = []
+recruitment_karma = "any"
+recruitment_condition = "Joinable without a Karma restriction."
+combat_style_edid = "unsure"
+notes = [
+  "Dogmeat is the separate canine slot and can accompany one other permanent companion.",
+  "Dogmeat's Puppy is the Puppies! perk replacement; it is not counted as a ninth permanent companion."
+]
+# UNSURE: no Dogmeat package EDID was corroborated in the retrieved FO3 record references;
+# DogmeatScript is the attached script EDID, not an AI package EDID.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Dogmeat_(Fallout_3)",
+  "https://www.nexusmods.com/fallout3/mods/3441"
+]
+
+[[companions]]
+name = "Charon"
+editor_id = "Charon"
+base_form_id = "000156F6"
+reference_form_id = "0002B8E1"
+record_type = "NPC_"
+faction_edids = ["FollowerFaction", "MS06DoorFaction", "UnderworldResidentFaction"]
+script_edid = "CharonScript"
+package_edids = [
+  { edid = "FollowersCharonFollowPlayerDEFAULT", form_id = "000371D4" },
+  { edid = "FollowersCharonFollowPlayerLONG", form_id = "000371D5" },
+  { edid = "FollowersCharonFollowPlayerWAIT", form_id = "000371D7" },
+  { edid = "FollowersCharonFiredWaitNinthCircle", form_id = "000371E1" }
+]
+recruitment_karma = "any"
+recruitment_condition = "Contract/recruitment through Ahzrukhal; no Karma restriction."
+combat_style_edid = "Default"
+aggression = "Aggressive"
+confidence = "Foolhardy"
+assistance = "Helps Allies"
+notes = ["Can be rehired at the Ninth Circle without a Karma restriction."]
+source_urls = [
+  "https://fallout-archive.fandom.com/wiki/Charon_(Fallout_3)",
+  "https://fallout.fandom.com/wiki/Fallout_3_companions"
+]
+
+[[companions]]
+name = "Butch DeLoria"
+editor_id = "Butch"
+base_form_id = "00027F65"
+reference_form_id = "0002A4E8"
+record_type = "NPC_"
+faction_edids = ["FollowerFaction"]
+script_edid = "ButchScript"
+package_edids = []
+recruitment_karma = "neutral"
+recruitment_condition = "Neutral Karma; appears as a recruitable permanent companion after Trouble on the Homefront, subject to Butch surviving."
+combat_style_edid = "unsure"
+notes = ["When dismissed, returns to the Muddy Rudder in Rivet City; rehiring requires Neutral Karma."]
+# UNSURE: an older record listing labels the same base FormID 00027F65 as CG04Butch;
+# the currently documented adult companion EDID is Butch. Verify the winning NPC_ record in Fallout3.esm.
+# UNSURE: follower AI package EDIDs were not confirmed; ButchScript is not a package.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Butch_DeLoria",
+  "https://fallout.fandom.com/wiki/Fallout_3_companions",
+  "https://www.nexusmods.com/fallout3/mods/3441"
+]
+
+[[companions]]
+name = "Clover"
+editor_id = "Clover"
+base_form_id = "000156A2"
+reference_form_id = "000384D8"
+record_type = "NPC_"
+faction_edids = ["FollowerFaction", "ParadiseFallsSlaveFaction", "ParadiseFallsResidentFaction", "MS06DoorFaction"]
+script_edid = "CloverScript"
+package_edids = [
+  { edid = "FollowersCloverFollowPlayerDEFAULT", form_id = "00094276" },
+  { edid = "FollowersCloverFollowPlayerLONG", form_id = "00094277" },
+  { edid = "FollowersCloverFollowPlayerWAIT", form_id = "00094279" },
+  { edid = "FollowersCloverFiredWaitPFalls", form_id = "00094275" }
+]
+recruitment_karma = "evil"
+recruitment_condition = "Evil Karma to hire; after dismissal, can be rehired at Eulogy's Pad regardless of current Karma."
+combat_style_edid = "unsure"
+notes = ["Some secondary guides say Very Evil; the Fallout Wiki and the GOTY companion cross-check classify the requirement as Evil. Using the Evil threshold (-250) pending direct dialogue-condition verification."]
+# UNSURE: the precise numeric Karma condition on Clover's initial hiring dialogue was not extracted from the ESM.
+source_urls = [
+  "https://fallout-archive.fandom.com/wiki/Clover",
+  "https://fallout.fandom.com/wiki/Karma_(Fallout_3)",
+  "https://playtested.guide/fallout-3/guides/companions/"
+]
+
+[[companions]]
+name = "Fawkes"
+editor_id = "MQ08Fawkes"
+base_form_id = "0003D34E"
+reference_form_id = "0002D9CF"
+record_type = "CREA"
+faction_edids = ["FollowerFaction"]
+script_edid = "MQ08FawkesScript"
+package_edids = []
+recruitment_karma = "good"
+recruitment_condition = "Good Karma (KarmaGood, threshold +250) after the Vault 87/Raven Rock quest sequence."
+combat_style_edid = "unsure"
+notes = ["If recruited, requires Good Karma to remain a companion; if dismissed, waits at the Museum of History and requires Good Karma to rejoin."]
+# UNSURE: exact Fawkes follow/wait package EDIDs were not verified against the FO3 records.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Fawkes",
+  "https://fallout.fandom.com/wiki/Fallout_3_companions"
+]
+
+[[companions]]
+name = "Jericho"
+editor_id = "Jericho"
+base_form_id = "00000A71"
+reference_form_id = "00003B5D"
+record_type = "NPC_"
+faction_edids = ["FollowerFaction", "MS06DoorFaction", "MegatonResidentFaction", "MegatonCrimeFaction"]
+script_edid = "JerichoScript"
+package_edids = [
+  { edid = "FollowersJerichoFollowPlayerDEFAULT", form_id = "0004083B" },
+  { edid = "FollowersJerichoFollowPlayerLONG", form_id = "0004083C" },
+  { edid = "FollowersJerichoFollowPlayerWAIT", form_id = "0004083E" },
+  { edid = "FollowersJerichoFollowPlayerDEFAULTsmoke", form_id = "00071EE2" },
+  { edid = "FollowersJerichoFollowPlayerLONGsmoke", form_id = "00071EE1" },
+  { edid = "FollowersJerichoFollowPlayerWAITsmoke", form_id = "00071EE0" },
+  { edid = "FollowersJerichoFiredWaitMoriartys", form_id = "0004083A" },
+  { edid = "FollowersJerichoFiredWaitOusideMegaton", form_id = "000B7624" }
+]
+recruitment_karma = "evil"
+recruitment_condition = "Evil Karma; recruitment is at Moriarty's Saloon."
+combat_style_edid = "unsure"
+notes = ["After dismissal, returns to Moriarty's Saloon or Megaton's ruins; rehire requires Evil Karma."]
+# UNSURE: exact numeric Karma condition on the hiring dialogue was not extracted from the ESM.
+source_urls = [
+  "https://fallout-archive.fandom.com/wiki/Jericho_(Fallout_3)",
+  "https://fallout.fandom.com/wiki/Karma_(Fallout_3)"
+]
+
+[[companions]]
+name = "Sergeant RL-3"
+editor_id = "RL3Follower"
+base_form_id = "0009426E"
+reference_form_id = "00094285"
+record_type = "CREA"
+faction_edids = ["FollowerFaction"]
+script_edid = "RL3Script"
+package_edids = []
+recruitment_karma = "neutral"
+recruitment_condition = "Neutral Karma; recruited from Tinker Joe for caps."
+combat_style_edid = "unsure"
+notes = ["The FollowersRL3Distance dialogue option adjusts the follow-distance mode; dismissal location is near the Canterbury Commons merchant stop."]
+# UNSURE: exact RL-3 AI package EDIDs were not confirmed; the dialogue option is a topic, not a package.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Sergeant_RL-3",
+  "https://www.nexusmods.com/fallout3/mods/3441"
+]
+
+[[companions]]
+name = "Star Paladin Cross"
+editor_id = "StarPaladinCross"
+base_form_id = "000156E5"
+reference_form_id = "00062735"
+record_type = "NPC_"
+faction_edids = ["FollowerFaction", "BrotherhoodSteelGenericFaction", "CitadelResidentFaction", "MS06DoorFaction"]
+script_edid = "StarPaladinCrossScript"
+package_edids = []
+recruitment_karma = "good"
+recruitment_condition = "Good Karma; recruitable after reaching the Citadel during The Waters of Life."
+combat_style_edid = "Default"
+aggression = "Aggressive"
+confidence = "Foolhardy"
+assistance = "Helps Friends and Allies"
+notes = ["If dismissed, returns to the Citadel laboratory; Good Karma is required to rehire and to keep her as a companion."]
+# UNSURE: one secondary data listing calls her BrotherhoodSteelScribeFaction rather than
+# BrotherhoodSteelFaction; only the common Brotherhood/Citadel affiliations above are listed.
+# UNSURE: exact StarPaladinCross follow/wait package EDIDs were not verified.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Star_Paladin_Cross",
+  "https://fallout.fandom.com/wiki/Fallout_3_companions",
+  "https://www.nexusmods.com/fallout3/mods/3441"
+]
+
+[follower_ai]
+follow_package_modes = ["DEFAULT", "LONG", "WAIT"]
+# Verified package names are listed per actor above where source references expose them.
+# PKFD is Follow - Start Location - Trigger Radius; it is not itself a universal player-follow distance.
+package_fields_relevant = ["PKDT", "PLDT", "PTDT", "PKFD", "CNAM"]
+wait_behavior = "Wait(PackageID) only works when PackageID is the actor's current Follow or Accompany package; StopWaiting(PackageID) resumes normal package behavior."
+combat_follow_behavior = "The Follow combat package flag makes the actor draw a weapon and follow the leader; in combat the actor tries to remain inside the follow radius."
+combat_follow_radius_settings = { fCombatFollowRadiusBase = 512.0, fCombatFollowRadiusMin = 512.0, fCombatFollowRadiusMult = 3.0, fCombatFollowSneakFollowRadius = 512.0 }
+combat_follow_radius_rule = "max(package_radius * fCombatFollowRadiusMult, fCombatFollowRadiusMin); sneak-state following uses fCombatFollowSneakFollowRadius."
+# These are combat-follow settings; ordinary DEFAULT/LONG package offsets are data in the individual PACK records.
+# UNSURE: no universal non-combat follow offset or fixed teleport/catch-up distance was verified.
+fast_travel_behavior = "IsPlayerMovingIntoNewSpace reports fast travel/load-door transitions; GECK documentation recommends using it to gate location-conditional follow packages so the follower does not evaluate the destination at the wrong transition point."
+teleport_behavior = "No verified global teleport-distance or timeout threshold. Cell transitions can move active followers with the player, but vanilla followers can lag, remain behind, or fail on some transitions."
+combat_behavior = "Individual companion combat style is record-driven; only Charon and Star Paladin Cross have Default style plus Aggressive/Foolhardy values corroborated here. Other companion styles remain unverified."
+source_urls = [
+  "https://geckwiki.com/index.php/Wait",
+  "https://geckwiki.com/index.php/StopWaiting",
+  "https://geckwiki.com/index.php/IsPlayerMovingIntoNewSpace",
+  "https://geckwiki.com/index.php/Combat_Package_Flags",
+  "https://geckwiki.com/index.php/Complete_List_of_GameSettings",
+  "https://geckwiki.com/index.php/Package"
+]
+
+[follower_commands]
+# Mechanic tags only; no dialogue text is reproduced.
+mechanic_tags = ["hire", "dismiss", "rehire", "follow", "wait", "resume_follow", "trade", "follow_distance_default", "follow_distance_long", "combat_tactics", "dogmeat_fetch", "dogmeat_enemy_warning", "dogmeat_dialogue_heal"]
+common_topic_editor_ids = ["FollowersHired", "FollowersFired", "FollowersWait", "FollowersTrade"]
+rl3_topic_editor_ids = ["FollowersRL3Distance"]
+# Fawkes/RL-3/Cross dialogue exports expose explicit Wait/Trade topic records and follower state variables.
+# UNSURE: topic form IDs vary by follower and were not normalized into one universal command table.
+source_urls = [
+  "https://geckwiki.com/index.php/Wait",
+  "https://geckwiki.com/index.php/StopWaiting",
+  "https://fallout.fandom.com/wiki/Fallout_3_companions"
+]
+
+[follower_death]
+companions_are_essential = false
+zero_health_behavior = "Permanent companions are mortal in vanilla FO3; a killed companion is not normally revived by a dialogue command."
+non_dogmeat_revival = "No vanilla automatic resurrection mechanic verified; console resurrection is a debug/PC-console action, not normal follower gameplay."
+post_combat_healing = "Companions recover to full health after nearby combat ends; damage from hazards outside combat is not necessarily healed until a later combat."
+stimpak_behavior = "Companions can use stimpaks supplied to them during combat; Dogmeat cannot carry/use supplied stimpaks in the same way and has a dialogue healing interaction."
+dogmeat_replacement_perk_edid = "Puppies!"
+dogmeat_replacement_perk_form_id = "xx003211"
+dogmeat_replacement_perk_level = 22
+dogmeat_replacement_behavior = "With Puppies! when Dogmeat dies, a puppy becomes available after a delay; only one puppy replacement is active at a time."
+# xx is the load-order index byte for BrokenSteel.esm; do not hard-code it as 00.
+# UNSURE: confirm the exact BrokenSteel.esm winning perk record and load-order byte in the target master list.
+source_urls = [
+  "https://fallout.fandom.com/wiki/Fallout_3_companions",
+  "https://fallout.fandom.com/wiki/Puppies!",
+  "https://fallout.fandom.com/wiki/Dogmeat_(Fallout_3)"
+]
+
+[[companion_perks]]
+editor_id = "Puppies!"
+form_id = "xx003211"
+plugin = "BrokenSteel.esm"
+required_level = 22
+effect = "Dogmeat replacement after death; the replacement puppy can become the new Dogmeat companion."
+direct_companion_effect = true
+source_urls = ["https://fallout.fandom.com/wiki/Puppies!"]
+
+[[companion_perks]]
+editor_id = "AnimalFriend"
+form_id = "00031DB5"
+plugin = "Fallout3.esm"
+required_level = 10
+requirements = { charisma = 6 }
+ranks = 2
+effect = "Rank 1 makes specified animals non-hostile; rank 2 makes them assist the player in combat. Applies to animal creature categories including Dogs, Yao Guai, Mole Rats, and Brahmin."
+direct_companion_effect = false
+# UNSURE: source describes the animal creature categories, not an explicit Dogmeat companion-package modification.
+source_urls = ["https://fallout.fandom.com/wiki/Animal_Friend"]
+
+[levelcap]
+base_max_level = 20
+broken_steel_max_level = 30
+cap_gmst_edid = "iMaxCharacterLevel"
+cap_gmst_base_value = 20
+cap_gmst_broken_steel_value = 30
+# No separate FO3 global variable controlling the player level cap was identified.
+global_edids = []
+perk_awards_per_level = 1
+first_level_with_perk = 2
+perk_awards_at_base_cap = 19
+perk_awards_at_broken_steel_cap = 29
+broken_steel_perk_requirement_levels = [22, 24, 26, 28, 30]
+xp_curve_changed_by_broken_steel = false
+xp_gmst_edids = ["iXPBase", "iXPBumpBase"]
+xp_gmst_defaults = { iXPBase = 200, iXPBumpBase = 150 }
+xp_note = "Broken Steel extends the reachable levels to 30; the XP curve settings remain iXPBase/iXPBumpBase rather than introducing a separate Broken Steel progression curve."
+# UNSURE: the GMST FormIDs were not established from the referenced xEdit record table; EDIDs are supplied.
+# UNSURE: no separate GlobalVariable EDID for the player cap was found; do not substitute a quest variable.
+source_urls = [
+  "https://help.bethesda.net/app/answers/detail/a_id/9968/~/what-is-the-max-level-in-fallout-3",
+  "https://geckwiki.com/index.php/Experience_Settings",
+  "https://geckwiki.com/index.php?title=Complete_List_of_GameSettings",
+  "https://playtested.guide/fallout-3/guides/perks/"
+]
+
+[known_leveling_bug]
+karma = "evil"
+level_min = 21
+symptom = "Level-up crash/lock has been reported at level 21 or higher with Evil Karma in FO3; record as a vanilla compatibility bug, not an intended cap rule."
+source_urls = ["https://fallout.fandom.com/wiki/Fallout_3_bugs"]

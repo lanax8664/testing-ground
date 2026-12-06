@@ -1,0 +1,238 @@
+# Fallout 3 GOTY loading-screen reference table.
+# Scope: Fallout3.esm LSCR structure and loading-screen selection/configuration.
+# No in-game description text is reproduced.
+
+[meta]
+format = "fo3-loadscreens/1"
+game = "Fallout 3 GOTY"
+primary_plugin = "Fallout3.esm"
+record_signature = "LSCR"
+coverage = "documented structure and INI behaviour; vanilla LSCR editor-ID/FormID inventory remains unverified"
+# UNSURE: the actual Fallout3.esm was not available for enumeration in this task.
+# Public format documentation describes the record layout, but does not publish
+# Fallout3.esm's complete LSCR record inventory or its FormIDs.
+
+[record_layout]
+record = "LSCR"
+subrecords_in_documented_order = ["EDID", "ICON", "MICO", "DESC", "LNAM*"]
+required_subrecords = ["EDID", "ICON", "MICO", "DESC"]
+repeatable_subrecords = ["LNAM"]
+subrecord_types = { EDID = "cstring", ICON = "cstring", MICO = "cstring", DESC = "cstring", LNAM = "struct(12)" }
+# Source: xEdit Core/wbDefinitionsFO3.pas, RegisterRecordDef(LSCR) and
+# wbICONReq; fopdoc Fallout3/Records/LSCR.
+source_xedit_fo3 = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+source_fopdoc_fo3 = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[record_layout.lnam]
+size_bytes = 12
+field_0 = "Cell"
+field_0_type = "formid"
+field_0_targets = ["CELL", "WRLD"]
+field_1 = "Unused"
+field_1_type = "byte[8]"
+# This is the FO3 layout: a direct CELL/WRLD FormID followed by eight unused
+# bytes. Do not decode it as FNV's indirect worldspace + grid-Y + grid-X fields.
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[record_layout.fnv_difference]
+fo3_has_mico = true
+fo3_has_wmi1 = false
+fo3_has_lsct_record_type = false
+fo3_lnam_layout = "CELL-or-WRLD FormID + 8 unused bytes"
+fnv_lnam_layout = "Direct FormID + indirect WRLD FormID + signed grid Y + signed grid X"
+fnv_added_subrecord = "WMI1: LSCT FormID"
+# Source: compare fopdoc FO3 LSCR and FNV LSCR pages; xEdit FO3/FNV
+# RegisterRecordDef(LSCR). LSCT is present in FNV, not FO3.
+source_fopdoc_fnv = "https://tes5edit.github.io/fopdoc/FalloutNV/Records/LSCR.html"
+source_xedit_fnv = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFNV.pas"
+
+[record_layout.header_flags]
+displays_in_main_menu_bit = 10
+displays_in_main_menu_mask = 0x00000400
+# Source: xEdit wbDefinitionsFO3.pas LSCR flag list: bit 10, "Displays In Main Menu".
+
+[selection]
+random_selection = true
+selection_description = "Loading screens are selected at random for the main menu and while saved games load."
+per_record_weight_field = "none"
+per_record_weighted_selection = false
+# No WEIGHT/DATA/CTDA field is defined for FO3 LSCR by xEdit or fopdoc.
+# UNSURE: the exact engine sampling distribution and duplicate suppression are
+# not documented in the public record definitions; do not assume weighted RNG.
+random_distribution = "UNSURE: no per-record weight exists; uniform sampling is a reasonable model, not verified executable behaviour"
+source_random_selection = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+source_geck = "https://geckwiki.com/index.php?title=Loading_Screens"
+source_xedit = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+
+[selection.conditions]
+ctda_present = false
+ctda_semantics = "No CTDA array is part of the FO3 LSCR definition. The location restriction is represented by LNAM form links."
+location_link_subrecord = "LNAM"
+location_link_targets = ["CELL", "WRLD"]
+# GECK describes this field as the forms/cells that must be loading for a
+# screen to be selected. Exact matching logic for multiple LNAM entries is
+# not documented in the cited public material.
+multiple_lnam_logic = "UNSURE: likely any matching location link; verify in FO3 executable"
+no_lnam_behavior = "UNSURE: treated as generic/unrestricted by convention; verify in executable"
+source = "https://geckwiki.com/index.php?title=Loading_Screens"
+
+[selection.location_scope]
+interior_location_link = "LNAM -> CELL FormID"
+exterior_location_link = "LNAM -> WRLD FormID for worldspace-wide association"
+cell_link_note = "CELL links identify a particular cell; CELL is not itself an interior-only record type."
+worldspace_link_note = "WRLD links associate the screen with a worldspace rather than a single cell."
+# The FO3 fopdoc LNAM type explicitly accepts CELL or WRLD. The exact runtime
+# precedence between a cell-specific screen and a worldspace-linked screen is
+# UNSURE and is intentionally not fabricated here.
+precedence = "UNSURE: cell-vs-worldspace priority is not established by format documentation"
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[selection.main_menu]
+flag_name = "Displays In Main Menu"
+flag_bit = 10
+flag_mask = 0x00000400
+meaning = "Marks an LSCR as eligible for the main-menu background cycle."
+source = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+
+[hint_text]
+record_type = "LSCR"
+field = "DESC"
+field_type = "cstring"
+role = "Loading-screen description / hint text associated with the selected slide."
+include_text = false
+# Source: fopdoc Fallout3/Records/LSCR labels DESC as Description; the FO3
+# loading-screen gallery states that each slide is accompanied by a hint.
+source_record = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+source_usage = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[minimum_display_time]
+gmsts = []
+minimum_display_time_seconds = "UNSURE / not established"
+status = "No FO3 minimum-display-time GMST name or value was verified in the cited LSCR format sources or published Loading INI settings. Update intervals below are not minimum display times."
+# Do not substitute fLoadingInitUpdateInterval for a minimum display time: the
+# INI reference describes that variable's effect as unknown.
+source_xedit_gmst_definitions = "https://github.com/TES5Edit/TES5Edit/blob/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+source_loading_ini_reference = "https://fallout.fandom.com/wiki/Fallout.ini_(Gamebryo)"
+
+[loading_ui]
+progress_bar = false
+progress_bar_status = "No percent-complete bar documented for FO3's slide presentation."
+loading_indicator = "A minimal clock face shows loading time rather than loading progress."
+presentation_style = "Projector-slide frame / Vault Dweller's Survival Guide visual treatment."
+# UNSURE: exact clock-hand animation, easing, and frame timings are not exposed
+# by LSCR records or the cited public INI descriptions.
+animation_timing = "UNSURE: no exact clock animation constants verified"
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[loading_ini]
+section = "Loading"
+# These are INI keys, not GMSTs and not LSCR subrecords.
+fLoadingBkgdUpdateInterval = 10.0
+fLoadingInitUpdateInterval = 5.0
+fLoadingTextUpdateInterval = 10.0
+fMainMenuBkgdUpdateInterval = 10.0
+iMaxScreens_MainMenu = 20
+iMaxScreens = 4
+iNumLocationSpecificScreens = 1
+sInitialSound = "fx\\ui\\loadscreen\\initial\\ui_loadscreen_initial.wav"
+sMainMenuBackground = "main_background"
+sTitleMusic = "MainTitle"
+sWelcomeScreen1 = "loading_screen01"
+sWelcomeScreen2 = "loading_screen_bethsoft"
+sWelcomeScreen3 = "loading_screen_BGS"
+sWelcomeScreen4 = "loading_screen_legal"
+# fLoadingInitUpdateInterval is reported as 5.0 in the Fallout 3 column of the
+# Fallout.ini reference, but its effect is explicitly marked unknown. Other
+# generic GECK INI summaries show 3; verify against the target PC installation.
+# iMaxScreens=4 is listed with unknown effect. iNumLocationSpecificScreens=1
+# is described as the count of consecutive location-specific screens.
+source_ini_values = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+source_ini_descriptions = "https://fallout.fandom.com/wiki/Fallout.ini_(Gamebryo)"
+source_geck_ini = "https://geckwiki.com/index.php?title=INI_Settings"
+
+[startup_assets]
+# These are Fallout.ini texture/resource basenames, not LSCR Editor IDs and not
+# FormIDs. They are kept separate so the cooker does not mistake them for ESM
+# record identifiers.
+resource_kind = "INI asset reference"
+welcome_screen_keys = ["sWelcomeScreen1", "sWelcomeScreen2", "sWelcomeScreen3", "sWelcomeScreen4"]
+welcome_screen_assets = ["loading_screen01", "loading_screen_bethsoft", "loading_screen_BGS", "loading_screen_legal"]
+main_menu_background_key = "sMainMenuBackground"
+main_menu_background_asset = "main_background"
+initial_sound_key = "sInitialSound"
+initial_sound_asset = "fx\\ui\\loadscreen\\initial\\ui_loadscreen_initial.wav"
+# UNSURE: no verified mapping from these standalone INI asset basenames to
+# Fallout3.esm LSCR editor IDs. They must not be added to the LSCR table.
+source = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+# Vanilla LSCR inventory. Empty lists mean no IDs are asserted, not that the
+# corresponding category has no records. Public format pages and the loading-
+# screen gallery do not publish the ESM EDID/FormID pairs. Populate these arrays
+# from an owner-side fnvtool/xEdit inventory before using them as record data.
+
+[[screen_groups]]
+use = "generic"
+plugin = "Fallout3.esm"
+link_scope = "no LNAM or non-location-specific pool"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: requires enumeration of Fallout3.esm LSCR records; no IDs guessed.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[[screen_groups]]
+use = "per_worldspace"
+plugin = "Fallout3.esm"
+link_scope = "LNAM references WRLD"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: derive exact LSCR EDIDs/FormIDs and target WRLD names from Fallout3.esm.
+source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/LSCR.html"
+
+[[screen_groups]]
+use = "interior_or_cell_specific"
+plugin = "Fallout3.esm"
+link_scope = "LNAM references CELL"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: derive exact LSCR EDIDs/FormIDs and target CELLs from Fallout3.esm.
+source = "https://geckwiki.com/index.php?title=Loading_Screens"
+
+[[screen_groups]]
+use = "dlc_specific"
+plugins = ["Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"]
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: DLC LSCR records are owned by their respective add-on plugins and
+# cannot be enumerated from Fallout3.esm alone. The public gallery documents
+# Operation: Anchorage and Point Lookout loading-screen groups, but not IDs.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+
+[[screen_groups]]
+use = "startup_vault_intro"
+plugin = "Fallout3.esm"
+editor_ids = []
+form_ids = []
+confidence = "missing"
+# MISSING: startup welcome assets are INI resource names (listed above), not
+# proven LSCR records. Any Vault 101-linked LSCR must be extracted from ESM.
+source = "https://github.com/mczolton/Fallout3-Preferences/blob/master/Fallout.ini"
+
+[public_gallery_index]
+# This is only a content-category index, not an ESM record list.
+# No slide descriptions, book text, or other in-game text are reproduced.
+source = "https://fallout-archive.fandom.com/wiki/Fallout_3_loading_screens"
+base_game_categories = ["skill_books_and_newspapers", "advertising", "propaganda", "G.O.A.T.", "other"]
+dlc_categories_documented = ["operation_anchorage", "point_lookout"]
+editor_id_mapping_available = false
+
+[verification]
+valid_formids_listed = 0
+formids_listed = 0
+formid_match_ratio = "not applicable: no FormIDs asserted"
+required_next_check = "Run fnvtool esm inventory on the owner's Fallout3.esm and all five add-on ESMs; collect LSCR EDID, FormID, ICON, MICO, DESC-presence, and LNAM target type/value. Replace the empty screen_groups arrays only with those extracted identifiers."
+# The acceptance target (>=80% of listed FormIDs exist) is not meaningfully
+# testable until IDs are populated; this file deliberately avoids fabricated IDs.

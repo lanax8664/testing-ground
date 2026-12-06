@@ -1,0 +1,115 @@
+{
+  "format": "fnv.schema/1",
+  "types": {
+    "Fo3Condition": {
+      "struct": [
+        {
+          "name": "type",
+          "type": "u8"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 3
+          }
+        },
+        {
+          "name": "comparison_value_raw",
+          "type": "u32"
+        },
+        {
+          "name": "function",
+          "type": "u32"
+        },
+        {
+          "name": "parameter1_raw",
+          "type": "u32"
+        },
+        {
+          "name": "parameter2_raw",
+          "type": "u32"
+        },
+        {
+          "name": "run_on",
+          "type": "u32",
+          "optional": true
+        },
+        {
+          "name": "reference_raw",
+          "type": "formid",
+          "optional": true
+        }
+      ]
+    }
+  },
+  "common": {
+    "CTDA": {
+      "name": "Fallout 3 Condition",
+      "type": "Fo3Condition",
+      "confidence": "documented",
+      "note": "TES5Edit xedit-backup wbDefinitionsFO3.pas, wbCTDA (https://github.com/TES5Edit/xedit-backup/blob/master/wbDefinitionsFO3.pas#L4949-L5101): Type u8 + 3 unused bytes, comparison value 4 bytes, Function u32, two 4-byte parameters, Run On u32, then Reference. The xEdit struct marks the trailing Run On/Reference portion optional (optional-from field index 6), allowing the 24-byte form with Run On and the 28-byte full form; it also tolerates the 20-byte prefix with neither tail field. FOPDoc FO3 CTDA: https://tes5edit.github.io/fopdoc/Fallout3/Records/Subrecords/CTDA.html. FNV's separate Condition type is not changed."
+    }
+  },
+  "records": {
+    "CLAS": {
+      "name": "Class",
+      "confidence": "documented",
+      "subrecords": {
+        "ATTR": {
+          "name": "Attributes",
+          "type": {
+            "array": "u8",
+            "count": 7
+          },
+          "confidence": "documented",
+          "note": "TES5Edit xedit-backup wbDefinitionsFO3.pas, DefineFO3c / wbRecord(CLAS): ATTR is one array containing seven u8 values in Strength, Perception, Endurance, Charisma, Intelligence, Agility, Luck order (https://github.com/TES5Edit/xedit-backup/blob/master/wbDefinitionsFO3.pas#L5438-L5460). FOPDoc CLAS lists the same seven attributes: https://tes5edit.github.io/fopdoc/Fallout3/Records/CLAS.html."
+        }
+      }
+    },
+    "FACT": {
+      "name": "Faction",
+      "confidence": "documented",
+      "subrecords": {
+        "DATA": {
+          "name": "Faction Data",
+          "type": {
+            "struct": [
+              {
+                "name": "flags_1",
+                "type": {
+                  "flags": "u8",
+                  "bits": {
+                    "0": "Hidden from PC",
+                    "1": "Evil",
+                    "2": "Special Combat"
+                  }
+                }
+              },
+              {
+                "name": "flags_2",
+                "type": {
+                  "flags": "u8",
+                  "bits": {
+                    "0": "Track Crime",
+                    "1": "Allow Sell"
+                  }
+                }
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 2
+                },
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "hypothesis",
+          "note": "TES5Edit xedit-backup wbDefinitionsFO3.pas, wbRecord(FACT): DATA is Flags 1 u8, Flags 2 u8, Unused byte[2] (https://github.com/TES5Edit/xedit-backup/blob/master/wbDefinitionsFO3.pas#L6208-L6232); FOPDoc: https://tes5edit.github.io/fopdoc/Fallout3/Records/FACT.html. The two unused bytes are optional to accept the 2-byte DATA payloads observed in Fallout3.esm; the short form being exactly the two flag bytes is a compatibility hypothesis."
+        }
+      }
+    }
+  }
+}

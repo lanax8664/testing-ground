@@ -1,0 +1,399 @@
+format_version = 1
+game = "Fallout 3 GOTY"
+record_scope = "Fallout3.esm workbench recipes; add-on references are labelled separately"
+
+# The seven functioning base-game recipes are reproduced from the Fallout3.esm
+# SchematicsWorkbenchScript. The script text was posted by Cipscis as the
+# Fallout3.esm workbench script; see the source URL below. The per-recipe
+# schematic misc-item and note EDIDs/FormIDs are cross-checked against the
+# linked Fallout 3 schematic record pages / raw note list.
+source_workbench_script = "https://forums.nexusmods.com/topic/101938-makeing-schematics/"
+source_workbench_record = "https://fallout.fandom.com/wiki/Workbench_(Fallout_3)"
+
+[workbench]
+activator_editor_id = "WorkBench"
+activator_form_id = "00075005"
+script_editor_id = "SchematicsWorkbenchScript"
+activation_event = "OnActivate; menu availability is selected from the player's schematic-note records"
+craft_event = "GameMode; GetButtonPressed selects one of seven recipe branches"
+recipe_unlock_check = "GetHasNote on schematic note EDIDs; the schematic misc item is not consumed by crafting"
+component_check = "GetItemCount for every listed component"
+component_commit = "RemoveItem calls consume the listed components only after all component checks pass"
+condition_setup = "weaponCondition = player.GetAV Repair / 100"
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Workbench_(Fallout_3)"
+]
+
+[[recipe]]
+id = "bottlecap_mine"
+display_name = "Bottlecap Mine"
+result_item_editor_id = "WeapMineBottlecap"
+schematic_item_editor_id = "SchematicsBottlecapMineItem"
+schematic_item_form_id = "000BAFFB"
+schematic_note_editor_ids = ["SchematicsBottlecapMineNote", "SchematicsBottlecapMineNote10", "SchematicsBottlecapMineNote20"]
+schematic_note_form_ids = ["00033BCE", "000C33AE", "000C33AF"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "LunchBox", count = 1, consumed = true },
+  { item_editor_id = "CherryBomb", count = 1, consumed = true },
+  { item_editor_id = "SensorModule", count = 1, consumed = true },
+  { item_editor_id = "Caps001", count = 10, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "No effect on condition; the workbench script explicitly creates mines at 100 percent condition"
+initial_condition_formula = "100.0"
+output_quantity_by_schematic_tier = [1, 2, 3]
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = []
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_bottlecap_mine"
+]
+
+[[recipe]]
+id = "dart_gun"
+display_name = "Dart Gun"
+result_item_editor_id = "WeapDartGun"
+schematic_item_editor_id = "SchematicsDartGunItem"
+schematic_item_form_id = "000BAFFA"
+schematic_note_editor_ids = ["SchematicsDartGunNote", "SchematicsDartGunNote10", "SchematicsDartGunNote20"]
+schematic_note_form_ids = ["00033BC7", "000C33B0", "000C33B1"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "PaintGun", count = 1, consumed = true },
+  { item_editor_id = "RadscorpionPoisonGland", count = 1, consumed = true },
+  { item_editor_id = "ToyCar", count = 1, consumed = true },
+  { item_editor_id = "SurgicalTubing", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "Sets starting condition; there is no minimum-skill check in the workbench script"
+schematic_tier_condition_multipliers = [0.75, 1.0, 1.25]
+initial_condition_formula = "min(100.0, RepairSkill * multiplier_for_schematic_tier)"
+output_quantity = 1
+condition_rounding = "UNSURE: script passes a float to AddItemHealthPercent; internal percent-to-HP rounding is not exposed in the reproduced script"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = ["Point Lookout"]
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_dart_gun"
+]
+
+[[recipe]]
+id = "deathclaw_gauntlet"
+display_name = "Deathclaw Gauntlet"
+result_item_editor_id = "WeapDeathclawGauntlet"
+schematic_item_editor_id = "SchematicsDeathclawGauntletItem"
+schematic_item_form_id = "000BAFFC"
+schematic_note_editor_ids = ["SchematicsDeathclawGauntletNote", "SchematicsDeathclawGauntletNote10", "SchematicsDeathclawGauntletNote20"]
+schematic_note_form_ids = ["00033BC8", "000C33B2", "000C33B3"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "WonderGlue", count = 1, consumed = true },
+  { item_editor_id = "DeathclawHand", count = 1, consumed = true },
+  { item_editor_id = "LeatherBelt", count = 1, consumed = true },
+  { item_editor_id = "MedicalBrace", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "Sets starting condition; there is no minimum-skill check in the workbench script"
+schematic_tier_condition_multipliers = [0.75, 1.0, 1.25]
+initial_condition_formula = "min(100.0, RepairSkill * multiplier_for_schematic_tier)"
+output_quantity = 1
+condition_rounding = "UNSURE: script passes a float to AddItemHealthPercent; internal percent-to-HP rounding is not exposed in the reproduced script"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = []
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout-archive.fandom.com/wiki/Schematics_-_deathclaw_gauntlet",
+  "https://fallout.fandom.com/wiki/Fallout_Wiki:Raw_game_data/FO3_notes"
+]
+
+[[recipe]]
+id = "nuka_grenade"
+display_name = "Nuka-Grenade"
+result_item_editor_id = "WeapNukaCocktail"
+schematic_item_editor_id = "SchematicsNukaCocktailItem"
+schematic_item_form_id = "000BAFFD"
+schematic_note_editor_ids = ["SchematicsNukaCocktailNote", "SchematicsNukaCocktailNote10", "SchematicsNukaCocktailNote20"]
+schematic_note_form_ids = ["00033BC9", "000C33B4", "000C33B5"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "MS05NukaColaQtm", count = 1, consumed = true },
+  { item_editor_id = "TinCan01", count = 1, consumed = true },
+  { item_editor_id = "Turpentine", count = 1, consumed = true },
+  { item_editor_id = "AbraxoCleaner", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "No effect on condition; the workbench script explicitly creates Nuka-grenades at 100 percent condition"
+initial_condition_formula = "100.0"
+output_quantity_by_schematic_tier = [1, 2, 3]
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = []
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_Nuka_grenade"
+]
+
+[[recipe]]
+id = "railway_rifle"
+display_name = "Railway Rifle"
+result_item_editor_id = "WeapRailwayRifle"
+schematic_item_editor_id = "SchematicsRailwayRifleItem"
+schematic_item_form_id = "000BAFFE"
+schematic_note_editor_ids = ["SchematicsRailwayRifleNote", "SchematicsRailwayRifleNote10", "SchematicsRailwayRifleNote20"]
+schematic_note_form_ids = ["00033BCA", "000C33B6", "000C33B7"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "Crutch", count = 1, consumed = true },
+  { item_editor_id = "SteamGaugeAssembly", count = 1, consumed = true },
+  { item_editor_id = "FissionBattery", count = 1, consumed = true },
+  { item_editor_id = "PressureCooker", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "Sets starting condition; there is no minimum-skill check in the workbench script"
+schematic_tier_condition_multipliers = [0.75, 1.0, 1.25]
+initial_condition_formula = "min(100.0, RepairSkill * multiplier_for_schematic_tier)"
+output_quantity = 1
+condition_rounding = "UNSURE: script passes a float to AddItemHealthPercent; internal percent-to-HP rounding is not exposed in the reproduced script"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = ["Broken Steel"]
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_railway_rifle"
+]
+
+[[recipe]]
+id = "rock_it_launcher"
+display_name = "Rock-It Launcher"
+result_item_editor_id = "WeapRockItLauncher"
+schematic_item_editor_id = "SchematicsRockItLauncherItem"
+schematic_item_form_id = "000BAFFF"
+schematic_note_editor_ids = ["SchematicsRockitLauncherNote", "SchematicsRockitLauncherNote10", "SchematicsRockitLauncherNote20", "SchematicsRockitLauncherNote30"]
+schematic_note_form_ids = ["00033BCB", "000C33B8", "000C33B9", "000C33BC"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "VacuumCleaner", count = 1, consumed = true },
+  { item_editor_id = "LeafBlower", count = 1, consumed = true },
+  { item_editor_id = "FirehoseNozzle", count = 1, consumed = true },
+  { item_editor_id = "Conductor", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "Sets starting condition; there is no minimum-skill check in the workbench script"
+schematic_tier_condition_multipliers = [0.75, 1.0, 1.25, 1.25]
+initial_condition_formula = "min(100.0, RepairSkill * multiplier_for_schematic_tier)"
+output_quantity = 1
+max_beneficial_schematic_count = 3
+fourth_schematic_effect = "No further condition improvement; the workbench script recognises Note30, but the fourth copy does not improve the weapon"
+condition_rounding = "UNSURE: script passes a float to AddItemHealthPercent; internal percent-to-HP rounding is not exposed in the reproduced script"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = []
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_Rock-It_Launcher"
+]
+
+[[recipe]]
+id = "shishkebab"
+display_name = "Shishkebab"
+result_item_editor_id = "WeapShishkebab"
+schematic_item_editor_id = "SchematicsShishkebabItem"
+schematic_item_form_id = "000BB000"
+schematic_note_editor_ids = ["SchematicsShishkebabNote", "SchematicsShishkebabNote10", "SchematicsShishkebabNote20"]
+schematic_note_form_ids = ["00033BCC", "000C33BA", "000C33BB"]
+schematic_items_consumed = false
+schematic_notes_consumed = false
+components = [
+  { item_editor_id = "MotorcycleGasTank", count = 1, consumed = true },
+  { item_editor_id = "PilotLight", count = 1, consumed = true },
+  { item_editor_id = "LawnmowerBlade", count = 1, consumed = true },
+  { item_editor_id = "MotorcycleHandbrake", count = 1, consumed = true }
+]
+required_skill = "Repair"
+required_skill_minimum = 0
+required_skill_is_gate = false
+repair_skill_role = "Sets starting condition; there is no minimum-skill check in the workbench script"
+schematic_tier_condition_multipliers = [0.75, 1.0, 1.25]
+initial_condition_formula = "min(100.0, RepairSkill * multiplier_for_schematic_tier)"
+output_quantity = 1
+condition_rounding = "UNSURE: script passes a float to AddItemHealthPercent; internal percent-to-HP rounding is not exposed in the reproduced script"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+dlc_component_availability = ["Mothership Zeta"]
+component_edid_case_note = "The reproduced script uses MotorcycleHandbrake for GetItemCount and MotorcycleHandBrake for RemoveItem; the canonical record EDID is MotorcycleHandbrake (case-only script variation)."
+sources = [
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/",
+  "https://fallout.fandom.com/wiki/Schematics_-_Shishkebab",
+  "https://fallout.fandom.com/wiki/Motorcycle_handbrake_(Fallout_3)"
+]
+
+[repair_interface]
+condition_units = "percentage of maximum item condition, 0.0 through 100.0"
+target_condition_symbol = "T"
+source_condition_symbol = "S"
+repair_skill_symbol = "R"
+repair_skill_range = [0, 100]
+raw_final_condition_equation = "max(T, S) + 5.0 + (0.05 * min(T, S)) + (0.15 * R)"
+maximum_condition_equation = "40.0 + (0.6 * R)"
+final_condition_equation = "if T >= (40.0 + 0.6*R), no repair improvement is available; otherwise min(100.0, 40.0 + 0.6*R, ceil(max(T,S) + 5.0 + 0.05*min(T,S) + 0.15*R))"
+rounding = "Round final repaired condition upward to the next whole percentage point (ceil), then cap at skill maximum and 100 percent"
+minimum_result_percent = 5
+source_item_consumed = true
+compatibility_rule = "Usually same item type; Fallout 3 also has predefined similar-item repair pairings. Exact compatibility map is not included here."
+worked_examples = [
+  { target_condition = 10.0, source_condition = 20.0, repair_skill = 10, raw_result = 27.0, skill_maximum = 46.0, final_result = 27.0 },
+  { target_condition = 10.0, source_condition = 20.0, repair_skill = 50, raw_result = 33.0, skill_maximum = 70.0, final_result = 33.0 }
+]
+# In 0..100 units this is the FO3 expression reconstructed from the UESP worked
+# examples and GECK's fRepairMin/fRepairMax/fRepairScavengeMult expression.
+repair_gmst_defaults = [
+  { editor_id = "fRepairMin", value = 0.5 },
+  { editor_id = "fRepairMax", value = 2.0 },
+  { editor_id = "fRepairScavengeMult", value = 0.05 }
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Repair_(Fallout_3)",
+  "https://geckwiki.com/index.php?title=Item_Repair_Formula",
+  "https://fallout-archive.fandom.com/wiki/Fallout_3_FAQ"
+]
+
+[skill_rules]
+skill_used_by_workbench = "Repair"
+repair_tag_bonus_points = 15
+repair_tag_bonus_scope = "If Repair is one of the character's selected tag skills, its tagged-skill bonus contributes to the Repair value read by the workbench script; it is not a recipe prerequisite."
+recipe_minimum_repair_threshold = "None; the workbench script checks schematic notes and component counts, not a minimum Repair score."
+sources = [
+  "https://fallout.fandom.com/wiki/Fallout_3_skills",
+  "https://forums.nexusmods.com/topic/101938-makeing-schematics/"
+]
+
+[vendor_repair]
+service_entry_point = "Actor.ShowRepairMenu (also documented as Actor.srm)"
+service_entry_point_description = "Opens the repair menu; the calling actor's Repair skill is used and caps are handled by the native function. This does not publish the vendor service-fee equation."
+merchant_repair_cap_equation = "40.0 + (0.6 * merchant_repair_skill)"
+service_fee_formula_status = "UNSURE: no Fallout 3-specific vendor repair service-fee equation or dedicated repair-price GMST was found in the cited GECK/FO3 references. Do not substitute the Fallout: New Vegas repair-cost equation."
+service_fee_formula = "UNVERIFIED / MISSING"
+confirmed_vendor_repair_price_gmst_editor_ids = []
+related_item_condition_value_equation = "ValueMult = fItemConditionValueBase + (1 - fItemConditionValueBase) * fItemConditionValueMult * (ItemHealthPercent / 10)^fItemConditionValueExp"
+related_item_condition_value_gmst_defaults = [
+  { editor_id = "fItemConditionValueBase", value = 0.0 },
+  { editor_id = "fItemConditionValueMult", value = 0.0316 },
+  { editor_id = "fItemConditionValueExp", value = 1.5 }
+]
+related_buy_sell_formula_not_service_fee = "BuyingPrice = ItemValue * (fBarterBuyBase + BarterSkill * fBarterBuyMult / 100); SellingPrice = ItemValue * (fBarterSellBase + BarterSkill * fBarterSellMult / 100)"
+related_barter_gmst_defaults_not_service_fee = [
+  { editor_id = "fBarterBuyBase", value = 1.55 },
+  { editor_id = "fBarterBuyMult", value = -0.45 },
+  { editor_id = "fBarterSellBase", value = 0.45 },
+  { editor_id = "fBarterSellMult", value = 0.45 }
+]
+warning = "The item-condition value and Barter GMSTs describe merchandise value/trading; the sources do not establish that they calculate the native vendor repair-service fee."
+sources = [
+  "https://geckwiki.com/index.php?title=ShowRepairMenu",
+  "https://geckwiki.com/index.php/Barter_System_Formula",
+  "https://geckwiki.com/index.php/Item_Condition_And_Value",
+  "https://fallout.fandom.com/wiki/Fallout_3_merchants",
+  "https://fallout.fandom.com/wiki/Resources:Fallout_3_FAQ"
+]
+
+[jury_rigging]
+exists_in_fallout_3 = false
+fallout_3_editor_id = ""
+fallout_3_requirement = "Not an FO3 perk; FO3 repair compatibility is governed by item-type/similar-item mappings."
+new_vegas_reference_only = true
+new_vegas_perk_form_id = "00165815"
+new_vegas_level_requirement = 14
+new_vegas_skill_requirement = "Repair"
+new_vegas_skill_minimum = 90
+new_vegas_additional_tag_requirement = false
+note = "Do not implement Jury Rigging in the FO3 perk table. These Level 14 / Repair 90 requirements belong to Fallout: New Vegas only."
+sources = [
+  "https://fallout.fandom.com/wiki/Jury_Rigging_(Fallout:_New_Vegas)",
+  "https://fallout.fandom.com/wiki/Fallout_3_perks"
+]
+
+[[dlc]]
+name = "Point Lookout"
+adds_functional_workbench_recipe = false
+related_base_recipe_ids = ["dart_gun"]
+note = "Some Dart Gun components are available in Point Lookout; the workbench recipe and result remain base-game records."
+sources = ["https://fallout.fandom.com/wiki/Schematics_-_dart_gun"]
+
+[[dlc]]
+name = "Mothership Zeta"
+adds_functional_workbench_recipe = false
+related_base_recipe_ids = ["shishkebab"]
+note = "Shishkebab components can be found in the Mothership Zeta engineering core; no new workbench recipe is added."
+sources = ["https://fallout.fandom.com/wiki/Schematics_-_Shishkebab"]
+
+[[dlc]]
+name = "Broken Steel"
+adds_functional_workbench_recipe = false
+related_base_recipe_ids = ["railway_rifle"]
+perk_name = "Warmonger"
+perk_form_id = "xx0011BE"
+perk_level_requirement = 26
+perk_intelligence_requirement = 7
+perk_effect = "Makes all custom weapon types available without finding schematics and grants version 3 schematics for recipes not already known."
+note = "This is the FO3 add-on perk relevant to schematic unlocks; it is not Jury Rigging. Railway Rifle components are also available in the Enclave crawler."
+sources = [
+  "https://fallout-archive.fandom.com/wiki/Warmonger",
+  "https://fallout.fandom.com/wiki/Fallout_3_crafting",
+  "https://fallout.fandom.com/wiki/Schematics_-_railway_rifle"
+]
+
+[[dlc]]
+name = "Operation: Anchorage"
+adds_functional_workbench_recipe = false
+cut_content_recipe_id = "trench_knife_cut_content"
+note = "Contains a cut Trench Knife schematic record; the shipped SchematicsWorkbenchScript has no branch to craft it."
+sources = [
+  "https://fallout.fandom.com/wiki/Trench_knife",
+  "https://fallout.fandom.com/wiki/Fallout_3_crafting"
+]
+
+[[cut_content_recipe]]
+id = "trench_knife_cut_content"
+implemented = false
+schematic_form_id = "xx0024EF"
+schematic_editor_id = "UNSURE: cited cut-content reference exposes the add-on FormID but not a verified EditorID"
+result_item_editor_id = "DLC02WeapKnifeCombatWasteland"
+result_sim_editor_id = "DLC02WeapKnifeCombat"
+component_display_names = ["Combat knife", "Brass knuckles", "Wonderglue"]
+component_editor_ids = []
+component_editor_ids_status = "UNSURE: exact component record EDIDs were not verified from an FO3 add-on record dump"
+workbench_activator_editor_id = "WorkBench"
+workbench_script_editor_id = "SchematicsWorkbenchScript"
+script_has_crafting_branch = false
+sources = [
+  "https://fallout.fandom.com/wiki/Trench_knife",
+  "https://fallout.fandom.com/wiki/Fallout_3_crafting"
+]
+
+[excluded_content]
+sheepsquatch_is_fallout_3_content = false
+sheepsquatch_note = "Sheepsquatch is a Fallout 76 creature, not a Fallout 3 schematic weapon or recipe."
+sources = ["https://fallout-archive.fandom.com/wiki/Sheepsquatch"]
