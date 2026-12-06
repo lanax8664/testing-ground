@@ -1,0 +1,530 @@
+# Fallout 3 GOTY opening quest flow (Fallout3.esm).
+# Quest descriptions are paraphrased; no dialogue or book text is reproduced.
+# Only confirmed actions from the requested mechanic vocabulary are listed.
+
+[meta]
+game = "Fallout 3 GOTY"
+plugin = "Fallout3.esm"
+quest_record = "QUST"
+source_record_layout = "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+set_stage_semantics = "https://geckwiki.com/index.php/SetStage"
+action_vocabulary = [
+  "start_quest X",
+  "set_stage Y N",
+  "enable_ref <edid>",
+  "move_player <cell edid>",
+  "give_item <edid>",
+  "open_menu <name>",
+  "set_av <av> <n>",
+  "complete_quest",
+  "fail_quest"
+]
+metadata_unsure = [
+  "The public references identify QUST DATA.Flags and QUST DATA.Priority, but do not expose the original Fallout3.esm bytes for these seven records. start_enabled and priority are therefore UNSURE instead of guessed.",
+  "The stage arrays below contain published quest stages plus explicitly identified internal stages. CG00's complete QUST stage table and several stage-result scripts are not publicly documented in the sources cited here.",
+  "A stage description on a quest wiki is not itself proof of the QUST CTDA or embedded result script. Unverified trigger names and actions are called out per stage."
+]
+
+[[quest]]
+editor_id = "CG00"
+description = "Runs newborn character identity, race, and appearance setup."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "CG00 is confirmed as the New Game birth/character-generation quest, but the Fallout3.esm QUST DATA flag byte and priority byte were not available for direct inspection.",
+  "Only stage 0, stage 65, and the stage-80 dialogue threshold were recovered. This is not a claim that those are the only CG00 stages."
+]
+sources = [
+  "https://geckwiki.com/index.php/SetStage",
+  "https://fallout.fandom.com/wiki/James_(Fallout_3)",
+  "https://forums.nexusmods.com/topic/7763273-is-this-even-possible-to-do/?comment=71206783&do=findComment",
+  "https://taleoftwowastelands.com/viewtopic.php%40t%3D8563"
+]
+
+[[quest.stage]]
+index = 0
+actions = []
+trigger = "New Game menu activation; GECK documents CG00 as the New Game quest whose SetStage call starts gameplay."
+unsure = ["The original stage-0 result script and its exact first menu/teleport operations were not recovered.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 65
+actions = []
+trigger = "UNSURE: the quest's internal character-generation script advances to this stage; the setter condition is not published."
+unsure = ["A GECK modding report identifies a CG00 stage-65 result script that synchronizes the staged Dad actor references to the player's race/face. MatchRace and MatchFaceGeometry are outside the allowed mechanic-tag vocabulary; exact refs and script source were not retrieved.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 80
+actions = []
+trigger = "UNSURE: the stage setter was not recovered; Dad dialogue INFO conditions are confirmed to branch on CG00 >= 80."
+unsure = ["Dialogue exports prove stage 80 is a condition threshold, not what causes the stage to be set.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest]]
+editor_id = "CG01"
+description = "Teaches movement, interaction, and initial SPECIAL allocation."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "The published Pip-Boy objective list is reproduced, but the original QUST stage table, hidden stages, CTDAs, and result scripts were not extracted from Fallout3.esm."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Baby_Steps",
+  "https://fallout-archive.fandom.com/wiki/Baby_Steps",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Player reaches/interacts with the Dad actor in the opening Vault 101 tutorial; exact dialogue INFO/condition EDID is UNSURE."
+unsure = ["The published walkthrough names the player action but does not expose the QUST CTDA or exact reference EDID.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 20
+actions = []
+trigger = "Player activates the playpen gate; exact activator reference EDID and attached script are UNSURE."
+unsure = ["The gate activation is documented as the objective transition, but the exact reference and result script were not retrieved.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 30
+actions = []
+trigger = "Player exits the playpen area; exact trigger volume/reference EDID is UNSURE."
+unsure = ["No original location-trigger record or condition was available.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Player activates the You're SPECIAL book; the book's exact Fallout3.esm EDID and activation condition are UNSURE."
+unsure = ["The book interaction and SPECIAL allocation are documented, but the actual menu identifier or result-script operation was not recovered; no open_menu tag is asserted."]
+
+[[quest.stage]]
+index = 80
+actions = []
+trigger = "Player follows Dad out of the bedroom; the transition/time-skip trigger's exact reference and result script are UNSURE."
+unsure = ["The quest chain proceeds to CG02, but the original result script was not recovered; no start_quest tag is asserted."]
+
+[[quest]]
+editor_id = "CG02"
+description = "Grants Vault equipment and teaches basic ranged combat."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "The published Pip-Boy objective list is reproduced. The full QUST stage table, hidden stages, CTDAs, and result scripts were not extracted from Fallout3.esm."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Growing_Up_Fast",
+  "https://fallout.fandom.com/wiki/CGTutorialSCRIPT",
+  "https://fallout-archive.fandom.com/wiki/Growing_Up_Fast",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Start of the age-10 party sequence; exact CG01-to-CG02 stage setter and starting cell condition are UNSURE."
+unsure = ["The quest walkthrough documents the party objective, not the original stage setter.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 20
+actions = []
+trigger = "Player reaches the reactor level and meets Jonas; Vault101Reactor is a documented cell EDID, but the precise dialogue/trigger EDID is UNSURE."
+unsure = ["The walkthrough identifies the reactor-level meeting; the QUST CTDA and Jonas dialogue topic EDID were not retrieved.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 30
+actions = []
+trigger = "CG02.targetCount is a documented quest-script variable used by CGTutorialSCRIPT; its exact comparison/setter for this stage is UNSURE."
+unsure = ["The stage objective is hitting the three targets. The tutorial script confirms the targetCount variable exists, but does not show the stage-30 setter.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Radroach kill/target event after the three target hits; exact quest variable, condition, and reference EDID are UNSURE."
+unsure = ["The stage objective is documented, but no original stage trigger script was recovered.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 50
+actions = []
+trigger = "Player stands beside Dad for Jonas's photo; exact location condition and reference EDIDs are UNSURE."
+unsure = ["The stage objective is documented, but the photograph trigger and reward-granting script were not retrieved. The Pip-Boy and BB gun rewards are therefore not encoded as give_item tags without verified item EDIDs.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest]]
+editor_id = "CG03"
+description = "Runs the occupational test and assigns three tagged skills."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "The published Pip-Boy objective list is reproduced. The full QUST stage table, hidden stages, CTDAs, and result scripts were not extracted from Fallout3.esm."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Future_Imperfect",
+  "https://fallout.fandom.com/wiki/GOAT",
+  "https://geckwiki.com/index.php?title=List_of_Fallout_3_Global_Variables",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Player reaches the classroom and talks to Mr. Brotch; exact dialogue topic/INFO EDID and location condition are UNSURE."
+unsure = ["The quest walkthrough gives the interaction but not its underlying dialogue EDID or CTDA.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Player sits down to take the test; exact classroom chair reference EDID and activation condition are UNSURE."
+unsure = ["The quest walkthrough confirms the sit/test interaction, not the chair's reference record or its script.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 70
+actions = []
+trigger = "Player turns in the completed test to Mr. Brotch; exact dialogue topic/INFO EDID is UNSURE."
+unsure = ["CG03TestValue is a documented FO3 global variable, but the source does not establish that it advances stage 70. The exact tag-skill menu call is not encoded.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 80
+actions = []
+trigger = "Player exits the classroom; exact location trigger/door reference EDID is UNSURE."
+unsure = ["The published stage list confirms the exit objective; the follow-on time-skip and CG04 start script were not recovered.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest]]
+editor_id = "CG04"
+description = "Runs the final Vault 101 escape and character-confirmation sequence."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "Stages 5-80 come from the published quest stage list. Stage 150 is confirmed by Vault101ExitScript. Stage 200 is identified by a Fallout3.esm mod changelog as the vanilla CG04 XP-result stage. The complete original QUST stage list and stage-result flags were not recovered.",
+  "The published archived quest page labels stage 80 as finished, while the exit script still checks and sets stage 150 and a mod changelog edits stage 200. The completion-bit placement is UNSURE; the file keeps these as separate records rather than silently reconciling the sources."
+]
+sources = [
+  "https://fallout-archive.fandom.com/wiki/Escape!",
+  "https://fallout.fandom.com/wiki/Vault101ExitScript",
+  "https://fallout.fandom.com/wiki/Escape!",
+  "https://www.nexusmods.com/fallout3/mods/26857",
+  "https://www.nexusmods.com/fallout3/mods/26871"
+]
+
+[[quest.stage]]
+index = 5
+actions = []
+trigger = "Amata's escape-plan dialogue; exact dialogue topic/INFO EDID is UNSURE."
+unsure = ["The quest page documents the conversation, but not the dialogue record that sets stage 5.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Player enters the Overseer's office; exact office trigger/reference EDID is UNSURE."
+unsure = ["The walkthrough documents the office entry, but not the original location condition.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Player uses the Overseer's terminal to open the secret tunnel; terminal EDID and embedded script are UNSURE."
+unsure = ["The quest stage list documents terminal use; the terminal record and script were not extracted.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 50
+actions = []
+trigger = "Player enters the reactor control room; Vault101Reactor is a documented reactor-sublevel cell, but the exact trigger record is UNSURE."
+unsure = ["The cell index confirms Vault101Reactor exists; it does not identify the precise trigger for stage 50.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 60
+actions = []
+trigger = "Player restores reactor power; exact control/terminal EDID and condition are UNSURE."
+unsure = ["The published objective identifies the action but not the activating reference or embedded script.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 70
+actions = []
+trigger = "Player opens the main Vault door; exact door/terminal reference EDID is UNSURE."
+unsure = ["The published objective identifies the door operation but not the original reference or condition.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 80
+actions = []
+trigger = "Player leaves the Vault; Vault101Exterior is the documented exterior cell EDID, but the exact transition trigger is UNSURE."
+unsure = ["The archive quest page marks this as the finished objective, but the exit script also uses stage 150 and a mod changelog identifies stage 200.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 150
+actions = []
+trigger = "Vault101ExitScript.button == 4; the script sets CG04 stage 150 and activates the exit door after the player's final confirmation."
+unsure = ["This internal exit-confirmation stage is script-confirmed. The stage's own QUST result script and completion flag were not retrieved.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 200
+actions = []
+trigger = "UNSURE: stage 200 is identified as the vanilla CG04 XP-result stage by a mod changelog; its exact setter is not shown."
+unsure = ["The referenced mod changelog says it edited Fallout.esm CG04 stage 200 to change the XP result. It does not expose the original result script or prove the Complete Quest flag.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest]]
+editor_id = "MQ01"
+description = "Introduces the search for the missing parent across the Capital Wasteland."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "The public stage list is included, plus the script-confirmed internal stage 104. QUST DATA flags/priority and the full result-script graph were not exposed."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Following_in_His_Footsteps",
+  "https://fallout.fandom.com/wiki/MQ01RedshirtSCRIPT",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Quest activation after leaving Vault 101; the exact CG04-to-MQ01 setter/condition is UNSURE."
+unsure = ["The public quest chain identifies MQ01 after CG04, but does not expose the original start call.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 20
+actions = []
+trigger = "Colin Moriarty dialogue about the missing parent; exact dialogue topic/INFO EDID is UNSURE."
+unsure = ["The quest stage table documents the conversation, but not its dialogue EDID.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 25
+actions = []
+trigger = "Optional Silver interaction in Springvale; exact dialogue topic/INFO EDID and condition are UNSURE."
+unsure = ["This is an optional branch, not a required step in the main route.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 30
+actions = []
+trigger = "Player resumes the search after the Moriarty/Silver branch; exact dialogue result or quest-variable condition is UNSURE."
+unsure = ["The public stage table names the objective but does not publish its setter.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Player obtains the Galaxy News Radio lead; exact dialogue topic/INFO EDID or condition is UNSURE."
+unsure = ["The quest walkthrough documents the lead, but not the exact dialogue record that advances this stage.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 60
+actions = []
+trigger = "Player retrieves the Fat Man from the dead Brotherhood soldier; exact item/reference EDID is UNSURE."
+unsure = ["The stage objective is documented, but the pick-up reference and result script were not recovered.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 65
+actions = []
+trigger = "MQ01LDStageTrig65SCRIPT / Behemoth encounter trigger; exact internal condition is UNSURE."
+unsure = ["The quest article cites MQ01LDStageTrig65SCRIPT as the stage-65 reference. The script body was not available in the retrieved source.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 70
+actions = ["complete_quest"]
+trigger = "Player asks Three Dog about the missing parent; exact dialogue topic/INFO EDID is UNSURE."
+unsure = ["The published stage table marks stage 70 finished. The separate conditional dialogue path that offers MQ02 is not encoded as an unconditional stage action."]
+
+[[quest.stage]]
+index = 104
+actions = []
+trigger = "MQ01RedshirtSCRIPT.OnPackageDone(MQ01ReddinDeathPatrol) calls SetStage MQ01 104."
+unsure = ["This is an internal scene/package stage absent from the published Pip-Boy stage list; its relative runtime ordering against stage 70 is not established by the public references.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest]]
+editor_id = "MQ02"
+description = "Restores the radio relay in exchange for information and wider signal access."
+start_enabled = "UNSURE"
+priority = "UNSURE"
+stage_table_complete = false
+unsure = [
+  "MQ02 is the optional follow-up quest. Its published Pip-Boy objective list is reproduced, but the full QUST stage table, hidden stages, CTDAs, and result scripts were not extracted from Fallout3.esm."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Galaxy_News_Radio_(quest)",
+  "https://fallout-archive.fandom.com/wiki/Galaxy_News_Radio_(quest)",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+]
+
+[[quest.stage]]
+index = 10
+actions = []
+trigger = "Player receives the relay task and is directed to the Museum of Technology; exact MQ01 dialogue result/INFO EDID is UNSURE."
+unsure = ["The quest stage table documents the objective, but not the activation dialogue record.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 20
+actions = []
+trigger = "Player retrieves the communications relay dish in the Museum of Technology; exact item and placed-reference EDIDs are UNSURE."
+unsure = ["The quest stage table identifies the item objective but the ESM item/reference IDs were not verified.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 30
+actions = []
+trigger = "Player reaches the Washington Monument; WashingtonMonument01 is a documented cell EDID, but the stage condition is UNSURE."
+unsure = ["The cell index confirms WashingtonMonument01; the original location CTDA was not retrieved.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 40
+actions = []
+trigger = "Player repairs the radio relay at the monument; exact activator reference EDID and embedded script are UNSURE."
+unsure = ["The public quest stage table documents the repair objective but not its actual stage trigger.", "Original QUST stage-result actions were not recovered from Fallout3.esm."]
+
+[[quest.stage]]
+index = 50
+actions = ["complete_quest"]
+trigger = "Player returns to and speaks with Three Dog; exact dialogue topic/INFO EDID is UNSURE."
+unsure = ["The published stage table marks stage 50 finished; the QUST stage-completion flag was not directly checked in Fallout3.esm."]
+
+# Runtime sequence from new game through leaving Vault 101.
+# Cell EDIDs are taken from the FO3 cell-ID index/Vault 101 location page.
+# The index confirms the cell identifiers, but not every room-to-stage association.
+[flow]
+quest_order = ["CG00", "CG01", "CG02", "CG03", "CG04"]
+exit_cell = "Vault101Exterior"
+source = [
+  "https://fallout.fandom.com/wiki/Fallout_3_cell_ID",
+  "https://fallout.fandom.com/wiki/Vault_101",
+  "https://fallout-archive.fandom.com/wiki/Escape!"
+]
+unsure = ["The exact interior cell transition order for every stage is not recoverable from the public cell index. The list below records documented Vault 101 cell EDIDs in the approximate traversal sequence; room-level assignments are not asserted as ESM-proven."]
+
+[[flow.step]]
+quest = "CG00"
+stage = 0
+cells_entered = ["Vault101Demo"]
+unsure = ["Vault101Demo is a documented Vault 101 cell EDID; its exact CG00 stage-0 entry mapping is not verified from the QUST/REFR data."]
+
+[[flow.step]]
+quest = "CG00"
+stage = 65
+cells_entered = ["Vault101Demo"]
+unsure = ["Stage 65 is internal appearance synchronization; no new cell transition is documented."]
+
+[[flow.step]]
+quest = "CG00"
+stage = 80
+cells_entered = ["Vault101Demo"]
+unsure = ["Stage-80 dialogue threshold is confirmed; exact cell transition is not."]
+
+[[flow.step]]
+quest = "CG01"
+stage = 10
+cells_entered = ["Vault101Demo"]
+
+[[flow.step]]
+quest = "CG01"
+stage = 20
+cells_entered = ["Vault101Demo"]
+
+[[flow.step]]
+quest = "CG01"
+stage = 30
+cells_entered = ["Vault101Demo"]
+
+[[flow.step]]
+quest = "CG01"
+stage = 40
+cells_entered = ["Vault101Demo"]
+
+[[flow.step]]
+quest = "CG01"
+stage = 80
+cells_entered = ["Vault101Demo", "Vault101d"]
+unsure = ["Vault101d is a documented Vault 101 residence cell; the exact transition from the playpen/bedroom to that cell is not verified."]
+
+[[flow.step]]
+quest = "CG02"
+stage = 10
+cells_entered = ["Vault101d"]
+
+[[flow.step]]
+quest = "CG02"
+stage = 20
+cells_entered = ["Vault101Reactor"]
+
+[[flow.step]]
+quest = "CG02"
+stage = 30
+cells_entered = ["Vault101Reactor"]
+
+[[flow.step]]
+quest = "CG02"
+stage = 40
+cells_entered = ["Vault101Reactor"]
+
+[[flow.step]]
+quest = "CG02"
+stage = 50
+cells_entered = ["Vault101Reactor", "Vault101d"]
+unsure = ["The cell index confirms these cells but does not establish the photograph scene's exact cell."]
+
+[[flow.step]]
+quest = "CG03"
+stage = 10
+cells_entered = ["Vault101b"]
+unsure = ["Vault101b is the documented atrium cell; the classroom room-to-cell mapping is not explicit in the cell index."]
+
+[[flow.step]]
+quest = "CG03"
+stage = 40
+cells_entered = ["Vault101b"]
+
+[[flow.step]]
+quest = "CG03"
+stage = 70
+cells_entered = ["Vault101b"]
+
+[[flow.step]]
+quest = "CG03"
+stage = 80
+cells_entered = ["Vault101b", "Vault101bMS16"]
+unsure = ["The exact time-skip and upper-level cell transition are not mapped to stage 80 by the sources."]
+
+[[flow.step]]
+quest = "CG04"
+stage = 5
+cells_entered = ["Vault101d"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 10
+cells_entered = ["Vault101b"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 40
+cells_entered = ["Vault101b"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 50
+cells_entered = ["Vault101ReactorMS16"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 60
+cells_entered = ["Vault101ReactorMS16"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 70
+cells_entered = ["Vault101aMS16"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 80
+cells_entered = ["Vault101aMS16", "Vault101a"]
+
+[[flow.step]]
+quest = "CG04"
+stage = 150
+cells_entered = ["Vault101a"]
+unsure = ["Vault101ExitScript confirms stage 150 is set at the final door; whether the cell change happens before/after the stage result is not documented."]
+
+[[flow.step]]
+quest = "CG04"
+stage = 200
+cells_entered = ["Vault101Exterior"]
+unsure = ["Stage 200's original result script and exact exterior-cell entry condition were not recovered."]

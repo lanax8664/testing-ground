@@ -1,0 +1,394 @@
+format = "fo3-radio-table/1"
+game = "Fallout 3 Game of the Year Edition"
+base_plugin = "Fallout3.esm"
+dlc_plugins = ["Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "Zeta.esm"]
+scope = "Pip-Boy radio stations and quest-related radio signals; no transcript or game dialogue text."
+excluded_content = ["Tranquility Lane simulation radio: not an accessible Pip-Boy station", "Tenpenny Tower radio: cut content"]
+
+[engine]
+model = "Talking Activator + placed reference + Radio-type quest dialogue"
+record_types = ["TACT", "REFR", "QUST", "DIAL", "INFO", "SOUN", "SCPT"]
+not_station_drivers = ["MUSC", "NOTE"]
+frequency_rule = "No numeric tuning dial is used by the Pip-Boy radio. The station is selected by a Talking Activator reference; no universal radio-frequency GMST was verified."
+steps = [
+  "1. Index TACT base records by EDID. Treat a TACT as a Pip-Boy station only when its Radio Station record flag is set (xEdit form flag 0x00020000); exclude Non-Pipboy (0x10000000). TACT.SNAM is the base sound reference; do not confuse it with a station's INFO response sounds.",
+  "2. Resolve each placed REFR whose NAME points to that TACT. Read the placed reference's GECK Broadcast Range Type and, for Radius, Range Radius, Static Percentage, and Exterior Position Ref. Supported modes: Worldspace, Connected interior cells, Everywhere, Radius. The GECK names these as reference properties; xEdit's public subrecord page does not identify their serialized subrecord mapping, so that binary mapping still needs a direct Fallout3.esm/xEdit dump.",
+  "3. Resolve the station's QUST Radio tab and its DIAL topics. DIAL.DATA.Type = 7 means Radio. Start a newly tuned station at its RadioHello topic; the station's quest supplies the topic tree, conditions, and script state.",
+  "4. For each candidate INFO, evaluate its QSTI quest association, NAME topic link, CTDA conditions, and dialogue-link/choice records in the same order as the native dialogue engine. Select the eligible response according to INFO flags such as Random, Say Once, Random End, and Say Once A Day; do not replace the per-station script's own random/sequence logic with a global playlist shuffle.",
+  "5. For an audio response, read INFO response TRDT.Sound (SOUN FormID). Resolve that SOUN record's FNAM filename and SNDD/SNDX data; apply its attenuation, flags, and priority. The Radio tab uses the INFO Sound field in place of a voice file. MUSC is not the radio playlist mechanism, and NOTE is not the audio source.",
+  "6. Execute the station's linked SCPT / quest script state and preserve its variables across conversations and saves. This is required for GNR's quest-news memory, four song-history slots, Dashwood episode sequence, Three Dog death fallback, and the Enclave/Agatha station-specific loops.",
+  "7. Determine whether the placed radio reference is enabled and whether the player is within its Broadcast Range Type. For Radius, use the reference radius and static-percentage transition; do not make out-of-range stations disappear from the discovered list.",
+  "8. Build the Pip-Boy Radio list from discovered radio references. Display in-range signals as available and discovered/out-of-range signals as dimmed. Exact menu sort order is not verified; preserve the engine/menu order rather than inventing alphabetical or EDID order.",
+  "9. Implement PipboyRadio 0 as off, PipboyRadio 1 as resume-last-station, and PipboyRadio tune <REFR> as tune-to-reference. Tune requires the radio already active and the reference enabled/in range. Preserve the native first-play quirk: starting with PipboyRadio 1 without a station can briefly play one incorrect song before the last station resumes.",
+  "10. Apply the separate Audio Options Radio volume control to Pip-Boy radio playback. Pip-Boy light is a separate held-button action; do not couple light state to radio power, menu visibility, or station selection."
+]
+
+[pipboy]
+list_location = "Pip-Boy 3000 > Data > Radio"
+list_contents = "All discovered station and quest-signal references; discovered but out-of-range signals remain listed."
+in_range_display = "Bright text; can be selected/listened to."
+out_of_range_display = "Dimmed text; remains discovered but cannot be listened to until back in range."
+list_order = "UNSURE"
+list_order_note = "The manual establishes discovery and range dimming, but not exact list sorting. Do not hardcode alphabetical or EDID order without checking the vanilla menu."
+radio_on_command = "PipboyRadio 1"
+radio_off_command = "PipboyRadio 0"
+tune_command = "PipboyRadio tune <station REFR EDID>"
+tune_preconditions = "Radio must already be active; target station reference must be enabled and in range."
+resume_behavior = "PipboyRadio 1 with no target resumes the last station."
+known_native_quirk = "PipboyRadio 1 with no explicit target can emit one incorrect song before the last station's correct audio."
+volume_control = "Audio Options > Radio; separate radio volume control."
+volume_gmst_edid = ""
+# UNSURE: The manual confirms a separate Radio volume slider, but no GMST EDID or numeric range was sourced.
+light_control = "Hold the Pip-Boy access button to toggle the Pip-Boy light."
+light_interaction = "Independent of radio power and audio volume; do not stop or retune radio when light state changes. The light affects visibility/stealth, not station reception."
+sources = [
+  "https://static.wikia.nocookie.net/fallout/images/b/b3/Fallout_3_Manual.pdf",
+  "https://geckwiki.com/index.php?title=PipBoyRadio",
+  "https://geckwiki.com/index.php?title=Reference#Broadcast_Range_Type",
+  "https://geckwiki.com/index.php?title=TalkingActivator"
+]
+
+[[stations]]
+name = "Galaxy News Radio"
+class = "major"
+plugin = "Fallout3.esm"
+record_type = "TACT"
+activator_base_edid = "RadioGalaxyNews"
+reference_edids = ["RadioGalaxyNewsRef01", "RadioGalaxyNewsRef02"]
+quest_edids = ["RadioGalaxyNewsQuest", "MQ02"]
+script_edids = ["RadioGNRScript", "MQ02RelayBeforeScript"]
+host_npc_edids = ["ThreeDog"]
+replacement_host_npc_edids = []
+# UNSURE: Margaret is the documented in-world replacement DJ after Three Dog dies, but her NPC EDID was not confirmed from an ESM record listing; no guessed EDID is supplied.
+dial_edids = ["RadioHello", "RadioGNRNewsLink", "RadioGNRNewsPost", "RadioGNRMusicIntroGeneric", "RadioGNRMusicIntroSpecific"]
+audio_path = "QUST RadioGalaxyNewsQuest -> DIAL Radio topics -> INFO response TRDT.Sound -> SOUN"
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numeric Pip-Boy tuning frequency; the station is selected by its radio reference."
+broadcast_range_initial = "Limited local Capital Wasteland coverage around Washington, D.C.; static/weak reception outside that area."
+broadcast_range_after_relay = "Capital Wasteland worldspace-wide. MQ02 stage 50 enables RadioGalaxyNewsRef02, tunes to it, disables RadioGalaxyNewsRef01, and starts a radio conversation."
+broadcast_range_radius = "UNSURE: initial numeric Radius value not recovered; post-repair behavior is worldspace-wide."
+track_count = 20
+track_rotation = "Script/INFO-driven, not a sequential MUSC playlist. RadioHello randomly selects an intro; the news link selects generic news or player-title/news material; then NewsPost and MusicIntroGeneric run. A specific song intro forces its associated next song; otherwise the script randomly chooses a track. The script explicitly excludes the immediately previous track."
+no_repeat_history_slots = 4
+no_repeat_guarantee = "The script comments explicitly guarantee no immediate repeat; it stores LastSongPlayed plus LastSongPlayed2/3/4, but the public decompilation comment does not prove that all four slots are excluded by every picker."
+tracks_per_conversation_max = 3
+news_and_segment_logic = "The newest eligible player-exploit item is chosen after title/karma context; generic news and PSAs are also selected. Quest completion flags drive player stories; CG04Done gates the Escape!-related story after leaving Vault 101. DashwoodEp advances the radio drama in sequence. ThreeDogDead switches greeting logic to the replacement DJ."
+quest_unlocks = [
+  "MQ02 stage 50: relay repaired; full Capital Wasteland coverage and immediate tune to RadioGalaxyNewsRef02.",
+  "CG04Done: set to GameDaysPassed when the player leaves Vault 101; gates the CG04 story.",
+  "RadioGNRScript tracks completion flags for MQ01-MQ09 and selected side quests MS01-MS06, MS08-MS12, and MS14-MS18; these flags feed player-exploit/news selection rather than one simple station-unlock stage.",
+  "The script explicitly checks MS08 stage 200 plus HarknessRef disabled for one story-ready event.",
+  "Broken Steel adds MQ11Clear and DLC03BS1Clear, DLC03BS2Clear, DLC03BS3Clear so later quest events can feed GNR news."
+]
+three_dog_death_behavior = "When ThreeDogDead is set, Margaret takes over the broadcast; the script switches greeting selection and the station continues with a reduced DJ/news presentation."
+sources = [
+  "https://geckwiki.com/index.php/Radio_Stations",
+  "https://fallout.fandom.com/wiki/RadioGNRScript",
+  "https://fallout.fandom.com/wiki/MQ02RelayBeforeScript",
+  "https://fallout.fandom.com/wiki/Galaxy_News_Radio_(radio)",
+  "https://fallout.fandom.com/wiki/Fallout_3_characters"
+]
+
+[[stations]]
+name = "Enclave Radio"
+class = "major"
+plugin = "Fallout3.esm"
+record_type = "TACT"
+activator_base_edid = "RadioEnclave"
+reference_edids = []
+quest_edids = ["MQ05", "MQ09", "MQ11"]
+script_edids = ["RadioEnclaveScript"]
+host_npc_edids = ["PresidentEden"]
+dial_edids = ["RadioHello", "RadioEnclaveMusic", "RadioEnclaveMusic2"]
+audio_path = "Radio quest dialogue/INFO response sound assignments -> SOUN; quest script RadioEnclaveScript controls the sequence."
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numeric Pip-Boy tuning frequency; it is a named station reference."
+broadcast_range = "Capital Wasteland-wide signal from Raven Rock; Eyebots also relay audible broadcasts. Exact GECK range-type enum on its placed reference was not independently inspected."
+track_count = 8
+track_rotation = "Eight original music tracks alternate with long President Eden speech segments. DIAL topics RadioEnclaveMusic and RadioEnclaveMusic2 are part of the native station dialogue. Exact weighted candidate order and original no-repeat window are UNSURE; do not assume shuffle or a four-song anti-repeat rule from mods that extend the script."
+news_and_segment_logic = "The speech pool changes with main-quest progression. During MQ05 (The Waters of Life), Enclave-arrival/operations messages become available. If Eden is not destroyed during MQ09, later Project Purity messaging is available. During MQ11, if Eden remains active, the final Take It Back! broadcast can loop through the assault."
+quest_unlocks = [
+  "Available after leaving Vault 101; the station is one of the first Pip-Boy broadcasts.",
+  "MQ05: dialogue pool changes as the Enclave enters the Capital Wasteland.",
+  "MQ09: persuading Eden to self-destruct takes the Raven Rock station offline; leaving Eden alive permits later Project Purity material.",
+  "MQ11: if Eden remains alive, the final battle broadcast is available."
+]
+broken_steel_behavior = "Broken Steel destroys Raven Rock if it was not already destroyed. A documented vanilla bug can leave Enclave Radio selectable after Who Dares Wins, but it loops the final Take It Back! message despite Raven Rock being gone; preserve this if strict bug parity is required."
+sources = [
+  "https://geckwiki.com/index.php/Radio_Stations",
+  "https://fallout.fandom.com/wiki/Enclave_Radio",
+  "https://www.nexusmods.com/fallout3/mods/3134?tab=docs",
+  "https://fallout.fandom.com/wiki/The_Waters_of_Life",
+  "https://fallout.fandom.com/wiki/The_American_Dream",
+  "https://fallout.fandom.com/wiki/Take_it_Back%21",
+  "https://fallout.fandom.com/wiki/Fallout_3_characters"
+]
+# UNSURE: The radio quest's exact QUST EDID and the original song-count-between-speeches / no-repeat values were not verified. Do not invent a QUST name or script constant.
+
+[[stations]]
+name = "Agatha's Station"
+class = "minor"
+plugin = "Fallout3.esm"
+record_type = "TACT"
+activator_base_edid = ""
+# UNSURE: The station's TACT base EDID/FormID is not published in the station reference consulted; leave empty pending direct Fallout3.esm lookup.
+reference_edids = []
+quest_edids = ["MS17"]
+script_edids = ["MS17RadioScript"]
+host_npc_edids = ["Agatha"]
+dial_edids = ["RadioHello", "RadioGoodbye"]
+audio_path = "MS17 radio quest dialogue; INFO response Sound -> SOUN. The station is not a MUSC playlist."
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numeric Pip-Boy tuning frequency; station is selected by its reference."
+broadcast_range = "Capital Wasteland-wide after the Agatha's Song quest is complete."
+track_count_reported = 12
+track_rotation = "Prerecorded violin/music pieces interspersed with Agatha's spoken segments. MS17RadioScript and RadioHello/RadioGoodbye are documented. Exact native INFO selection order, random weighting, and no-repeat window are UNSURE; do not impose a new playlist policy."
+quest_unlocks = ["MS17 completion (Agatha's Song) activates the station."]
+recorded_audio_note = "Agatha's broadcasts are prerecorded; her being physically present or dead does not make the audio live."
+sources = [
+  "https://geckwiki.com/index.php/Radio_Stations",
+  "https://fallout.fandom.com/wiki/Agatha%27s_Station",
+  "https://fallout.fandom.com/wiki/Agatha%27s_Song",
+  "https://fallout.fandom.com/wiki/Agatha",
+  "https://www.nexusmods.com/fallout3/mods/3833?tab=docs"
+]
+
+[[stations]]
+name = "People's Republic of America Radio"
+class = "minor"
+plugin = "Fallout3.esm"
+record_type = "TACT (station activator; confirm exact signature in xEdit)"
+activator_base_edid = "MamaDolceRadioBeacon"
+reference_edids = []
+quest_edids = []
+container_quest_edid = "FFEUniqueA"
+script_edids = []
+host_npc_edids = []
+# UNSURE: The broadcast is attributed to the Chinese infiltration operation, but no named speaking NPC EDID was established.
+dial_edids = []
+audio_path = "Radio-beacon activator with recorded broadcast audio; model as INFO/SOUN only if the underlying TACT/QUST/INFO links are confirmed in The ESM. No MUSC or NOTE playlist was identified."
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numerical tuned frequency verified; locally received radio signal."
+broadcast_range_type = "Radius"
+broadcast_range_radius = 16000
+broadcast_range_static_percentage = "UNSURE: not separately reported."
+broadcast_range_unit_note = "A guide reports 16,000 metres; treat 16000 as an engine range value pending direct reference-field extraction, not as a verified SI conversion."
+track_rotation = "Recorded propaganda speech sequence: randomized intro, first message, second message, then static outro; the station repeats its broadcast cycle. Exact underlying INFO EDIDs and random weighting were not recovered."
+quest_unlocks = ["No quest-completion gate identified; signal is local to Mama Dolce's / South Arlington."]
+sources = [
+  "https://fallout.fandom.com/wiki/People%27s_Republic_of_America_Radio",
+  "https://www.supercheats.com/guides/fallout-3/radio-frequencies",
+  "https://geckwiki.com/index.php/Radio_Stations"
+]
+# UNSURE: The article labels MamaDolceRadioBeacon an activator and gives its EDID/ref, but the exact record signature, reference EDID, voice NPC, and INFO graph need an xEdit check. 
+
+[[stations]]
+name = "Vault 101 PA System"
+class = "minor"
+plugin = "Fallout3.esm"
+record_type = "TACT (radio station per GECK classification)"
+activator_base_edid = ""
+# UNSURE: Station-specific TACT EDID/FormID and linked quest/script were not exposed by the sources; do not substitute the separate Vault 101 emergency-frequency record.
+reference_edids = []
+quest_edids = ["MS16"]
+script_edids = []
+host_npc_edids = []
+audio_path = "PA/music and announcement responses; likely radio-topic INFO/SOUN path, but the exact Vault 101 station QUST/INFO graph is UNSURE."
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numerical tuning frequency; Vault 101 interior-only signal."
+broadcast_range = "Vault 101 only; remains in the Pip-Boy list after leaving, but is out of range."
+track_rotation = "Instrumental music, announcements, and static. Exact sequence/random selection and Sound FormIDs not verified."
+quest_unlocks = [
+  "Available when the player first receives the Pip-Boy 3000 in Vault 101.",
+  "After leaving Vault 101 it remains as a discovered but out-of-range station.",
+  "On returning during MS16 (Trouble on the Homefront), the station plays static only but remains in the Radio menu."
+]
+sources = [
+  "https://fallout.fandom.com/wiki/Vault_101_PA_System",
+  "https://fallout.fandom.com/wiki/Escape%21",
+  "https://geckwiki.com/index.php/Radio_Stations",
+  "https://static.wikia.nocookie.net/fallout/images/b/b3/Fallout_3_Manual.pdf"
+]
+
+[[stations]]
+name = "Pitt broadcast"
+class = "minor_dlc"
+plugin = "ThePitt.esm"
+record_type = "TACT (radio station per GECK classification; exact base signature should be checked in ThePitt.esm)"
+activator_base_edid = ""
+# UNSURE: Public station page does not supply an activator/TACT EDID or FormID.
+reference_edids = []
+quest_edids = ["DLC01Quest03"]
+script_edids = []
+host_npc_edids = ["DLC01Ashur"]
+dial_edids = []
+audio_path = "Ashur speech broadcast with static gaps. The likely radio dialogue/SOUN graph is not published; exact QUST/DIAL/INFO IDs are UNSURE."
+musc_driven = false
+note_driven = false
+soun_driven = true
+frequency_gmst_edid = ""
+frequency_script_constant_edid = ""
+frequency_behavior = "No numeric tuning frequency documented; signal originates in The Pitt Downtown."
+broadcast_range = "The Pitt Downtown/local Pitt signal; exact GECK range type and radius not sourced."
+track_rotation = "Ashur's prerecorded speech segments are selected at random in a loop and separated by 5-10 seconds of static."
+quest_unlocks = ["If DLC01Quest03 (Free Labor) is completed in Wernher's favor, the station switches to static only."]
+sources = [
+  "https://fallout.fandom.com/wiki/Pitt_broadcast",
+  "https://fallout.fandom.com/wiki/Free_Labor",
+  "https://fallout.fandom.com/wiki/Ishmael_Ashur",
+  "https://geckwiki.com/index.php/Radio_Stations"
+]
+
+[[temporary_signals]]
+name = "Vault 101 emergency frequency"
+plugin = "Fallout3.esm"
+signal_edid = "MS16RadioVault101External"
+quest_edids = ["MS16"]
+host_npc_edids = ["Amata"]
+range_type = "Radius"
+range_radius_reported = 25000
+range_unit_note = "Guide reports 25,000 metres; direct REFR range and unit conversion were not independently read from Fallout3.esm."
+activation = "After MQ05 (The Waters of Life), becomes discoverable near Vault 101; listening starts MS16 (Trouble on the Homefront)."
+termination = "Signal disappears after the player returns to Vault 101."
+rotation = "Prerecorded message; no music playlist. Exact repeat cadence not verified."
+sources = [
+  "https://fallout.fandom.com/wiki/Vault_101_emergency_frequency",
+  "https://fallout.fandom.com/wiki/Trouble_on_the_Homefront",
+  "https://www.supercheats.com/guides/fallout-3/radio-frequencies"
+]
+
+[[temporary_signals]]
+name = "Ranger emergency frequency"
+plugin = "Fallout3.esm"
+signal_edid = ""
+# UNSURE: No signal object's EDID was recovered from a record listing.
+quest_edids = ["MS06"]
+host_npc_edids = []
+range_type = "Radius"
+range_radius_reported = 7000
+range_unit_note = "Guide reports 7,000 metres; direct reference value and unit conversion not independently checked."
+activation = "Quest-related emergency message associated with Reilly's Rangers; can be received around the Statesman Hotel/nearby metro areas."
+rotation = "Plays the distress message on activation, then static with long pauses; the message may restart after a long delay."
+sources = [
+  "https://fallout.fandom.com/wiki/Ranger_emergency_frequency",
+  "https://www.supercheats.com/guides/fallout-3/radio-frequencies"
+]
+
+[[temporary_signals]]
+name = "Wernher's distress signal"
+plugin = "ThePitt.esm"
+signal_edid = ""
+# UNSURE: The signal reference EDID/FormID is not published in the consulted source.
+quest_edids = ["DLC01Quest01"]
+host_npc_edids = ["DLC01Wernher"]
+range_type = "Worldspace"
+broadcast_range = "Capital Wasteland; signal is also receivable in add-on locations."
+activation = "Available with The Pitt; the signal guides the player to Wernher and starts Into the Pitt."
+rotation = "Repeating prerecorded distress message; no music or playlist."
+sources = [
+  "https://fallout.fandom.com/wiki/Wernher%27s_distress_signal",
+  "https://fallout.fandom.com/wiki/Into_The_Pitt",
+  "https://fallout.fandom.com/wiki/Fallout_3_radio_stations"
+]
+
+[[temporary_signals]]
+name = "Outcast distress signal"
+plugin = "Anchorage.esm"
+signal_edid = ""
+# UNSURE: Signal REFR/Talking Activator EDID was not published.
+quest_edids = ["DLC02OA1"]
+host_npc_edids = []
+range_type = "Worldspace"
+broadcast_range = "Capital Wasteland; automatically received after loading Operation: Anchorage."
+activation = "Defender Morrill's distress signal starts Aiding the Outcasts (DLC02OA1)."
+rotation = "Single distress message; no music or playlist."
+sources = [
+  "https://fallout.fandom.com/wiki/Outcast_distress_signal",
+  "https://fallout.fandom.com/wiki/Aiding_the_Outcasts",
+  "https://fallout.fandom.com/wiki/Fallout_3_radio_stations"
+]
+
+[[temporary_signals]]
+name = "Recon craft Theta beacon"
+plugin = "Fallout3.esm"
+signal_edid = ""
+# UNSURE: The ham-radio object EDID/FormID was not published; the source describes the source as a radio beacon at the crash site.
+quest_edids = ["DLC05MZ1"]
+host_npc_edids = []
+range_type = "Radius"
+range_radius_reported = 5000
+range_unit_note = "Guide reports 5,000 metres. Mothership Zeta greatly expands the audible range; exact DLC range value is not verified."
+activation = "Localized alien beacon at the Recon Craft Theta crash site; it leads to DLC05MZ1 (Not of This World)."
+termination = "The signal vanishes after completing Mothership Zeta."
+rotation = "Automated repeating signal with static; no playlist."
+sources = [
+  "https://fallout.fandom.com/wiki/Recon_craft_Theta_beacon",
+  "https://fallout.fandom.com/wiki/Not_of_This_World",
+  "https://www.supercheats.com/guides/fallout-3/radio-frequencies"
+]
+
+[[localized_signals]]
+name = "Chinese radio beacon"
+plugin = "Fallout3.esm"
+activator_edid = "FFEU07RadioBeacon"
+reference_edid = "FFEU07RadioBeaconREF"
+form_id = "00048136"
+reference_form_id = "00048138"
+source_location = "Downed Chinese Pilot random encounter"
+range_behavior = "Signal strength/static changes with distance to the beacon radio; the player follows the signal toward the dead commando."
+quest_edids = []
+script_edids = []
+rotation = "Recorded beacon audio; not a station music/news rotation."
+sources = [
+  "https://fallout.fandom.com/wiki/Chinese_radio_beacon",
+  "https://www.supercheats.com/guides/fallout-3/radio-frequencies"
+]
+
+[dlc_and_progression]
+broken_steel = "GNR adds news flags MQ11Clear and DLC03BS1Clear/DLC03BS2Clear/DLC03BS3Clear. Enclave Radio normally loses its Raven Rock source; preserve the documented vanilla post-Who-Dares-Wins stale-station/loop bug if matching the original executable."
+the_pitt = "Adds the Pitt broadcast (Ashur speeches; randomized loop with 5-10 second static gaps) and Wernher's distress signal. Free Labor in Wernher's favor silences the Pitt broadcast to static; completing the Pitt story removes Wernher's signal."
+operation_anchorage = "Adds Outcast distress signal (DLC02OA1) on load; it starts Aiding the Outcasts."
+mothership_zeta = "Adds the Recon Craft Theta beacon/signal. The DLC expands its range and the signal disappears after the Mothership Zeta story is complete."
+point_lookout = "No dedicated Point Lookout radio station was identified in the FO3 station index consulted."
+tranquility_lane = "Excluded: simulation-only signal-found notifications do not make an accessible Pip-Boy radio station; the Pip-Boy is unavailable in the simulation."
+sources = [
+  "https://fallout.fandom.com/wiki/Fallout_3_radio_stations",
+  "https://fallout.fandom.com/wiki/RadioGNRScript",
+  "https://fallout.fandom.com/wiki/Enclave_Radio",
+  "https://fallout.fandom.com/wiki/Pitt_broadcast",
+  "https://fallout.fandom.com/wiki/Wernher%27s_distress_signal",
+  "https://fallout.fandom.com/wiki/Outcast_distress_signal",
+  "https://fallout.fandom.com/wiki/Recon_craft_Theta_beacon"
+]
+
+[verification]
+confirmed_record_edids = ["RadioGalaxyNews", "RadioGalaxyNewsQuest", "RadioGalaxyNewsRef01", "RadioGalaxyNewsRef02", "RadioGNRScript", "MQ02RelayBeforeScript", "RadioEnclave", "RadioEnclaveScript", "PresidentEden", "RadioHello", "RadioEnclaveMusic", "RadioEnclaveMusic2", "MS17", "MS17RadioScript", "Agatha", "MamaDolceRadioBeacon", "FFEUniqueA", "MS16RadioVault101External", "DLC01Quest01", "DLC01Wernher", "DLC01Quest03", "DLC01Ashur", "DLC02OA1", "DLC05MZ1", "FFEU07RadioBeacon", "FFEU07RadioBeaconREF"]
+not_recovered = ["Agatha's station TACT base EDID", "Vault 101 PA System TACT base EDID and its INFO graph", "Pitt broadcast TACT base EDID and its INFO graph", "People's Republic of America Radio exact reference EDID and complete INFO graph", "Ranger emergency frequency reference EDID", "Wernher distress-signal reference EDID", "Outcast distress-signal reference EDID", "Recon Craft Theta beacon reference EDID", "exact Pip-Boy station menu ordering", "raw xEdit subrecord representation of GECK Broadcast Range Type properties"]
+method_note = "Known identifiers are taken from the cited FO3 record/script references and documented station/quest pages. Empty EDID strings are intentional: no unverified identifier has been fabricated. DLC plugin EDIDs belong to their named DLC plugin, not Fallout3.esm."
+sources = [
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records.html",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/TACT.html",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/INFO.html",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/SOUN.html",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/DIAL.html"
+]

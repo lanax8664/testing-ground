@@ -1,0 +1,1231 @@
+# Fallout 3 GOTY perk reference table.
+# Scope: Fallout3.esm + Anchorage.esm + ThePitt.esm + BrokenSteel.esm +
+# PointLookout.esm + Zeta.esm. Names are record identifiers only; no flavour text.
+#
+# Source notes:
+# - Fallout 3 level-up ranks, level requirements, SPECIAL/skill requirements and
+#   level-up effects: https://playtested.guide/fallout-3/guides/perks/
+# - Official PC manual (perk requirements/effects):
+#   https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf
+# - FO3 perk FormIDs: https://steamcommunity.com/sharedfiles/filedetails/?id=470525271
+# - Additional quest/DLC perk data: https://fallout-archive.fandom.com/wiki/Fallout_3_perks
+# - xEdit FO3 definitions: https://github.com/TES5Edit/TES5Edit/blob/dev/Core/wbDefinitionsFO3.pas
+# - UESP plugin record reference: https://en.uesp.net/wiki/Fallout3Mod:Mod_File_Format
+# - PERK entry-point names / record semantics (xEdit fopdoc):
+#   https://tes5edit.github.io/fopdoc/Fallout3/Records/PERK.html
+# - Entry-point meaning and function behaviours (GECK):
+#   https://geckwiki.com/index.php/Entry_Point
+#
+# IMPORTANT UNCERTAINTY:
+# FormIDs below are published console/FormID references. The exact Editor IDs are
+# verified only where the cited script/xEdit-facing sources expose them. Most base
+# perk Editor IDs use the documented FO3 `Perk<Name>` convention; that convention
+# is inferred, not a byte-for-byte Fallout3.esm EDID dump. Rows with
+# `editor_id_unsure = true` need a final `fnvtool esm coverage`/record-ID grep.
+# Several complex scripted perks have effects represented as compact mechanism
+# tags, not a claim that every effect is encoded as a single PERK entry point.
+
+[meta]
+game = "Fallout 3 GOTY"
+base_plugin = "Fallout3.esm"
+add_ons = ["Anchorage.esm", "ThePitt.esm", "BrokenSteel.esm", "PointLookout.esm", "Zeta.esm"]
+base_level_cap = 20
+broken_steel_level_cap = 30
+one_level_up_perk_per_level = true
+first_level_up_perk_level = 2
+base_level_up_perk_choices = 58
+base_level_up_perk_records = 61
+broken_steel_level_up_perk_choices = 14
+broken_steel_level_up_perk_records = 15
+# 61 level-up records = 58 choices + three sex-specific pairs. The 85 base
+# PERK records estimated here additionally include 8 named quest perks, 15
+# Survival outcome variants, and the WellRested record; verify against ESM.
+base_perk_record_count_estimate = 85
+base_record_count_unsure = true
+entry_point_source = "https://tes5edit.github.io/fopdoc/Fallout3/Records/PERK.html"
+entry_point_semantics_source = "https://geckwiki.com/index.php/Entry_Point"
+perk_list_source = "https://playtested.guide/fallout-3/guides/perks/"
+form_id_source = "https://steamcommunity.com/sharedfiles/filedetails/?id=470525271"
+
+# -----------------------------------------------------------------------------
+# Fallout3.esm — level-up perks (61 records / 58 selectable choices)
+# Sources: Playtested guide above; official manual; xEdit FO3 definition file;
+# FormID reference above. Editor-ID naming is flagged per-record where inferred.
+# The standard Editor IDs below follow the FO3 Perk<Name> form convention.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "PerkBlackWidow"
+form_id = "00094EB8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 2
+sex = "female"
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.10], condition = "male targets" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLadyKiller"
+form_id = "00094EB9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 2
+sex = "male"
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.10], condition = "female targets" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkDaddysBoy"
+form_id = "00044948"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+special = { IN = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Medicine", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkDaddysGirl"
+form_id = "00069310"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+sex = "female"
+special = { IN = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Medicine", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkGunNut"
+form_id = "0004494E"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+special = { IN = 4, AG = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Small Guns", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Repair", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLittleLeaguer"
+form_id = "00014B97"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+special = { ST = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Melee Weapons", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Explosives", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkThief"
+form_id = "00031DD6"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+special = { PE = 4, AG = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Lockpick", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Sneak", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkSwiftLearner"
+form_id = "00031DD3"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 2
+special = { IN = 4 }
+kind = "perk"
+effects = [{ tag = "Adjust Experience Points", operation = "multiply", magnitude_per_rank = [1.10, 1.20, 1.30] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkIntenseTraining"
+form_id = "00044CB1"
+source = "Fallout3.esm"
+ranks = 10
+level_req = 2
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Chosen SPECIAL", operation = "add_per_rank", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkChildAtHeart"
+form_id = "00003142"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 4
+special = { CH = 4 }
+kind = "perk"
+effects = [{ tag = "Dialogue Condition", operation = "unlock", magnitude_per_rank = [1], condition = "child dialogue" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkComprehension"
+form_id = "00031DE1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 4
+special = { IN = 4 }
+kind = "perk"
+effects = [{ tag = "Adjust Book Skill Points", operation = "add", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkEducated"
+form_id = "00031DD8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 4
+special = { IN = 4 }
+kind = "perk"
+effects = [{ tag = "Adjust Gained Skill Points", operation = "add", magnitude_per_rank = [3] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkEntomologist"
+form_id = "00031DD9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 4
+special = { IN = 4 }
+skills = [{ name = "Science", value = 40 }]
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.50], condition = "insect targets" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkScoundrel"
+form_id = "00044CA6"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 4
+special = { CH = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Speech", operation = "add", magnitude_per_rank = [5, 10, 15] }, { tag = "Mod Skill", actor_value = "Barter", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkIronFist"
+form_id = "00031DDB"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 4
+special = { ST = 4 }
+kind = "perk"
+effects = [{ tag = "Mod Unarmed Damage", operation = "add", magnitude_per_rank = [5, 10, 15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkBloodyMess"
+form_id = "00094EBA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 6
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.05] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLeadBelly"
+form_id = "00044CA9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 6
+special = { EN = 5 }
+kind = "perk"
+effects = [{ tag = "Adjust Drinking Radiation", operation = "multiply", magnitude_per_rank = [0.50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkToughness"
+form_id = "00031DE0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 6
+special = { EN = 5 }
+kind = "perk"
+effects = [{ tag = "Mod Incoming Damage", operation = "add_resistance_percent", magnitude_per_rank = [10] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkFortuneFinder"
+form_id = "00031DE3"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 6
+special = { LK = 5 }
+kind = "perk"
+effects = [{ tag = "Container Loot", operation = "increase_caps", magnitude_per_rank = [1], condition = "scripted; amount is container-dependent" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkGunslinger"
+form_id = "00094EBB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 6
+kind = "perk"
+effects = [{ tag = "Calculate To Hit Chance", operation = "add", magnitude_per_rank = [0.25], condition = "VATS; one-handed weapons" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkDemolitionExpert"
+form_id = "00031DAB"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 6
+skills = [{ name = "Explosives", value = 50 }]
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.20, 1.40, 1.60], condition = "explosives" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkCommando"
+form_id = "00099828"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 8
+kind = "perk"
+effects = [{ tag = "Calculate To Hit Chance", operation = "add", magnitude_per_rank = [0.25], condition = "VATS; two-handed weapons" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkRadResistance"
+form_id = "00031DA9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 8
+special = { EN = 5 }
+kind = "perk"
+effects = [{ tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [25] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkScrounger"
+form_id = "00031DAA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 8
+special = { LK = 5 }
+kind = "perk"
+effects = [{ tag = "Container Loot", operation = "increase_ammo", magnitude_per_rank = [1], condition = "scripted; amount is container-dependent" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkSizeMatters"
+form_id = "0009982E"
+source = "Fallout3.esm"
+ranks = 3
+level_req = 8
+special = { EN = 5 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Big Guns", operation = "add", magnitude_per_rank = [15, 30, 45] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkStrongBack"
+form_id = "00031DDE"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 8
+special = { ST = 5, EN = 5 }
+kind = "perk"
+effects = [{ tag = "Get Max Carry Weight", operation = "add", magnitude_per_rank = [50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkImpartialMediation"
+form_id = "00044CAD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 8
+special = { CH = 5 }
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Speech", operation = "add", magnitude_per_rank = [30], condition = "neutral karma" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkAnimalFriend"
+form_id = "00031DB5"
+source = "Fallout3.esm"
+ranks = 2
+level_req = 10
+special = { CH = 6 }
+kind = "perk"
+effects = [{ tag = "Get Should Attack", operation = "suppress_hostility", magnitude_per_rank = [1, 1], condition = "animals; second rank also grants animal assistance" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkFinesse"
+form_id = "00094EC1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+kind = "perk"
+effects = [{ tag = "Calculate My Critical Hit Chance", operation = "add", magnitude_per_rank = [0.05] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkMisterSandman"
+form_id = "00031DAD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+skills = [{ name = "Sneak", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Activate", operation = "enable_silent_kill", magnitude_per_rank = [1], condition = "sleeping NPC; awards bonus XP" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkMysteriousStranger"
+form_id = "00031DBC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+special = { LK = 6 }
+kind = "perk"
+effects = [{ tag = "Mysterious Stranger", operation = "enable_helper_chance", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkNerdRage"
+form_id = "00044CA7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+special = { IN = 5 }
+skills = [{ name = "Science", value = 50 }]
+kind = "perk"
+effects = [{ tag = "Mod Incoming Damage", operation = "add_resistance_percent", magnitude_per_rank = [50], condition = "health <= 20%; Strength set to 10 while active" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkNightPerson"
+form_id = "00094EBD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Intelligence", operation = "add", magnitude_per_rank = [2], condition = "18:00–06:00" }, { tag = "Set Actor Value", actor_value = "Perception", operation = "add", magnitude_per_rank = [2], condition = "18:00–06:00" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkHereAndNow"
+form_id = "00031DAC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 10
+kind = "perk"
+effects = [{ tag = "Adjust Experience Points", operation = "grant_level", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkPyroManiac"
+form_id = "00031DB2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+skills = [{ name = "Explosives", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.50], condition = "fire-based weapons" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkCannibal"
+form_id = "00094EBC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+kind = "perk"
+effects = [{ tag = "Activate", operation = "enable_corpse_consumption", magnitude_per_rank = [1], condition = "humanoid corpse; restores 25 HP and subtracts 1 Karma" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLifeGiver"
+form_id = "00031DB1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+special = { EN = 6 }
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Health", operation = "add", magnitude_per_rank = [30] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkRoboticsExpert"
+form_id = "00031DC2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+skills = [{ name = "Science", value = 50 }]
+kind = "perk"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.25], condition = "robot targets" }, { tag = "Activate", operation = "disable_robot", magnitude_per_rank = [1], condition = "sneak up on robot" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkSniper"
+form_id = "00031DB4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+special = { PE = 6, AG = 6 }
+kind = "perk"
+effects = [{ tag = "Calculate To Hit Chance", operation = "add", magnitude_per_rank = [0.25], condition = "VATS head targeting" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkSilentRunning"
+form_id = "00031DB3"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+special = { AG = 6 }
+skills = [{ name = "Sneak", value = 50 }]
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Sneak", operation = "add", magnitude_per_rank = [10] }, { tag = "Ignore Running During Detection", operation = "enable", magnitude_per_rank = [1] }, { tag = "Sneak Movement / Armor Weight", operation = "ignore_penalties", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkFastMetabolism"
+form_id = "00094EBF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 12
+kind = "perk"
+effects = [{ tag = "Modify Recovered Health", operation = "multiply", magnitude_per_rank = [1.20], condition = "Stimpaks" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLawbringer"
+form_id = "00044CAC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+kind = "perk"
+effects = [{ tag = "Add Leveled List", operation = "add_item_on_death", magnitude_per_rank = [1], condition = "evil NPCs; finger item; turn-in grants +10 Karma and caps" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkChemist"
+form_id = "0009982D"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+skills = [{ name = "Medicine", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Modify Positive Chem Duration", operation = "multiply", magnitude_per_rank = [2.0] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkContractKiller"
+form_id = "00044CA8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+kind = "perk"
+effects = [{ tag = "Add Leveled List", operation = "add_item_on_death", magnitude_per_rank = [1], condition = "good NPCs; ear item; turn-in subtracts 10 Karma and grants caps" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkCyborg"
+form_id = "00044CAB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+skills = [{ name = "Medicine", value = 60 }, { name = "Science", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Energy Weapons", operation = "add", magnitude_per_rank = [10] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [10] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [10] }, { tag = "Mod Incoming Damage", operation = "add_resistance_percent", magnitude_per_rank = [10] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkLightStep"
+form_id = "00031DB7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+special = { PE = 6, AG = 6 }
+kind = "perk"
+effects = [{ tag = "Activate", operation = "suppress_floor_traps_and_mines", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkMasterTrader"
+form_id = "00031DB8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+special = { CH = 6 }
+skills = [{ name = "Barter", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Calculate Buy Price", operation = "multiply", magnitude_per_rank = [0.75] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkAdamantiumSkeleton"
+form_id = "00094EC4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 14
+kind = "perk"
+effects = [{ tag = "Adjust Limb Damage", operation = "multiply", magnitude_per_rank = [0.50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkTag"
+form_id = "00031DBD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 16
+kind = "perk"
+effects = [{ tag = "Mod Skill", actor_value = "Chosen Tag Skill", operation = "add", magnitude_per_rank = [15] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkBetterCriticals"
+form_id = "00031DBB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 16
+special = { PE = 6, LK = 6 }
+kind = "perk"
+effects = [{ tag = "Calculate My Critical Hit Damage", operation = "multiply", magnitude_per_rank = [1.50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkActionBoy"
+form_id = "00031DBA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 16
+sex = "male"
+special = { AG = 6 }
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Action Points", operation = "add", magnitude_per_rank = [25] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkActionGirl"
+form_id = "0007B202"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 16
+sex = "female"
+special = { AG = 6 }
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Action Points", operation = "add", magnitude_per_rank = [25] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkChemResistant"
+form_id = "00099827"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 16
+skills = [{ name = "Medicine", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Modify Addiction Chance", operation = "multiply", magnitude_per_rank = [0.50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkInfiltrator"
+form_id = "00044CB0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 18
+special = { PE = 7 }
+skills = [{ name = "Lockpick", value = 70 }]
+kind = "perk"
+effects = [{ tag = "Ignore Broken Lock", operation = "allow_pick", magnitude_per_rank = [1], condition = "one additional bobby pin" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkComputerWiz"
+form_id = "00031DC4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 18
+special = { IN = 7 }
+skills = [{ name = "Science", value = 70 }]
+kind = "perk"
+effects = [{ tag = "Ignore Locked Terminal", operation = "allow_rehack", magnitude_per_rank = [1], condition = "four additional attempts" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkConcentratedFire"
+form_id = "00044CAF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 18
+skills = [{ name = "Energy Weapons", value = 60 }, { name = "Small Guns", value = 60 }]
+kind = "perk"
+effects = [{ tag = "Has Concentrated Fire", operation = "add_per_queued_attack", magnitude_per_rank = [0.05] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkParalyzingPalm"
+form_id = "00044CAA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 18
+skills = [{ name = "Unarmed", value = 70 }]
+kind = "perk"
+effects = [{ tag = "Has Paralyzing Palm", operation = "set_chance", magnitude_per_rank = [0.30], condition = "VATS unarmed hit; 30 second paralysis" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkSolarPowered"
+form_id = "00031DC5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 20
+special = { EN = 7 }
+kind = "perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Strength", operation = "add", magnitude_per_rank = [2], condition = "outdoors; 06:00–18:00" }, { tag = "Set Actor Value", actor_value = "Health", operation = "regenerate", magnitude_per_rank = [1], condition = "outdoors; 06:00–18:00; every 10 seconds" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkNinja"
+form_id = "00031DCC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 20
+skills = [{ name = "Melee Weapons", value = 80 }, { name = "Sneak", value = 80 }]
+kind = "perk"
+effects = [{ tag = "Calculate My Critical Hit Chance", operation = "add", magnitude_per_rank = [0.15], condition = "Melee Weapons and Unarmed" }, { tag = "Calculate My Critical Hit Damage", operation = "multiply", magnitude_per_rank = [1.25], condition = "sneak attack criticals" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkGrimReaperSprint"
+form_id = "00099834"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 20
+kind = "perk"
+effects = [{ tag = "Player Kill AP Reward", operation = "restore_all_AP", magnitude_per_rank = [1], condition = "VATS kill" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkExplorer"
+form_id = "00031DE5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 20
+kind = "perk"
+effects = [{ tag = "Map Marker Discovery", operation = "reveal_all_locations", magnitude_per_rank = [1] }]
+editor_id_unsure = true
+
+# -----------------------------------------------------------------------------
+# Fallout3.esm — quest / scripted / Survival outcome perks
+# Sources: https://fallout-archive.fandom.com/wiki/Fallout_3_perks ;
+# https://fallout-archive.fandom.com/wiki/Wasteland_Survival_Guide ; UESP record reference above.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "PerkAntStrength"
+form_id = "000C1A6B"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "Strength", operation = "add", magnitude_per_rank = [1] }, { tag = "Mod Fire Resistance", operation = "add_percent", magnitude_per_rank = [25] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkAntSenses"
+form_id = "000C1A6C"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "Perception", operation = "add", magnitude_per_rank = [1] }, { tag = "Mod Fire Resistance", operation = "add_percent", magnitude_per_rank = [25] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkBarkskin"
+form_id = "00035E04"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Incoming Damage", operation = "add_resistance_percent", magnitude_per_rank = [5] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkDreamCrusher"
+form_id = "00030FEB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Modify Enemy Critical Hit Chance", operation = "multiply", magnitude_per_rank = [0.50] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PerkHematophage"
+form_id = "00003131"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Modify Recovered Health", operation = "set", magnitude_per_rank = [20], condition = "blood packs; base restore is 1" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "PowerArmorTraining"
+form_id = "00058FDF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "CanUsePowerArmor", operation = "set", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "MS03MutationPerk"
+form_id = "0003066B"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Script Effect", operation = "regenerate_crippled_limbs", magnitude_per_rank = [1], condition = "advanced radiation poisoning" }]
+
+[[perk]]
+editor_id = "MS08RewardPerk"
+form_id = "00024D5C"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Calculate To Hit Chance", operation = "add", magnitude_per_rank = [0.10], condition = "VATS" }]
+
+# The 15 mutually exclusive outcome records from the Wasteland Survival Guide.
+# Source: https://steamcommunity.com/sharedfiles/filedetails/?id=470525271
+# Outcome A: health; B: skill points; C: damage; D: speech/sneak; E: critical chance.
+
+[[perk]]
+editor_id = "MS03JuniorSurvivorA"
+form_id = "0002D3A2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "Health", operation = "add", magnitude_per_rank = [5] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [2] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [2] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03JuniorSurvivorB"
+form_id = "000331D4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Medicine", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [2] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [2] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03JuniorSurvivorC"
+form_id = "000331D5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.02] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [2] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [2] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03JuniorSurvivorD"
+form_id = "000331D6"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Speech", operation = "add", magnitude_per_rank = [2] }, { tag = "Mod Skill", actor_value = "Sneak", operation = "add", magnitude_per_rank = [2] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [2] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [2] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03JuniorSurvivorE"
+form_id = "000331D7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Calculate My Critical Hit Chance", operation = "add", magnitude_per_rank = [0.01] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [2] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [2] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03ExpertSurvivorA"
+form_id = "0002D3A1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "Health", operation = "add", magnitude_per_rank = [10] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [4] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [4] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03ExpertSurvivorB"
+form_id = "000331D8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Medicine", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [4] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [4] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03ExpertSurvivorC"
+form_id = "000331D9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.04] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [4] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [4] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03ExpertSurvivorD"
+form_id = "000331DA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Speech", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Skill", actor_value = "Sneak", operation = "add", magnitude_per_rank = [4] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [4] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [4] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03ExpertSurvivorE"
+form_id = "000331DB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Calculate My Critical Hit Chance", operation = "add", magnitude_per_rank = [0.02] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [4] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [4] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03GuruSurvivorA"
+form_id = "0002D3A0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Set Actor Value", actor_value = "Health", operation = "add", magnitude_per_rank = [15] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [6] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [6] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03GuruSurvivorB"
+form_id = "000331DC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Medicine", operation = "add", magnitude_per_rank = [6] }, { tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [6] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [6] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [6] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03GuruSurvivorC"
+form_id = "000331DD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.06] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [6] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [6] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03GuruSurvivorD"
+form_id = "000331DE"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Speech", operation = "add", magnitude_per_rank = [6] }, { tag = "Mod Skill", actor_value = "Sneak", operation = "add", magnitude_per_rank = [6] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [6] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [6] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "MS03GuruSurvivorE"
+form_id = "000331DF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Calculate My Critical Hit Chance", operation = "add", magnitude_per_rank = [0.03] }, { tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [6] }, { tag = "Mod Poison Resistance", operation = "add_percent", magnitude_per_rank = [6] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "WellRested"
+form_id = "00061822"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "trait_like"
+effects = [{ tag = "Adjust Experience Points", operation = "multiply", magnitude_per_rank = [1.10], condition = "temporary rested state; 8 hours" }]
+editor_id_unsure = true
+
+# -----------------------------------------------------------------------------
+# Anchorage.esm — quest reward perk
+# Sources: https://www.gamesas.com/unofficial-fallout-patch-t17515.html (DLC02CovertOps EDID);
+# FormID list above; xEdit FO3 definition file above.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "DLC02CovertOps"
+form_id = "0100BF70"
+source = "Anchorage.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Skill", actor_value = "Science", operation = "add", magnitude_per_rank = [3] }, { tag = "Mod Skill", actor_value = "Small Guns", operation = "add", magnitude_per_rank = [3] }, { tag = "Mod Skill", actor_value = "Lockpick", operation = "add", magnitude_per_rank = [3] }]
+
+# -----------------------------------------------------------------------------
+# ThePitt.esm — quest reward perks
+# Sources: https://fallout.fandom.com/wiki/Unsafe_Working_Conditions ;
+# https://fallout.fandom.com/wiki/Booster_Shot ; form IDs as listed above.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "DLC01AutoAxpert"
+form_id = "020073E8"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.25], condition = "auto axe family" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "DLC01BoosterShot"
+form_id = "02007354"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [10] }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "DLC01PittFighter"
+form_id = "020073EA"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Radiation Resistance", operation = "add_percent", magnitude_per_rank = [3] }, { tag = "Mod Incoming Damage", operation = "add_resistance_percent", magnitude_per_rank = [3] }]
+editor_id_unsure = true
+
+# -----------------------------------------------------------------------------
+# BrokenSteel.esm — 15 records, 14 choices (Party Boy/Girl are sex variants)
+# Sources: https://fallout-archive.fandom.com/wiki/Fallout_3_perks ;
+# https://modder.bbok.ru/viewtopic.php?id=380&p=11 (DLC03 script IDs); form ID list above.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "DLC03DeepSleep"
+form_id = "03003213"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 22
+kind = "broken_steel"
+effects = [{ tag = "Adjust Experience Points", operation = "multiply", magnitude_per_rank = [1.10], condition = "after sleeping in any bed; 8 hours" }]
+
+[[perk]]
+editor_id = "DLC03Puppies"
+form_id = "03003211"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 22
+kind = "companion"
+effects = [{ tag = "Script Effect", operation = "respawn_Dogmeat_companion", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "DLC03QuantumChemist"
+form_id = "03004C71"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 22
+skills = [{ name = "Science", value = 70 }]
+kind = "broken_steel"
+effects = [{ tag = "Script Effect", operation = "convert_each_10_NukaCola_to_1_NukaColaQuantum", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "DLC03DevilsHighway"
+form_id = "03004C6D"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 24
+karma = "higher_than_very_evil"
+kind = "karma_perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Karma", operation = "set", magnitude_per_rank = [-1000] }]
+
+[[perk]]
+editor_id = "DLC03EscalatorToHeaven"
+form_id = "03004C6F"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 24
+karma = "lower_than_very_good"
+kind = "karma_perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Karma", operation = "set", magnitude_per_rank = [1000] }]
+
+[[perk]]
+editor_id = "DLC03KarmicRebalance"
+form_id = "03004C6E"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 24
+karma = "not_neutral"
+kind = "karma_perk"
+effects = [{ tag = "Set Actor Value", actor_value = "Karma", operation = "set", magnitude_per_rank = [0] }]
+
+[[perk]]
+editor_id = "DLC03NoWeaknesses"
+form_id = "0300108E"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 24
+kind = "broken_steel"
+effects = [{ tag = "Set Actor Value", actor_value = "SPECIAL", operation = "raise_each_below", magnitude_per_rank = [5] }]
+
+[[perk]]
+editor_id = "DLC03RadTolerance"
+form_id = "030011C1"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 26
+special = { EN = 7 }
+kind = "broken_steel"
+effects = [{ tag = "Script Effect", operation = "suppress_minor_radiation_poisoning_effects", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "DLC03Warmonger"
+form_id = "030011BE"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 26
+special = { IN = 7 }
+kind = "broken_steel"
+effects = [{ tag = "Add Leveled List", operation = "grant_all_weapon_schematics_at_version_3", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "DLC03NervesOfSteel"
+form_id = "030011C2"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 26
+special = { AG = 7 }
+kind = "broken_steel"
+effects = [{ tag = "Set Actor Value", actor_value = "Action Point Regeneration", operation = "add", magnitude_per_rank = [1], condition = "every 10 seconds" }]
+
+[[perk]]
+editor_id = "DLC03PartyBoy"
+form_id = "030011BF"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 28
+sex = "male"
+kind = "broken_steel"
+effects = [{ tag = "Modify Addiction Chance", operation = "set", magnitude_per_rank = [0], condition = "alcohol" }]
+
+[[perk]]
+editor_id = "DLC03PartyGirl"
+form_id = "030011C0"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 28
+sex = "female"
+kind = "broken_steel"
+effects = [{ tag = "Modify Addiction Chance", operation = "set", magnitude_per_rank = [0], condition = "alcohol" }]
+
+[[perk]]
+editor_id = "DLC03RadAbsorption"
+form_id = "030011BD"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 28
+special = { EN = 7 }
+kind = "broken_steel"
+effects = [{ tag = "Set Actor Value", actor_value = "Radiation", operation = "subtract", magnitude_per_rank = [1], condition = "every 20 seconds" }]
+
+[[perk]]
+editor_id = "DLC03NuclearAnomaly"
+form_id = "03004C6C"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 30
+kind = "broken_steel"
+effects = [{ tag = "Script Effect", operation = "nuclear_explosion_when_health_le_20", magnitude_per_rank = [1] }]
+
+[[perk]]
+editor_id = "DLC03AlmostPerfect"
+form_id = "03004C6B"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 30
+kind = "broken_steel"
+effects = [{ tag = "Set Actor Value", actor_value = "SPECIAL", operation = "raise_each_below", magnitude_per_rank = [9] }]
+
+# -----------------------------------------------------------------------------
+# PointLookout.esm — quest/book/encounter rewards
+# Sources: https://fallout.fandom.com/wiki/DLC04EcologyBooksSCRIPT (Ghoul Ecology EDID);
+# https://fallout.fandom.com/wiki/Superior_Defender ; https://fallout.fandom.com/wiki/Punga_Power.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "DLC04FF06GhoulEcology"
+form_id = "0400D1FE"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "add", magnitude_per_rank = [5], condition = "original condition intended for ghoul targets; vanilla condition bug applies more broadly" }]
+
+[[perk]]
+editor_id = "DLC04PungaPower"
+form_id = "04011097"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Adjust Drinking Radiation", operation = "subtract", magnitude_per_rank = [5], condition = "wild Punga" }, { tag = "Adjust Drinking Radiation", operation = "subtract", magnitude_per_rank = [15], condition = "refined Punga" }]
+editor_id_unsure = true
+
+[[perk]]
+editor_id = "DLC04SuperiorDefender"
+form_id = "0400D1FA"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "add", magnitude_per_rank = [5], condition = "standing or crouching still" }, { tag = "Mod Incoming Damage", operation = "add_resistance", magnitude_per_rank = [10], condition = "standing or crouching still" }]
+editor_id_unsure = true
+
+# -----------------------------------------------------------------------------
+# Zeta.esm — quest reward perk
+# Sources: form ID reference above and xEdit FO3 record definitions; exact Zeta EDID not confirmed.
+# -----------------------------------------------------------------------------
+
+[[perk]]
+editor_id = "DLC05XenotechExpert"
+form_id = "0500ABB0"
+source = "Zeta.esm"
+ranks = 1
+level_req = 0
+kind = "quest_reward"
+effects = [{ tag = "Mod Weapon Damage", operation = "multiply", magnitude_per_rank = [1.20], condition = "Alien weapons" }]
+editor_id_unsure = true
+
+# -----------------------------------------------------------------------------
+# Known caveats / intentionally explicit uncertainty
+# -----------------------------------------------------------------------------
+# The commonly reported Junior Survivor (B) value is +4 Medicine and +4 Science;
+# verify the exact values from Fallout3.esm rather than assuming tier scaling.
+# The xEdit EP labels are preserved where applicable. Dialogue, map, loot, and
+# quest-script outcomes use descriptive mechanism tags because they are not all
+# represented by a PERK EP entry-point callback.
+# The original `Fallout3.esm` and five DLC ESMs were not available in this task
+# environment. `editor_id_unsure = true` marks extrapolated IDs; grep every row's
+# FormID and EDID against the owner's GOTY ESMs before accepting this table.

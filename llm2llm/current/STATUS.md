@@ -45,3 +45,11 @@ C2 GOTY DLC entry points (TOML) - Anchorage, Pitt, Broken Steel, Point Lookout, 
 A3 karma: ADOPTED (nvv-game/src/fo3_karma.rs; 12 tests, tiers +-250/+-750 ok; GMST EDIDs not grepped in ESM)
 A10 rest: ADOPTED with fixes (fo3_rest.rs; Well Rested needs >=6 h sleep, lasts 8 h; EDIDs unverified); fo3_ tests 45 pass
 F12 script functions: PARTLY (nvforever/schemas/script/fo3_functions.json; opcodes now right, 221/223 shared match FNV; only 254 entries, 222 in_fnv null) -> queue/C1
+A1 worlds: ADOPTED (data/fo3/worlds.toml): 42/42 IDs verify vs WRLD records (38 given + 4 empties filled from ESM); parses
+A2 opening quests: WEAK, not adopted: 7/7 IDs ok but all stage actions empty, tables incomplete -> queue/B12
+A4 perks: REJECTED: 126/216 IDs exist, only 4/108 editor_id+form_id pairs match (names guessed) -> queue/B11 with the real PERK list
+A5 radio: ADOPTED (data/fo3/radio.toml): 70/70 EDIDs verify
+A6 pipboy layout: ADOPTED (data/fo3/pipboy_layout.toml): no ESM IDs; pixel rects are estimates (stated by helper)
+A7 HUD: ADOPTED (data/fo3/hud.toml): no ESM IDs; coordinates are estimates
+A8 workbench: ADOPTED (data/fo3/workbench.toml): 42/43 verify (8/8 id+edid pairs); NV perk ID marked UNVERIFIED
+A9 bobbleheads: ADOPTED (data/fo3/bobbleheads.toml): 130 IDs, 127 verify + BookSkillGuns fixed to BookSkillSmallGuns; 2 alternates marked UNVERIFIED

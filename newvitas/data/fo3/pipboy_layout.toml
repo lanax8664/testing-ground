@@ -1,0 +1,652 @@
+# FO3 Pip-Boy 3000 layout specification for a Vita implementation.
+# This records documented page hierarchy and data bindings; pixel rectangles are a
+# reconstruction for the requested 1280x720 target, not recovered Scaleform/XML values.
+# No menu file names, menu codes, or dialogue/book text are included.
+
+spec_name = "Fallout 3 Pip-Boy 3000"
+spec_version = 1
+source_game = "Fallout 3 GOTY"
+coordinate_units = "pixels; x, y, width, height"
+
+[sources]
+fo3_pc_manual = "https://cdn.akamai.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf"
+fnv_manual = "https://static.wikia.nocookie.net/fallout_gamepedia/images/b/bf/FNV_Manual.pdf/revision/latest?cb=20140120180243"
+fo3_xbox_manual = "https://manuals.plus/m/f4770fa1bd1638ff422b690101dde3cb0f87555ea46728e04938d2f579849296"
+geck_actor_values = "https://geckwiki.com/index.php/Actor_Value_Codes"
+geck_talking_activator = "https://geckwiki.com/index.php?title=Talking_Activator"
+uesp_skills = "https://en.uesp.net/wiki/Fallout_3:Skills"
+xedit_fo3 = "https://raw.githubusercontent.com/TES5Edit/TES5Edit/dev-4.1.6/Core/wbDefinitionsFO3.pas"
+xedit_fnv = "https://raw.githubusercontent.com/TES5Edit/TES5Edit/dev-4.1.6/Core/wbDefinitionsFNV.pas"
+
+[verification]
+fo3_hierarchy = "Verified against the Fallout 3 Xbox 360 manual: Stats, Items, and Data are the three top-level modes. Local Map and World Map are Data pages, not a fourth native top-level mode."
+fo3_esm_record_field_schema = "Record types and subrecord/field names below are checked against xEdit wbDefinitionsFO3.pas."
+fo3_esm_editor_ids = "UNSURE: Fallout3.esm itself was not available to inspect in this task. No individual EDID values or form IDs are invented; only record signatures and field names are specified."
+uesp_fetch_status = "UNSURE: the UESP Skills page was not retrievable during research. Governing SPECIAL bindings and skill sequence are cross-checked against the Fallout 3 manual and FO3 xEdit actor-value enum."
+layout_geometry = "UNSURE: exact original pixel coordinates are not published in the cited manuals. Rectangles below are a practical Vita layout reconstruction, not measurements from the original interface assets."
+list_sorting = "UNSURE: cited manuals describe categories and grouping but do not specify native comparators for inventory, perks, quests, notes, or radio lists. Preserve engine-provided order unless runtime tracing establishes a comparator."
+
+[reference_viewports.wide_16_9]
+width = 1280
+height = 720
+aspect = "16:9"
+status = "requested reference viewport; reconstructed layout"
+
+[reference_viewports.standard_4_3]
+width = 960
+height = 720
+aspect = "4:3"
+status = "derived reference only, not a verified original FO3 render target"
+x_scale_from_1280 = 0.75
+y_scale_from_720 = 1.0
+rectangle_transform = "multiply x and width by 0.75; preserve y and height"
+unsure = "960x720 is a 4:3 derivation at the same height; original Pip-Boy 4:3 pixel geometry has not been verified."
+
+[layout]
+coordinate_origin = "top-left"
+header_rect = [32, 18, 1216, 66]
+main_mode_strip_rect = [32, 92, 1216, 42]
+page_strip_rect = [32, 140, 1216, 42]
+list_rect = [56, 194, 340, 438]
+detail_rect = [416, 194, 392, 438]
+preview_rect = [828, 194, 388, 438]
+map_rect = [56, 194, 1160, 438]
+controller_hint_rect = [32, 666, 1216, 30]
+status_figure_rect = [444, 206, 336, 396]
+status_detail_rect = [828, 194, 388, 438]
+rectangles_are_authoritative = false
+unsure = "Rectangles are layout targets only. Content hierarchy is sourced from the manuals; the exact spatial arrangement, typography, and proportions are not verified against Fallout3.esm or original menu assets."
+
+[layout.behavior]
+list_and_detail = "For list/detail pages, retain a selectable list column and update the detail pane from the highlighted row."
+item_preview = "Use the record's model path where one exists; the preview is a 3D viewport, not a replacement icon."
+status_figure = "Keep a body-condition figure adjacent to individual condition indicators; exact limb-to-AV silhouette mapping remains unverified."
+map_pages = "Map pages use a dominant map canvas with a compact marker/quest information region."
+
+[navigation]
+main_mode_order = ["STATS", "ITEMS", "DATA"]
+page_change = "D-pad or left stick left/right moves between pages within the current mode."
+main_mode_change = "Left/right trigger cycles through the three native main modes."
+list_navigation = "D-pad or left stick up/down moves the list selection."
+map_navigation = "Right stick pans/zooms the map; exact zoom increments are not specified here."
+
+[[tab]]
+id = "STATS"
+label = "STATS"
+order = 1
+native_fo3_main_mode = true
+page_ids = ["stats_status", "stats_special", "stats_skills", "stats_perks", "stats_general"]
+sources = ["Fallout 3 Xbox manual: Stats Menu pages", "Fallout 3 PC manual: Stats Menu"]
+
+[[tab]]
+id = "ITEMS"
+label = "ITEMS"
+order = 2
+native_fo3_main_mode = true
+page_ids = ["items_weapons", "items_apparel", "items_aid", "items_misc", "items_ammo"]
+sources = ["Fallout 3 Xbox manual: Items Menu", "Fallout 3 PC manual: Items Menu", "xEdit wbDefinitionsFO3.pas"]
+
+[[tab]]
+id = "DATA"
+label = "DATA"
+order = 3
+native_fo3_main_mode = true
+page_ids = ["data_local_map", "data_world_map", "data_quests", "data_notes", "data_radio"]
+sources = ["Fallout 3 Xbox manual: Data Menu", "Fallout 3 PC manual: Data Menu", "xEdit wbDefinitionsFO3.pas"]
+
+[[tab]]
+id = "MAP"
+label = "MAP"
+order = 4
+native_fo3_main_mode = false
+kind = "shortcut_alias"
+page_ids = ["data_local_map", "data_world_map"]
+shortcut_target = "DATA"
+unsure = "Convenience alias for the Vita UI only. FO3 documentation describes Local Map and World Map inside Data; MAP is not a fourth native FO3 main mode."
+sources = ["Fallout 3 Xbox manual: Data Menu", "Fallout 3 PC manual: Data Menu"]
+
+# Persistent header shown across the Pip-Boy modes.
+[header]
+rect = [32, 18, 1216, 66]
+fields = ["player level", "current/max HP", "current/max AP", "current XP", "XP required for next level"]
+actor_value_sources = ["AV 16 Health", "AV 12 Action Points", "AV 24 XP"]
+esm_sources = ["GMST.EDID", "GMST.DATA"]
+unsure = "AV indices are from xEdit's FO3 actor-value enum. Exact level-threshold GMST editor IDs/formula and the live current/max presentation are not specified here; inspect Fallout3.esm GMST records and runtime state."
+sources = ["Fallout 3 Xbox manual: Stats Menu header", "Fallout 3 PC manual: Stats Menu", "xEdit wbDefinitionsFO3.pas"]
+
+# STATS / STATUS
+[[page]]
+id = "stats_status"
+tab_id = "STATS"
+label = "STATUS"
+order = 1
+page_kind = "status_dashboard"
+list_order = "fixed_sections: CND, RAD, EFF"
+list_sort = "not applicable"
+actor_values = [12, 16, 18, 20, 23, 24, 25, 26, 27, 28, 29, 30, 31, 54]
+sources = ["Fallout 3 Xbox manual: CND/RAD/EFF", "Fallout 3 PC manual: Status", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "status_cnd"
+kind = "condition_bars_and_figure"
+region = "status_figure_rect"
+actor_value_bindings = [
+  "AV 25 Perception Condition",
+  "AV 26 Endurance Condition",
+  "AV 27 Left Attack Condition",
+  "AV 28 Right Attack Condition",
+  "AV 29 Left Mobility Condition",
+  "AV 30 Right Mobility Condition",
+  "AV 31 Brain Condition"
+]
+value_presentation = "one condition indicator per listed actor value; shorter/empty bars indicate increasing damage/crippling as described in the manual"
+unsure = "The precise mapping of these seven condition AVs onto the illustrated body silhouette and the original figure's hit regions is not verified. Keep labels tied to AV names until checked against engine behavior."
+
+[[page.widget]]
+id = "status_rad"
+kind = "radiation_summary"
+region = "status_detail_rect"
+actor_value_bindings = ["AV 54 Rad Level", "AV 20 Rad Resistance"]
+actions = ["A: use RadAway", "X: use Rad-X"]
+sources = ["Fallout 3 Xbox manual: RAD", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "status_eff"
+kind = "active_effects_list"
+region = "status_detail_rect"
+record_field_bindings = ["SPEL.FULL", "MGEF.FULL"]
+value_presentation = "currently active player effects, with effect labels resolved to their source spell/effect records"
+unsure = "The manual describes the EFF summary but does not enumerate its exact runtime data structure or ordering. SPEL/MGEF FULL fields are label sources, not a claim that the active-effect list is stored directly in those records."
+
+# STATS / SPECIAL
+[[page]]
+id = "stats_special"
+tab_id = "STATS"
+label = "SPECIAL"
+order = 2
+page_kind = "attribute_list"
+list_order = ["Strength", "Perception", "Endurance", "Charisma", "Intelligence", "Agility", "Luck"]
+list_sort = "fixed actor-value order"
+actor_values = [5, 6, 7, 8, 9, 10, 11]
+sources = ["Fallout 3 Xbox manual: SPECIAL", "Fallout 3 PC manual: SPECIAL", "xEdit wbDefinitionsFO3.pas", "GECK Actor Value Codes"]
+
+[[page.widget]]
+id = "special_value_list"
+kind = "attribute_rows"
+region = "list_rect"
+actor_value_bindings = ["AV 5 Strength", "AV 6 Perception", "AV 7 Endurance", "AV 8 Charisma", "AV 9 Intelligence", "AV 10 Agility", "AV 11 Luck"]
+value_presentation = "current attribute values; display active modifier indicators where present"
+
+[[page.widget]]
+id = "special_description"
+kind = "selected_attribute_detail"
+region = "detail_rect"
+record_field_bindings = []
+value_presentation = "selected attribute name, current value, and engine-provided explanation"
+unsure = "The source and exact formatting of the short attribute explanation/modifier breakdown are not specified by the ESM record schema."
+
+# STATS / SKILLS
+[[page]]
+id = "stats_skills"
+tab_id = "STATS"
+label = "SKILLS"
+order = 3
+page_kind = "skill_list"
+list_order = ["Barter", "Big Guns", "Energy Weapons", "Explosives", "Lockpick", "Medicine", "Melee Weapons", "Repair", "Science", "Small Guns", "Sneak", "Speech", "Unarmed"]
+list_sort = "fixed FO3 skill order; actor-value index order with unused Throwing (44) omitted"
+actor_values = [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45]
+unsure = "The ordering is consistent with the FO3 xEdit enum and manual skill sequence. UESP Skills was not fetched in this research run; the URL is retained in [sources] for follow-up verification."
+sources = ["Fallout 3 PC manual: Skills and governing attributes", "Fallout 3 Xbox manual: Skills", "xEdit wbDefinitionsFO3.pas", "UESP Fallout 3: Skills (not retrieved)"]
+
+[[page.widget]]
+id = "skill_value_list"
+kind = "skill_rows"
+region = "list_rect"
+actor_value_bindings = ["AV 32 Barter", "AV 33 Big Guns", "AV 34 Energy Weapons", "AV 35 Explosives", "AV 36 Lockpick", "AV 37 Medicine", "AV 38 Melee Weapons", "AV 39 Repair", "AV 40 Science", "AV 41 Small Guns", "AV 42 Sneak", "AV 43 Speech", "AV 45 Unarmed"]
+value_presentation = "current skill values in the fixed order above"
+
+[[page.widget]]
+id = "skill_governing_special"
+kind = "governing_attribute_detail"
+region = "detail_rect"
+value_presentation = "show each skill's governing S.P.E.C.I.A.L. attribute"
+governing_special = [
+  { skill_av = 32, special_av = 8 },
+  { skill_av = 33, special_av = 7 },
+  { skill_av = 34, special_av = 6 },
+  { skill_av = 35, special_av = 6 },
+  { skill_av = 36, special_av = 6 },
+  { skill_av = 37, special_av = 9 },
+  { skill_av = 38, special_av = 5 },
+  { skill_av = 39, special_av = 9 },
+  { skill_av = 40, special_av = 9 },
+  { skill_av = 41, special_av = 10 },
+  { skill_av = 42, special_av = 10 },
+  { skill_av = 43, special_av = 8 },
+  { skill_av = 45, special_av = 7 }
+]
+unsure = "Attribute links are the FO3 governing-attribute mapping shown in the Fallout 3 manual; consult UESP Skills for independent page-level cross-check when available."
+sources = ["Fallout 3 PC manual: Skills table", "UESP Fallout 3: Skills (not retrieved)"]
+
+# STATS / PERKS
+[[page]]
+id = "stats_perks"
+tab_id = "STATS"
+label = "PERKS"
+order = 4
+page_kind = "owned_perk_list"
+list_order = "engine-provided owned-perk sequence"
+list_sort = "UNSURE: no native comparator is established by the cited manual"
+record_types = ["PERK"]
+sources = ["Fallout 3 Xbox manual: Perks", "Fallout 3 PC manual: Perks", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "perk_list"
+kind = "owned_record_list"
+region = "list_rect"
+record_field_bindings = ["PERK.EDID", "PERK.FULL", "PERK.ICON"]
+value_presentation = "perks already owned by the player; show rank where the runtime tracks multiple ranks"
+unsure = "The owned-perk source is player runtime state plus PERK base records; the list comparator is not documented in the cited sources."
+
+[[page.widget]]
+id = "perk_detail"
+kind = "selected_perk_description"
+region = "detail_rect"
+record_field_bindings = ["PERK.FULL", "PERK.DESC", "PERK.ICON", "PERK.DATA.Num Ranks"]
+value_presentation = "selected perk icon/name/description and rank metadata"
+
+# STATS / GENERAL
+[[page]]
+id = "stats_general"
+tab_id = "STATS"
+label = "GENERAL"
+order = 5
+page_kind = "general_statistics"
+list_order = "engine-provided accomplishment/stat sequence"
+list_sort = "UNSURE: exact ordering not established"
+actor_values = [23, 24]
+sources = ["Fallout 3 Xbox manual: General", "Fallout 3 PC manual: General", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "general_karma"
+kind = "karma_and_rank"
+region = "detail_rect"
+actor_value_bindings = ["AV 23 Karma"]
+value_presentation = "current Karma value and its rank/title classification"
+unsure = "The Karma actor value is verified; exact rank thresholds and label strings are game-setting/runtime data and are not hard-coded here."
+
+[[page.widget]]
+id = "general_accomplishments"
+kind = "accomplishment_list"
+region = "list_rect"
+record_field_bindings = ["QUST.EDID", "QUST.FULL"]
+value_presentation = "accomplishment/stat rows; use short record identifiers or labels rather than embedding game text in this spec"
+unsure = "The manual confirms an accomplishments area but does not specify the complete counter schema or list ordering. QUST fields are listed only as possible quest-linked display labels, not as a verified exhaustive source for all accomplishments."
+
+# ITEMS / WEAPONS
+[[page]]
+id = "items_weapons"
+tab_id = "ITEMS"
+label = "WEAPONS"
+order = 1
+page_kind = "inventory_category"
+record_types = ["WEAP"]
+list_order = "player inventory entries in the Weapons category"
+list_sort = "UNSURE: preserve engine-provided order; do not impose alphabetical sorting without runtime trace"
+sources = ["Fallout 3 Xbox manual: Items/Weapons", "Fallout 3 PC manual: Items/Weapons", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "weapon_list"
+kind = "inventory_list"
+region = "list_rect"
+record_field_bindings = ["WEAP.EDID", "WEAP.FULL", "WEAP.ICON"]
+value_presentation = "owned weapon entries; show quantity/condition from runtime inventory state"
+unsure = "Inventory count and current per-instance condition are runtime entry data, not static WEAP record fields."
+
+[[page.widget]]
+id = "weapon_preview"
+kind = "3d_item_preview"
+region = "preview_rect"
+record_field_bindings = ["WEAP.MODL"]
+value_presentation = "render selected weapon model"
+
+[[page.widget]]
+id = "weapon_details"
+kind = "item_detail_stats"
+region = "detail_rect"
+record_field_bindings = ["WEAP.DATA.Value", "WEAP.DATA.Health", "WEAP.DATA.Weight", "WEAP.DATA.Base Damage", "WEAP.DATA.Clip Size", "WEAP.NAM0"]
+value_presentation = "value, maximum condition basis, weight, base damage, clip size, and referenced ammunition; loaded/remaining ammunition comes from runtime weapon state"
+
+# ITEMS / APPAREL
+[[page]]
+id = "items_apparel"
+tab_id = "ITEMS"
+label = "APPAREL"
+order = 2
+page_kind = "inventory_category"
+record_types = ["ARMO"]
+list_order = "player inventory entries in the Apparel category"
+list_sort = "UNSURE: preserve engine-provided order"
+sources = ["Fallout 3 Xbox manual: Items/Apparel", "Fallout 3 PC manual: Items/Apparel", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "apparel_list"
+kind = "inventory_list"
+region = "list_rect"
+record_field_bindings = ["ARMO.EDID", "ARMO.FULL", "ARMO.ICON"]
+value_presentation = "owned apparel entries; equipped state and current instance condition are runtime state"
+
+[[page.widget]]
+id = "apparel_preview"
+kind = "3d_item_preview"
+region = "preview_rect"
+record_field_bindings = ["ARMO.MODL", "ARMO.MOD2", "ARMO.MOD3", "ARMO.MOD4"]
+value_presentation = "select gender-appropriate biped/world model path from the ARMO model fields"
+
+[[page.widget]]
+id = "apparel_details"
+kind = "item_detail_stats"
+region = "detail_rect"
+record_field_bindings = ["ARMO.DATA.Value", "ARMO.DATA.Weight", "ARMO.DATA.Max Condition", "ARMO.DNAM"]
+value_presentation = "value, weight, maximum condition basis, and damage resistance"
+
+# ITEMS / AID
+[[page]]
+id = "items_aid"
+tab_id = "ITEMS"
+label = "AID"
+order = 3
+page_kind = "inventory_category"
+record_types = ["ALCH", "BOOK"]
+list_order = "player inventory entries in the Aid category; includes consumables and readable skill/perk items"
+list_sort = "UNSURE: preserve engine-provided order"
+sources = ["Fallout 3 Xbox manual: Items/Aid", "Fallout 3 PC manual: Items/Aid", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "aid_list"
+kind = "inventory_list"
+region = "list_rect"
+record_field_bindings = ["ALCH.EDID", "ALCH.FULL", "ALCH.ICON", "BOOK.EDID", "BOOK.FULL", "BOOK.ICON"]
+value_presentation = "owned aid entries; show runtime quantity and use state"
+
+[[page.widget]]
+id = "aid_preview"
+kind = "3d_item_preview"
+region = "preview_rect"
+record_field_bindings = ["ALCH.MODL", "BOOK.MODL"]
+unsure = "Some aid/book records may have no useful 3D model path; fall back to ICON when the model field is absent."
+
+[[page.widget]]
+id = "aid_details"
+kind = "item_detail_stats"
+region = "detail_rect"
+record_field_bindings = ["ALCH.ENIT.Value", "ALCH.DATA.Weight", "ALCH.ICON", "BOOK.FULL", "BOOK.ICON"]
+value_presentation = "value/weight for consumables where defined; show effect summary from ALCH effect entries"
+unsure = "The exact UI formatting of multi-effect consumables and the complete BOOK detail fields are not specified here."
+
+# ITEMS / MISC
+[[page]]
+id = "items_misc"
+tab_id = "ITEMS"
+label = "MISC"
+order = 4
+page_kind = "inventory_category"
+record_types = ["MISC"]
+list_order = "player inventory entries in the Misc category"
+list_sort = "UNSURE: preserve engine-provided order"
+sources = ["Fallout 3 Xbox manual: Items/Misc", "Fallout 3 PC manual: Items/Misc", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "misc_list"
+kind = "inventory_list"
+region = "list_rect"
+record_field_bindings = ["MISC.EDID", "MISC.FULL", "MISC.ICON"]
+
+[[page.widget]]
+id = "misc_preview"
+kind = "3d_item_preview"
+region = "preview_rect"
+record_field_bindings = ["MISC.MODL"]
+
+[[page.widget]]
+id = "misc_details"
+kind = "item_detail_stats"
+region = "detail_rect"
+record_field_bindings = ["MISC.DATA.Value", "MISC.DATA.Weight"]
+value_presentation = "value and weight"
+
+# ITEMS / AMMO
+[[page]]
+id = "items_ammo"
+tab_id = "ITEMS"
+label = "AMMO"
+order = 5
+page_kind = "inventory_category"
+record_types = ["AMMO"]
+list_order = "player inventory entries in the Ammo category"
+list_sort = "UNSURE: preserve engine-provided order"
+sources = ["Fallout 3 Xbox manual: Items/Ammo", "Fallout 3 PC manual: Items/Ammo", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "ammo_list"
+kind = "inventory_list"
+region = "list_rect"
+record_field_bindings = ["AMMO.EDID", "AMMO.FULL", "AMMO.ICON"]
+
+[[page.widget]]
+id = "ammo_preview"
+kind = "3d_item_preview"
+region = "preview_rect"
+record_field_bindings = ["AMMO.MODL"]
+
+[[page.widget]]
+id = "ammo_details"
+kind = "item_detail_stats"
+region = "detail_rect"
+record_field_bindings = ["AMMO.DATA.Value", "AMMO.DATA.Clip Rounds", "AMMO.ONAM"]
+value_presentation = "value, clip-round count, and short ammunition name where present"
+
+# DATA / LOCAL MAP
+[[page]]
+id = "data_local_map"
+tab_id = "DATA"
+label = "LOCAL MAP"
+order = 1
+page_kind = "local_map"
+list_order = "map markers/nearby references as supplied by the engine"
+list_sort = "UNSURE: map marker ordering is not documented"
+sources = ["Fallout 3 Xbox manual: Data/Local Map", "Fallout 3 PC manual: Data/Local Map", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "local_map_canvas"
+kind = "map_canvas"
+region = "map_rect"
+record_field_bindings = ["CELL.EDID", "CELL.FULL", "REFR.XMRK", "REFR.XMRK.FNAM", "REFR.FULL"]
+value_presentation = "overhead current-area map with nearby marked references/doors where available"
+unsure = "Exact local-map geometry, reveal rules, and the ordering/visibility rules for every marker class require runtime verification."
+
+[[page.widget]]
+id = "local_map_marker_detail"
+kind = "selected_marker_detail"
+region = "detail_rect"
+record_field_bindings = ["REFR.FULL", "REFR.XMRK.FNAM"]
+value_presentation = "selected marker label and marker flags when the selected reference is a map marker"
+
+# DATA / WORLD MAP
+[[page]]
+id = "data_world_map"
+tab_id = "DATA"
+label = "WORLD MAP"
+order = 2
+page_kind = "world_map"
+list_order = "discovered/visible world map markers; quest destination may be highlighted"
+list_sort = "UNSURE: native marker ordering is not documented"
+sources = ["Fallout 3 Xbox manual: Data/World Map", "Fallout 3 PC manual: Data/World Map", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "world_map_canvas"
+kind = "world_map_canvas"
+region = "map_rect"
+record_field_bindings = ["WRLD.EDID", "WRLD.FULL", "REFR.XMRK.FNAM", "REFR.FULL"]
+value_presentation = "Capital Wasteland map with visible/discovered location markers and active quest target indication"
+unsure = "Exact discovery-state storage and quest-target marker style are runtime behavior; XMRK marker flags identify visibility/travel permission but do not by themselves prove discovery."
+
+[[page.widget]]
+id = "world_map_marker_actions"
+kind = "map_marker_actions"
+region = "detail_rect"
+record_field_bindings = ["REFR.XMRK.FNAM", "REFR.FULL"]
+actions = ["A: fast travel to a travel-enabled marker", "X: place player marker"]
+
+# DATA / QUESTS
+[[page]]
+id = "data_quests"
+tab_id = "DATA"
+label = "QUESTS"
+order = 3
+page_kind = "quest_log"
+list_order = "active quests before completed/failed entries; manual does not establish order within each group"
+list_sort = "UNSURE within active/completed/failed groups"
+record_types = ["QUST"]
+sources = ["Fallout 3 Xbox manual: Data/Quests", "Fallout 3 PC manual: Data/Quests", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "quest_list"
+kind = "quest_record_list"
+region = "list_rect"
+record_field_bindings = ["QUST.EDID", "QUST.FULL"]
+value_presentation = "active quests emphasized; completed/failed quests visually subdued"
+unsure = "The active/completed/failed grouping is documented; exact tie-breaking and ordering within groups are not."
+
+[[page.widget]]
+id = "quest_objectives"
+kind = "quest_objective_detail"
+region = "detail_rect"
+record_field_bindings = ["QUST.QOBJ", "QUST.QOBJ.NNAM", "QUST.INDX", "QUST.QSDT", "QUST.CNAM", "QUST.QSTA.Target"]
+value_presentation = "active objectives before completed objectives; current quest destination may be shown on map"
+
+# DATA / NOTES (the requested MISC alias)
+[[page]]
+id = "data_notes"
+tab_id = "DATA"
+label = "MISC / NOTES"
+label_alias = "MISC"
+order = 4
+page_kind = "notes_log"
+list_order = "available notes in engine-provided sequence"
+list_sort = "UNSURE: no native sort comparator verified"
+record_types = ["NOTE"]
+sources = ["Fallout 3 Xbox manual: Data/Notes", "Fallout 3 PC manual: Data/Notes", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "notes_list"
+kind = "note_record_list"
+region = "list_rect"
+record_field_bindings = ["NOTE.EDID", "NOTE.FULL", "NOTE.DATA.Type"]
+value_presentation = "note entries by note type (text/image/sound/voice)"
+
+[[page.widget]]
+id = "note_detail"
+kind = "selected_note_detail"
+region = "detail_rect"
+record_field_bindings = ["NOTE.TNAM", "NOTE.XNAM", "NOTE.SNAM", "NOTE.ONAM"]
+value_presentation = "selected note payload or linked resource; this spec names fields only and embeds no note/book text"
+unsure = "Exact per-type presentation and ordering need runtime verification."
+
+# DATA / RADIO
+[[page]]
+id = "data_radio"
+tab_id = "DATA"
+label = "RADIO"
+order = 5
+page_kind = "radio_station_list"
+list_order = "available stations in engine-provided sequence"
+list_sort = "UNSURE: station ordering is not documented"
+record_types = ["TACT"]
+sources = ["Fallout 3 Xbox manual: Data/Radio", "Fallout 3 PC manual: Data/Radio", "GECK Talking Activator", "xEdit wbDefinitionsFO3.pas"]
+
+[[page.widget]]
+id = "radio_station_list"
+kind = "radio_station_list"
+region = "list_rect"
+record_field_bindings = ["TACT.EDID", "TACT.FULL", "TACT.SNAM", "TACT.Flags"]
+value_presentation = "list radio-station activators; respect Radio Station, Non-Pipboy, Continual Broadcast, and On Local Map flags"
+unsure = "The relevant TACT flags are documented in the record schema/GECK reference; exact station filtering and order should be checked against Fallout3.esm and runtime."
+
+[[page.widget]]
+id = "radio_station_detail"
+kind = "radio_station_detail"
+region = "detail_rect"
+record_field_bindings = ["TACT.FULL", "TACT.SNAM", "TACT.VNAM"]
+value_presentation = "selected station label and broadcast sound/voice references"
+
+[controller]
+platform_equivalent = "Xbox 360 controller"
+button_a = "Context action: select/activate; in Items equip/unequip/use; on Status CND use Stimpak; on Status RAD use RadAway; on World Map fast travel to an eligible marker; on Quests set the selected quest active."
+button_x = "Context action: on Items drop selected item; on Status CND choose a body part for targeted healing; on Status RAD use Rad-X; on World Map place a player marker."
+button_y = "On Items, repair the selected item."
+button_b = "Enter/exit (close) the Pip-Boy."
+left_stick_or_dpad = "Up/down changes list selection; left/right changes pages within the current main mode."
+left_trigger_right_trigger = "Cycle backward/forward through the three native main modes."
+right_stick = "Pan/zoom maps and scroll long skill/perk descriptions, depending on current page."
+unsure = "Exact action availability and prompts vary by page/state. No universal A/X/Y mapping beyond the manual-described contexts is implied."
+sources = ["Fallout 3 Xbox manual: controller controls, Stats, Items, Data"]
+right_bumper = "On Items, hotkey the selected item."
+
+[fallout_new_vegas_comparison]
+main_modes = ["STAT", "ITEM", "DATA"]
+main_mode_count = 3
+map_is_separate_main_mode = false
+summary = "FO3 and FNV both use three main Pip-Boy modes; local/world map are pages within Data. The requested MAP tab above is only a Vita shortcut alias."
+sources = ["Fallout: New Vegas manual", "xEdit wbDefinitionsFNV.pas", "xEdit wbDefinitionsFO3.pas"]
+
+[[fallout_new_vegas_comparison.difference]]
+area = "General page"
+fo3 = "General includes accomplishments and Karma/rank."
+fnv = "General includes faction reputation information."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Skill actor value 41"
+fo3 = "Small Guns (AV 41)."
+fnv = "Guns (AV 41)."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Skill actor value 44"
+fo3 = "Throwing (AV 44), unused and not one of the 13 displayed skills."
+fnv = "Survival (AV 44)."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Skill actor value 33"
+fo3 = "Big Guns is a displayed skill (AV 33)."
+fnv = "Big Guns is not used as a skill in the FNV actor-value table."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Hardcore needs / survival"
+fo3 = "No FNV-style Hardcore needs page; no Dehydration, Hunger, or Sleep Deprivation actor values."
+fnv = "Adds Dehydration (AV 73), Hunger (AV 74), and Sleep Deprivation (AV 75); Hardcore state affects their gameplay/UI presentation."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Damage resistance model"
+fo3 = "Damage Resistance is AV 18; armor records expose DR in ARMO.DNAM."
+fnv = "Adds Damage Threshold (AV 76) alongside FNV's damage/armor behavior."
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Pip-Boy actor-value naming"
+fo3 = "FO3 xEdit enum uses Small Guns at 41 and the unused Throwing slot at 44."
+fnv = "FNV xEdit enum uses Guns at 41 and Survival at 44; AVs 73-76 are FNV additions."
+
+# Record-field references used above are deliberately schema-level. Actual Fallout3.esm
+# EDID/form-ID instances must be extracted from the owner's game data before wiring.
+
+# Data-mode masthead from the FO3 manual. The displayed clock is live game state.
+[data_header]
+fields = ["current location", "current date", "current time"]
+record_field_bindings = ["CELL.EDID", "WRLD.EDID", "CELL.FULL", "WRLD.FULL"]
+value_presentation = "location label plus in-game date/time"
+unsure = "The manual confirms these fields are always visible in Data. Exact location resolution and the live calendar source are runtime state, not recoverable from static ESM record fields alone."
+sources = ["Fallout 3 Xbox manual: Data", "Fallout 3 PC manual: Data"]
+
+[[fallout_new_vegas_comparison.difference]]
+area = "Actor value 51"
+fo3 = "Detect Life Range (AV 51)."
+fnv = "Turbo (AV 51)."

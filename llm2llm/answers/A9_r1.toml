@@ -1,0 +1,635 @@
+# Fallout 3 GOTY base-game collectible effects.
+# Hex FormIDs are strings so TOML consumers do not parse them as decimal integers.
+# The BH01.* fields are quest-script variables, not standalone GLOB records.
+# BH01.Bobbles is the master count; BH01.Carrying is the display-stand inventory flag.
+#
+# UNSURE: individual script attachments and Have* variable names are directly exposed
+# for BobbleheadLOCKScript (and the AGL script body is published); the remaining
+# per-item script/flag names follow the matching EDID family in the FO3 script index.
+# UNSURE: FO3 item pages disagree with one extracted object list on the Small Guns and
+# Unarmed MISC EDIDs. The values below follow the extracted Fallout 3 master-object list;
+# alternate wiki values are recorded on those two entries.
+
+[tracker]
+quest_edid = "BH01"
+quest_script_edid = "BH01QuestScript"
+count_variable = "Bobbles"
+carrying_variable = "Carrying"
+collection_flag_prefix = "Have"
+achievement_10_count = 10
+achievement_10_id = 49
+achievement_20_count = 20
+achievement_20_id = 50
+source = [
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript",
+  "https://studio.theopenlore.net/fallout/characters"
+]
+
+# 7 S.P.E.C.I.A.L. bobbleheads: +1 permanent base actor value, capped at 10 by FO3.
+[[item]]
+editor_id = "BobbleheadSTR"
+form_id = "00038832"
+category = "SPECIAL"
+actor_value = "Strength"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadSTRScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveSTR"
+count_variable = "BH01.Bobbles"
+cell_edid = "MegatonLucasSimmsHouse"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Strength",
+  "https://fallout.fandom.com/wiki/Lucas_Simms%27_house",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadPER"
+form_id = "00038833"
+category = "SPECIAL"
+actor_value = "Perception"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadPERScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HavePER"
+count_variable = "BH01.Bobbles"
+cell_edid = "RepDaveMuseum"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Perception",
+  "https://fallout.fandom.com/wiki/Museum_of_Dave",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadEND"
+form_id = "00038834"
+category = "SPECIAL"
+actor_value = "Endurance"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadENDScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveEND"
+count_variable = "BH01.Bobbles"
+cell_edid = "DclawSanc01"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Endurance",
+  "https://fallout.fandom.com/wiki/Deathclaw_sanctuary",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadCHA"
+form_id = "00038850"
+category = "SPECIAL"
+actor_value = "Charisma"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadCHAScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveCHA"
+count_variable = "BH01.Bobbles"
+cell_edid = "Vault108c"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Charisma",
+  "https://fallout.fandom.com/wiki/Vault_108",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadINT"
+form_id = "0003885C"
+category = "SPECIAL"
+actor_value = "Intelligence"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadINTScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveINT"
+count_variable = "BH01.Bobbles"
+cell_edid = "RCHangarDeckAft"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Intelligence",
+  "https://fallout.fandom.com/wiki/Rivet_City_science_lab",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadAGL"
+form_id = "000388E5"
+category = "SPECIAL"
+actor_value = "Agility"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadAGLScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveAGL"
+count_variable = "BH01.Bobbles"
+cell_edid = "zToxicDump02"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Agility",
+  "https://fallout.fandom.com/wiki/Greener_Pastures_disposal_site",
+  "https://forums.nexusmods.com/topic/153685-making-new-bobbleheads/"
+]
+
+[[item]]
+editor_id = "BobbleheadLUK"
+form_id = "000388E6"
+category = "SPECIAL"
+actor_value = "Luck"
+delta = 1
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadLUKScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveLUK"
+count_variable = "BH01.Bobbles"
+cell_edid = "zArlingtonHouse"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Luck",
+  "https://fallout.fandom.com/wiki/Arlington_House",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+# 13 skill bobbleheads: +10 permanent skill points, capped at 100 by FO3.
+[[item]]
+editor_id = "BobbleheadBART"
+form_id = "000388F3"
+category = "skill"
+actor_value = "Barter"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadBARTScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveBART"
+count_variable = "BH01.Bobbles"
+cell_edid = "EverGreenMillsBazaar"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Barter",
+  "https://fallout.fandom.com/wiki/Evergreen_Mills",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadBGUN"
+form_id = "00038906"
+category = "skill"
+actor_value = "Big Guns"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadBGUNScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveBGUN"
+count_variable = "BH01.Bobbles"
+cell_edid = "FortC02"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Big_Guns",
+  "https://fallout.fandom.com/wiki/Fort_Constantine",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadERGW"
+form_id = "0003892F"
+category = "skill"
+actor_value = "Energy Weapons"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadERGWScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveERGW"
+count_variable = "BH01.Bobbles"
+cell_edid = "RavenRock02"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Energy_Weapons",
+  "https://fallout.fandom.com/wiki/Raven_Rock",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadEXPL"
+form_id = "00038930"
+category = "skill"
+actor_value = "Explosives"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadEXPLScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveEXPL"
+count_variable = "BH01.Bobbles"
+cell_edid = "FFRadioCache01"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Explosives",
+  "https://fallout.fandom.com/wiki/WKML_Broadcast_Station",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadLOCK"
+form_id = "00038931"
+category = "skill"
+actor_value = "Lockpick"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadLOCKScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveLOCK"
+count_variable = "BH01.Bobbles"
+cell_edid = "zBethOffice02"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Lockpick",
+  "https://fallout.fandom.com/wiki/Bethesda_ruins",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadMEDI"
+form_id = "00038950"
+category = "skill"
+actor_value = "Medicine"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadMEDIScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveMEDI"
+count_variable = "BH01.Bobbles"
+cell_edid = ""
+# UNSURE: three quest-stage copies exist; exact CELL EDID for each copy was not mapped.
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Medicine",
+  "https://fallout.fandom.com/wiki/Vault_101",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadMELE"
+form_id = "00038951"
+category = "skill"
+actor_value = "Melee Weapons"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadMELEScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveMELE"
+count_variable = "BH01.Bobbles"
+cell_edid = "DunwichBuilding03"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Melee_Weapons",
+  "https://fallout.fandom.com/wiki/Dunwich_Building",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadREPR"
+form_id = "00038952"
+category = "skill"
+actor_value = "Repair"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadREPRScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveREPR"
+count_variable = "BH01.Bobbles"
+cell_edid = "ArefuKingResidence"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Repair",
+  "https://fallout.fandom.com/wiki/Evan_King%27s_house",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadSCNC"
+form_id = "00038953"
+category = "skill"
+actor_value = "Science"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadSCNCScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveSCNC"
+count_variable = "BH01.Bobbles"
+cell_edid = "Vault106b"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Science",
+  "https://fallout.fandom.com/wiki/Vault_106",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadSGUN"
+# UNVERIFIED: alternate_reported_editor_id = "BobbleheadGUN"
+form_id = "00038954"
+category = "skill"
+actor_value = "Small Guns"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadSGUNScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveSGUN"
+count_variable = "BH01.Bobbles"
+cell_edid = "NtlGuardDepot06"
+# UNSURE: extracted master-object list uses SGUN; the individual wiki item infobox says GUN.
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Small_Guns",
+  "https://fallout.fandom.com/wiki/National_Guard_depot",
+  "https://www.scribd.com/doc/272664695/Fallout-3-Master-Objects-List"
+]
+
+[[item]]
+editor_id = "BobbleheadSNEK"
+form_id = "00038955"
+category = "skill"
+actor_value = "Sneak"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadSNEKScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveSNEK"
+count_variable = "BH01.Bobbles"
+cell_edid = "YaoGuaiDen02"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Sneak",
+  "https://fallout.fandom.com/wiki/Yao_guai_tunnels",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadSPCH"
+form_id = "00038956"
+category = "skill"
+actor_value = "Speech"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadSPCHScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveSPCH"
+count_variable = "BH01.Bobbles"
+cell_edid = "PFallsEulogysPad"
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Speech",
+  "https://fallout.fandom.com/wiki/Eulogy%27s_pad",
+  "https://fallout.fandom.com/wiki/BobbleheadLOCKScript"
+]
+
+[[item]]
+editor_id = "BobbleheadUARM"
+# UNVERIFIED: alternate_reported_editor_id = "BobbleheadARM"
+form_id = "00038958"
+category = "skill"
+actor_value = "Unarmed"
+delta = 10
+permanent = true
+application = "MISC.SCRI -> SCPT.OnActivate"
+script_edid = "BobbleheadUARMScript"
+enchantment_edid = ""
+tracker_edid = "BH01"
+pickup_flag = "BH01.HaveUARM"
+count_variable = "BH01.Bobbles"
+cell_edid = "RockopolisCave"
+# UNSURE: extracted master-object list uses UARM; the individual wiki item infobox says ARM.
+source = [
+  "https://fallout.fandom.com/wiki/Bobblehead_-_Unarmed",
+  "https://fallout-archive.fandom.com/wiki/Rockopolis",
+  "https://www.scribd.com/doc/272664695/Fallout-3-Master-Objects-List"
+]
+
+# 13 base-game skill book series. BOOK.DATA.Skill selects the skill; no per-item
+# ENCH or SCPT is required. The executable's book-read path grants +1, or +2 total
+# when the player owns Comprehension (perk FormID 00031DE1).
+[skill_book_mechanic]
+record_type = "BOOK"
+skill_field = "DATA.Skill"
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "engine_book_read_handler"
+script_edid = ""
+enchantment_edid = ""
+comprehension_perk_form_id = "00031DE1"
+source = [
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/BOOK.html",
+  "https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Skills.html",
+  "https://fallout.fandom.com/wiki/Comprehension_(Fallout_3)"
+]
+
+[[book]]
+editor_id = "BookSkillBarter"
+form_id = "00034042"
+skill = "Barter"
+book_skill_enum = 0
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Tales_of_a_Junktown_Jerky_Vendor_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillBigGuns"
+form_id = "00034048"
+skill = "Big Guns"
+book_skill_enum = 1
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/U.S._Army%3A_30_Handy_Flamethrower_Recipes"]
+
+[[book]]
+editor_id = "BookSkillEnergyWeapons"
+form_id = "00034041"
+skill = "Energy Weapons"
+book_skill_enum = 2
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Nikola_Tesla_and_You_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillExplosives"
+form_id = "0006A80C"
+skill = "Explosives"
+book_skill_enum = 3
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Duck_and_Cover%21_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillLockpicking"
+form_id = "00034046"
+skill = "Lockpick"
+book_skill_enum = 4
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Tumblers_Today_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillMedicine"
+form_id = "00034043"
+skill = "Medicine"
+book_skill_enum = 5
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/D.C._Journal_of_Internal_Medicine_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillMelee"
+form_id = "00034040"
+skill = "Melee Weapons"
+book_skill_enum = 6
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Grognak_the_Barbarian_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillRepair"
+form_id = "0003403D"
+skill = "Repair"
+book_skill_enum = 7
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Dean%27s_Electronics_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillScience"
+form_id = "0003403C"
+skill = "Science"
+book_skill_enum = 8
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Big_Book_of_Science_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillSmallGuns"
+form_id = "0003403E"
+skill = "Small Guns"
+book_skill_enum = 9
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Guns_and_Bullets_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillSneak"
+form_id = "00034045"
+skill = "Sneak"
+book_skill_enum = 10
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Chinese_Army%3A_Special_Ops_Training_Manual_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillSpeech"
+form_id = "00034044"
+skill = "Speech"
+book_skill_enum = 11
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Lying%2C_Congressional_Style_(Fallout_3)"]
+
+[[book]]
+editor_id = "BookSkillUnarmed"
+form_id = "0003403F"
+skill = "Unarmed"
+book_skill_enum = 13
+base_delta = 1
+comprehension_bonus_delta = 1
+comprehension_total_delta = 2
+permanent = true
+application = "BOOK.DATA.Skill"
+script_edid = ""
+enchantment_edid = ""
+source = ["https://fallout.fandom.com/wiki/Pugilism_Illustrated_(Fallout_3)"]

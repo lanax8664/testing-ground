@@ -1,0 +1,452 @@
+# Fallout 3 GOTY HUD inventory (data contract, not a pixel-perfect skin).
+# Coordinates are normalized to the full viewport: [x, y], origin at top-left.
+# Positions/sizes are estimates from the Bethesda PC manual HUD screenshots and callouts;
+# exact FO3 HUD XML/layout coordinates were not established here.
+#
+# Actor-value identifiers below are FO3 AVIDs from fopdoc's FO3 Actor Values table.
+# EVENT:* values are logical engine-to-UI events required by this port, not ESM/GMST EDIDs.
+# FO3's subtitle toggles below are FalloutPrefs.ini keys, not GMSTs.
+# Sources are repeated per element so each record is independently traceable.
+
+[meta]
+game = "Fallout 3 GOTY"
+schema_version = 1
+coordinate_space = "normalized viewport; top-left origin; x and y in 0.0..1.0"
+position_accuracy = "approximate; verify against unmodified 16:9 and 4:3 FO3 HUD screenshots"
+actor_value_reference = "https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+manual_reference = "https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "player_health"
+kind = "hud_bar"
+anchor = "bottom_left"
+position = [0.03, 0.91]
+size = [0.17, 0.025]
+trigger = "Always while gameplay HUD is enabled; update when player health changes."
+data_source = ["AV:Health#16"]
+animation = "Value-linked fill; no canonical transition duration verified."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (HP callout); FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "compass_heading"
+kind = "hud_compass"
+anchor = "bottom_left"
+position = [0.22, 0.93]
+size = [0.28, 0.045]
+trigger = "Gameplay HUD enabled; continuously tracks player heading."
+data_source = ["EVENT:PlayerHeadingChanged"]
+animation = "Compass scale scrolls with heading; precise easing/time is UNSURE."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5-6: https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "compass_quest_targets"
+kind = "compass_marker_layer"
+anchor = "bottom_left"
+position = [0.22, 0.925]
+size = [0.28, 0.025]
+trigger = "An active quest has a known current target; only active-quest targets are shown."
+data_source = ["EVENT:ActiveQuestTargetChanged", "EVENT:QuestTargetWorldPositionChanged"]
+animation = "Quest arrow flashes faster as player approaches; exact flash curve UNSURE."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (quest target and approach flashing): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "compass_location_markers"
+kind = "compass_marker_layer"
+anchor = "bottom_left"
+position = [0.22, 0.945]
+size = [0.28, 0.022]
+trigger = "A map location is within compass range; marker style distinguishes undiscovered and visited locations."
+data_source = ["EVENT:CompassLocationMarkerSetChanged", "EVENT:MapMarkerDiscoveryStateChanged"]
+animation = "Static marker states; no timed animation documented."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (clear/filled location triangles): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "compass_player_map_marker"
+kind = "compass_marker_layer"
+anchor = "bottom_left"
+position = [0.22, 0.945]
+size = [0.28, 0.022]
+trigger = "Player has placed a custom marker on the map."
+data_source = ["EVENT:PlayerMapMarkerChanged"]
+animation = "Static transparent arrow; no timed animation documented."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (custom map marker): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "compass_friend_foe_markers"
+kind = "compass_actor_marker_layer"
+anchor = "bottom_left"
+position = [0.22, 0.91]
+size = [0.28, 0.018]
+trigger = "Actors are perceived and eligible for compass detection; marker color reflects friendly/hostile disposition."
+data_source = ["AV:Perception#6", "EVENT:PerceivedActorSetChanged", "EVENT:ActorDispositionChanged"]
+animation = "Markers appear/disappear with detection; exact latency is UNSURE."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (friend/foe bars and Perception): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "enemy_health_bar"
+kind = "target_status_bar"
+anchor = "bottom_centre"
+position = [0.41, 0.865]
+size = [0.18, 0.018]
+trigger = "A valid hostile target is actively tracked/targeted; update when its health changes."
+data_source = ["AV:Health#16", "EVENT:CurrentCombatTargetChanged"]
+animation = "Health fill follows target health. Sample FalloutPrefs.ini contains fHealthBarFadeOutSpeed=1.0, fHealthBarEmittanceTime=1.5 and fHealthBarEmittanceFadeTime=0.5; these are observed preference values, not verified universal defaults."
+in_fnv = "yes"
+confidence = "verified_element; preference timing observed; default timing UNSURE"
+source = "Bethesda Fallout 3 PC manual, p.5 (enemy health bar); sample FalloutPrefs.ini [GamePlay]: https://github.com/mczolton/Fallout3-Preferences/blob/master/FalloutPrefs.ini#L2777-L2791; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "action_points"
+kind = "hud_bar"
+anchor = "bottom_right"
+position = [0.77, 0.88]
+size = [0.18, 0.022]
+trigger = "HUD display while AP are relevant; consumed by V.A.T.S. attacks and restored over time outside use."
+data_source = ["AV:Action Points#12"]
+animation = "Value-linked fill; manual documents depletion, no duration for recovery animation."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (AP), p.30 (V.A.T.S. AP use): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "weapon_condition"
+kind = "hud_item_condition_bar"
+anchor = "bottom_right"
+position = [0.75, 0.94]
+size = [0.13, 0.018]
+trigger = "An equipped weapon has condition; update as item health changes."
+data_source = ["EVENT:EquippedWeaponChanged", "EVENT:EquippedWeaponConditionChanged"]
+animation = "Condition-linked fill; no timed animation documented."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (weapon condition): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "ammo_counter"
+kind = "hud_ammunition_counter"
+anchor = "bottom_right"
+position = [0.89, 0.91]
+size = [0.09, 0.035]
+trigger = "An equipped weapon uses ammunition; update on firing, reload, equip, or reserve-ammo change."
+data_source = ["EVENT:EquippedWeaponAmmoChanged", "EVENT:InventoryAmmoCountChanged", "EVENT:EquippedWeaponChanged"]
+animation = "Numeric count update; no fade duration documented."
+in_fnv = "changed"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (loaded and reserve ammo): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "radiation_meter"
+kind = "hud_meter"
+anchor = "top_right"
+position = [0.91, 0.055]
+size = [0.075, 0.018]
+trigger = "Appears when radiation damage is being taken / radiation exposure is registered."
+data_source = ["AV:Rad Level#54", "EVENT:RadiationMeterVisibilityChanged"]
+animation = "Exposure-linked fill; hide/show fade duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (HUD RAD meter) and p.7 (Pip-Boy RAD meter): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "xp_bar"
+kind = "hud_progress_bar"
+anchor = "right_centre"
+position = [0.955, 0.40]
+size = [0.018, 0.24]
+trigger = "Appears when XP is earned; indicates progress toward next level."
+data_source = ["AV:XP#24", "EVENT:ExperienceAwarded"]
+animation = "Progress fill tracks XP; display lifetime/fade duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.5 (XP bar appears when XP is earned): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "crosshair"
+kind = "hud_crosshair"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.018, 0.018]
+trigger = "Gameplay HUD enabled and player is aiming; state may change for interactable targets."
+data_source = ["EVENT:CrosshairTargetChanged", "EVENT:CrosshairModeChanged"]
+animation = "State swap; no transition duration documented."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (crosshair changes for interactable objects): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; sample FalloutPrefs.ini bCrossHair/bDisableDynamicCrosshair: https://github.com/mczolton/Fallout3-Preferences/blob/master/FalloutPrefs.ini#L2796-L2814"
+
+[[element]]
+id = "crosshair_activation_prompt"
+kind = "hud_interaction_prompt"
+anchor = "centre"
+position = [0.5, 0.535]
+size = [0.20, 0.035]
+trigger = "Crosshair points at an activatable reference; prompt reflects the available action and ownership/crime state."
+data_source = ["EVENT:CrosshairActivationCandidateChanged", "EVENT:ActivationCrimeStateChanged"]
+animation = "Immediate state update; fade duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.6 (activation and crime warning): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "sneak_detection_state"
+kind = "hud_stealth_state"
+anchor = "centre"
+position = [0.5, 0.585]
+size = [0.11, 0.025]
+trigger = "Displayed while crouched; shows the highest current detection state among relevant observers."
+data_source = ["AV:Sneak#42", "EVENT:PlayerStealthDetectionStateChanged"]
+animation = "State changes as detection/search conditions change; exact transition/lost timers UNSURE."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.32 (stealth state while crouching): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "pipboy_light"
+kind = "input_activated_world_light"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.0, 0.0]
+trigger = "Hold the Pip-Boy input while the Pip-Boy is closed; this is a world light, not a rendered HUD widget."
+data_source = ["EVENT:PipBoyLightInputHeld"]
+animation = "On while held; off on release. Light ramp timing UNSURE."
+in_fnv = "yes"
+confidence = "verified_input; world-light implementation details UNSURE"
+source = "Bethesda Fallout 3 PC manual, p.2 controls (hold Pip-Boy key for light): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "pipboy_limb_condition_panel"
+kind = "pipboy_status_panel"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.66, 0.78]
+trigger = "Pip-Boy Stats > Status > CND is open."
+data_source = ["AV:Perception Condition#25", "AV:Endurance Condition#26", "AV:Left Attack Condition#27", "AV:Right Attack Condition#28", "AV:Left Mobility Condition#29", "AV:Right Mobility Condition#30", "AV:Brain Condition#31"]
+animation = "Bars reflect individual part condition; crippled state replaces a depleted bar with a dotted indication."
+in_fnv = "changed"
+confidence = "verified_content; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.9 (CND body-part rows); FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "hud_message_queue"
+kind = "hud_notification_queue"
+anchor = "top_left"
+position = [0.025, 0.06]
+size = [0.34, 0.20]
+trigger = "Engine queues transient gameplay notifications (item, quest, status, or system feedback)."
+data_source = ["EVENT:HudNotificationQueued", "EVENT:HudNotificationExpired"]
+animation = "Transient stacked/fading messages; exact vanilla queue count, lifetime, and fade curve UNSURE."
+in_fnv = "yes"
+confidence = "unsure_layout_and_timing"
+source = "UNSURE: Bethesda's FO3 manual does not specify a general message-queue layout/timing; event names are this port's adapter contract."
+
+[[element]]
+id = "level_up_menu_hook"
+kind = "modal_menu_entry"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.78, 0.84]
+trigger = "Player reaches required XP and is not in combat; engine enters the LevelUp menu flow."
+data_source = ["AV:XP#24", "EVENT:PlayerLevelUpReady", "EVENT:CombatStateChanged"]
+animation = "Modal entry; exact transition timing UNSURE."
+in_fnv = "yes"
+confidence = "verified_trigger; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.27 (automatic level-up when not in combat); GECK MenuMode 1027 LevelUp: https://geckwiki.com/index.php?title=MenuMode_%28Function%29"
+
+[[element]]
+id = "location_discovered_notification"
+kind = "hud_notification"
+anchor = "top_centre"
+position = [0.5, 0.14]
+size = [0.34, 0.05]
+trigger = "Player first discovers/visits a location and the discovery notification event is emitted."
+data_source = ["EVENT:LocationDiscovered"]
+animation = "Transient popup; exact FO3 display duration and fade curve UNSURE."
+in_fnv = "yes"
+confidence = "unsure_popup_presentation"
+source = "Bethesda Fallout 3 PC manual, p.6 confirms undiscovered/visited map-marker states and p.12 confirms visited map locations; it does not specify a transient HUD popup: https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "dialogue_subtitles"
+kind = "subtitle_line"
+anchor = "bottom_centre"
+position = [0.5, 0.91]
+size = [0.72, 0.08]
+trigger = "Dialogue subtitle text is emitted and dialogue subtitles are enabled."
+data_source = ["EVENT:DialogueSubtitleLineStarted", "EVENT:DialogueSubtitleLineEnded"]
+option_source = ["FalloutPrefs.ini:bDialogueSubtitles"]
+animation = "Bound to subtitle line/audio timing; exact hold/fade tail UNSURE."
+in_fnv = "yes"
+confidence = "verified_option_key; approximate_geometry_and_timing"
+source = "Bethesda Fallout 3 PC manual, p.40 (Display options include Subtitles); observed FalloutPrefs.ini bDialogueSubtitles: https://github.com/mczolton/Fallout3-Preferences/blob/master/FalloutPrefs.ini#L2808-L2814"
+
+[[element]]
+id = "general_subtitles"
+kind = "subtitle_line"
+anchor = "bottom_centre"
+position = [0.5, 0.91]
+size = [0.72, 0.08]
+trigger = "Non-dialogue/general subtitle event is emitted and general subtitles are enabled."
+data_source = ["EVENT:GeneralSubtitleLineStarted", "EVENT:GeneralSubtitleLineEnded"]
+option_source = ["FalloutPrefs.ini:bGeneralSubtitles"]
+animation = "Bound to subtitle line/audio timing; exact hold/fade tail UNSURE."
+in_fnv = "yes"
+confidence = "verified_option_key; approximate_geometry_and_timing"
+source = "Bethesda Fallout 3 PC manual, p.40 (Display options include Subtitles); observed FalloutPrefs.ini bGeneralSubtitles: https://github.com/mczolton/Fallout3-Preferences/blob/master/FalloutPrefs.ini#L2808-L2814"
+
+[[element]]
+id = "vats_targeting_overlay"
+kind = "modal_combat_overlay"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.92, 0.86]
+trigger = "Player enters V.A.T.S.; time pauses and on-screen targets/body parts can be selected."
+data_source = ["AV:Action Points#12", "AV:Health#16", "EVENT:VatsEntered", "EVENT:VatsTargetChanged"]
+animation = "Enter/exit transition timing UNSURE; simulation pause is part of V.A.T.S. behavior."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.30 (V.A.T.S. pauses game and permits body-part targeting): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "vats_hit_percentages"
+kind = "vats_target_chance_labels"
+anchor = "centre"
+position = [0.5, 0.67]
+size = [0.18, 0.12]
+trigger = "A V.A.T.S. target body part is highlighted/selected."
+data_source = ["EVENT:VatsHitChanceUpdated", "EVENT:VatsTargetBodyPartChanged"]
+animation = "Updates with selected body part; no timed animation documented."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.30 (percentage is chance to hit selected body part): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "vats_limb_figure"
+kind = "vats_target_diagram"
+anchor = "centre"
+position = [0.5, 0.48]
+size = [0.28, 0.52]
+trigger = "V.A.T.S. is active and a target actor is selected."
+data_source = ["AV:Left Attack Condition#27", "AV:Right Attack Condition#28", "AV:Left Mobility Condition#29", "AV:Right Mobility Condition#30", "AV:Brain Condition#31", "EVENT:VatsTargetChanged"]
+animation = "Selected part highlights; limb-condition bars update with target condition."
+in_fnv = "yes"
+confidence = "verified_element; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.30 (limb condition and target part selection); FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "vats_attack_queue"
+kind = "vats_action_queue"
+anchor = "bottom_centre"
+position = [0.5, 0.86]
+size = [0.42, 0.09]
+trigger = "Player queues one or more attacks in V.A.T.S."
+data_source = ["AV:Action Points#12", "EVENT:VatsAttackQueued", "EVENT:VatsAttackQueueCleared"]
+animation = "Queue entries accumulate; AP bar drains and previews AP cost per attack."
+in_fnv = "yes"
+confidence = "verified_behavior; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, p.30 (AP depletes while attacks are queued; exiting can cancel queue): https://cdn.cloudflare.steamstatic.com/steam/apps/22300/manuals/fallout3_us_pc_manual.pdf?t=1665072658"
+
+[[element]]
+id = "lockpick_entry_hook"
+kind = "modal_menu_entry"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.72, 0.72]
+trigger = "Player activates a locked door/container and the lockpick interaction is selected."
+data_source = ["AV:Lockpick#36", "EVENT:LockedReferenceActivated", "EVENT:LockpickMenuRequested"]
+animation = "Modal entry; menu mode 1014 is documented; transition duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_entry; approximate_geometry"
+source = "Bethesda Fallout 3 PC manual, lockpicking section (screwdriver/bobby-pin interaction); GECK MenuMode 1014 LockPick: https://geckwiki.com/index.php?title=MenuMode_%28Function%29; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[[element]]
+id = "terminal_interface_entry_hook"
+kind = "modal_menu_entry"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.82, 0.88]
+trigger = "Player activates a terminal reference and the computer interface is requested."
+data_source = ["EVENT:TerminalReferenceActivated", "EVENT:ComputersInterfaceRequested"]
+animation = "Modal interface; menu mode 1057 is documented; transition duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_entry; approximate_geometry"
+source = "GECK ShowComputersInterface: https://geckwiki.com/index.php?title=Sci; GECK MenuMode 1057 Computers: https://geckwiki.com/index.php?title=MenuMode_%28Function%29"
+
+[[element]]
+id = "terminal_hacking_entry_hook"
+kind = "modal_minigame_entry"
+anchor = "centre"
+position = [0.5, 0.5]
+size = [0.86, 0.88]
+trigger = "Activated terminal is locked and the player invokes its hacking path; a sufficient Science skill permits attempts according to terminal difficulty."
+data_source = ["AV:Science#40", "EVENT:TerminalHackRequested", "EVENT:TerminalLockStateChanged"]
+animation = "Modal minigame; menu mode 1055 is documented; transition duration UNSURE."
+in_fnv = "yes"
+confidence = "verified_entry; approximate_geometry"
+source = "GECK ShowHackingMiniGame: https://geckwiki.com/index.php?title=Shmg; GECK MenuMode 1055 Hacking: https://geckwiki.com/index.php?title=MenuMode_%28Function%29; FO3 AV table: https://tes5edit.github.io/fopdoc/Fallout3/Records/Values/Actor%20Values.html"
+
+[fnv_only]
+# These are not FO3 HUD elements. Keep them separately switchable in an FO3 build.
+enabled_by_default = false
+
+[fnv_only.hardcore_needs]
+in_fnv = true
+in_fo3 = false
+switchable = true
+display = "Needs/status indicators for dehydration, hunger and sleep deprivation; show only when Hardcore mode is active."
+data_source = ["AV:Dehydration#73", "AV:Hunger#74", "AV:Sleep Deprivation#75", "EVENT:HardcoreModeChanged"]
+source = "FNV AV table: https://tes5edit.github.io/fopdoc/FalloutNV/Records/Values/Actor%20Values.html; NVIDIA FNV guide: https://www.nvidia.com/en-us/geforce/news/new-vegas-tweak-guide/"
+
+[fnv_only.reputation_change_popup]
+in_fnv = true
+in_fo3 = false
+switchable = true
+display = "Faction Fame/Infamy/reputation notification or first-time reputation help popup. Exact routine notification presentation is not fully verified."
+data_source = ["EVENT:FactionFameChanged", "EVENT:FactionInfamyChanged", "EVENT:ReputationHelpPopupRequested"]
+source = "FNV manual reputation section: https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/22380/manuals/fnv_gfw_manual-10-steam.pdf?t=1765992876#page=10; message/help form HelpReputation 0000018F: https://fallout.fandom.com/wiki/Fallout%3A_New_Vegas_message_box_transcriptions"
+confidence = "reputation system verified; transient change-popup exactness UNSURE"
+
+[fnv_only.weapon_mod_menu]
+in_fnv = true
+in_fo3 = false
+switchable = true
+display = "Pip-Boy weapon modification entry/menu hook; not an FO3 gameplay HUD widget."
+data_source = ["EVENT:WeaponModMenuRequested", "EVENT:WeaponModInstalled", "EVENT:WeaponModRemoved"]
+source = "FNV manual, Items menu controls include Mod action: https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/22380/manuals/fnv_gfw_manual-10-steam.pdf?t=1765992876#page=6; FNV Pip-Boy differences: https://fallout.fandom.com/wiki/Pip-Boy_3000"
+
+[fnv_only.ammo_type_indicator]
+in_fnv = true
+in_fo3 = false
+switchable = true
+display = "Current alternate ammunition subtype label/indicator adjacent to ammo counter; FO3 has no corresponding ammo-subtype cycling HUD control."
+data_source = ["EVENT:AmmoSubtypeChanged", "EVENT:EquippedWeaponAmmoChanged"]
+source = "FNV manual describes ammo submenu and key 2 ammo subtype switching: https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/22380/manuals/fnv_gfw_manual-10-steam.pdf?t=1765992876#page=6; FNV ammo help form HelpAmmo 0000018C: https://fallout.fandom.com/wiki/Fallout%3A_New_Vegas_message_box_transcriptions"
+confidence = "ammo subtype feature verified; exact HUD label placement UNSURE"
+
+[fnv_only.damage_threshold_feedback]
+in_fnv = true
+in_fo3 = false
+switchable = true
+display = "Damage-threshold shield feedback near player/target health when DT sufficiently reduces an incoming hit; temporary broken-shield state can indicate penetration."
+data_source = ["EVENT:DamageThresholdSoakFeedback", "EVENT:TargetDamageThresholdChanged"]
+source = "J.E. Sawyer explanation and described 3-second HUD shield feedback: https://fallout.fandom.com/wiki/Damage_Threshold"
+confidence = "FNV-only behavior; exact trigger should be checked against the target game build"
+
+# Validation notes:
+# - Actor-value IDs 12, 16, 24-31, 36, 40, 42, and 54 are real FO3 AVIDs in fopdoc.
+# - No GMST EDID is used as a substitute for an event channel. The EVENT:* identifiers are
+#   proposed bridge names and should be mapped to engine callbacks; they are not claimed to
+#   exist as literal Fallout3.esm EDIDs.
+# - bCrossHair, bDisableDynamicCrosshair, bGeneralSubtitles, bDialogueSubtitles, and
+#   bShowQuestMarkers are FalloutPrefs.ini settings, not GMST EDIDs.
+# - The manual establishes element existence and behavior, not exact normalized coordinates.

@@ -1,6 +1,8 @@
 # FO3 GOTY worldspace inventory.
 # object_id is the low six hexadecimal digits of the FormID in the owning plugin.
-# Unknown values are intentionally empty; do not infer IDs from CELL or REFR records.
+# The cooked/worlds.txt FormID + EDID list is authoritative for the populated IDs.
+# Parent and map-inheritance values inferred from the cooked root grouping are marked UNSURE
+# where the raw WRLD.WNAM / WRLD.PNAM bytes have not been independently checked.
 
 [[world]]
 plugin = "Fallout3.esm"
@@ -10,295 +12,417 @@ parent = ""
 own_map = true
 kind = "main"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
-
-[[world]]
-plugin = "Fallout3.esm"
-edid = "Interiors"
-object_id = "" # unknown: WRLD FormID not verified
-parent = ""
-own_map = false
-kind = "city"
-reached_from = ""
-source = "https://fallout-archive.fandom.com/wiki/Fallout_3_cell_ID https://geckwiki.com/index.php/World_Spaces"
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "MegatonWorld"
 object_id = "000A74"
-parent = "Wasteland"
-own_map = false
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://geckwiki.com/index.php/World_Spaces https://www.nexusmods.com/fallout3/mods/10318?tab=posts"
+source = "cooked/worlds.txt; https://geckwiki.com/index.php/World_Spaces; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "ParadiseFalls"
 object_id = "02F222"
-parent = "Wasteland"
-own_map = false
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://geckwiki.com/index.php/World_Spaces https://www.nexusmods.com/fallout3/mods/1306?tab=posts"
+source = "cooked/worlds.txt; https://geckwiki.com/index.php/World_Spaces; https://www.nexusmods.com/fallout3/mods/1306?tab=posts"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "CitadelWorld"
 object_id = "015145"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: exterior association suggests Wasteland; direct WRLD.WNAM not checked
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3:_Places https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+source = "https://stepmodifications.org/forum/topic/13240-fo3mod-script-to-fix-deleted-navmeshes/; https://www.nexusmods.com/fallout3/mods/1306?tab=posts; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "TranquilityLane"
-object_id = "" # unknown: WRLD FormID not verified
-parent = ""
-own_map = true
+object_id = "0244A7"
+parent = "" # UNSURE: dedicated simulation worldspace; WNAM not checked
+own_map = true # UNSURE: dedicated simulation worldspace; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://geckwiki.com/index.php/World_Spaces https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "https://forums.nexusmods.com/topic/739847-geck-help-with-flak-mod/; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld01"
 object_id = "018DE6"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3 https://fallout-archive.fandom.com/wiki/The_Vault:Raw_game_data/FO3_terminals"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld03"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A26C"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3 https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld05"
 object_id = "01A26A"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout-archive.fandom.com/wiki/The_Vault:Raw_game_data/FO3_terminals https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld06"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A269"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld08"
 object_id = "01A267"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld09"
 object_id = "01A266"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld10"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A265"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld11"
 object_id = "01A263"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld12"
 object_id = "01A264"
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld15"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A260"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld17"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A25E"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "DCworld18"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01A25D"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
-edid = "washmontop"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+edid = "Oasis"
+object_id = "0A0C2B"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "city"
 reached_from = ""
-source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "OasisHarold"
+object_id = "04D49B"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
+kind = "city"
+reached_from = ""
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "MamaDolcesWorld"
+object_id = "04C4D1"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
+kind = "city"
+reached_from = ""
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Fallout3.esm"
+edid = "WashMonTop"
+object_id = "0C617E"
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
+kind = "city"
+reached_from = ""
+source = "cooked/worlds.txt; https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "StatesmanRoofWorld"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "029AAA"
+parent = "Wasteland" # UNSURE: audit confirms Wasteland as LOD ancestor; direct WNAM should be checked
+own_map = false # UNSURE: roof/vista child; verify WRLD.PNAM flag 0x04 separately from Use LOD Data
 kind = "city"
 reached_from = ""
-source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
+source = "cooked/worlds.txt; https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Fallout3.esm"
 edid = "GNRroofWorld"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM parent not verified
-own_map = false # unknown: PNAM Use Map Data flag not verified
+object_id = "01E37F"
+parent = "Wasteland" # UNSURE: roof/vista family uses Wasteland as LOD ancestor; direct WNAM should be checked
+own_map = false # UNSURE: verify WRLD.PNAM flag 0x04 separately from Use LOD Data
 kind = "city"
 reached_from = ""
-source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3"
-
-# unknown: two additional Fallout3.esm roof/vista WRLD EDIDs and FormIDs were not exposed by the sources.
+source = "https://skills.cat/skills/matiaszanolli/byroredux/claude-commands-audit-fo3; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "DLC02BaileysCrossroads"
 object_id = "000804"
-parent = "" # unknown: WNAM target not resolved
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "Wasteland" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "addon"
 reached_from = "DLC02zcBaileysToWasteland"
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Bailey%27s_Crossroads_Metro"
+source = "cooked/worlds.txt; https://www.nexusmods.com/fallout3/mods/24181; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "DLC02Glacier"
 object_id = "000BF2"
-parent = "" # unknown: WNAM target not resolved
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "DLC02AnchorageBattle" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "addon"
 reached_from = ""
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Anchorage_cliffs"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Anchorage_cliffs; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "DLC02Overlook"
 object_id = "000E27"
-parent = "" # unknown: WNAM target not resolved
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "DLC02AnchorageBattle" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "addon"
 reached_from = ""
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Artillery_overlook_entrance"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Artillery_overlook_entrance; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "DLC02AnchorageBattle"
 object_id = "000E28"
 parent = ""
-own_map = true
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
 kind = "addon"
 reached_from = "DLC02VSS01"
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "DLC02ChineseHQ"
 object_id = "00161B"
-parent = "" # unknown: WNAM target not resolved
-own_map = false # unknown: PNAM Use Map Data flag not verified
+parent = "DLC02AnchorageBattle" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
 kind = "addon"
 reached_from = ""
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/"
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "Anchorage.esm"
+edid = "tLandscapeDUPLICATE000"
+object_id = "0020D7"
+parent = ""
+own_map = true # UNSURE: test worldspace; verify WRLD.PNAM
+kind = "test"
+reached_from = ""
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_test_cells; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "Anchorage.esm"
 edid = "TLandscape"
-object_id = "" # unknown: WRLD FormID not verified
-parent = "" # unknown: WNAM target not verified
-own_map = false
+object_id = "014BE2"
+parent = "" # UNSURE: test worldspace; WNAM not checked
+own_map = true # UNSURE: verify WRLD.PNAM flag 0x04
 kind = "test"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_test_cells"
+source = "https://fallout.fandom.com/wiki/Fallout_3_test_cells; https://www.nexusmods.com/fallout3/mods/24181; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01PittWorld"
+object_id = "0008C0"
+parent = ""
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
+kind = "addon"
+reached_from = "DLC01TrainTunnel"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Into_The_Pitt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01MarketSquare"
+object_id = "000D91"
+parent = "DLC01PittWorld" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
+kind = "addon"
+reached_from = ""
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Into_The_Pitt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01tFredWorld"
+object_id = "000F0C"
+parent = ""
+own_map = true # UNSURE: test worldspace; verify WRLD.PNAM
+kind = "test"
+reached_from = ""
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_test_cells; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "ThePitt.esm"
 edid = "DLC01SteelMillExterior"
 object_id = "0011A9"
-parent = ""
-own_map = true
+parent = "DLC01PittWorld" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: previous F11 guess was true; verify WRLD.PNAM flag 0x04
 kind = "addon"
 reached_from = ""
-source = "https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://fallout.fandom.com/wiki/Into_The_Pitt"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Into_The_Pitt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
-# unknown: BrokenSteel.esm has separately mapped WRLDs for Adams Air Force Base and the satellite relay station;
-# their WRLD EDIDs and FormIDs were not verified, so no guessed EDID rows are inserted.
-# Sources: https://fallout.fandom.com/wiki/Adams_Air_Force_Base https://fallout.fandom.com/wiki/Satellite_relay_station
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01Haven"
+object_id = "0011AA"
+parent = "DLC01PittWorld" # UNSURE: cooked root grouping; verify direct WRLD.WNAM
+own_map = false # UNSURE: inferred map inheritance; verify WRLD.PNAM flag 0x04
+kind = "addon"
+reached_from = ""
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Into_The_Pitt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01Raidertime"
+object_id = "00A395"
+parent = ""
+own_map = true # UNSURE: test worldspace; verify WRLD.PNAM
+kind = "test"
+reached_from = ""
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Fallout_3_test_cells; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "ThePitt.esm"
+edid = "DLC01FXWorldSpace"
+object_id = "00B480"
+parent = ""
+own_map = true # UNSURE: utility worldspace; verify WRLD.PNAM
+kind = "test"
+reached_from = ""
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "BrokenSteel.esm"
+edid = "DLC03AdamsAFB"
+object_id = "000803"
+parent = ""
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
+kind = "addon"
+reached_from = "DLC03RelayStation"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Adams_Air_Force_Base; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "BrokenSteel.esm"
+edid = "DLC03RelayStation"
+object_id = "000B0D"
+parent = ""
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
+kind = "addon"
+reached_from = "DLC03RelayStationEntrance"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/Satellite_relay_station; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
+
+[[world]]
+plugin = "BrokenSteel.esm"
+edid = "DLC03CitadelWorld"
+object_id = "001B65"
+parent = ""
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
+kind = "addon"
+reached_from = "CitadelWorld" # UNSURE: transition target needs confirmation from DLC03 quest/script data
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/The_Citadel; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[world]]
 plugin = "PointLookout.esm"
 edid = "DLC4Pointlookout"
 object_id = "000802"
 parent = ""
-own_map = true
+own_map = true # UNSURE: treated as root worldspace; confirm WRLD.PNAM
 kind = "addon"
 reached_from = "PointLookoutStart"
-source = "https://forums.nexusmods.com/topic/822011-completely-lost-on-fo3edit/ https://fallout.fandom.com/wiki/Fallout_3_cell_ID https://fallout.fandom.com/wiki/The_Local_Flavor"
+source = "cooked/worlds.txt; https://fallout.fandom.com/wiki/The_Local_Flavor; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
-# unknown: no Zeta.esm-owned WRLD EDID/FormID was corroborated; Zeta test entries in the cited test-cell index are CELL records.
+[[world]]
+plugin = "PointLookout.esm"
+edid = "DLC4Bog"
+object_id = "00A88C"
+parent = ""
+own_map = true # UNSURE: cooked root grouping indicates self-root; confirm WRLD.PNAM
+kind = "addon"
+reached_from = ""
+source = "cooked/worlds.txt; https://tes5edit.github.io/fopdoc/Fallout3/Records/WRLD.html"
 
 [[addon]]
 plugin = "Anchorage.esm"
@@ -306,7 +430,7 @@ start_quest = "DLC02OA1:0009BE"
 unlocked_by = "" # unknown: distress-signal trigger EDID not verified
 entry_cell = "DLC02zcBaileysToWasteland"
 changes = []
-source = "https://fallout.fandom.com/wiki/Aiding_the_Outcasts https://fallout.fandom.com/wiki/Bailey%27s_Crossroads_Metro https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation"
+source = "https://fallout.fandom.com/wiki/Aiding_the_Outcasts; https://fallout.fandom.com/wiki/Bailey%27s_Crossroads_Metro; https://fallout.fandom.com/wiki/Anchorage_Reclamation_simulation"
 
 [[addon]]
 plugin = "ThePitt.esm"
@@ -314,7 +438,7 @@ start_quest = "DLC01Quest01:00108C"
 unlocked_by = "" # unknown: radio-broadcast trigger EDID not verified
 entry_cell = "DLC01TrainTunnel"
 changes = []
-source = "https://fallout.fandom.com/wiki/Into_The_Pitt https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "https://fallout.fandom.com/wiki/Into_The_Pitt; https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
 
 [[addon]]
 plugin = "BrokenSteel.esm"
@@ -322,7 +446,7 @@ start_quest = "DLC03BS1:000802"
 unlocked_by = "MQ11"
 entry_cell = "DLC03RelayStationEntrance"
 changes = ["MQ11", "DLC03BS1", "DLC03BS2", "DLC03BS3"]
-source = "https://fallout.fandom.com/wiki/Death_From_Above https://fallout.fandom.com/wiki/Satellite_relay_station https://fallout.fandom.com/wiki/Adams_Air_Force_Base https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "https://fallout.fandom.com/wiki/Death_From_Above; https://fallout.fandom.com/wiki/Satellite_relay_station; https://fallout.fandom.com/wiki/Adams_Air_Force_Base; https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
 
 [[addon]]
 plugin = "PointLookout.esm"
@@ -330,7 +454,7 @@ start_quest = "DLC04MQ01:005846"
 unlocked_by = "" # unknown: radio-message trigger EDID not verified
 entry_cell = "PointLookoutStart"
 changes = []
-source = "https://fallout.fandom.com/wiki/The_Local_Flavor https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "https://fallout.fandom.com/wiki/The_Local_Flavor; https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
 
 [[addon]]
 plugin = "Zeta.esm"
@@ -338,4 +462,4 @@ start_quest = "DLC05MZ1:000802"
 unlocked_by = "" # unknown: beacon-activation trigger EDID not verified
 entry_cell = "ReconCraftTheta"
 changes = []
-source = "https://fallout.fandom.com/wiki/Not_of_This_World https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+source = "https://fallout.fandom.com/wiki/Not_of_This_World; https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
