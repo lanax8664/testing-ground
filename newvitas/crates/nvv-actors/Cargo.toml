@@ -1,0 +1,24 @@
+[package]
+name = "nvv-actors"
+description = "PC cooker for New Vitas' actors: appearance resolved with NVForever's fnv-actor, parts in the skeleton's bind pose, idle clips sampled, placed actors listed"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+fnv-world = { path = "../../../nvforever/crates/fnv-world" }
+fnv-sim = { path = "../../../nvforever/crates/fnv-sim" }
+fnv-actor = { path = "../../../nvforever/crates/fnv-actor" }
+fnv-nif = { path = "../../../nvforever/crates/fnv-nif" }
+fnv-collide = { path = "../../../nvforever/crates/fnv-collide" }
+fnv-combat = { path = "../../../nvforever/crates/fnv-combat" }
+# Scripts decoded for their PlayGroup calls (`--objects`).
+fnv-script = { path = "../../../nvforever/crates/fnv-script" }
+serde_json = "1"
+glam = "0.30"
+fnv-dds = { path = "../../../nvforever/crates/fnv-dds" }
+nvv-mesh = { path = "../nvv-mesh" }
+nvv-cooked = { path = "../nvv-cooked" }
+nvv-cook = { path = "../nvv-cook" }

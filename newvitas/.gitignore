@@ -1,0 +1,14 @@
+/target/
+/out/
+/dist/
+/cooked/
+/static/schemas/
+*.vpk
+*.elf
+*.dmp
+*.psp2dmp
+
+# Local and generated LiveArea images and trophy metadata.
+/static/sce_sys/icon0.png
+/static/sce_sys/livearea/contents/*.png
+/static/sce_sys/trophy/

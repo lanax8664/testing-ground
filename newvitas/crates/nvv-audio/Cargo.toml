@@ -1,0 +1,12 @@
+[package]
+name = "nvv-audio"
+description = "New Vitas sound: decoding (Ogg Vorbis, WAV, MP3) and a stereo mixer, the same on the Vita and the PC"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+glam = "0.30"
+# The decoder NVForever's player already uses through rodio (pure Rust, MPL-2.0).
+symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "vorbis", "mp3", "wav", "pcm", "adpcm"] }

@@ -1,0 +1,325 @@
+{
+  "format": "fnv.script.actions/1",
+  "title": "[design, #2534] Fort confiscation and weather-station weapon return",
+  "given": [
+    {
+      "kind": "menu",
+      "menu": 1001,
+      "open": false
+    },
+    {
+      "kind": "quest",
+      "quest": "VMQTops",
+      "running": false,
+      "completed": true,
+      "stage": 80,
+      "done": [
+        80
+      ]
+    },
+    {
+      "kind": "global",
+      "name": "VStoryEventBennyKilledCasino",
+      "value": 1
+    },
+    {
+      "kind": "global",
+      "name": "VStoryState",
+      "value": 20
+    },
+    {
+      "kind": "item_count",
+      "of": "player",
+      "item": "VPlatinumChip",
+      "count": 1
+    },
+    {
+      "kind": "actor_value",
+      "of": "player",
+      "av": "Medicine",
+      "value": 80
+    }
+  ],
+  "actions": [
+    {
+      "op": "note",
+      "text": "[design, #2534] Begin after the casino outcome with the chip carried. Movement actions stand in for travel and conversation actions stand in for player choices. This route stops after the weather-station guard returns the stored equipment; it does not continue the Legion campaign."
+    },
+    {
+      "op": "note",
+      "text": "[documented: supplied #2534 actions, main session 2026-11-14] The Strip encounter leads to the invitation to visit the Fort. [design] Wait for that encounter, then take the offered route to Cottonwood Cove."
+    },
+    {
+      "op": "move_player",
+      "to": "scripted:VStreetEventStarterScript"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 3
+    },
+    {
+      "op": "get_ref",
+      "ref": "VVulpesIncultaStripRef",
+      "fields": [
+        "disabled"
+      ],
+      "label": "Vulpes on the Strip"
+    },
+    {
+      "op": "talk",
+      "actor": "VVulpesIncultaStripRef",
+      "label": "Vulpes greets"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformTheFortVVulpesIncultaStripTopic002",
+      "label": "Vulpes: go to Cottonwood Cove"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "wait_quest",
+      "quest": "VMQ02",
+      "field": "done.1",
+      "value": true,
+      "max_frames": 1200,
+      "label": "milestone: VMQ02 1 (sent to the Fort)"
+    },
+    {
+      "op": "note",
+      "text": "[design, #2534] Move to Lucullus and choose the barge trip, then let its quest process the move."
+    },
+    {
+      "op": "move_player",
+      "to": "VCCLucullusREF"
+    },
+    {
+      "op": "talk",
+      "actor": "VCCLucullusREF",
+      "label": "Lucullus greets"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformCottonwoodCoveNVCCLucullusTopic000",
+      "label": "Lucullus: ride to the Fort"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 2
+    },
+    {
+      "op": "get_ref",
+      "of": "player",
+      "label": "player after the barge"
+    },
+    {
+      "op": "note",
+      "text": "[design, #2534] Enter the arrival trigger and wait for the Fort arrival milestone before speaking to the entrance guard."
+    },
+    {
+      "op": "trigger_enter",
+      "trigger": "scripted:FortArrivalTriggerScript"
+    },
+    {
+      "op": "wait_quest",
+      "quest": "VMQ02",
+      "field": "done.2",
+      "value": true,
+      "max_frames": 1200,
+      "label": "milestone: VMQ02 2 (at the Fort)"
+    },
+    {
+      "op": "note",
+      "text": "[documented: #2534 owner brief, fnvtool decode/decompile, main session 2026-11-14] The equipment quest confiscates weapons into NVCCPlayerStorageREF. [design] Add one pistol before agreeing, then read both inventories after confiscation."
+    },
+    {
+      "op": "call",
+      "line": "player.AddItem Weap10mmPistol 1",
+      "label": "test aid: one 10mm pistol given (not found in the world: an add_item step sent the pilot to a pistol lying in another worldspace, The Divide in sweep2 and the Capital Wasteland before)"
+    },
+    {
+      "op": "get_item_count",
+      "of": "player",
+      "item": "Weap10mmPistol",
+      "label": "pistol before confiscation"
+    },
+    {
+      "op": "talk",
+      "actor": "FortLegionaryEntranceGreeterRef",
+      "label": "gate guard greets"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformCottonwoodCoveFortLegionaryEntranceGreeterTopic000",
+      "label": "guard: hand over the gear"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 2
+    },
+    {
+      "op": "get_quest",
+      "quest": "FortEquipmentConfiscationQuest",
+      "fields": [
+        "running",
+        "var.bFortEquipmentStored"
+      ],
+      "label": "milestone: gear confiscated"
+    },
+    {
+      "op": "get_item_count",
+      "of": "player",
+      "item": "Weap10mmPistol",
+      "label": "pistol on player after confiscation"
+    },
+    {
+      "op": "get_item_count",
+      "of": "NVCCPlayerStorageREF",
+      "item": "Weap10mmPistol",
+      "label": "pistol in storage after confiscation"
+    },
+    {
+      "op": "get_item_count",
+      "of": "player",
+      "item": "VPlatinumChip",
+      "label": "player chip after confiscation"
+    },
+    {
+      "op": "get_item_count",
+      "of": "FortCaesarRef",
+      "item": "VPlatinumChip",
+      "label": "Caesar chip after confiscation"
+    },
+    {
+      "op": "note",
+      "text": "[design, #2534] Visit Caesar and follow the supplied bunker-task conversation until VMQ02 stage 5, then visit the weather-station guard. Read the chip count as an additional diagnostic."
+    },
+    {
+      "op": "move_player",
+      "to": "FortCaesarRef"
+    },
+    {
+      "op": "talk",
+      "actor": "FortCaesarRef",
+      "label": "Caesar first greeting"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "wait_quest",
+      "quest": "VMQ02",
+      "field": "done.3",
+      "value": true,
+      "max_frames": 1200,
+      "label": "milestone: VMQ02 3 (met Caesar)"
+    },
+    {
+      "op": "choose",
+      "topic": "0x001529B6"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "0x00152986"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "0x001445D2",
+      "label": "Caesar: the bunker task"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "wait_quest",
+      "quest": "VMQ02",
+      "field": "done.5",
+      "value": true,
+      "max_frames": 1200,
+      "label": "milestone: VMQ02 5 (chip handed back, bunker task)"
+    },
+    {
+      "op": "get_item_count",
+      "of": "player",
+      "item": "VPlatinumChip",
+      "label": "player chip for the bunker"
+    },
+    {
+      "op": "move_player",
+      "to": "FortWeatherStationGuardRef"
+    },
+    {
+      "op": "talk",
+      "actor": "FortWeatherStationGuardRef",
+      "label": "weather guard greets"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "choose",
+      "topic": "VFreeformTheFortFortWeatherStationGuardTopic000",
+      "label": "weather guard returns equipment"
+    },
+    {
+      "op": "wait_talk"
+    },
+    {
+      "op": "end_talk"
+    },
+    {
+      "op": "advance_seconds",
+      "seconds": 3
+    },
+    {
+      "op": "dismiss_message_boxes",
+      "max": 2,
+      "wait_frames": 120,
+      "label": "dismiss return notifications"
+    },
+    {
+      "op": "get_quest",
+      "quest": "FortEquipmentConfiscationQuest",
+      "fields": [
+        "running",
+        "var.bFortEquipmentStored",
+        "var.bGimme"
+      ],
+      "label": "quest after return"
+    },
+    {
+      "op": "get_item_count",
+      "of": "player",
+      "item": "Weap10mmPistol",
+      "label": "pistol on player after return"
+    },
+    {
+      "op": "get_item_count",
+      "of": "NVCCPlayerStorageREF",
+      "item": "Weap10mmPistol",
+      "label": "pistol in storage after return"
+    }
+  ]
+}

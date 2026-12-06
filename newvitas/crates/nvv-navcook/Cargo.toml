@@ -1,0 +1,13 @@
+[package]
+name = "nvv-navcook"
+description = "PC cooker for New Vitas' navmeshes: NVForever's nav graph (fnv-nav) cut per exterior cell and cooked interior, neighbours resolved across cell seams"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+fnv-world = { path = "../../../nvforever/crates/fnv-world" }
+fnv-nav = { path = "../../../nvforever/crates/fnv-nav" }
+nvv-cooked = { path = "../nvv-cooked" }

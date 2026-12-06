@@ -1,0 +1,18 @@
+[package]
+name = "nvv-game"
+description = "New Vitas gameplay on top of the renderer and the physics: combat"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+glam = "0.30"
+nvv-cooked = { path = "../nvv-cooked" }
+nvv-render = { path = "../nvv-render" }
+nvv-audio = { path = "../nvv-audio" }
+nvv-phys = { path = "../nvv-phys" }
+fnv-combat = { path = "../../../nvforever/crates/fnv-combat" }
+fnv-sim = { path = "../../../nvforever/crates/fnv-sim" }
+serde = "1"
+serde_json = "1"

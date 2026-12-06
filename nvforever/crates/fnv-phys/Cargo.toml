@@ -1,0 +1,37 @@
+[package]
+name = "fnv-phys"
+description = "Physics for Fallout: New Vegas worlds: rapier3d bodies from collision shapes and terrain, queries and a kinematic character controller"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-collide = { path = "../fnv-collide" }
+fnv-esm = { path = "../fnv-esm" }
+fnv-world = { path = "../fnv-world" }
+# Pinned exactly: traces are compared bit for bit, and rapier may change results between
+# patch releases.
+rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Spans round the parts of a fixed step (`PhysWorld::step`), seen as zones in the engine's
+# Tracy build; the version the other crates use.
+tracing = "0.1"
+
+[features]
+default = ["debug-lines"]
+# The collision wireframe (`debug_lines`, the engine's collision view): rapier's
+# debug-render pipeline, which adds no crates and only reads the world.
+debug-lines = ["rapier3d/debug-render"]
+# rapier's own stage timers, summed in `Stats::solver_us` (the engine's profile build turns
+# it on; results are unchanged, only timers are read).
+solver-timers = ["rapier3d/profiler", "dep:windows-sys"]
+
+[target.'cfg(windows)'.dependencies]
+# Where the step runs (`step_cores`, #2082): the processor, its efficiency class and the
+# thread's cycles; only with `solver-timers`.
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+[dev-dependencies]
+proptest = "1"

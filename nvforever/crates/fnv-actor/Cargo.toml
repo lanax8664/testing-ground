@@ -1,0 +1,22 @@
+[package]
+name = "fnv-actor"
+description = "Actor appearance for Fallout: New Vegas: which skeleton, body parts, head parts, hair and worn armour make up a placed NPC (headless)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-snap = { path = "../fnv-snap" }
+fnv-esm = { path = "../fnv-esm" }
+fnv-world = { path = "../fnv-world" }
+fnv-sim = { path = "../fnv-sim" }
+fnv-nif = { path = "../fnv-nif" }
+serde.workspace = true
+serde_json.workspace = true
+rand_chacha = "0.9"
+rand_core = "0.9"
+rayon = "1"
+
+[dev-dependencies]
+# The archives, for the real-data test of the `.tri` reader (skipped without game data).
+fnv-vfs = { path = "../fnv-vfs" }

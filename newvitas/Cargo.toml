@@ -1,0 +1,55 @@
+[package]
+name = "newvitas"
+description = "Fallout: New Vegas on PS Vita, built on NVForever's format crates"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# NVForever's format crates (clean-room, GPL-3.0-or-later), from the local clone.
+fnv-bsa = { path = "../nvforever/crates/fnv-bsa" }
+rayon = "1"
+nvv-esm = { path = "crates/nvv-esm" }
+nvv-render = { path = "crates/nvv-render" }
+nvv-cooked = { path = "crates/nvv-cooked" }
+nvv-phys = { path = "crates/nvv-phys" }
+nvv-game = { path = "crates/nvv-game" }
+nvv-audio = { path = "crates/nvv-audio" }
+nvv-ragdoll = { path = "crates/nvv-ragdoll" }
+# The original game's saves (.fos) imported from the main menu.
+nvv-fos = { path = "crates/nvv-fos" }
+fnv-nif = { path = "../nvforever/crates/fnv-nif" }
+# NVForever's game layer (quests, scripts, dialogue, AI), being brought to the Vita.
+fnv-game = { path = "../nvforever/crates/fnv-game" }
+fnv-sim = { path = "../nvforever/crates/fnv-sim" }
+fnv-esm = { path = "../nvforever/crates/fnv-esm" }
+fnv-script = { path = "../nvforever/crates/fnv-script" }
+fnv-snap = { path = "../nvforever/crates/fnv-snap" }
+fnv-ai = { path = "../nvforever/crates/fnv-ai" }
+fnv-nav = { path = "../nvforever/crates/fnv-nav" }
+# The combat rules (damage, criticals, spread, VATS chance) on the cooked game settings.
+fnv-combat = { path = "../nvforever/crates/fnv-combat" }
+glow = "0.16"
+glam = "0.30"
+serde_json = "1"
+serde = "1"
+rand_core = "0.9"
+rand_chacha = "0.9"
+
+[package.metadata.vita]
+title_id = "NVTS00001"
+title_name = "New Vitas"
+assets = "static"
+build_std = "std,panic_unwind"
+# No "-s": built as unsafe homebrew (needs "Enable unsafe homebrew" in HENkaku settings).
+vita_make_fself_flags = []
+
+[profile.release]
+opt-level = 3
+debug = 1          # line tables for crash dumps
+codegen-units = 1
+lto = "thin"
+
+[workspace]
+members = [".", "crates/nvv-esm", "crates/nvv-mesh", "crates/nvv-render", "crates/nvv-cooked", "crates/nvv-cook", "crates/nvv-actors", "crates/nvv-phys", "crates/nvv-game", "crates/nvv-dialogue", "crates/nvv-audio", "crates/nvv-music", "crates/nvv-navcook", "crates/nvv-ragdoll", "crates/nvv-cooker", "crates/nvv-fos", "crates/nvv-verify"]

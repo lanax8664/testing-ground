@@ -1,0 +1,121 @@
+# The totals `fnvtool script cover <Data> <the ten masters> --schema schemas/fnv --actions
+# crates/fnv-game/walkthrough` must print (its "summary"): the smoke scenario
+# walkthrough-coverage (tools/smoke/scenarios.toml) expects each value below, by its JSON
+# path, to equal the run's (docs/handoff/mq-walkthrough-2026-10-27.md §5).
+#
+# A branch that adds a chain or makes one reach further raises these numbers and changes
+# them here in the same branch; a drop fails the run (find what the branch lost before
+# lowering anything). Two branches that both raised a number conflict here when merged:
+# run the command again on the merge and write what it prints, never keep both lines.
+# Each chain's own mq-* scenario checks its milestones; this file only counts.
+
+[summary.quests]
+total = 228
+touched = 195
+completed = 166
+
+[summary.stages]
+total = 1405
+# 941 -> 940 (missing_settable 102 -> 103): VMQTops 45, Benny's escape passage, is no longer
+# reached. 6136429a9 (round 15 chain fixes) took the passage's trigger out of
+# fail-benny-fled: talked out of the ambush, Benny is disabled by his line's script and only
+# his flee package unlocks the passage's elevator, so a player on that path finds it locked
+# (the chain's note); the passage's end in 2EOVault21 has no navmesh either. #3522.
+reached = 940
+settable = 1043
+by_variable = 0
+missing_settable = 103
+missing_by_variable = 0
+reached_unsettable = 0
+set_calls_quest_by_variable = 0
+
+[summary.scripts]
+total = 3488
+# 1199 -> 1194 (blocks.run 1652 -> 1647, lines.said 2490 -> 2477, actors.touched 268 -> 267):
+# issue 2157 takes back what issue 1606 added (b1a391568: +5, +5, +13, +1). A chosen Goodbye
+# line holds the player again, so game time stands still while it is said and the five quest
+# scripts (VMS04, VMS50, NVDLC01MQ02a, NVDLC04 Ulysses' barks and the Temple's marked men)
+# no longer run a block in that time, nor do Mobius, Ulysses, Colonel Moore, the Scribe
+# teacher and Dog say the extra lines. Every chain's own mq-* scenario passes.
+# 1194 -> 1195: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
+# V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
+# 1195 -> 1208 (blocks.run 1649 -> 1662, lines.said 2491 -> 2507, actors.touched 268 -> 269,
+# results info 1666 -> 1673, terminal 46 -> 48): a rise measured on main 21c22cbe2 against
+# 807cf2304 (1203 / 1657 there, #3522), from the merges since the last update (the quest
+# pilot's chain stand-ins among them); written as measured, each chain's mq-* scenario keeps
+# its own milestones.
+# lines.said 2507 -> 2508, results info 1673 -> 1675 (#1113): that-lucky-old-sun says goodbye
+# to Fantastic, whose GOODBYE line 0x000E360D (begin and end scripts) gives the password note.
+touched = 1208
+
+[summary.blocks]
+total = 5690
+# 1635 -> 1634: a Nightkin killed by come-fly-with-me no longer starts combat a frame after
+# its death, so REPCONDavisonSCRIPT's OnStartCombat (run on a corpse) is not counted. #1282's
+# runner did it on c665a84b; main a1dcaa54 (after #1287) reads 1634 and info.run 1638 too.
+# 1651 -> 1652 (lines.said 2481 -> 2490, info.run 1659 -> 1662): #1767 (8c994614) lets a
+# script's Say/SayTo say a fixed speaker's line when no line passes the speaker check, so
+# the Dead Money narrator and the Old World Blues intercoms say Elijah's (+2), Borous's
+# (+4) and Mobius's (+3) lines, and NVDLC03MobiusIntercomSCRIPT runs one more block.
+# 1647 -> 1649: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
+# V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
+run = 1662
+
+[summary.lines]
+total = 28896
+# 2477 -> 2476 (2490 -> 2489 before #2158 merged): #2156 says DeathResponse at most once per 20 s. tops-ambush kills the four
+# goons back to back; Lucky38Marilyn answered more than one of them and now answers the
+# first only (0x001751AF, a Random DeathResponse line of GenericAdultCombat, is no longer said).
+# 2476 -> 2491: #2378, a quest's condition on the speaker lets a voice type without Allow
+# Default Dialog say the quest's lines. Newly said: ED-E's first greeting 0x001579D7 (the hire
+# line 0x001579C3 is now chosen in the conversation instead of said by say_info) and its death
+# sound 0x0015897C; the securitrons' "Engaging target." 0x0015EEFF and death sound 0x0015EF14
+# (vDialogueSecuritron); a first-generation super mutant's death line 0x0015CD35; the White
+# Legs' death sounds 0x020102DD-DF in place of GenericAdultCombat's 0x020112E4; the rest are
+# other picks from Random pools after those. No chain's stages changed.
+# claude/nvse-mod-tools with this main measures 2491 too [measured 2026-11-13].
+# 2491 -> 2489: #2582, a script's Say/SayTo of the topic its speaker is saying leaves the line
+# playing. In the four lonesome-road chains, ED-E's NVDLC04EDEHappy line 0x01008A37 is no
+# longer cut by a second SayTo of its topic for the topic's other Random line 0x01008A38, and
+# with one Random pick fewer, a robot killed later says another Death variant than
+# GenericRobot's "Bzzzt." 0x00080DAE. The chains' stages, observations and final state are the
+# same with and without the change [measured 2026-11-14, lonesome-road-launch, fnvtool script run].
+# 2489 -> 2491: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
+# V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
+# 2508 -> 2510: #5013, a quest's speaker conditions open a fixed-speaker line. The
+# companion-ede chain now plays ED-E's audio logs of "ED-E My Love" (vDialogueEDE) through
+# EDEDialoguePackage02/03, and lines 0x00157F17 and 0x00158829 are said; both are in that
+# chain's coverage log on main [measured 2026-12-01, fnvtool script cover --log-dir] (#5129).
+said = 2510
+
+[summary.actors]
+with_lines = 704
+# 267 -> 268: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
+# V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
+# 269 -> 270: #5013's two audio-log lines above (companion-ede): one more actor says a line (#5129).
+touched = 270
+
+[summary.results.info]
+total = 8639
+# 1662 -> 1663: the begin script of ED-E's first greeting (EnablePlayerControls, #2378).
+# 1663 -> 1666: #2687's new chain there-stands-the-grass-spore-purge (Keely's line 0x000F43F8 said,
+# V22TrapGasSCRIPT 0x000EF405's OnHitWith and OnDestructionStageChange run on the purge gas).
+run = 1675
+
+[summary.results.package]
+total = 558
+run = 30
+
+[summary.results.stage]
+total = 1040
+run = 830
+
+[summary.results.terminal]
+total = 384
+run = 48
+
+[summary.untouched_quests]
+main = 4
+faction = 1
+add-on = 6
+other = 22

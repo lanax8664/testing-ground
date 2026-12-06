@@ -1,0 +1,15 @@
+[package]
+name = "nvv-cooked"
+description = "File format of New Vitas' cooked cells (geometry baked per cell, texture and alpha mode)"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The code page of the game's text (text.rs).
+fnv-util = { path = "../../../nvforever/crates/fnv-util" }
+# zlib streams for packed files (pure Rust backend, the same one fnv-inflate uses on the Vita).
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

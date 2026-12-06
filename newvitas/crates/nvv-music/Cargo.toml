@@ -1,0 +1,13 @@
+[package]
+name = "nvv-music"
+description = "PC cooker for New Vitas' music: the audio markers, media location controllers and location sets of the Mojave and the cooked interiors (NVForever's fnv_world::audio), and their MP3 files"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+fnv-world = { path = "../../../nvforever/crates/fnv-world" }
+nvv-cooked = { path = "../nvv-cooked" }
+nvv-cook = { path = "../nvv-cook" }

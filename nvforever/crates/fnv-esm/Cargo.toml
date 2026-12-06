@@ -1,0 +1,26 @@
+[package]
+name = "fnv-esm"
+description = "TES4-family plugin (ESM/ESP) parser with schema-as-data decoding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-snap = { path = "../fnv-snap" }
+fnv-util = { path = "../fnv-util" }
+fnv-inflate = { path = "../fnv-inflate" }
+serde_json.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+bytes = "1.9"
+rayon = "1"
+tracing = "0.1"
+# The load order's index keeps a FormID's single definition inline (#1994).
+smallvec = "1"
+
+# PS Vita has no mmap (vita-probe branch): plugins are read into memory there.
+[target.'cfg(not(target_os = "vita"))'.dependencies]
+memmap2 = "0.9"
+
+[dev-dependencies]
+proptest = "1"

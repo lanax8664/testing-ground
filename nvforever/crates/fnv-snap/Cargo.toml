@@ -1,0 +1,13 @@
+[package]
+name = "fnv-snap"
+description = "A complete binary snapshot of built game data (every field, unlike the JSON reports' serde): built on the PC, loaded on small machines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fnv-snap-derive = { path = "../fnv-snap-derive" }
+serde_json.workspace = true
+# The record bytes fnv-esm shares (the version it uses).
+bytes = "1.9"

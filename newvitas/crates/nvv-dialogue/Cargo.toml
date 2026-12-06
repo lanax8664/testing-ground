@@ -1,0 +1,32 @@
+[package]
+name = "nvv-dialogue"
+description = "PC cooker for New Vitas' conversations: NVForever's headless dialogue run from the new-game state, the lines and choices of each NPC written for the Vita"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-snap = { path = "../../../nvforever/crates/fnv-snap" }
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+fnv-sim = { path = "../../../nvforever/crates/fnv-sim" }
+fnv-combat = { path = "../../../nvforever/crates/fnv-combat" }
+fnv-game = { path = "../../../nvforever/crates/fnv-game" }
+fnv-script = { path = "../../../nvforever/crates/fnv-script" }
+fnv-voice = { path = "../../../nvforever/crates/fnv-voice" }
+fnv-vfs = { path = "../../../nvforever/crates/fnv-vfs" }
+fnv-util = { path = "../../../nvforever/crates/fnv-util" }
+# nvv-cjkfont: draws a translation's Chinese characters from a font of the PC (as NVForever does).
+swash = "0.2.10"
+fnv-dds = { path = "../../../nvforever/crates/fnv-dds" }
+serde_json = "1"
+rand_core = "0.9"
+fnv-ai = { path = "../../../nvforever/crates/fnv-ai" }
+fnv-nav = { path = "../../../nvforever/crates/fnv-nav" }
+nvv-audio = { path = "../nvv-audio" }
+nvv-cooked = { path = "../nvv-cooked" }
+fnv-world = { path = "../../../nvforever/crates/fnv-world" }
+fnv-save = { path = "../../../nvforever/crates/fnv-save" }
+nvv-fos = { path = "../nvv-fos" }
+nvv-game = { path = "../nvv-game" }
+glam = "0.30"

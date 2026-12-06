@@ -1,0 +1,29 @@
+[package]
+name = "nvv-render"
+description = "OpenGL (ES 2 style) renderer for New Vitas: vitaGL on the Vita, desktop GL for the PC preview"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+glow = "0.16"
+glam = "0.30"
+fnv-dds = { path = "../../../nvforever/crates/fnv-dds" }
+fnv-bsa = { path = "../../../nvforever/crates/fnv-bsa" }
+fnv-nif = { path = "../../../nvforever/crates/fnv-nif" }
+nvv-esm = { path = "../nvv-esm" }
+nvv-mesh = { path = "../nvv-mesh" }
+nvv-cooked = { path = "../nvv-cooked" }
+# The game's interface fonts (NVForever, clean-room).
+fnv-font = { path = "../../../nvforever/crates/fnv-font" }
+
+[target.'cfg(not(target_os = "vita"))'.dev-dependencies]
+glutin = "0.32"
+glutin-winit = "0.5"
+winit = "0.30"
+raw-window-handle = "0.6"
+png = "0.17"
+nvv-phys = { path = "../nvv-phys" }
+nvv-game = { path = "../nvv-game" }
+nvv-audio = { path = "../nvv-audio" }

@@ -1,0 +1,15 @@
+[package]
+name = "fnv-combat"
+description = "Combat for Fallout: New Vegas (headless): weapon, ammo, projectile, explosion and body-part data, the damage rules and the attack cycle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-snap = { path = "../fnv-snap" }
+fnv-util = { path = "../fnv-util" }
+fnv-esm = { path = "../fnv-esm" }
+fnv-sim = { path = "../fnv-sim" }
+serde.workspace = true
+serde_json.workspace = true
+rayon = "1"

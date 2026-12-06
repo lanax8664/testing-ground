@@ -1,0 +1,15 @@
+[package]
+name = "nvv-ragdoll"
+description = "Ragdolls of the dead on the Vita: the cooked Havok bodies and joints, simulated with rapier"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# The version NVForever's fnv-phys pins (its joint conversion is followed here).
+rapier3d = "=0.36.1"
+glam = "0.30"
+
+[dev-dependencies]
+nvv-cooked = { path = "../nvv-cooked" }

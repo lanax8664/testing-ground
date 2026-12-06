@@ -1,0 +1,16 @@
+[package]
+name = "nvv-fos"
+description = "An original game's save (.fos) as a New Vitas save slot, on the PC (nvv-fosimport) and on the Vita (the main menu's IMPORT)"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-game = { path = "../../../nvforever/crates/fnv-game" }
+fnv-sim = { path = "../../../nvforever/crates/fnv-sim" }
+fnv-save = { path = "../../../nvforever/crates/fnv-save" }
+nvv-game = { path = "../nvv-game" }
+nvv-cooked = { path = "../nvv-cooked" }
+glam = "0.30"
+serde_json = "1"

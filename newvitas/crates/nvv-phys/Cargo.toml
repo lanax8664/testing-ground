@@ -1,0 +1,11 @@
+[package]
+name = "nvv-phys"
+description = "The player on foot for New Vitas: cooked collision streamed around the player and a capsule character"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+glam = "0.30"
+nvv-cooked = { path = "../nvv-cooked" }

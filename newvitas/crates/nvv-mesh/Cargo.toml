@@ -1,0 +1,15 @@
+[package]
+name = "nvv-mesh"
+description = "NIF models and LAND terrain to flat, GPU-ready meshes for New Vitas"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# NVForever's NIF reader (clean-room, schema-driven).
+fnv-nif = { path = "../../../nvforever/crates/fnv-nif" }
+nvv-esm = { path = "../nvv-esm" }
+
+[dev-dependencies]
+fnv-bsa = { path = "../../../nvforever/crates/fnv-bsa" }

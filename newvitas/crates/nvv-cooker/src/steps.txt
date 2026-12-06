@@ -1,0 +1,91 @@
+# New Vitas cook steps, in order. One step a line: `<name> <tool> <arguments>`.
+#
+# The tool is an executable next to nvv-cooker (`nvv-cook` runs `nvv-cook.exe`), or `@logic`,
+# done by the cooker itself. Words in braces are filled in:
+#   {data}     the game's Data folder (read only, never written)
+#   {esm}      NVForever's ESM schema folder (schemas/fnv next to the cooker)
+#   {nif}      NVForever's NIF schema folder (schemas/nif)
+#   {out}      the cooked folder being made (copied to ux0:data/newvitas/cooked)
+#   {logic}    the logic plugins' folder (`@logic` writes it under {out}/_work)
+#   {plugins}  the load order found in {data}, masters first
+# A step marked `?` before its name may fail without stopping the cook (it is reported).
+# A finished step leaves `{out}/_work/done/<name>`; a new run goes on from the first step
+# without one (`--from <name>` runs that step and every one after it again, `--only <name>`
+# runs one step).
+
+# NVForever's game data for the Vita (its quests, scripts, dialogue): the plugins without the
+# landscape, navmeshes and set dressing, then one snapshot file.
+logic        @logic       {data} {logic} {plugins}
+gamesnap     nvv-gamesnap {logic} {esm} {out}/game.snap {plugins}
+
+# The Mojave: every exterior cell, the distant land, sky, water, map markers, interface
+# text and fonts, the Pip-Boy's map, the player's sounds.
+world        nvv-cook     {data} {nif} {out} --all --lod --sky --water --places --ui --map --sounds {plugins}
+# The worldspaces the doors lead to (Freeside, The Strip...) and the add-ons' own.
+worlds       nvv-cook     {data} {nif} {out} --radius -1 --worlds --dlc {plugins}
+places       nvv-cook     {data} {nif} {out} --radius -1 --places --worlds-meta --dlc {plugins}
+# The interiors the doors of every cooked worldspace reach (after `worlds`: those of
+# Freeside, The Strip and the add-ons are reached from their own cells).
+interiors    nvv-cook     {data} {nif} {out} --radius -1 --interiors 5000 {plugins}
+# Collision of every exterior cell and interior; the interiors' lamps.
+collision    nvv-cook     {data} {nif} {out} --all --only-collision {plugins}
+lamps        nvv-cook     {data} {nif} {out} --radius -1 --lights {plugins}
+
+# The placed NPCs and creatures (models, clips, faces), then what goes with them.
+actors       nvv-actors   {data} {esm} {nif} {out} {plugins}
+# Who is hostile at the start and with what (read by --arms).
+hostility    nvv-hostility {logic} {esm} {out} {plugins}
+weapons      nvv-actors   {data} {esm} {nif} {out} --weapons {plugins}
+# The scoped weapons' pictures (MOD3): every shape, for the Vita's scope view.
+scopes       nvv-actors   {data} {esm} {nif} {out} --scopes {plugins}
+# The explosions' own particle effects (their EXPL models' systems).
+blastfx      nvv-actors   {data} {esm} {nif} {out} --explosion-fx {plugins}
+firstperson  nvv-actors   {data} {esm} {nif} {out} --firstperson {pistol} {plugins}
+arms         nvv-actors   {data} {esm} {nif} {out} --arms {plugins}
+pipboy       nvv-actors   {data} {esm} {nif} {out} --pipboy {plugins}
+footsteps    nvv-actors   {data} {esm} {nif} {out} --footsteps {plugins}
+loot         nvv-actors   {data} {esm} {nif} {out} --loot {plugins}
+furniture    nvv-actors   {data} {esm} {nif} {out} --furniture {plugins}
+loose        nvv-actors   {data} {esm} {nif} {out} --loose {plugins}
+opening      nvv-actors   {data} {esm} {nif} {out} --opening {plugins}
+objects      nvv-actors   {data} {esm} {nif} {out} --objects {plugins}
+lockpick     nvv-actors   {data} {esm} {nif} {out} --lockpick {plugins}
+spawns       nvv-actors   {data} {esm} {nif} {out} --spawns {plugins}
+gore         nvv-actors   {data} {esm} {nif} {out} --gore {plugins}
+destruct     nvv-actors   {data} {esm} {nif} {out} --destruct {plugins}
+idles        nvv-actors   {data} {esm} {nif} {out} --idles {plugins}
+creatureattacks nvv-actors {data} {esm} {nif} {out} --creature-attacks {plugins}
+soun         nvv-actors   {data} {esm} {nif} {out} --soun {plugins}
+imads        nvv-actors   {data} {esm} {nif} {out} --imads {plugins}
+weatherfx    nvv-actors   {data} {esm} {nif} {out} --weatherfx {plugins}
+creator      nvv-actors   {data} {esm} {nif} {out} --creator {plugins}
+
+# The cells baked again without what is now drawn on its own (objects a script enables or
+# moves in place).
+toggled      nvv-cook     {data} {nif} {out} --radius -1 --toggled {plugins}
+animated     nvv-cook     {data} {nif} {out} --radius -1 --animated {plugins}
+
+# The NPCs' paths, who is hostile at the start, their conversations.
+navcook      nvv-navcook  {data} {esm} {out} {plugins}
+navpieces    nvv-navpieces {data} {esm} {out} {plugins}
+dialogue     nvv-dialogue {data} {esm} {out} {plugins}
+
+# Music, radio, loading screens and the main menu, the map's and HUD's pictures.
+music        nvv-music    {data} {esm} {out} {plugins}
+radio        nvv-radio    {data} {esm} {out} {plugins}
+loading      nvv-loading  {data} {out} --menu {esm} {plugins}
+# A Chinese translation's characters, drawn from a font of this PC (the game's fonts have
+# none); nothing for a text in another code page.
+cjkfont      nvv-cjkfont  {data} {out} {plugins}
+# The lock's metal for the lockpicking screen.
+lockmat      nvv-actors   --lockpick-material {data} {out}
+# The achievements' names and descriptions, from Steam's own cache of the game's stats schema
+# (a Steam copy only: a GOG copy has none, and the game plays without them).
+?achievements @achievements {out}
+
+# The voices and their lip sync, then everything packed into a few big files (the Vita's
+# card opens a file in a folder of thousands slowly).
+voices       nvv-voices   {data} {out} {plugins}
+lips         nvv-lips     {data} {out} {plugins}
+voicepak     nvv-voicepak {out}
+texpak       nvv-texpak   {out}

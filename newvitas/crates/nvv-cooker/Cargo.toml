@@ -1,0 +1,18 @@
+[package]
+name = "nvv-cooker"
+description = "New Vitas's data cooker: finds the player's own Fallout: New Vegas and runs every cook step for the Vita"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "nvv-cooker"
+path = "src/main.rs"
+
+[dependencies]
+# The code page of the game's text: guessed from the plugins (NVForever's text_guess), given
+# to the tools and written in the cooked folder.
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+fnv-util = { path = "../../../nvforever/crates/fnv-util" }
+nvv-cooked = { path = "../nvv-cooked" }

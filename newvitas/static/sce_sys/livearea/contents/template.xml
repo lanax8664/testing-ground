@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<livearea style="a1" format-ver="01.00" content-rev="3">
+  <livearea-background>
+    <image>bg.png</image>
+  </livearea-background>
+  <gate>
+    <startup-image>startup.png</startup-image>
+  </gate>
+  <frame id="frame2">
+    <liveitem>
+      <target>psla:-mods</target>
+      <background valign="center" align="center">mods.png</background>
+    </liveitem>
+  </frame>
+</livearea>

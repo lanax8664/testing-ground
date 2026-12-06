@@ -1,0 +1,16 @@
+[package]
+name = "nvv-verify"
+description = "Reads every cooked file the Vita reads, with this build's types, and the card's saves: stale data is found on the PC, not on the Vita"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+fnv-combat = { path = "../../../nvforever/crates/fnv-combat" }
+fnv-game = { path = "../../../nvforever/crates/fnv-game" }
+fnv-sim = { path = "../../../nvforever/crates/fnv-sim" }
+fnv-snap = { path = "../../../nvforever/crates/fnv-snap" }
+nvv-game = { path = "../nvv-game" }
+serde = "1"
+serde_json = "1"

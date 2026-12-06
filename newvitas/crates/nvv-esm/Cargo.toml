@@ -1,0 +1,15 @@
+[package]
+name = "nvv-esm"
+description = "Lean, lazy ESM/ESP record store for the PS Vita (index resident, data read on demand)"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Low-level record/group headers, decompression and subrecord parsing (NVForever, clean-room).
+fnv-esm = { path = "../../../nvforever/crates/fnv-esm" }
+bytes = "1.9"
+
+[dev-dependencies]
+fnv-bsa = { path = "../../../nvforever/crates/fnv-bsa" }

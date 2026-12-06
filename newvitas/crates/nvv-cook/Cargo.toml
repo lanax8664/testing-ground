@@ -1,0 +1,22 @@
+[package]
+name = "nvv-cook"
+default-run = "nvv-cook"
+description = "PC tool: bakes exterior cells and their textures from the user's game files for the Vita"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+nvv-cooked = { path = "../nvv-cooked" }
+# Vertex cache ordering of baked batches (meshoptimizer, MIT).
+meshopt = "0.4"
+nvv-esm = { path = "../nvv-esm" }
+nvv-mesh = { path = "../nvv-mesh" }
+fnv-nif = { path = "../../../nvforever/crates/fnv-nif" }
+fnv-dds = { path = "../../../nvforever/crates/fnv-dds" }
+fnv-bsa = { path = "../../../nvforever/crates/fnv-bsa" }
+# Havok collision shapes out of NIFs (NVForever, clean-room).
+fnv-collide = { path = "../../../nvforever/crates/fnv-collide" }
+# Convex hulls of collision shapes (the version NVForever pins through rapier).
+parry3d = "=0.31.1"
