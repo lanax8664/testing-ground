@@ -57,20 +57,20 @@ E4 FACT.DATA + CTDA field meanings (JSON delta) - queued (re-ask of D3)
 E5 wasteland encounters from real LVLC/LVLN/ECZN IDs (TOML) - queued (re-ask of D4)
 E6 DLC entry flow, real QUST/WRLD IDs (TOML) - queued (re-ask of D5)
 E7 sneak formula on the 15 real GMSTs (Rust + tests) - queued (re-ask of D6)
-C5 Megaton bomb: no answer -> re-asked as D9
-C6 GNR / Three Dog: no answer -> re-asked as D10
-C7 limbs: no answer -> re-asked as E1
+C5 Megaton bomb: late answer WEAK (MS11/MS12 IDs ok but stages 1,2,3,20,... invented, 0 verified), not adopted; D9 stays
+C6 GNR: late answer WEAK (scripts/GLOB IDs ok, MQ02 form ID wrong, stages invented), not adopted; D10 stays
+C7 limbs: late answer ADOPTED (fo3_limbs.rs, 13 tests ok); E1 withdrawn: answered by late C7 answer
 C8 condition/repair: no answer -> re-asked as E2
-C9 barter: no answer -> re-asked as E3
-C3 perks redo: no answer -> re-asked as D7
-C4 opening quests redo: no answer -> re-asked as D8
-D7 FO3 perks, 115 real PERK IDs, ranks/level/kind (fo3_perks.toml) - queued
-D8 opening quests CG00-CG04+MQ01, real stage numbers, meanings (fo3_opening_quests.txt) - queued
+C9 barter: late answer ADOPTED (fo3_barter.rs; GMSTs verified; 2 tests fixed via f64 consts); E3 withdrawn: answered by late C9 answer
+C3 perks redo: late answer 115/115 IDs ok but level/ranks all 0, superseded by D7
+C4 opening quests redo: late answer too thin, superseded by D8
+D7 perks: ADOPTED (data/fo3/perks.toml): 115/115 EDID+form ID verified; level/ranks 95/106 right, rest fixed from ESM DATA
+D8 opening quests: ADOPTED (data/fo3/opening_quests.txt): 6 quests, stage lists match ESM exactly; only 24/170 stages have a meaning, rest "?"; C4 answer answered by late D8
 D9 Megaton bomb MS11/MS12 stages + 3 globals, meanings (fo3_megaton.txt) - queued
 D10 GNR/Three Dog MQ02/MS03 stages + globals (fo3_gnr_flags.txt) - queued
-E1 limbs Rust, 6 real GMSTs (fo3_limbs.rs) - queued
-E2 condition/repair Rust, ~30 real GMSTs (fo3_condition.rs) - queued
-E3 barter Rust, 7 real GMSTs (fo3_barter.rs) - queued
+E1 limbs: answered by late C7 answer (withdrawn)
+E2 condition: ADOPTED (fo3_condition.rs; 1 test fixed; GMST list replaced by 5 ESM-verified names; armor DR + vendor repair cost still placeholders)
+E3 barter: answered by late C9 answer (withdrawn)
 C10 sneak: ADOPTED w/ fixes (nvv-game fo3_sneak.rs; 6 tests; 5 of 8 GMSTs invented, real ones now documented) -> re-asked as E7
 D1 levlists: ADOPTED (nvv-game fo3_levels.rs; 10 tests; iLevItemLevelDifferenceMax not in ESM, UNSURE)
 D2 encounters: WEAK, adopted as placeholder (data/fo3/encounters.toml): only 2 EDIDs verify, rest empty -> re-asked as E5

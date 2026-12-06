@@ -1,0 +1,191 @@
+# fo3_megaton.toml
+# Fallout 3 GOTY — Megaton bomb quest logic
+#
+# Evidence policy:
+# Only IDs independently supported by published Fallout 3 technical
+# references are included as reported. Quest stage indices and engine
+# variable assignments have NOT been independently verified against
+# Fallout3.esm in this deliverable.
+#
+# Primary quest:
+# The Power of the Atom
+# Editor ID: MS11
+# FormID: 00014E9E
+# Sources:
+# https://fallout.fandom.com/wiki/The_Power_of_the_Atom
+# https://fallout.fandom.com/wiki/MS11BombScript
+
+[[quest]]
+editor_id = "MS11"
+form_id = "00014E9E"
+source = [
+  "Fallout Wiki: The Power of the Atom",
+  "https://fallout.fandom.com/wiki/The_Power_of_the_Atom",
+  "Fallout Wiki: MS11BombScript",
+  "https://fallout.fandom.com/wiki/MS11BombScript"
+]
+unsure = true
+unsure_reason = "Quest identity is reported by published references, but the record has not been independently checked in Fallout3.esm. Stage indices, stage log entries, script variable assignments, and worldspace/cell enable-disable references have not been verified against the original plugin."
+
+# IMPORTANT:
+# The following stage numbers and assignments appeared in published
+# walkthrough/technical material but have NOT been checked against the
+# QUST INDX subrecords of Fallout3.esm. They are retained as unverified
+# leads, not as acceptance-tested data.
+
+[[quest.stage]]
+index = 1
+meaning = "Optional Leo Stahl Mentats lead."
+sets = []
+next = [2]
+unsure = true
+
+[[quest.stage]]
+index = 2
+meaning = "Optional meeting with Leo Stahl at the water treatment plant."
+sets = []
+next = [3]
+unsure = true
+
+[[quest.stage]]
+index = 3
+meaning = "Optional Mentats stash objective."
+sets = []
+next = [10, 15]
+unsure = true
+
+[[quest.stage]]
+index = 10
+meaning = "Disarm Megaton bomb; Simms route."
+sets = ["Reported MS11.Disarm progression; exact script assignment and value UNSURE."]
+next = [20, 30]
+unsure = true
+
+[[quest.stage]]
+index = 15
+meaning = "Rig Megaton bomb; Burke route."
+sets = ["Reported MS11.BlowUp progression; exact script assignment and value UNSURE."]
+next = [20, 40]
+unsure = true
+
+[[quest.stage]]
+index = 20
+meaning = "Shared bomb objective: disarm or rig to explode."
+sets = []
+next = [30, 40]
+unsure = true
+
+[[quest.stage]]
+index = 30
+meaning = "Bomb successfully disarmed; report to Lucas Simms."
+sets = [
+  "Reported MS11.Disarm progression; exact value UNSURE.",
+  "Megaton remains intact"
+]
+next = []
+unsure = true
+
+[[quest.stage]]
+index = 40
+meaning = "Bomb successfully rigged; proceed to Tenpenny Tower."
+sets = [
+  "Reported MS11.BlowUp progression; exact value UNSURE.",
+  "FusionPulseCharge inventory handling reported; exact script assignment UNSURE."
+]
+next = [50]
+unsure = true
+
+[[quest.stage]]
+index = 50
+meaning = "Activate the detonator at Tenpenny Tower."
+sets = ["Detonation sequence initiated; exact QUST stage-script assignments UNSURE."]
+next = [60]
+unsure = true
+
+[[quest.stage]]
+index = 60
+meaning = "Detonation outcome; quest completion and reward."
+sets = [
+  "Megaton destruction reported",
+  "Karma and reward details require verification against Fallout3.esm and game data"
+]
+next = []
+unsure = true
+
+# Supporting quest: Tenpenny Tower.
+# The editor ID/FormID below are reported by published references, but
+# require direct Fallout3.esm verification before acceptance.
+
+[[quest]]
+editor_id = "MS12"
+form_id = "00014E9F"
+source = [
+  "Fallout Wiki: Tenpenny Tower (quest)",
+  "https://fallout.fandom.com/wiki/Tenpenny_Tower_(quest)"
+]
+unsure = true
+unsure_reason = "Reported quest identity; not independently checked against Fallout3.esm."
+
+# No stage indices are asserted for MS12 because its INDX subrecords
+# have not been independently inspected.
+
+# Character/world-state mechanics: descriptive leads only.
+# These are deliberately not encoded as verified stage records.
+
+[[mechanic]]
+subject = "Lucas Simms"
+meaning = "Associated with the disarm route; can become involved in combat with Burke."
+sets = []
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+unsure_reason = "Exact script variables, hostility factions, and death-state assignments not verified."
+
+[[mechanic]]
+subject = "Mister Burke"
+meaning = "Associated with the bomb-rigging route and the Tenpenny Tower detonation."
+sets = []
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+unsure_reason = "Exact quest-variable assignments and hostility changes not verified."
+
+[[mechanic]]
+subject = "Moriarty"
+meaning = "Associated with Burke's introduction in Moriarty's Saloon."
+sets = []
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+unsure_reason = "Exact quest-variable assignments and dialogue conditions not verified."
+
+[[world_state]]
+outcome = "disarm"
+meaning = "Megaton survives; the bomb is disabled."
+sets = []
+hostility = "Exact NPC/faction hostility changes UNSURE."
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+
+[[world_state]]
+outcome = "detonate"
+meaning = "Megaton is destroyed; the destroyed-location state replaces the intact town state."
+sets = []
+hostility = "Exact hostile NPCs, faction reactions, and cell/reference swaps UNSURE."
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+
+[[world_state]]
+outcome = "tenpenny_tower"
+meaning = "Tenpenny Tower reward/consequence branch associated with detonating Megaton."
+sets = []
+hostility = "Exact resident and faction hostility changes UNSURE."
+source = ["https://fallout.fandom.com/wiki/The_Power_of_the_Atom"]
+unsure = true
+
+[verification]
+toml_parse_verified = true
+quest_editor_ids_reported = 2
+quest_form_ids_reported = 2
+quest_records_independently_verified_against_fallout3_esm = 0
+stage_indices_independently_verified_against_quest_indx = 0
+gmst_records_verified = 0
+verified_count = 0
+verification_note = "This is a parseable, conservative research scaffold, not an acceptance-passing extraction. The editor IDs/FormIDs and stage indices must be checked directly against Fallout3.esm before being treated as verified. Unverified stage leads are explicitly marked unsure."

@@ -22,3 +22,4 @@
 - 12-06 FO3 cook: nvv-loading falls back to distinct LSCR ICON pictures when no loading_desktopNN (0 -> 30 of 68); cooker writes FO3 achievements.json from AddAchievement N in plugin scripts (0 -> 72, names "Achievement N" CHOICE, given_by EDIDs); FNV path unchanged
 - 2026-12-06 judge C2/C10/D1/D2: all 4 adopted (fo3_sneak.rs, fo3_levels.rs, dlc_entry.toml, encounters.toml); follow-ups queue/D4-D6
 - 12-06 FO3 script function table from Fallout3.exe data tables: new fnvtool 'exe commands' (568 functions 0x1000-0x1237, 252 console/statement cmds; 433 shared with FNV, same opcode; 135 FO3-only) -> nvforever/schemas/script/fo3_functions.json; C1 closed.
+- 12-06 judge late C3-C9/D7/D8/E2: adopted perks.toml (D7, 115/115 IDs), opening_quests.txt (D8), fo3_limbs/condition/barter.rs (tests pass, fixed 3 small errors); C5/C6 weak, D9/D10 stay; E1/E3/D7/D8/E2 -> done

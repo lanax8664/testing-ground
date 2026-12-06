@@ -1,0 +1,276 @@
+# fo3_gnr_flags.toml
+#
+# Fallout 3 GOTY — Galaxy News Radio / Three Dog quest flags.
+# Scope: quest state, script variables, transmitter repair and broadcast state.
+# Track rotation is intentionally excluded.
+#
+# Verification policy:
+# FormIDs below are Fallout 3 base-game IDs (no DLC load-order prefix).
+# A script FormID is not a QUST/GLOB FormID.
+# "verified" means supported by a published Fallout 3 record reference;
+# it does not mean independently parsed from Fallout3.esm.
+
+[[quest]]
+edid = "MQ02"
+form_id = "00022486"
+type = "QUST"
+name = "Galaxy News Radio"
+source = [
+  "https://fallout.fandom.com/wiki/Galaxy_News_Radio_%28quest%29",
+  "https://fallout-archive.fandom.com/wiki/Galaxy_News_Radio_%28quest%29"
+]
+unsure = false
+stages = [
+  { stage = 10, effect = "Museum of Technology objective" },
+  { stage = 20, effect = "Communications relay dish retrieval objective" },
+  { stage = 30, effect = "Washington Monument objective" },
+  { stage = 40, effect = "Relay repair objective" },
+  { stage = 50, effect = "Quest completion; Three Dog follow-up dialogue" }
+]
+
+[[script]]
+edid = "DialogueGNRQuestScript"
+form_id = "00062088"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/DialogueGNRQuestScript"]
+unsure = false
+variables = [
+  { name = "Complete", value = 1, effect = "Radio repaired; Three Dog dialogue state" },
+  { name = "SecondStage", value = 1, effect = "Second quest phase; initial dialogue locked out" },
+  { name = "QuestDecide", value = 1, effect = "Skip to quest-decision dialogue" }
+]
+
+[[script]]
+edid = "MQ02RelayBeforeScript"
+form_id = "0002446F"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/MQ02RelayBeforeScript"]
+unsure = false
+variables = [
+  { name = "GoRelay", effect = "Relay activation sequence; 1 = confirmation pending, 2 = completed" },
+  { name = "Button", effect = "Activation menu selection" }
+]
+actions = [
+  "Requires RadioGalaxyNewsQuest.ThreeDogDead == 0",
+  "Consumes MQ02VirgoIIDish",
+  "Enables repaired-dish and broadcast references",
+  "Disables the damaged-dish broadcast reference",
+  "Sets GNRDishDone to 1",
+  "Sets MQ02 stage 50",
+  "Awards 200 karma"
+]
+
+[[global]]
+edid = "GNRDishDone"
+type = "GLOB"
+value_type = "short"
+value = 1
+effect = "Set when the Washington Monument relay dish is installed."
+source = ["https://fallout.fandom.com/wiki/MQ02RelayBeforeScript"]
+unsure = true # Script confirms the EDID and assignment, but does not establish the GLOB FormID or record type independently.
+
+# ---------------------------------------------------------------------------
+# GNR broadcast controller
+# ---------------------------------------------------------------------------
+
+[[script]]
+edid = "RadioGNRScript"
+form_id = "00057B31"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/RadioGNRScript"]
+unsure = false
+
+# Quest-completion announcement timers / flags.
+# Values are script variables, not GLOB records.
+variables = [
+  { name = "MQ01Clear", effect = "Following in His Footsteps broadcast eligibility" },
+  { name = "MQ02Clear", effect = "Galaxy News Radio broadcast eligibility" },
+  { name = "MQ03Clear", effect = "Scientific Pursuits broadcast eligibility" },
+  { name = "MQ04Clear", effect = "Tranquility Lane broadcast eligibility" },
+  { name = "MQ05Clear", effect = "The Waters of Life broadcast eligibility" },
+  { name = "MQ06Clear", effect = "Picking Up the Trail broadcast eligibility" },
+  { name = "MQ07Clear", effect = "Rescue from Paradise broadcast eligibility" },
+  { name = "MQ08Clear", effect = "Finding the Garden of Eden broadcast eligibility" },
+  { name = "MQ09Clear", effect = "The American Dream broadcast eligibility" },
+  { name = "MS01Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS02Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS03Clear", effect = "Wasteland Survival Guide announcement eligibility" },
+  { name = "MS04Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS05Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS06Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS08Clear", effect = "Replicated Man announcement eligibility" },
+  { name = "MS09Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS10Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS11Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS12Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS14Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS15Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS16Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS17Clear", effect = "Side-quest announcement eligibility" },
+  { name = "MS18Clear", effect = "Side-quest announcement eligibility" },
+  { name = "ExploitReady", effect = "Enables player-achievement announcement selection" },
+  { name = "CG04Done", effect = "Vault exit timestamp used for CG04 story eligibility" },
+  { name = "ThreeDogDead", effect = "Three Dog death flag; Margaret broadcast handling" },
+  { name = "BadDoesGood", effect = "Low-karma player completing a good solution" },
+  { name = "GoodDoesBad", effect = "High-karma player completing a bad solution" },
+  { name = "DashwoodEp", effect = "Dashwood radio-play episode progression" }
+]
+
+# These are explicitly script-local values, not verified globals.
+# RadioGNRScript also declares additional playback/rotation variables;
+# those are excluded because radio.toml already handles track rotation.
+
+[[quest]]
+edid = "MS03"
+form_id = "00014E96"
+type = "QUST"
+name = "Wasteland Survival Guide"
+source = [
+  "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_%28quest%29"
+]
+unsure = false
+broadcast = [
+  { variable = "MS03Clear", effect = "Enables the corresponding player-exploit/news announcement after completion" }
+]
+stages = [
+  { stage = 2, effect = "Quest begins" },
+  { stage = 38, effect = "Chapter 2 progression" },
+  { stage = 68, effect = "Final chapter progression; exact radio trigger not independently verified", unsure = true },
+  { stage = 70, effect = "Quest completion; exact radio trigger not independently verified", unsure = true }
+]
+
+[[global]]
+edid = "MQ01ThreeDogTellInfo"
+type = "GLOB"
+source = ["https://geckwiki.com/index.php?title=List_of_Fallout_3_Global_Variables"]
+unsure = true
+form_id = "UNKNOWN"
+effect = "Three Dog information/dialogue progression global; exact assignments and GNR broadcast consequences not independently verified."
+
+[[global]]
+edid = "MQ02WeaponsPromise"
+type = "GLOB"
+source = ["https://geckwiki.com/index.php?title=List_of_Fallout_3_Global_Variables"]
+unsure = true
+form_id = "UNKNOWN"
+effect = "Galaxy News Radio quest-related weapons-cache promise; exact assignment conditions not independently verified."
+
+[[global]]
+edid = "GNRDishDone"
+form_id = "0009935F"
+type = "GLOB"
+source = [
+  "https://fallout.fandom.com/wiki/MQ02RelayBeforeScript",
+  "https://www.nexusmods.com/newvegas/mods/44204"
+]
+unsure = false
+value_type = "short"
+initial_value = 0
+set_value = 1
+effect = "Dish installed; relay repaired. Confirmed script assignment and independent GLOB record reference."
+
+# ---------------------------------------------------------------------------
+# Signal-strength / transmitter switching
+# ---------------------------------------------------------------------------
+
+[[quest]]
+edid = "MQ02"
+form_id = "00022486"
+type = "QUST"
+name = "Galaxy News Radio"
+source = [
+  "https://fallout.fandom.com/wiki/Galaxy_News_Radio_%28quest%29",
+  "https://fallout.fandom.com/wiki/MQ02RelayBeforeScript"
+]
+unsure = false
+stages = [
+  { stage = 10, effect = "Museum objective" },
+  { stage = 20, effect = "Retrieve relay dish" },
+  { stage = 30, effect = "Washington Monument objective" },
+  { stage = 40, effect = "Relay repair objective" },
+  { stage = 50, effect = "Quest completion; dish repaired and improved broadcast" }
+]
+broadcast_conditions = [
+  { condition = "GNRDishDone == 0", effect = "Original limited-range signal" },
+  { condition = "GNRDishDone == 1", effect = "Improved, Capital Wasteland-wide signal" }
+]
+
+[[script]]
+edid = "MQ02RelayBeforeScript"
+form_id = "0002446F"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/MQ02RelayBeforeScript"]
+unsure = false
+switches = [
+  { reference = "RadioGalaxyNewsRef01", action = "Disable after successful installation" },
+  { reference = "RadioGalaxyNewsRef02", action = "Enable after successful installation" },
+  { reference = "MQ02DishDoneRef", action = "Enable after successful installation" }
+]
+conditions = [
+  { expression = "RadioGalaxyNewsQuest.ThreeDogDead == 0", effect = "Allows relay repair activation" },
+  { expression = "GoRelay == 1 AND Button == 0", effect = "Executes relay installation" },
+  { expression = "GoRelay == 2", effect = "Already-installed relay state" }
+]
+assignments = [
+  { target = "GNRDishDone", value = 1 },
+  { target = "MQ02", value = 50, operation = "SetStage" },
+  { target = "GoRelay", value = 2 }
+]
+
+# ---------------------------------------------------------------------------
+# Three Dog death / replacement broadcaster
+# ---------------------------------------------------------------------------
+
+[[script]]
+edid = "RadioGNRScript"
+form_id = "00057B31"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/RadioGNRScript"]
+unsure = false
+death_handling = [
+  { variable = "ThreeDogDead", effect = "Three Dog killed; Margaret handles subsequent broadcasts" }
+]
+
+# RadioGalaxyNewsQuest is identified in the relay script as the quest
+# owning ThreeDogDead. Its QUST FormID has not been independently verified.
+[[quest]]
+edid = "RadioGalaxyNewsQuest"
+type = "QUST"
+unsure = true
+form_id = "UNKNOWN"
+source = ["https://fallout.fandom.com/wiki/MQ02RelayBeforeScript"]
+variables = [
+  { name = "ThreeDogDead", effect = "Referenced by the relay script to prevent repair interaction after Three Dog dies" }
+]
+
+# ---------------------------------------------------------------------------
+# Three Dog dialogue state controller
+# ---------------------------------------------------------------------------
+
+[[script]]
+edid = "DialogueGNRQuestScript"
+form_id = "00062088"
+type = "SCPT"
+source = ["https://fallout.fandom.com/wiki/DialogueGNRQuestScript"]
+unsure = false
+variables = [
+  { name = "Complete", value = 1, effect = "Radio repaired dialogue state" },
+  { name = "SecondStage", value = 1, effect = "Second phase; initial dialogue disabled" },
+  { name = "QuestDecide", value = 1, effect = "Skip to quest decision dialogue" }
+]
+
+# ---------------------------------------------------------------------------
+# Verification summary
+# ---------------------------------------------------------------------------
+
+[verification]
+verified_quest_records = 2
+verified_global_records = 1
+verified_script_records = 3
+verified_total_records = 6
+
+# Counts are published-reference verification, NOT independent binary
+# Fallout3.esm parsing. The lead's strict ESM acceptance check remains
+# outstanding for these records.
+# Unknown IDs deliberately remain UNKNOWN rather than fabricated.
+# In particular, do not treat script FormIDs as quest/global FormIDs.

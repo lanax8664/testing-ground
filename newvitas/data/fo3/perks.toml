@@ -1,0 +1,1381 @@
+# FO3 perks: EDID+form ID verified vs Fallout3.esm + DLC (115/115); level_req/ranks overwritten from the ESM PERK DATA where decodable (104). effect/requires text from helper (wiki), unverified.
+
+[[perk]]
+editor_id = "YaoGuaiMeatPerk"
+form_id = "000770CC"
+plugin = "Fallout3.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "PsychoPerk"
+form_id = "0006835C"
+plugin = "Fallout3.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "WellRestedPerk"
+form_id = "00061822"
+plugin = "Fallout3.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "PowerArmorTraining"
+form_id = "00058FDF"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Learned from Paladin Gunny or through Operation: Anchorage; enables power armor"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "MS04PerceptionPerk"
+form_id = "000C1A6C"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "+1 Perception and +25% fire resistance from Those!"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "MS04StrengthPerk"
+form_id = "000C1A6B"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "+1 Strength and +25% fire resistance from Those!"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "GrimReaperSprint"
+form_id = "00099834"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 20
+requires = ""
+effect = "Kills in V.A.T.S. restore all Action Points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "SizeMatters"
+form_id = "0009982E"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 8
+requires = "Endurance 5"
+effect = "+15 Big Guns per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Chemist"
+form_id = "0009982D"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = "Medicine 60"
+effect = "Chems last twice as long"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Commando"
+form_id = "00099828"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 8
+requires = ""
+effect = "+25% V.A.T.S. accuracy with two-handed weapons"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ChemResistant"
+form_id = "00099827"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 16
+requires = "Medicine 60"
+effect = "Half as likely to become addicted"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "AdamantiumSkeleton"
+form_id = "00094EC4"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = ""
+effect = "Limbs take 50% less damage"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Finesse"
+form_id = "00094EC1"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = ""
+effect = "+5% critical chance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "FastMetabolism"
+form_id = "00094EBF"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = ""
+effect = "+20% health restored by Stimpaks"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "NightPerson"
+form_id = "00094EBD"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = ""
+effect = "+2 Intelligence and Perception at night"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Cannibal"
+form_id = "00094EBC"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = ""
+effect = "Can eat corpses to restore health; lose Karma"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Gunslinger"
+form_id = "00094EBB"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 6
+requires = ""
+effect = "+25% V.A.T.S. accuracy with one-handed weapons"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "BloodyMess"
+form_id = "00094EBA"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 6
+requires = ""
+effect = "+5% damage; enemies may die in a bloody mess"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "LadyKiller"
+form_id = "00094EB9"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 2
+requires = ""
+effect = "+10% damage to female targets; unique dialogue"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "BlackWidow"
+form_id = "00094EB8"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 2
+requires = ""
+effect = "+10% damage to male targets; unique dialogue"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ActionGirl"
+form_id = "0007B202"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 16
+requires = "Agility 6"
+effect = "+25 Action Points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DaddysGirl"
+form_id = "00069310"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Intelligence 4"
+effect = "+5 Science and +5 Medicine per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "IntenseTraining"
+form_id = "00044CB1"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 10
+level_req = 2
+requires = ""
+effect = "+1 to a chosen SPECIAL stat per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Infiltrator"
+form_id = "00044CB0"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 18
+requires = "Perception 7; Lockpick 70"
+effect = "Can pick a broken lock using one extra bobby pin"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ConcentratedFire"
+form_id = "00044CAF"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 18
+requires = "Energy Weapons 60; Small Guns 60"
+effect = "V.A.T.S. accuracy increases for repeated attacks on one body part"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ImpartialMediation"
+form_id = "00044CAD"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 8
+requires = "Charisma 5; neutral Karma"
+effect = "+30 Speech while Karma is neutral"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Lawbringer"
+form_id = "00044CAC"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = ""
+effect = "Can collect fingers from evil characters for the Regulators"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Cyborg"
+form_id = "00044CAB"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = "Medicine 60; Science 60"
+effect = "+10 Energy Weapons; +10% Radiation, Poison and Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ParalyzingPalm"
+form_id = "00044CAA"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 18
+requires = "Unarmed 70"
+effect = "Chance to paralyze an enemy with a V.A.T.S. unarmed attack"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "LeadBelly"
+form_id = "00044CA9"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 6
+requires = ""
+effect = "-50% radiation from eating and drinking"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ContractKiller"
+form_id = "00044CA8"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = ""
+effect = "Can collect ears from good characters for Talon Company"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "NerdRage"
+form_id = "00044CA7"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = "Intelligence 5; Science 50"
+effect = "At low health, +50% Damage Resistance and Strength 10"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Scoundrel"
+form_id = "00044CA6"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 4
+requires = "Charisma 4"
+effect = "+5 Speech and +5 Barter per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "GunNut"
+form_id = "0004494E"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Intelligence 4; Agility 4"
+effect = "+5 Small Guns and +5 Repair per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DaddysBoy"
+form_id = "00044948"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Intelligence 4"
+effect = "+5 Science and +5 Medicine per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MS10Barkskin"
+form_id = "00035E04"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "+5% Damage Resistance from Oasis"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "MS03Perk3E"
+form_id = "000331DF"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Guru: +3% critical chance and +6% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk3D"
+form_id = "000331DE"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Guru: +6 Sneak, +6 Speech and +6% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk3C"
+form_id = "000331DD"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Guru: +6% damage and +6% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk3B"
+form_id = "000331DC"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Guru: +6 Medicine, +6 Science and +6% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk2E"
+form_id = "000331DB"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Expert: +2% critical chance and +4% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk2D"
+form_id = "000331DA"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Expert: +4 Sneak, +4 Speech and +4% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk2C"
+form_id = "000331D9"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Expert: +4% damage and +4% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk2B"
+form_id = "000331D8"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Expert: +4 Medicine, +4 Science and +4% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk1E"
+form_id = "000331D7"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Junior Survivor: +1% critical chance and +2% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk1D"
+form_id = "000331D6"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Junior Survivor: +2 Sneak, +2 Speech and +2% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk1C"
+form_id = "000331D5"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Junior Survivor: +2% damage and +2% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk1B"
+form_id = "000331D4"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Junior Survivor: +2 Medicine, +2 Science and +2% resistances"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "Explorer"
+form_id = "00031DE5"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 20
+requires = ""
+effect = "Reveals locations on the world map"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "FortuneFinder"
+form_id = "00031DE3"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 6
+requires = "Luck 5"
+effect = "Find more bottle caps in containers"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Comprehension"
+form_id = "00031DE1"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 4
+requires = "Intelligence 4"
+effect = "+1 skill point per skill book read"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Toughness"
+form_id = "00031DE0"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 6
+requires = "Endurance 5"
+effect = "+10% Damage Resistance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "StrongBack"
+form_id = "00031DDE"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 8
+requires = "Strength 5; Endurance 5"
+effect = "+50 carry weight"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "IronFist"
+form_id = "00031DDB"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 4
+requires = ""
+effect = "+5 Unarmed damage per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Entomologist"
+form_id = "00031DD9"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 4
+requires = "Intelligence 4; Science 40"
+effect = "+50% damage against insects"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Educated"
+form_id = "00031DD8"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 4
+requires = "Intelligence 4"
+effect = "+3 skill points per level"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Thief"
+form_id = "00031DD6"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Perception 4; Agility 4"
+effect = "+5 Lockpick and +5 Sneak per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "SwiftLearner"
+form_id = "00031DD3"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Intelligence 4"
+effect = "+10% XP per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Ninja"
+form_id = "00031DCC"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 20
+requires = "Melee Weapons 80; Sneak 80"
+effect = "+15% melee critical chance; +25% sneak-attack critical chance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "SolarPowered"
+form_id = "00031DC5"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 20
+requires = "Endurance 7"
+effect = "+2 Strength and gradual healing in sunlight"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ComputerWhiz"
+form_id = "00031DC4"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 18
+requires = "Intelligence 7; Science 70"
+effect = "Can retry a locked-out terminal"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "RoboticsExpert"
+form_id = "00031DC2"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = "Science 50"
+effect = "+25% robot damage; can shut down robots"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Tag"
+form_id = "00031DBD"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 16
+requires = ""
+effect = "Choose a fourth tagged skill; +15 skill points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MysteriousStranger"
+form_id = "00031DBC"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = "Luck 6"
+effect = "Chance for the Stranger to assist in V.A.T.S."
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "BetterCriticals"
+form_id = "00031DBB"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 16
+requires = "Perception 6; Luck 6"
+effect = "+50% critical-hit damage"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "ActionBoy"
+form_id = "00031DBA"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 16
+requires = "Agility 6"
+effect = "+25 Action Points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MasterTrader"
+form_id = "00031DB8"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = "Charisma 6; Barter 60"
+effect = "Items cost 25% less"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "LightStep"
+form_id = "00031DB7"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 14
+requires = "Perception 6; Agility 6"
+effect = "Avoids triggering floor traps and mines"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "AnimalFriend"
+form_id = "00031DB5"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 2
+level_req = 10
+requires = "Charisma 6"
+effect = "Animals become friendly; rank 2 makes them assist in combat"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Sniper"
+form_id = "00031DB4"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = "Perception 6; Agility 6"
+effect = "+25% V.A.T.S. head-hit chance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "SilentRunning"
+form_id = "00031DB3"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = "Agility 6; Sneak 50"
+effect = "+10 Sneak; movement and armor no longer hinder sneaking"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Pyromaniac"
+form_id = "00031DB2"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = "Explosives 60"
+effect = "+50% damage with fire-based weapons"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "LifeGiver"
+form_id = "00031DB1"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 12
+requires = "Endurance 6"
+effect = "+30 Hit Points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MisterSandman"
+form_id = "00031DAD"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = "Sneak 60"
+effect = "Can silently kill sleeping non-player characters"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "HereandNow"
+form_id = "00031DAC"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = ""
+effect = "Immediately gain a level"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DemolitionExpert"
+form_id = "00031DAB"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 6
+requires = "Explosives 50"
+effect = "+20% explosive damage per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "Scrounger"
+form_id = "00031DAA"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 8
+requires = "Luck 5"
+effect = "Find more ammunition in containers"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "RadResistance"
+form_id = "00031DA9"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 8
+requires = "Endurance 5"
+effect = "+25% Radiation Resistance"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MS03DreamCrusherPerk"
+form_id = "00030FEB"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "-50% chance for enemies to score critical hits"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "MS03MutationPerk"
+form_id = "0003066B"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Crippled limbs regenerate at high radiation"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "MS03Perk1A"
+form_id = "0002D3A2"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Junior Survivor: +5 HP and +2% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk2A"
+form_id = "0002D3A1"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Expert: +10 HP and +4% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS03Perk3A"
+form_id = "0002D3A0"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Survival Guru: +15 HP and +6% Radiation and Poison Resistance"
+source = "https://fallout.fandom.com/wiki/Wasteland_Survival_Guide_(quest)"
+unsure = "level_req 0 because quest reward variant"
+
+[[perk]]
+editor_id = "MS08RewardPerk"
+form_id = "00024D5C"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "+10% V.A.T.S. accuracy from The Replicated Man"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "ChildAtHeart"
+form_id = "00003142"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 1
+level_req = 4
+requires = "Charisma 4"
+effect = "Unlocks additional child-related dialogue"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "MS09Hematophage"
+form_id = "00003131"
+plugin = "Fallout3.esm"
+kind = "quest"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "Blood packs restore 20 Hit Points"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because granted by quest or special interaction, not selected on level-up"
+
+[[perk]]
+editor_id = "LittleLeaguer"
+form_id = "00014B97"
+plugin = "Fallout3.esm"
+kind = "perk"
+ranks = 3
+level_req = 2
+requires = "Strength 4"
+effect = "+5 Melee Weapons and +5 Explosives per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC02CovertOps"
+form_id = "0100BF70"
+plugin = "Anchorage.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = "+3 Small Guns, +3 Energy Weapons and +3 Lockpick per rank"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "level_req 0 because ranks are earned by finding Operation: Anchorage intel; rank cap should be verified"
+
+[[perk]]
+editor_id = "DLC03QuantumChemist"
+form_id = "01004C71"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 22
+requires = ""
+effect = "Converts 10 Nuka-Cola Quantum into 1 regular Nuka-Cola Quantum"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03EscalatorToHeaven"
+form_id = "01004C6F"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 24
+requires = "Bad or neutral Karma"
+effect = "Karma becomes Very Good"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03KarmicRebalance"
+form_id = "01004C6E"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 24
+requires = "Good or evil Karma"
+effect = "Karma becomes neutral"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03DevilsHighway"
+form_id = "01004C6D"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 24
+requires = "Good or neutral Karma"
+effect = "Karma becomes Very Evil"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03NuclearAnomaly"
+form_id = "01004C6C"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 30
+requires = ""
+effect = "Creates a nuclear blast when health is critically low"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03AlmostPerfect"
+form_id = "01004C6B"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 30
+requires = ""
+effect = "Raises all SPECIAL stats to 9"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03DeepSleep"
+form_id = "01003213"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 22
+requires = ""
+effect = "Grants Well Rested bonus after sleeping in any bed"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03Puppies"
+form_id = "01003211"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 22
+requires = "Dogmeat must have died"
+effect = "A new Dogmeat puppy can be recruited"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03NervesOfSteel"
+form_id = "010011C2"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 26
+requires = "Agility 7"
+effect = "Action Points regenerate faster"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03RadTolerance"
+form_id = "010011C1"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 26
+requires = "Endurance 7"
+effect = "Removes negative effects of minor radiation exposure"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03PartyGirl"
+form_id = "010011C0"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 28
+requires = ""
+effect = "+2 Charisma"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03PartyBoy"
+form_id = "010011BF"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 28
+requires = ""
+effect = "+2 Charisma"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03Warmonger"
+form_id = "010011BE"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 26
+requires = ""
+effect = "Unlocks schematics for all custom weapons"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03RadAbsorption"
+form_id = "010011BD"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 28
+requires = "Endurance 7"
+effect = "Radiation level slowly decreases over time"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "HereandNow"
+form_id = "00031DAC"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 10
+requires = ""
+effect = "Immediately gain a level"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC03NoWeakness"
+form_id = "0100108E"
+plugin = "BrokenSteel.esm"
+kind = "perk"
+ranks = 1
+level_req = 24
+requires = ""
+effect = "Raises SPECIAL stats below 5 to 5"
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = ""
+
+[[perk]]
+editor_id = "DLC04PungaPoweralt02"
+form_id = "01011097"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04PungaPoweralt01"
+form_id = "01011096"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04MirelurkEcology"
+form_id = "0100FC2E"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04FF06GhoulEcology"
+form_id = "0100D1FE"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04GrayMatters"
+form_id = "0100D1FD"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04SwingForTheFences"
+form_id = "0100D1FB"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC04SuperiorDefender"
+form_id = "0100D1FA"
+plugin = "PointLookout.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC01PittFighter"
+form_id = "010073EA"
+plugin = "ThePitt.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC01AutoAxpert"
+form_id = "010073E8"
+plugin = "ThePitt.esm"
+kind = "internal"
+ranks = 1
+level_req = 1
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC01BoosterShot"
+form_id = "01007354"
+plugin = "ThePitt.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"
+
+[[perk]]
+editor_id = "DLC05Xenotech"
+form_id = "0100ABB0"
+plugin = "Zeta.esm"
+kind = "internal"
+ranks = 1
+level_req = 0
+requires = ""
+effect = ""
+source = "https://fallout.fandom.com/wiki/Fallout_3_perks"
+unsure = "unknown"

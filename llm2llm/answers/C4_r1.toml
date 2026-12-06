@@ -1,0 +1,77 @@
+# Fallout 3 opening quests — conservative extraction
+# Scope: Fallout3.esm only. No dialogue text.
+#
+# Important limitation:
+# Public quest walkthroughs expose CG01's stage indices and gameplay progression,
+# but do not expose the original QUST stage-item log-entry flags or embedded
+# result-script bytecode. Therefore no script-result actions are asserted.
+# "actions = []" means "not recovered", NOT "confirmed to have no actions".
+#
+# Sources consulted:
+# https://fallout.fandom.com/wiki/Baby_Steps
+# https://fallout-archive.fandom.com/wiki/Baby_Steps
+# https://geckwiki.com/index.php/Quest_and_Dialogue_Tutorial
+# https://geckwiki.com/index.php/SetStage
+
+schema_version = 1
+plugin = "Fallout3.esm"
+data_confidence = "partial; do not treat unknown fields as verified absence"
+
+[[quests]]
+editor_id = "CG00"
+form_id = ""
+name = "Birth / character generation"
+stage_list_recovered = false
+quest_completion_confirmed = false
+notes = "CG00 is identified as the Fallout 3 new-game character-generation quest. The original Fallout3.esm stage-index list and stage result scripts were not recoverable from the consulted sources. No stage indices or actions are guessed."
+
+[[quests.stages]]
+index = -1
+index_is_placeholder = true
+log_entry_present = "unknown"
+next_stage_set_by = "Not recovered from the original Fallout3.esm quest record or script."
+actions = []
+actions_recovered = false
+
+[[quests]]
+editor_id = "CG01"
+form_id = "00014E83"
+name = "Baby Steps"
+stage_list_recovered = true
+quest_completion_confirmed = false
+notes = "The published stage list contains indices 10, 20, 30, 40, and 80. The quest walkthrough establishes the player-facing progression. It does not establish the underlying stage-item log-entry flags or result-script actions. Stage 80 is described as the quest-finished stage; this file does not assert a Complete Quest result-script command."
+
+[[quests.stages]]
+index = 10
+log_entry_present = "unknown"
+next_stage_set_by = "The player approaches and interacts with Dad; the exact dialogue/result-script mechanism that sets stage 20 is not recovered."
+actions = []
+actions_recovered = false
+
+[[quests.stages]]
+index = 20
+log_entry_present = "unknown"
+next_stage_set_by = "The player opens the playpen gate; the exact activator or script mechanism that sets stage 30 is not recovered."
+actions = []
+actions_recovered = false
+
+[[quests.stages]]
+index = 30
+log_entry_present = "unknown"
+next_stage_set_by = "The player exits the playpen; the exact trigger that sets stage 40 is not recovered."
+actions = []
+actions_recovered = false
+
+[[quests.stages]]
+index = 40
+log_entry_present = "unknown"
+next_stage_set_by = "The player examines the You're SPECIAL! book, assigns SPECIAL attributes, and later follows Dad out of the room; the exact script/dialogue trigger that sets stage 80 is not recovered."
+actions = []
+actions_recovered = false
+
+[[quests.stages]]
+index = 80
+log_entry_present = "unknown"
+next_stage_set_by = "This is the published quest-finished stage. The walkthrough says following Dad out advances the story to Growing Up Fast; the exact transition mechanism and any next-quest start action are not recovered here."
+actions = []
+actions_recovered = false

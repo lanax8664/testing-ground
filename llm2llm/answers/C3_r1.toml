@@ -1,0 +1,1150 @@
+[[perk]]
+editor_id = "YaoGuaiMeatPerk"
+form_id = "000770CC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "PsychoPerk"
+form_id = "0006835C"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "WellRestedPerk"
+form_id = "00061822"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "PowerArmorTraining"
+form_id = "00058FDF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS04PerceptionPerk"
+form_id = "000C1A6C"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS04StrengthPerk"
+form_id = "000C1A6B"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "GrimReaperSprint"
+form_id = "00099834"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "SizeMatters"
+form_id = "0009982E"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Chemist"
+form_id = "0009982D"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Commando"
+form_id = "00099828"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ChemResistant"
+form_id = "00099827"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "AdamantiumSkeleton"
+form_id = "00094EC4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Finesse"
+form_id = "00094EC1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "FastMetabolism"
+form_id = "00094EBF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "NightPerson"
+form_id = "00094EBD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Cannibal"
+form_id = "00094EBC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Gunslinger"
+form_id = "00094EBB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "BloodyMess"
+form_id = "00094EBA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "LadyKiller"
+form_id = "00094EB9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "BlackWidow"
+form_id = "00094EB8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ActionGirl"
+form_id = "0007B202"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DaddysGirl"
+form_id = "00069310"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "IntenseTraining"
+form_id = "00044CB1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Infiltrator"
+form_id = "00044CB0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ConcentratedFire"
+form_id = "00044CAF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ImpartialMediation"
+form_id = "00044CAD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Lawbringer"
+form_id = "00044CAC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Cyborg"
+form_id = "00044CAB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ParalyzingPalm"
+form_id = "00044CAA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "LeadBelly"
+form_id = "00044CA9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ContractKiller"
+form_id = "00044CA8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "NerdRage"
+form_id = "00044CA7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Scoundrel"
+form_id = "00044CA6"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "GunNut"
+form_id = "0004494E"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DaddysBoy"
+form_id = "00044948"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS10Barkskin"
+form_id = "00035E04"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk3E"
+form_id = "000331DF"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk3D"
+form_id = "000331DE"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk3C"
+form_id = "000331DD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk3B"
+form_id = "000331DC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk2E"
+form_id = "000331DB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk2D"
+form_id = "000331DA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk2C"
+form_id = "000331D9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk2B"
+form_id = "000331D8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk1E"
+form_id = "000331D7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk1D"
+form_id = "000331D6"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk1C"
+form_id = "000331D5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk1B"
+form_id = "000331D4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Explorer"
+form_id = "00031DE5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "FortuneFinder"
+form_id = "00031DE3"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Comprehension"
+form_id = "00031DE1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Toughness"
+form_id = "00031DE0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "StrongBack"
+form_id = "00031DDE"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "IronFist"
+form_id = "00031DDB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Entomologist"
+form_id = "00031DD9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Educated"
+form_id = "00031DD8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Thief"
+form_id = "00031DD6"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "SwiftLearner"
+form_id = "00031DD3"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Ninja"
+form_id = "00031DCC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "SolarPowered"
+form_id = "00031DC5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ComputerWhiz"
+form_id = "00031DC4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "RoboticsExpert"
+form_id = "00031DC2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Tag"
+form_id = "00031DBD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MysteriousStranger"
+form_id = "00031DBC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "BetterCriticals"
+form_id = "00031DBB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ActionBoy"
+form_id = "00031DBA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MasterTrader"
+form_id = "00031DB8"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "LightStep"
+form_id = "00031DB7"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "AnimalFriend"
+form_id = "00031DB5"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Sniper"
+form_id = "00031DB4"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "SilentRunning"
+form_id = "00031DB3"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Pyromaniac"
+form_id = "00031DB2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "LifeGiver"
+form_id = "00031DB1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MisterSandman"
+form_id = "00031DAD"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "HereandNow"
+form_id = "00031DAC"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DemolitionExpert"
+form_id = "00031DAB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "Scrounger"
+form_id = "00031DAA"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "RadResistance"
+form_id = "00031DA9"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03DreamCrusherPerk"
+form_id = "00030FEB"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03MutationPerk"
+form_id = "0003066B"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk1A"
+form_id = "0002D3A2"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk2A"
+form_id = "0002D3A1"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS03Perk3A"
+form_id = "0002D3A0"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS08RewardPerk"
+form_id = "00024D5C"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "ChildAtHeart"
+form_id = "00003142"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "MS09Hematophage"
+form_id = "00003131"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "LittleLeaguer"
+form_id = "00014B97"
+source = "Fallout3.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC02CovertOps"
+form_id = "0100BF70"
+source = "Anchorage.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03QuantumChemist"
+form_id = "01004C71"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03EscalatorToHeaven"
+form_id = "01004C6F"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03KarmicRebalance"
+form_id = "01004C6E"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03DevilsHighway"
+form_id = "01004C6D"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03NuclearAnomaly"
+form_id = "01004C6C"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03AlmostPerfect"
+form_id = "01004C6B"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03DeepSleep"
+form_id = "01003213"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03Puppies"
+form_id = "01003211"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03NervesOfSteel"
+form_id = "010011C2"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03RadTolerance"
+form_id = "010011C1"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03PartyGirl"
+form_id = "010011C0"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03PartyBoy"
+form_id = "010011BF"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03Warmonger"
+form_id = "010011BE"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03RadAbsorption"
+form_id = "010011BD"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "HereandNow"
+form_id = "00031DAC"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC03NoWeakness"
+form_id = "0100108E"
+source = "BrokenSteel.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04PungaPoweralt02"
+form_id = "01011097"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04PungaPoweralt01"
+form_id = "01011096"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04MirelurkEcology"
+form_id = "0100FC2E"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04FF06GhoulEcology"
+form_id = "0100D1FE"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04GrayMatters"
+form_id = "0100D1FD"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04SwingForTheFences"
+form_id = "0100D1FB"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC04SuperiorDefender"
+form_id = "0100D1FA"
+source = "PointLookout.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC01PittFighter"
+form_id = "010073EA"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC01AutoAxpert"
+form_id = "010073E8"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC01BoosterShot"
+form_id = "01007354"
+source = "ThePitt.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
+[[perk]]
+editor_id = "DLC05Xenotech"
+form_id = "0100ABB0"
+source = "Zeta.esm"
+ranks = 1
+level_req = 0
+kind = "internal"
+effects = []
+unsure = true
+
