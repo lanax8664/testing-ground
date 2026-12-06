@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; cd "$ROOT"
 : "${VITA_IP:?set VITA_IP}"
 FTP="ftp://$VITA_IP:1337"; CARD=ux0:/data/fnvhouse; SRC=logs/bake
-PARTS=${PARTS:-<data-drive>/PSV-gamedata/vcaparts}; JOBS=${JOBS:-4}
+PARTS=${PARTS:-<data-drive>/fo-nv-vita-data/vcaparts}; JOBS=${JOBS:-4}
 STATE=logs/.card_state; CACHE=logs/.md5cache; touch "$STATE" "$CACHE"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 

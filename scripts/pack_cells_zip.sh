@@ -6,7 +6,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-fnv}" in fnv) SRC="$ROOT/logs/bake" ;; fo3) SRC="$ROOT/logs/fo3" ;; esac
-OUT="${2:-<data-drive>/PSV-gamedata/cellzips}"; mkdir -p "$OUT"
+OUT="${2:-<data-drive>/fo-nv-vita-data/cellzips}"; mkdir -p "$OUT"
 LIMIT=$((1900*1048576)); EXT='vpak vcol spawn doors items npcs act1 anm1 idm1 nav dyn containers pick acti rpt1'
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 cd "$SRC"

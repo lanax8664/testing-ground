@@ -314,7 +314,7 @@ mod real_data_tests {
     /// c-284: every file of a real packed worldspace reads back byte-identical to the loose bake.
     #[test]
     fn real_archive_matches_loose_files() {
-        let packed = std::path::Path::new("/mnt/internal-dsk/PSV-gamedata/vca/FreesideFortWorld.vca");
+        let packed = std::path::Path::new("/mnt/internal-dsk/fo-nv-vita-data/vca/FreesideFortWorld.vca");
         let loose = std::path::Path::new("../../../logs/bake");
         if !packed.exists() || !loose.is_dir() { eprintln!("skip: no packed archive"); return; }
         let mut archive = super::Archive::open(packed).unwrap();
@@ -324,7 +324,7 @@ mod real_data_tests {
             assert_eq!(archive.read(name).unwrap(), std::fs::read(loose.join(name)).unwrap(), "{name}");
         }
         let folder = packed.with_extension("");
-        assert_eq!(crate::cell_dir("/mnt/internal-dsk/PSV-gamedata/vca", "FreesideFortWorld_0_0"), folder);
+        assert_eq!(crate::cell_dir("/mnt/internal-dsk/fo-nv-vita-data/vca", "FreesideFortWorld_0_0"), folder);
     }
 }
 

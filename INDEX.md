@@ -117,6 +117,7 @@
 - House bake (`fnv-bake bake`): vpak, glb, PNG, report → logs/bake/GSDocMitchellHouse_report.txt :: CELL
 - Latest check run → logs/check_latest.log :: RESULT
 
+- Engine audit: the original's own performance + QoL mechanisms vs ours (c-350) → engine-audit.md :: Cell buffers
 ## Reference (read-only, not in git)
 - nv-rs (GPL-3, docs + esm/bsa crates used by PC tools); updated 12-05 to a58512e (+142 commits: SpeedTree native (crates engine-*/speedtree), process levels (engine-fallout-ai middlehighprocess.rs), cell borders loaded in steps (engine-fallout-cell gridcell.rs, tes_p2.rs), culling batches; read HANDOVER.md, NATIVE-BATCHES.md) → ref/nv-rs/crates/esm/src/lib.rs :: pub use
 - fnv_decomp (CC0, https://github.com/momusdigital/fnv_decomp, commit 2b07cb3): byte-matched decompilation of FalloutNV.exe (README: every function compiles back to the exe bytes) with Xbox 360 dev-build PDB names: **primary behaviour source next to the exe itself**. Each function carries `// @fnv 0xADDR` + a `src:`/`pdb:` line: trust names marked XBOX_PDB / high; treat `GUESS` / low-confidence names as hints (the code itself still matches the exe). Used for: hair/head-part attach (c-321), fast-travel landing (c-322). → ref/fnv_decomp/src/fallout_shared/tesnpc.cpp

@@ -24,6 +24,8 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::io::Cursor; // c-327 R3
 use std::sync::atomic::{AtomicU32, Ordering};
+/// c-347: mixer grains where a music stream had no decoded data ready (an audible gap). Read + reset by the frame log.
+pub(crate) static AUDIO_STARVED_GRAINS: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "vita")]
 use std::os::raw::{c_int, c_void};
 
@@ -539,6 +541,7 @@ fn mix_music_stream(ch: &mut Channel, acc: &mut [f32], master: f32, listener: &L
             None => {
                 // Disk I/O never blocks the mixer. Keep the source position so
                 // the next grain resumes when the reader has filled a block.
+                if !stream.failed && !stream.ended { AUDIO_STARVED_GRAINS.fetch_add(1, Ordering::Relaxed); } // c-347: audible gap
                 if stream.failed || stream.ended { ch.active = false; }
                 break;
             }
