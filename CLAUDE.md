@@ -1,6 +1,6 @@
 # CLAUDE.md — fo3-vita (@IX03). Read first, then STATE.md (@IX04). Lookups: idx/AREAS.md, `scripts/idx.sh find @CODE`.
 
-Goal: **a working Fallout 3 (GOTY) on the PS Vita, recycling as much existing code as possible** (New Vitas, NVForever, OpenMW, …; GPL-3). **Test in the local Vita3K emulator (`~/tools/vita3k`, read-only folder) every few iterations**; real Vita only at milestones. **Performance and faithfulness fixes come later**: working first.
+Goal: **a working Fallout 3 (GOTY) on the PS Vita, recycling as much existing code as possible** (New Vitas, NVForever, OpenMW, …; GPL-3). **Test in the local Vita3K emulator (`~/tools/vita3k`, read-only folder) every few iterations**; real Vita only at milestones. **Delivery speed first**: working first, rough is fine; a long polishing phase (performance, faithfulness) comes after.
 
 ## Owner's rules
 1. **Rust + Bash only. No Python, anywhere** (tools, checks, one-offs). Perl only for one-off setup edits, never in what ships. TOML/YAML/JSON config OK. Vita runtime = pure Rust.
