@@ -39,6 +39,7 @@ pub mod settings;
 pub mod idleplay;
 pub mod objanim;
 pub mod creator;
+pub mod fo3_progression;
 pub mod gore;
 pub mod hotkeys;
 pub mod sticks;

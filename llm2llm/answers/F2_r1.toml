@@ -1,0 +1,94 @@
+# Fallout 3 GOTY vanilla new-game / Vault 101 exit reference.
+# Each value has a sibling *_source field. IDs are Fallout 3 master-file IDs.
+# Empty strings/arrays are deliberate where a vanilla value was not verified.
+# UESP pages were attempted but unavailable in this lookup; quest details below
+# are cross-checked against Fallout Wiki mirrors and the GECK/xEdit references cited.
+
+[new_game]
+start_cell = ""
+start_cell_source = "UNKNOWN: CG00 is the INI-selected chargen quest and the available source says the initial player location is undefined until CG00 moves the player; exact vanilla birth CELL EDID not verified. https://forums.nexusmods.com/topic/1009226-alternative-start/ ; https://fallout.fandom.com/wiki/CG00"
+# unknown: the birth sequence is associated with a section of the Jefferson Memorial, but no exact CELL EDID or placed start marker was verified.
+
+start_marker = ""
+start_marker_source = "UNKNOWN: CG00 uses a MoveTo-style start placement, but the default Fallout3.esm marker EDID/REFR was not identified. The custom-start example's marker is mod-created and is not the vanilla marker. https://forums.nexusmods.com/topic/1009226-alternative-start/ ; https://www.nexusmods.com/fallout3/mods/"
+
+start_quest = "CG00:0001F388"
+start_quest_source = "Fallout.ini SCharGenQuest=0001F388 identifies CG00 as the new-game chargen quest. https://forums.nexusmods.com/topic/1009226-alternative-start/ ; https://www.gamesas.com/trying-edit-cg00-skip-vault-101-tutorial-t39239.html"
+
+start_quests = ["CG00:0001F388", "MQ03:00014E89"]
+start_quests_source = "CG00 is selected by SCharGenQuest; MQ03Script explicitly comments that MQ03 runs from the beginning of the game. This is not a complete audit of every Fallout3.esm QUST DATA flag. https://forums.nexusmods.com/topic/1009226-alternative-start/ ; https://fallout.fandom.com/wiki/MQ03Script ; https://tes5edit.github.io/fopdoc/Fallout3/Records/QUST.html"
+# unknown: the complete set of QUST records with DATA flag 0x01 (Start Game Enabled) that affect the intro requires a direct Fallout3.esm/xEdit audit. fopdoc documents the flag, but not which records carry it.
+
+chargen_menus = ["ShowRaceMenu", "ShowNameMenu", "You're_SPECIAL!:000AB2EF", "SetTagSkills"]
+chargen_menus_source = "ShowRaceMenu opens the FO3 Gene Projector; ShowNameMenu opens name entry; You're SPECIAL! is the book used by Baby Steps; SetTagSkills opens the CharGen Skills page. The Vault 101 exit script also offers race/name/SPECIAL/tag-skill re-entry before stage 150. https://geckwiki.com/index.php/ShowRaceMenu ; https://geckwiki.com/index.php/ShowNameMenu ; https://fallout.fandom.com/wiki/You%27re_SPECIAL%21 ; https://geckwiki.com/index.php?title=SetTagSkills ; https://fallout.fandom.com/wiki/Vault101ExitScript"
+
+[[opening_stage]]
+name = "birth"
+name_source = "CG00 is the new-game chargen quest selected by SCharGenQuest. https://forums.nexusmods.com/topic/1009226-alternative-start/"
+cell = ""
+cell_source = "UNKNOWN: exact Jefferson Memorial birth-scene CELL EDID not verified. https://forums.nexusmods.com/topic/1009226-alternative-start/"
+quest = "CG00:0001F388"
+quest_source = "Fallout.ini SCharGenQuest=0001F388. https://forums.nexusmods.com/topic/1009226-alternative-start/"
+stage = 0
+stage_source = "CG00's new-game startup loop is documented as setting stage 0 while the game is in menumode. https://www.gamesas.com/trying-edit-cg00-skip-vault-101-tutorial-t39239.html"
+
+[[opening_stage]]
+name = "1st_birthday"
+name_source = "Baby Steps is the first main quest in the opening chain. https://fallout.fandom.com/wiki/Baby_Steps ; https://en.uesp.net/wiki/Fallout_3:Baby_Steps"
+cell = ""
+cell_source = "UNKNOWN: quest location is Vault 101, but a precise CELL EDID for this childhood scene was not verified; multiple Vault 101 cells/copies exist. https://fallout.fandom.com/wiki/Vault_101"
+quest = "CG01:00014E83"
+quest_source = "Baby Steps technical data: Editor ID CG01, Form ID 00014E83. https://fallout.fandom.com/wiki/Baby_Steps ; https://en.uesp.net/wiki/Fallout_3:Baby_Steps"
+stage = 10
+stage_source = "Baby Steps stage 10 begins the first playable objective. https://fallout.fandom.com/wiki/Baby_Steps"
+
+[[opening_stage]]
+name = "10th_birthday"
+name_source = "Growing Up Fast follows Baby Steps and is the tenth-birthday phase. https://fallout.fandom.com/wiki/Growing_Up_Fast ; https://en.uesp.net/wiki/Fallout_3:Growing_Up_Fast"
+cell = ""
+cell_source = "UNKNOWN: exact CELL EDID for the birthday-party scene was not verified. https://fallout.fandom.com/wiki/Growing_Up_Fast ; https://fallout.fandom.com/wiki/Vault_101"
+quest = "CG02:00014E84"
+quest_source = "Growing Up Fast technical data: Editor ID CG02, Form ID 00014E84. https://fallout.fandom.com/wiki/Growing_Up_Fast ; https://en.uesp.net/wiki/Fallout_3:Growing_Up_Fast"
+stage = 10
+stage_source = "Growing Up Fast stage 10 begins the birthday-party objective. https://fallout.fandom.com/wiki/Growing_Up_Fast"
+
+[[opening_stage]]
+name = "GOAT"
+name_source = "Future Imperfect is the G.O.A.T. quest and follows Growing Up Fast. https://fallout.fandom.com/wiki/Future_Imperfect ; https://en.uesp.net/wiki/Fallout_3:Future_Imperfect"
+cell = ""
+cell_source = "UNKNOWN: exact CELL EDID for the classroom/test scene was not verified. https://fallout.fandom.com/wiki/Future_Imperfect ; https://fallout.fandom.com/wiki/Vault_101"
+quest = "CG03:00014E85"
+quest_source = "Future Imperfect technical data: Editor ID CG03, Form ID 00014E85. https://fallout.fandom.com/wiki/Future_Imperfect ; https://en.uesp.net/wiki/Fallout_3:Future_Imperfect"
+stage = 10
+stage_source = "Future Imperfect stage 10 begins the class/G.O.A.T. objective. https://fallout.fandom.com/wiki/Future_Imperfect"
+
+[[opening_stage]]
+name = "escape"
+name_source = "Escape! is the fourth Vault 101 opening quest and leads to Following in His Footsteps. https://fallout.fandom.com/wiki/Escape%21 ; https://en.uesp.net/wiki/Fallout_3:Escape!"
+cell = ""
+cell_source = "UNKNOWN: quest takes place in Vault 101, but the exact initial CELL EDID for the escape sequence was not verified. https://fallout.fandom.com/wiki/Vault_101"
+quest = "CG04:00014E86"
+quest_source = "Escape! technical data: Editor ID CG04, Form ID 00014E86. https://fallout.fandom.com/wiki/Escape%21 ; https://en.uesp.net/wiki/Fallout_3:Escape!"
+stage = 5
+stage_source = "Escape! stage 5 begins the escape plan objective; the exit-door script later sets stage 150. https://fallout.fandom.com/wiki/Escape%21 ; https://fallout.fandom.com/wiki/Vault101ExitScript"
+
+[vault_exit_start]
+cell = "Vault101Exterior"
+cell_source = "Vault 101 location data identifies Vault101Exterior as the exterior CELL EDID. This identifies the outside cell, not a particular spawn point. https://fallout.fandom.com/wiki/Vault_101 ; https://fallout.fandom.com/wiki/Fallout_3_cell_ID"
+
+marker = ""
+marker_source = "UNKNOWN: the exact vanilla exterior exit marker EDID/REFR was not identified. Fallout 3 Quick Start describes its destination as the tunnel just outside the Vault door but does not document a vanilla marker ID. https://www.nexusmods.com/fallout3/mods/24644"
+
+quests_completed = ["CG01:80", "CG02:50", "CG03:80", "CG04:150", "CG04:200"]
+quests_completed_source = "CG01 stage 80, CG02 stage 50, and CG03 stage 80 are the listed terminal stages. CG04's exit-door script advances to stage 150; Silent Start's changelog says its stage-200 correction restores Escape! quest completion. Apply CG04 150 before 200. https://fallout.fandom.com/wiki/Baby_Steps ; https://fallout.fandom.com/wiki/Growing_Up_Fast ; https://fallout.fandom.com/wiki/Future_Imperfect ; https://fallout.fandom.com/wiki/Vault101ExitScript ; https://www.nexusmods.com/fallout3/mods/26871"
+
+quests_started = ["MQ01:10", "MQ03"]
+quests_started_source = "Following in His Footsteps (MQ01) begins after Escape!; stage 10 is its first listed stage. MQ03Script explicitly says MQ03 is already running from the beginning of the game; its exact current stage at the Vault exit was not verified. https://fallout.fandom.com/wiki/Following_in_His_Footsteps ; https://en.uesp.net/wiki/Fallout_3:Following_in_His_Footsteps ; https://fallout.fandom.com/wiki/MQ03Script"
+# unknown: MQ03's exact stage at the moment of leaving Vault 101; do not assume stage 0 or stage 10.
+
+player_items = ["PipBoy", "CG02WeapBBGun"]
+player_items_source = "PipBoy is the player Pip-Boy 3000 Editor ID; Growing Up Fast's listed reward includes Pip-Boy 3000 and the BB gun, whose Fallout 3 leftover Editor ID is CG02WeapBBGun. Optional loot (10mm pistol, Grognak #14, utility jumpsuit, armor, Tunnel Snakes outfit) is deliberately excluded. https://fallout.fandom.com/wiki/Pip-Boy_3000 ; https://fallout.fandom.com/wiki/Growing_Up_Fast ; https://fallout.fandom.com/wiki/BB_gun_%28Fallout%3A_New_Vegas%29 ; https://www.nexusmods.com/fallout3/mods/24644"
+# unknown: exact BB-ammo quantity remaining after the tutorial is variable; the 10mm pistol and Vault 101 utility jumpsuit are not guaranteed scripted rewards.
+
+player_flags = []
+player_flags_source = "UNKNOWN: no verified standalone player-flag Editor IDs were found. Vault101ExitScript exposes repeatable name/race/SPECIAL/tag-skill editing before stage 150, but its transcript does not identify persistent completion booleans. https://fallout.fandom.com/wiki/Vault101ExitScript ; https://geckwiki.com/index.php/SetSPECIALPoints ; https://geckwiki.com/index.php?title=SetTagSkills"

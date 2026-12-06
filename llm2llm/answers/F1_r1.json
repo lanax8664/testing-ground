@@ -1,0 +1,2627 @@
+{
+  "format": "fo3.script.functions/1",
+  "sources": [
+    "xEdit TES5Edit dev-4.1.6, Core/wbDefinitionsFO3.pas (MPL-2.0), symbol wbConditionFunctions. Included only the vanilla block through xEdit Index 558; excluded the explicitly marked FOSE, ButcherPete FOSE, and Command Extender sections: https://raw.githubusercontent.com/TES5Edit/TES5Edit/dev-4.1.6/Core/wbDefinitionsFO3.pas",
+    "xEdit TES5Edit dev-4.1.6, Core/wbDefinitionsFNV.pas (MPL-2.0), symbol wbConditionFunctions. Used for presence/index comparison and parameter differences: https://raw.githubusercontent.com/TES5Edit/TES5Edit/dev-4.1.6/Core/wbDefinitionsFNV.pas",
+    "GECK Wiki, Complete List of Functions in Fallout 3, live page accessed 2026-12-06 (cross-check of vanilla naming and extension categories): https://geckwiki.com/index.php?title=Complete_List_of_Functions_in_Fallout_3",
+    "GECK Wiki, Category:Functions (FO3), live page accessed 2026-12-06: https://geckwiki.com/index.php/Category:Functions_(FO3)",
+    "GECK Wiki, GetDisabled page, live revision accessed 2026-12-06 (describes 1/0 behavior but does not explicitly type the return): https://geckwiki.com/index.php/GetDisabled",
+    "GECK Wiki, GetDetected page, live revision accessed 2026-12-06 (describes 1/0 behavior; no explicit return type annotation): https://geckwiki.com/index.php/GetDetected",
+    "GECK Wiki, GetDead page, live revision accessed 2026-12-06 (describes 1/0 behavior; no explicit return type annotation): https://geckwiki.com/index.php/GetDead",
+    "GECK Wiki, GetActorValueInfo page, live revision accessed 2026-12-06; explicitly identifies this separate command as console-only and not usable in scripts, so it is not included in the CTDA function table: https://geckwiki.com/index.php/GetActorValueInfo",
+    "GECK Wiki, ShowLockPickMenu page, live revision accessed 2026-12-06; a separately catalogued console function, not an indexed CTDA condition function: https://geckwiki.com/index.php?title=ShowLockPickMenu",
+    "GECK Wiki, GetDistance page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetDistance",
+    "GECK Wiki, GetLocked page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetLocked",
+    "GECK Wiki, GetPos page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetPos",
+    "GECK Wiki, GetAngle page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetAngle",
+    "GECK Wiki, GetStartingPos page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetStartingPos",
+    "GECK Wiki, GetStartingAngle page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetStartingAngle",
+    "GECK Wiki, GetSecondsPassed page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetSecondsPassed",
+    "GECK Wiki, GetActorValue page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetActorValue",
+    "GECK Wiki, GetCurrentTime page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetCurrentTime",
+    "GECK Wiki, GetScale page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetScale",
+    "GECK Wiki, GetLineOfSight page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetLineOfSight",
+    "GECK Wiki, GetInSameCell page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetInSameCell",
+    "GECK Wiki, MenuMode (Function) page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/MenuMode_%28Function%29",
+    "GECK Wiki, GetItemCount page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetItemCount",
+    "GECK Wiki, GetGold page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetGold",
+    "GECK Wiki, GetStage page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetStage",
+    "GECK Wiki, GetStageDone page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetStageDone",
+    "GECK Wiki, GetDisposition page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetDisposition",
+    "GECK Wiki, GetPlayerControlsDisabled page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetPlayerControlsDisabled",
+    "GECK Wiki, GetHeadingAngle page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetHeadingAngle",
+    "GECK Wiki, GetCurrentAIPackage page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetCurrentAIPackage",
+    "GECK Wiki, GetCurrentAIProcedure page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetCurrentAIProcedure",
+    "GECK Wiki, GetIsCurrentPackage page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetIsCurrentPackage",
+    "GECK Wiki, GetInCell page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetInCell",
+    "GECK Wiki, GetRandomPercent page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetRandomPercent",
+    "GECK Wiki, GetDeadCount page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetDeadCount",
+    "GECK Wiki, GetCurrentWeatherPercent page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetCurrentWeatherPercent",
+    "GECK Wiki, GetWindSpeed page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetWindSpeed",
+    "GECK Wiki, GetLevel page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetLevel",
+    "GECK Wiki, GetFactionRank page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetFactionRank",
+    "GECK Wiki, GetBaseActorValue page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetBaseActorValue",
+    "GECK Wiki, GetPermanentActorValue page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetPermanentActorValue",
+    "GECK Wiki, SameRace page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/SameRace",
+    "GECK Wiki, GetQuestRunning page, live revision accessed 2026-12-06: https://geckwiki.com/index.php/GetQuestRunning",
+    "Opcode normalization: the supplied example maps xEdit Index 1 (GetDistance) to 0x1000, so the emitted opcode is 0x0FFF + xEdit Index. The literal 0x1000 + Index would contradict the supplied example.",
+    "Optionality is not encoded by xEdit TConditionFunction (only ParamType1 and ParamType2 are present), so no optional-marker suffix was inferred. Return types are null where no explicit GECK return annotation was verified. The GECK page for GetPlayerControlsDisabled documents seven flags, while xEdit FO3 has two active parameter slots and comments out slots 3–7.",
+    "No UESP entry was needed to resolve a disagreement between the xEdit tables and the consulted GECK pages. In the vanilla xEdit CTDA table, no row is labelled as a console-only command; separate console commands outside this condition-function table are out of scope."
+  ],
+  "functions": [
+    {
+      "opcode": "0x1000",
+      "name": "GetDistance",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1004",
+      "name": "GetLocked",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1005",
+      "name": "GetPos",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1007",
+      "name": "GetAngle",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1009",
+      "name": "GetStartingPos",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x100A",
+      "name": "GetStartingAngle",
+      "alias": null,
+      "params": [
+        "Axis"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x100B",
+      "name": "GetSecondsPassed",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x100D",
+      "name": "GetActorValue",
+      "alias": "GetAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1011",
+      "name": "GetCurrentTime",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1017",
+      "name": "GetScale",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1018",
+      "name": "IsMoving",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1019",
+      "name": "IsTurning",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x101A",
+      "name": "GetLineOfSight",
+      "alias": "GetLOS",
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x101F",
+      "name": "GetInSameCell",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1022",
+      "name": "GetDisabled",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1023",
+      "name": "MenuMode",
+      "alias": null,
+      "params": [
+        "MenuMode"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1026",
+      "name": "GetDisease",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1027",
+      "name": "GetVampire",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1028",
+      "name": "GetClothingValue",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1029",
+      "name": "SameFaction",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x102A",
+      "name": "SameRace",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x102B",
+      "name": "SameSex",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x102C",
+      "name": "GetDetected",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x102D",
+      "name": "GetDead",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x102E",
+      "name": "GetItemCount",
+      "alias": null,
+      "params": [
+        "InventoryObject"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x102F",
+      "name": "GetGold",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "GECK marks this registered function unused in Fallout 3."
+    },
+    {
+      "opcode": "0x1030",
+      "name": "GetSleeping",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1031",
+      "name": "GetTalkedToPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1034",
+      "name": "GetScriptVariable",
+      "alias": null,
+      "params": [
+        "ObjectReference",
+        "VariableName"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1037",
+      "name": "GetQuestRunning",
+      "alias": "GetQR",
+      "params": [
+        "Quest"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1039",
+      "name": "GetStage",
+      "alias": null,
+      "params": [
+        "Quest"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x103A",
+      "name": "GetStageDone",
+      "alias": null,
+      "params": [
+        "Quest",
+        "QuestStage"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x103B",
+      "name": "GetFactionRankDifference",
+      "alias": null,
+      "params": [
+        "Faction",
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x103C",
+      "name": "GetAlarmed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x103D",
+      "name": "IsRaining",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x103E",
+      "name": "GetAttacked",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x103F",
+      "name": "GetIsCreature",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1040",
+      "name": "GetLockLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1041",
+      "name": "GetShouldAttack",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1042",
+      "name": "GetInCell",
+      "alias": null,
+      "params": [
+        "Cell"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1043",
+      "name": "GetIsClass",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1044",
+      "name": "GetIsRace",
+      "alias": null,
+      "params": [
+        "Race"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1045",
+      "name": "GetIsSex",
+      "alias": null,
+      "params": [
+        "Sex"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1046",
+      "name": "GetInFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1047",
+      "name": "GetIsID",
+      "alias": null,
+      "params": [
+        "BaseObject"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1048",
+      "name": "GetFactionRank",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1049",
+      "name": "GetGlobalValue",
+      "alias": null,
+      "params": [
+        "Global"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x104A",
+      "name": "IsSnowing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x104B",
+      "name": "GetDisposition",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x104C",
+      "name": "GetRandomPercent",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x104E",
+      "name": "GetQuestVariable",
+      "alias": null,
+      "params": [
+        "Quest",
+        "VariableName"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x104F",
+      "name": "GetLevel",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1050",
+      "name": "GetArmorRating",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1053",
+      "name": "GetDeadCount",
+      "alias": null,
+      "params": [
+        "ActorBase"
+      ],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x105A",
+      "name": "GetIsAlerted",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1061",
+      "name": "GetPlayerControlsDisabled",
+      "alias": null,
+      "params": [
+        "Integer",
+        "Integer"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "GECK documents seven control flags; xEdit FO3's CTDA table stores two Integer parameter slots and comments out slots 3–7. The params array follows the active xEdit table fields."
+    },
+    {
+      "opcode": "0x1062",
+      "name": "GetHeadingAngle",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1064",
+      "name": "IsWeaponOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1065",
+      "name": "IsTorchOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1066",
+      "name": "IsShieldOut",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1069",
+      "name": "IsFacingUp",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x106A",
+      "name": "GetKnockedState",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x106B",
+      "name": "GetWeaponAnimType",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x106C",
+      "name": "IsWeaponSkillType",
+      "alias": null,
+      "params": [
+        "ActorValue"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x106D",
+      "name": "GetCurrentAIPackage",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x106E",
+      "name": "IsWaiting",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x106F",
+      "name": "IsIdlePlaying",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1073",
+      "name": "GetMinorCrimeCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1074",
+      "name": "GetMajorCrimeCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1075",
+      "name": "GetActorAggroRadiusViolated",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1079",
+      "name": "GetCrime",
+      "alias": null,
+      "params": [
+        "Actor",
+        "CrimeType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x107A",
+      "name": "IsGreetingPlayer",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x107C",
+      "name": "IsGuard",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x107E",
+      "name": "HasBeenEaten",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x107F",
+      "name": "GetFatiguePercentage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1080",
+      "name": "GetPCIsClass",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1081",
+      "name": "GetPCIsRace",
+      "alias": null,
+      "params": [
+        "Race"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1082",
+      "name": "GetPCIsSex",
+      "alias": null,
+      "params": [
+        "Sex"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1083",
+      "name": "GetPCInFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1084",
+      "name": "SameFactionAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1085",
+      "name": "SameRaceAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1086",
+      "name": "SameSexAsPC",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1087",
+      "name": "GetIsReference",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x108C",
+      "name": "IsTalking",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x108D",
+      "name": "GetWalkSpeed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x108E",
+      "name": "GetCurrentAIProcedure",
+      "alias": null,
+      "params": [],
+      "returns": "int",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x108F",
+      "name": "GetTrespassWarningLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1090",
+      "name": "IsTrespassing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1091",
+      "name": "IsInMyOwnedCell",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1092",
+      "name": "GetWindSpeed",
+      "alias": null,
+      "params": [],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1093",
+      "name": "GetCurrentWeatherPercent",
+      "alias": "getweatherpct",
+      "params": [],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1094",
+      "name": "GetIsCurrentWeather",
+      "alias": null,
+      "params": [
+        "Weather"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1095",
+      "name": "IsContinuingPackagePCNear",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1098",
+      "name": "CanHaveFlames",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1099",
+      "name": "HasFlames",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x109C",
+      "name": "GetOpenState",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x109E",
+      "name": "GetSitting",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x109F",
+      "name": "GetFurnitureMarkerID",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10A0",
+      "name": "GetIsCurrentPackage",
+      "alias": null,
+      "params": [
+        "Package"
+      ],
+      "returns": "bool",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x10A1",
+      "name": "IsCurrentFurnitureRef",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10A2",
+      "name": "IsCurrentFurnitureObj",
+      "alias": null,
+      "params": [
+        "Furniture"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10A9",
+      "name": "GetDayOfWeek",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10AB",
+      "name": "GetTalkedToPCParam",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10AE",
+      "name": "IsPCSleeping",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10AF",
+      "name": "IsPCAMurderer",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10B3",
+      "name": "GetDetectionLevel",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10B5",
+      "name": "GetEquipped",
+      "alias": null,
+      "params": [
+        "InventoryObject"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10B8",
+      "name": "IsSwimming",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10BD",
+      "name": "GetAmountSoldStolen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10BF",
+      "name": "GetIgnoreCrime",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10C0",
+      "name": "GetPCExpelled",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10C2",
+      "name": "GetPCFactionMurder",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10C4",
+      "name": "GetPCEnemyofFaction",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10C6",
+      "name": "GetPCFactionAttack",
+      "alias": null,
+      "params": [
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10CA",
+      "name": "GetDestroyed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10D5",
+      "name": "HasMagicEffect",
+      "alias": null,
+      "params": [
+        "BaseEffect"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10D6",
+      "name": "GetDefaultOpen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10DA",
+      "name": "GetAnimAction",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10DE",
+      "name": "IsSpellTarget",
+      "alias": null,
+      "params": [
+        "EffectItem"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10DF",
+      "name": "GetVATSMode",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E0",
+      "name": "GetPersuasionNumber",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E1",
+      "name": "GetSandman",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E2",
+      "name": "GetCannibal",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E3",
+      "name": "GetIsClassDefault",
+      "alias": null,
+      "params": [
+        "Class"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E4",
+      "name": "GetClassDefaultMatch",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10E5",
+      "name": "GetInCellParam",
+      "alias": null,
+      "params": [
+        "Cell",
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10EA",
+      "name": "GetVatsTargetHeight",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10EC",
+      "name": "GetIsGhost",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10F1",
+      "name": "GetUnconscious",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10F3",
+      "name": "GetRestrained",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10F5",
+      "name": "GetIsUsedItem",
+      "alias": null,
+      "params": [
+        "BaseObject"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10F6",
+      "name": "GetIsUsedItemType",
+      "alias": null,
+      "params": [
+        "FormType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10FD",
+      "name": "GetIsPlayableRace",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x10FE",
+      "name": "GetOffersServicesNow",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1101",
+      "name": "GetUsedItemLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1102",
+      "name": "GetUsedItemActivate",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1107",
+      "name": "GetBarterGold",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1108",
+      "name": "IsTimePassing",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1109",
+      "name": "IsPleasant",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x110A",
+      "name": "IsCloudy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1111",
+      "name": "GetArmorRatingUpperBody",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1114",
+      "name": "GetBaseActorValue",
+      "alias": "GetBaseAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x1115",
+      "name": "IsOwner",
+      "alias": null,
+      "params": [
+        "Owner"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1117",
+      "name": "IsCellOwner",
+      "alias": null,
+      "params": [
+        "Cell",
+        "Owner"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1119",
+      "name": "IsHorseStolen",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x111C",
+      "name": "IsLeftUp",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x111D",
+      "name": "IsSneaking",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x111E",
+      "name": "IsRunning",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x111F",
+      "name": "GetFriendHit",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1120",
+      "name": "IsInCombat",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x112B",
+      "name": "IsInInterior",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x112F",
+      "name": "IsWaterObject",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1131",
+      "name": "IsActorUsingATorch",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1134",
+      "name": "IsXBox",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1135",
+      "name": "GetInWorldspace",
+      "alias": null,
+      "params": [
+        "Worldspace"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1137",
+      "name": "GetPCMiscStat",
+      "alias": null,
+      "params": [
+        "MiscStat"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1138",
+      "name": "IsActorEvil",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1139",
+      "name": "IsActorAVictim",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x113A",
+      "name": "GetTotalPersuasionNumber",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x113D",
+      "name": "GetIdleDoneOnce",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x113F",
+      "name": "GetNoRumors",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1142",
+      "name": "WhichServiceMenu",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1146",
+      "name": "IsRidingHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x114B",
+      "name": "IsInDangerousWater",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1151",
+      "name": "GetIgnoreFriendlyHits",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1152",
+      "name": "IsPlayersLastRiddenHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1160",
+      "name": "IsActor",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1161",
+      "name": "IsEssential",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1165",
+      "name": "IsPlayerMovingIntoNewSpace",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1168",
+      "name": "GetTimeDead",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1169",
+      "name": "GetPlayerHasLastRiddenHorse",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x116C",
+      "name": "IsChild",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x116E",
+      "name": "GetLastPlayerAction",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x116F",
+      "name": "IsPlayerActionActive",
+      "alias": null,
+      "params": [
+        "PlayerAction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1171",
+      "name": "IsTalkingActivatorActor",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1173",
+      "name": "IsInList",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x117D",
+      "name": "GetHasNote",
+      "alias": null,
+      "params": [
+        "Note"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1186",
+      "name": "GetHitLocation",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1187",
+      "name": "IsPC1stPerson",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x118C",
+      "name": "GetCauseofDeath",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x118D",
+      "name": "IsLimbGone",
+      "alias": null,
+      "params": [
+        "BodyLocation"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x118E",
+      "name": "IsWeaponInList",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1192",
+      "name": "HasFriendDisposition",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1197",
+      "name": "GetVATSValue",
+      "alias": null,
+      "params": [
+        "VATSValueFunction",
+        "VATSValueParam"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1198",
+      "name": "IsKiller",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1199",
+      "name": "IsKillerObject",
+      "alias": null,
+      "params": [
+        "FormList"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x119A",
+      "name": "GetFactionCombatReaction",
+      "alias": null,
+      "params": [
+        "Faction",
+        "Faction"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x119E",
+      "name": "Exists",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x119F",
+      "name": "GetGroupMemberCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11A0",
+      "name": "GetGroupTargetCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11AA",
+      "name": "GetIsVoiceType",
+      "alias": null,
+      "params": [
+        "VoiceType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11AB",
+      "name": "GetPlantedExplosive",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11AD",
+      "name": "IsActorTalkingThroughActivator",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11AE",
+      "name": "GetHealthPercentage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11B0",
+      "name": "GetIsObjectType",
+      "alias": null,
+      "params": [
+        "FormType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11B2",
+      "name": "GetDialogueEmotion",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11B3",
+      "name": "GetDialogueEmotionValue",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11B5",
+      "name": "GetIsCreatureType",
+      "alias": null,
+      "params": [
+        "CreatureType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11BD",
+      "name": "GetInZone",
+      "alias": null,
+      "params": [
+        "EncounterZone"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11C0",
+      "name": "HasPerk",
+      "alias": null,
+      "params": [
+        "Perk"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "FNV keeps this function at the same condition index/opcode but adds a second Integer parameter in wbConditionFunctions; FO3's xEdit table has only Perk."
+    },
+    {
+      "opcode": "0x11C1",
+      "name": "GetFactionRelation",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11C2",
+      "name": "IsLastIdlePlayed",
+      "alias": null,
+      "params": [
+        "IdleForm"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11C5",
+      "name": "GetPlayerTeammate",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11C6",
+      "name": "GetPlayerTeammateCount",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11CA",
+      "name": "GetActorCrimePlayerEnemy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11CB",
+      "name": "GetActorFactionPlayerEnemy",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11CF",
+      "name": "IsPlayerGrabbedRef",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11D6",
+      "name": "GetDestructionStage",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11D9",
+      "name": "GetIsAlignment",
+      "alias": null,
+      "params": [
+        "Alignment"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11DD",
+      "name": "GetThreatRatio",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11DF",
+      "name": "GetIsUsedItemEquipType",
+      "alias": null,
+      "params": [
+        "EquipType"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11E8",
+      "name": "GetConcussed",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11EB",
+      "name": "GetMapMarkerVisible",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11EE",
+      "name": "GetPermanentActorValue",
+      "alias": "GetPermAV",
+      "params": [
+        "ActorValue"
+      ],
+      "returns": "float",
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": ""
+    },
+    {
+      "opcode": "0x11EF",
+      "name": "GetKillingBlowLimb",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11F3",
+      "name": "GetWeaponHealthPerc",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11F6",
+      "name": "GetRadiationLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x11FD",
+      "name": "GetLastHitCritical",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1202",
+      "name": "IsCombatTarget",
+      "alias": null,
+      "params": [
+        "Actor"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1205",
+      "name": "GetVATSRightAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1206",
+      "name": "GetVATSLeftAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1207",
+      "name": "GetVATSBackAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1208",
+      "name": "GetVATSFrontAreaFree",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1209",
+      "name": "GetIsLockBroken",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120A",
+      "name": "IsPS3",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120B",
+      "name": "IsWin32",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120C",
+      "name": "GetVATSRightTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120D",
+      "name": "GetVATSLeftTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120E",
+      "name": "GetVATSBackTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x120F",
+      "name": "GetVATSFrontTargetVisible",
+      "alias": null,
+      "params": [
+        "ObjectReference"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1212",
+      "name": "IsInCriticalStage",
+      "alias": null,
+      "params": [
+        "CriticalStage"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1214",
+      "name": "GetXPForNextLevel",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1221",
+      "name": "GetQuestCompleted",
+      "alias": null,
+      "params": [
+        "Quest"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x1225",
+      "name": "IsGoreDisabled",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x122A",
+      "name": "GetSpellUsageNum",
+      "alias": null,
+      "params": [
+        "EffectItem"
+      ],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x122C",
+      "name": "GetActorsInHigh",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    },
+    {
+      "opcode": "0x122D",
+      "name": "HasLoaded3D",
+      "alias": null,
+      "params": [],
+      "returns": null,
+      "in_fnv": true,
+      "fnv_opcode_same": true,
+      "note": "Return type not explicitly verified from the consulted GECK pages."
+    }
+  ]
+}
