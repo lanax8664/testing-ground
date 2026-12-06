@@ -61,3 +61,6 @@ C9 Barter / price formula (fo3_barter.rs) - queued
 C10 Sneak and detection formula (fo3_sneak.rs) - queued
 D1 Encounter zones and levelled-list rules (fo3_levels.rs) - queued
 D2 Wasteland random encounters (fo3_encounters.toml) - queued
+B7 lock/hack: ADOPTED (nvv-game/src/fo3_lockhack.rs; 11 tests; lock 0/25/50/75/100, 4 hack attempts ok; fixed const-fn compile error; GMSTs hardcoded in exe, not in ESM)
+B8 crime: ADOPTED (fo3_crime.rs; 10 tests; crime GMST names (iCrimeGold*) not in ESM, unverified, gold values UNSURE)
+B10 chems: ADOPTED (fo3_chems.rs; 7 tests; rad tiers 200/400/600/800 ok; fixed EDID FragGrenadeExplosion->FragExplosion; Med-X/MedX naming unchecked)
